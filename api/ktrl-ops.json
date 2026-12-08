@@ -498,6 +498,13 @@
               "name": {
                 "description": "The profile's name in `agents.profiles`.",
                 "type": "string"
+              },
+              "warning": {
+                "description": "What is wrong with the profile, when something is. Set when its command or flags carry a continue or resume\nflag: ktrlr sets the conversation itself and drops it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [

@@ -2976,7 +2976,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   [--default] [--command PATH] [--machine box]` writes the profile into that
   machine's `daemon.json` (levels `ask`, `auto`, `full` for claude and codex
   replace the permission flags and keep the others); the rest of the file stays
-  as written, and the change applies to sessions created after it.
+  as written, and the change applies to sessions created after it. Ktrlr adds
+  its own session flag and drops `--continue`, `-c` and `--resume` (for codex,
+  a `resume` subcommand) from a profile's command; `agent detect` flags such a
+  profile in `warning`.
 - `ktrl agent wire claude --mcp true --skills true [--machine box]` gives that
   agent's sessions the `ktrl` MCP server and the `ktrl-*` skills: each session
   start adds flags to its command line (claude `--plugin-dir`, codex

@@ -646,7 +646,8 @@ export default class Welcome extends View {
           .min_w(0)
           .gap(3)
           .child(div().h(20).text_size(TEXT.field).font_semibold().text_color(t.foreground).opacity(r.use ? 1 : 0.6).child(r.name))
-          .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(r.error ? t.danger : t.dim).child(detail)),
+          .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(r.error ? t.danger : t.dim).child(detail))
+          .when(r.profile?.warning, (el) => el.child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.ansi3).child(r.profile.warning))),
       )
       .child(
         div()

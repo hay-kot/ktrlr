@@ -32,7 +32,17 @@ fn profile_for(agents: &AgentsConfig, command: &str) -> Option<DetectedProfile> 
         flags: profile.flags.clone(),
         level: ::workspaces::permissions::level_of(&program, &profile.flags).map(str::to_owned),
         default: agents.default.as_deref() == Some(name.as_str()),
+        warning: resume_warning(&program, profile),
     })
+}
+
+fn resume_warning(program: &str, profile: &AgentProfile) -> Option<String> {
+    let line = std::iter::once(profile.command.as_str()).chain(profile.flags.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let found = crate::conversation::resume_flags_in(&line, program);
+    if found.is_empty() {
+        return None;
+    }
+    Some(format!("The command has {}. Ktrlr sets the conversation itself and drops {}.", found.join(" "), if found.len() == 1 { "it" } else { "them" }))
 }
 
 fn wiring_of(wiring: &std::collections::BTreeMap<String, config::AgentWiring>, command: &str) -> AgentWiringInfo {
@@ -139,8 +149,21 @@ mod tests {
         let profile = profile_for(&agents, "claude").unwrap();
         assert_eq!((profile.level.as_deref(), profile.default), (Some("full"), true));
         assert!(profile_for(&agents, "pi").is_none());
+        assert_eq!(profile.warning, None);
         assert_eq!(levels_of("claude").iter().map(|l| l.level.as_str()).collect::<Vec<_>>(), ["ask", "auto", "full"]);
         assert!(levels_of("pi").is_empty());
+    }
+
+    #[test]
+    fn detect_flags_a_profile_whose_command_resumes_a_conversation() {
+        let mut agents = AgentsConfig::default();
+        agents.profiles.insert("pi".into(), AgentProfile { command: "pi --continue".into(), flags: Vec::new(), env: Default::default() });
+        agents.profiles.insert("claude".into(), AgentProfile { command: "claude".into(), flags: vec!["-r".into(), "abc".into(), "--verbose".into()], env: Default::default() });
+        agents.profiles.insert("codex".into(), AgentProfile { command: "codex".into(), flags: vec!["-c".into(), "k=v".into()], env: Default::default() });
+        let warning = |command: &str| profile_for(&agents, command).unwrap().warning;
+        assert_eq!(warning("pi --continue").as_deref(), Some("The command has --continue. Ktrlr sets the conversation itself and drops it."));
+        assert_eq!(warning("claude").as_deref(), Some("The command has -r abc. Ktrlr sets the conversation itself and drops them."));
+        assert_eq!(warning("codex"), None, "-c is codex's config override");
     }
 
     #[test]

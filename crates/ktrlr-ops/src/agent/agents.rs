@@ -70,6 +70,10 @@ pub struct DetectedProfile {
     pub level: Option<String>,
     /// Whether it is `agents.default`.
     pub default: bool,
+    /// What is wrong with the profile, when something is. Set when its command or flags carry a continue or resume
+    /// flag: ktrlr sets the conversation itself and drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// Whether sessions get the ktrl MCP server and the ktrl-* skills.

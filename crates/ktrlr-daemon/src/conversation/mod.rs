@@ -322,6 +322,143 @@ fn cut_words(line: &str, words: &[std::ops::Range<usize>], drop: &[bool]) -> Str
     out.trim_end().to_owned()
 }
 
+/// The words of `line` as a shell splits them: a quoted span with spaces stays inside its word.
+fn shell_word_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = None;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if let Some(q) = quote {
+            if c == q && (q == '\'' || !escaped) {
+                quote = None;
+            }
+            escaped = q == '"' && c == '\\' && !escaped;
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                words.push(s..i);
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '\\' => escaped = true,
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        words.push(s..line.len());
+    }
+    words
+}
+
+impl Agent {
+    /// The adapter for an agent program's name, whatever the session kind.
+    pub(crate) fn named(program: &str) -> Option<Agent> {
+        match program {
+            "claude" => Some(Agent::Claude),
+            "codex" => Some(Agent::Codex),
+            "pi" => Some(Agent::Pi),
+            _ => None,
+        }
+    }
+
+    /// Flags and options that take a value in the next word, so that word is never read as a flag.
+    fn valued_options(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &[
+                "--model", "--effort", "--permission-mode", "--append-system-prompt", "--system-prompt", "--add-dir", "--mcp-config", "--settings", "--allowedTools", "--allowed-tools", "--disallowedTools",
+                "--disallowed-tools", "--name", "-n", "--agent", "--plugin-dir", "--output-format", "--input-format", "--fallback-model",
+            ],
+            Agent::Pi => &["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export"],
+            Agent::Codex => &[
+                "-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image", "--add-dir", "--enable", "--disable", "--local-provider",
+            ],
+        }
+    }
+}
+
+/// The words of `line` that carry a continue, resume or session flag, the agent's own conversation selector.
+/// Words after `--` and values of other options are never flags.
+fn resume_words(line: &str, agent: Agent) -> (Vec<std::ops::Range<usize>>, Vec<bool>) {
+    let words = shell_word_ranges(line);
+    let text = |i: usize| &line[words[i].clone()];
+    let mut drop = vec![false; words.len()];
+    let valued = agent.valued_options();
+    let mut i = 0;
+    let mut subcommand_seen = false;
+    let mut after_resume = false;
+    while i < words.len() {
+        let word = text(i);
+        if word == "--" {
+            break;
+        }
+        let name = word.split_once('=').map_or(word, |(name, _)| name);
+        let has_value = word.contains('=');
+        match agent {
+            Agent::Codex => {
+                if valued.contains(&word) {
+                    i += 1;
+                } else if after_resume && matches!(word, "--last" | "--all") {
+                    drop[i] = true;
+                } else if i > 0 && !word.starts_with('-') && !subcommand_seen {
+                    subcommand_seen = true;
+                    after_resume = word == "resume";
+                    drop[i] = after_resume;
+                } else if after_resume && !word.starts_with('-') {
+                    drop[i] = true;
+                }
+            }
+            Agent::Claude | Agent::Pi => {
+                let is_pi = agent == Agent::Pi;
+                if matches!(word, "--continue" | "-c") {
+                    drop[i] = true;
+                } else if matches!(name, "--resume" | "-r") && !(has_value && name == "-r") {
+                    drop[i] = true;
+                    // claude's value is optional and pi has none; a following flag or the end is no value.
+                    if !is_pi && !has_value && words.get(i + 1).is_some_and(|_| !text(i + 1).starts_with('-')) {
+                        drop[i + 1] = true;
+                        i += 1;
+                    }
+                } else if name == "--session-id" || (is_pi && name == "--session") {
+                    drop[i] = true;
+                    if !has_value && i + 1 < words.len() {
+                        drop[i + 1] = true;
+                        i += 1;
+                    }
+                } else if valued.contains(&word) {
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    (words, drop)
+}
+
+/// `line` without the flags that pick a conversation (`--continue`, `-c`, `--resume`, `--session-id`; for codex
+/// a `resume` subcommand), which ktrlr sets itself. The agent refuses two of them ("--session-id cannot be
+/// combined with --continue"). Everything else stays byte for byte.
+pub(crate) fn without_resume_flags(line: &str, agent: Agent) -> String {
+    let (words, drop) = resume_words(line, agent);
+    cut_words(line, &words, &drop)
+}
+
+/// The flags `without_resume_flags` would drop from a profile's command, as written.
+pub(crate) fn resume_flags_in(line: &str, program: &str) -> Vec<String> {
+    let Some(agent) = Agent::named(program) else { return Vec::new() };
+    let (words, drop) = resume_words(line, agent);
+    words.iter().zip(&drop).filter(|(_, d)| **d).map(|(w, _)| line[w.clone()].to_owned()).collect()
+}
+
 /// One process's side of its CLI's protocol: folds what it says into items and writes what we say.
 enum Driver {
     Claude(claude::Fold),

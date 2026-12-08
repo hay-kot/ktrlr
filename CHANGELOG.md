@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A session whose agent command holds `--continue`, `-c` or `--resume` no longer fails to start ("--session-id cannot be combined with --continue"). Ktrlr drops them, and Settings > Agents flags the profile.
+
 ### Plugins
 
 #### Features

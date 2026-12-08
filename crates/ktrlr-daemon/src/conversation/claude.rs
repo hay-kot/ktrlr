@@ -20,12 +20,12 @@ const MAX_OUTPUT: usize = 16 * 1024;
 /// The line that runs `agent` (the session's claude command) in structured mode on conversation `id`.
 pub(crate) fn line(agent: &str, id: &str, resume: bool) -> String {
     let flag = if resume { "--resume" } else { "--session-id" };
-    format!("{agent} {flag} {id} {STRUCTURED_FLAGS}")
+    format!("{} {flag} {id} {STRUCTURED_FLAGS}", super::without_resume_flags(agent, super::Agent::Claude))
 }
 
 /// The line that runs `agent` in its terminal on conversation `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    format!("{agent} --resume {id}")
+    format!("{} --resume {id}", super::without_resume_flags(agent, super::Agent::Claude))
 }
 
 /// claude's permission modes (`claude --help`; `manual` is its other name for `default`).
@@ -1039,6 +1039,24 @@ mod tests {
         assert_eq!(line("claude --x", "id1", true), format!("claude --x --resume id1 {STRUCTURED_FLAGS}"));
         assert!(line("claude", "id1", false).starts_with("claude --session-id id1 -p "));
         assert_eq!(terminal_line("claude --x", "id1"), "claude --x --resume id1");
+    }
+
+    #[test]
+    fn a_profiles_own_conversation_flags_never_reach_ktrlrs() {
+        let drop = |line: &str| super::super::without_resume_flags(line, super::super::Agent::Claude);
+        assert_eq!(drop("claude --continue --x"), "claude --x");
+        assert_eq!(drop("claude -c"), "claude");
+        assert_eq!(drop("claude --resume abc --x"), "claude --x");
+        assert_eq!(drop("claude --resume=abc --x"), "claude --x");
+        assert_eq!(drop("claude -r abc"), "claude");
+        assert_eq!(drop("claude -r --x"), "claude --x");
+        assert_eq!(drop("claude --session-id abc --x"), "claude --x");
+        assert_eq!(drop("claude --session-id=abc --x"), "claude --x");
+        assert_eq!(drop("claude --name -c --x"), "claude --name -c --x", "an option's value is not a flag");
+        assert_eq!(drop("claude --append-system-prompt 'be -c brief' --model '-r'"), "claude --append-system-prompt 'be -c brief' --model '-r'");
+        assert_eq!(drop("claude --x -- -c"), "claude --x -- -c");
+        assert_eq!(line("claude --continue --x", "id1", false), format!("claude --x --session-id id1 {STRUCTURED_FLAGS}"));
+        assert_eq!(terminal_line("claude -c", "id1"), "claude --resume id1");
     }
 
     #[test]

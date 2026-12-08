@@ -20,12 +20,12 @@ use super::{ModelNews, Signal, Transcript};
 /// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
 /// the subcommand, so the command's `-c` overrides (the ktrl MCP wiring) still apply.
 pub(crate) fn line(agent: &str) -> String {
-    format!("{} app-server", agent.trim_end())
+    format!("{} app-server", super::without_resume_flags(agent, super::Agent::Codex))
 }
 
 /// The line that runs `agent` in its terminal on thread `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    format!("{} resume {id}", agent.trim_end())
+    format!("{} resume {id}", super::without_resume_flags(agent, super::Agent::Codex))
 }
 
 /// codex's home: `CODEX_HOME`, else `~/.codex`.
@@ -680,6 +680,22 @@ fn settle(item: &mut Item) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profiles_resume_subcommand_never_reaches_ktrlrs() {
+        let drop = |line: &str| super::super::without_resume_flags(line, super::super::Agent::Codex);
+        assert_eq!(drop("codex resume"), "codex");
+        assert_eq!(drop("codex resume --last"), "codex");
+        assert_eq!(drop("codex resume abc-123 --x"), "codex --x");
+        assert_eq!(drop("codex -c model=\"o3\" -c 'a b=c' resume --last"), "codex -c model=\"o3\" -c 'a b=c'");
+        assert_eq!(drop("codex -c resume=1 --x"), "codex -c resume=1 --x", "-c is codex's config override");
+        assert_eq!(drop("codex -c"), "codex -c");
+        assert_eq!(drop("codex -m resume"), "codex -m resume", "an option's value is not a subcommand");
+        assert_eq!(drop("codex exec resume"), "codex exec resume", "only the top-level subcommand counts");
+        assert_eq!(drop("codex -- resume"), "codex -- resume");
+        assert_eq!(line("codex resume --last -c k=v"), "codex -c k=v app-server");
+        assert_eq!(terminal_line("codex resume --last", "t1"), "codex resume t1");
+    }
 
     #[test]
     fn an_image_is_a_local_image_input_and_another_file_a_path_in_the_text() {

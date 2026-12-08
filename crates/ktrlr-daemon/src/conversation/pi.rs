@@ -26,7 +26,7 @@ pub(crate) fn line(agent: &str, id: &str) -> String {
 
 /// The line that runs `agent` in its terminal on conversation `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
-    format!("{agent} --session-id {id}")
+    format!("{} --session-id {id}", super::without_resume_flags(agent, super::Agent::Pi))
 }
 
 /// The model and thinking level a pi command line starts with.
@@ -703,6 +703,23 @@ mod tests {
     fn lines_name_the_conversation_the_same_way_in_both_views() {
         assert_eq!(line("pi --approve", "c1"), "pi --approve --session-id c1 --mode rpc");
         assert_eq!(terminal_line("pi", "c1"), "pi --session-id c1");
+    }
+
+    #[test]
+    fn a_profiles_own_conversation_flags_never_reach_ktrlrs() {
+        let drop = |line: &str| super::super::without_resume_flags(line, super::super::Agent::Pi);
+        assert_eq!(drop("pi --continue --x"), "pi --x");
+        assert_eq!(drop("pi -c"), "pi");
+        assert_eq!(drop("pi --resume --x"), "pi --x");
+        assert_eq!(drop("pi -r abc"), "pi abc", "pi's resume takes no value, so a word after it is a message");
+        assert_eq!(drop("pi --session-id abc --x"), "pi --x");
+        assert_eq!(drop("pi --session=abc --x"), "pi --x");
+        assert_eq!(drop("pi --session abc"), "pi");
+        assert_eq!(drop("pi --name -c --x"), "pi --name -c --x", "an option's value is not a flag");
+        assert_eq!(drop("pi --system-prompt \"a -c b\" -r"), "pi --system-prompt \"a -c b\"");
+        assert_eq!(drop("pi -- --continue"), "pi -- --continue");
+        assert_eq!(line("pi --continue", "c1"), "pi --session-id c1 --mode rpc");
+        assert_eq!(terminal_line("pi -c", "c1"), "pi --session-id c1");
     }
 
     #[test]
