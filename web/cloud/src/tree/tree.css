@@ -247,3 +247,9 @@
   color: var(--danger);
   cursor: default;
 }
+
+/* A folder row's chevron folds without opening the folder: the rest of the row opens its folder view. */
+.tree-fold {
+  display: inline-flex;
+  flex: none;
+}

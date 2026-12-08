@@ -238,6 +238,9 @@ export const api = {
         (p) => p.documents,
       )
     ).all,
+  /** The account's newest pushes across every project: the list sorts by last push, so one page is enough. */
+  latest: async (n: number) =>
+    (await call<{ documents: ListedDocument[] }>("GET", `/documents?limit=${n}`)).documents,
   document: (id: string) => call<DocumentBody>("GET", `/documents/${encodeURIComponent(id)}`),
   shares: async () =>
     (await allPages<{ shares: Share[]; next?: string }, Share>("/shares", (p) => p.shares)).all,

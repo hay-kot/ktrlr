@@ -1,54 +1,35 @@
 import type { JSX } from "@solidjs/web";
-import {
-  For,
-  Match,
-  Show,
-  Switch,
-  createEffect,
-  createMemo,
-  createSignal,
-  onSettled,
-} from "solid-js";
+import { Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import {
   type Document,
   type DocumentBody,
   type ListedDocument,
   type ProjectSummary,
-  type Share,
   api,
 } from "../api";
 import type { Siblings } from "../markdown/links";
 import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 import { ShareControl } from "./Share";
-import { follow } from "../router";
+import { HOME_HREF, type Route, SHARED_HREF, documentHref, driveHref } from "../routes";
+import { ActionDialog, type ActionHost, type DialogState } from "../drive/Actions";
+import { type Crumb, Crumbs } from "../drive/Crumbs";
+import { FolderView } from "../drive/FolderView";
+import { HomeView, SharedView } from "../drive/HomeView";
 import { createSideWidth } from "../ui/SideEdge";
 import { keepSource, keptSource } from "../tree/kept";
-import { type Source, chooseSource, sameSource } from "../tree/model";
+import { type Source, ancestors, chooseSource, fileName, sameSource } from "../tree/model";
 import { TreePane } from "../tree/TreePane";
-
-/** The main pane's list when no document is open: none, or the account's live links. */
-export type View = "" | "shared";
-
-export function viewFrom(text: string | null): View {
-  return text === "shared" ? text : "";
-}
-
-const viewQuery = (view: string) => (viewFrom(view) ? `?view=${viewFrom(view)}` : "");
-
-export const documentHref = (id: string, view = "") =>
-  `/documents/${encodeURIComponent(id)}${viewQuery(view)}`;
-
-const SHARED_HREF = "/?view=shared";
 
 /** How often a failed list read tries again, besides when the window gets focus. */
 const RETRY_MS = 30_000;
 
-function shortDate(at: string) {
-  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
+/** How long a short note ("Link copied") stays in the main pane's top row. */
+const NOTICE_MS = 2500;
 
-export function DocumentsPage(props: { openId?: string; view: View }) {
+export function DocumentsPage(props: { route: Route }) {
+  const openId = () => (props.route.kind === "document" ? props.route.id : undefined);
+  const driveRoute = () => (props.route.kind === "drive" ? props.route : undefined);
   const listWidth = createSideWidth({
     key: "tree",
     side: "left",
@@ -84,8 +65,18 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
     error?: string;
   } | null>(null);
 
-  const [shares, setShares] = createSignal<Share[] | undefined>(undefined);
-  const [sharesError, setSharesError] = createSignal("");
+  const [dialog, setDialog] = createSignal<DialogState | null>(null);
+  const [notice, setNotice] = createSignal("");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const host: ActionHost = {
+    setDialog,
+    say: (words) => {
+      clearTimeout(noticeTimer);
+      setNotice(words);
+      noticeTimer = setTimeout(() => setNotice(""), NOTICE_MS);
+    },
+    changed: () => void read(),
+  };
 
   /** Reads the projects and the shown project's documents. A failure keeps the last good lists and says so. */
   let reading = 0;
@@ -130,29 +121,8 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
     },
   );
 
-  // Links change from the reader's Share panel and from ktrl, so the view reads them each time it opens.
   createEffect(
-    () => props.view,
-    (view) => {
-      if (view !== "shared") return;
-      let current = true;
-      setSharesError("");
-      api.shares().then(
-        (list) => {
-          if (current) setShares(list);
-        },
-        (e: unknown) => {
-          if (current) setSharesError((e as Error).message);
-        },
-      );
-      return () => {
-        current = false;
-      };
-    },
-  );
-
-  createEffect(
-    () => props.openId,
+    () => openId(),
     (id) => {
       if (!id) {
         setOpened(null);
@@ -160,6 +130,18 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
       }
       setOpened({ id });
       return load(id);
+    },
+  );
+
+  // A project or folder link shows its project in the tree.
+  createEffect(
+    () => {
+      const at = driveRoute();
+      return at ? JSON.stringify([at.source.machine, at.source.project]) : "";
+    },
+    () => {
+      const at = driveRoute();
+      if (at && !sameSource(at.source, source())) setPicked(at.source);
     },
   );
 
@@ -204,10 +186,45 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
 
   const sharedCount = () => projects()?.reduce((n, p) => n + p.links, 0);
 
+  const trail = createMemo((): Crumb[] => {
+    const route = props.route;
+    const drive: Crumb = { label: "Drive", href: HOME_HREF };
+    if (route.kind === "home") return [drive];
+    if (route.kind === "shared") return [drive, { label: "Shared links" }];
+    const at =
+      route.kind === "drive"
+        ? {
+            source: route.source,
+            folders: route.folder ? route.folder.split("/") : [],
+            last: undefined,
+          }
+        : (() => {
+            const doc = opened()?.body?.document;
+            if (!doc) return undefined;
+            return {
+              source: { machine: doc.machine, project: doc.project },
+              folders: ancestors(doc.path).map(fileName),
+              last: doc.title || fileName(doc.path),
+            };
+          })();
+    if (!at) return [drive];
+    const folders = at.folders.map((name, i) => ({
+      label: name,
+      href: driveHref(at.source, at.folders.slice(0, i + 1).join("/")),
+    }));
+    return [
+      drive,
+      { label: at.source.machine },
+      { label: at.source.project, href: driveHref(at.source) },
+      ...folders,
+      ...(at.last ? [{ label: at.last }] : []),
+    ];
+  });
+
   return (
     <main class="band body-band">
       <div
-        class={{ wrap: true, panes: true, "is-reading": !!props.openId, "has-drawer": drawer() }}
+        class={{ wrap: true, panes: true, "has-drawer": drawer() }}
         style={{ "--list-width": `${listWidth.width()}px` }}
         onKeyDown={(e) => {
           if (e.key === "Escape" && drawer()) setDrawer(false);
@@ -219,35 +236,60 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
             source={source()}
             onPick={setPicked}
             documents={shown()}
-            openId={props.openId}
+            openId={openId()}
             openPath={openHere()?.path}
+            openFolder={
+              driveRoute() && sameSource(driveRoute()!.source, source())
+                ? driveRoute()!.folder
+                : undefined
+            }
             sharedHref={SHARED_HREF}
             sharedCount={sharedCount()}
-            sharedOpen={props.view === "shared" && !props.openId}
+            sharedOpen={props.route.kind === "shared"}
             readError={readError()}
-            documentHref={(id) => documentHref(id, props.view)}
+            documentHref={documentHref}
+            folderHref={(path) => (source() ? driveHref(source()!, path) : HOME_HREF)}
             onOpened={() => setDrawer(false)}
           />
         </nav>
         <div class="drawer-scrim" aria-hidden="true" onClick={() => setDrawer(false)} />
         <section class="pane reader-pane" aria-label="Reader">
-          <button
-            type="button"
-            class="quiet files-button"
-            aria-expanded={drawer() ? "true" : "false"}
-            onClick={() => setDrawer(true)}
-          >
-            Files
-          </button>
+          <div class="main-top">
+            <button
+              type="button"
+              class="quiet files-button"
+              aria-expanded={drawer() ? "true" : "false"}
+              onClick={() => setDrawer(true)}
+            >
+              Files
+            </button>
+            <Crumbs trail={trail()} />
+            <span class="main-notice" role="status">
+              {notice()}
+            </span>
+          </div>
           <Show
             when={opened()}
             fallback={
-              <MainList
-                view={props.view}
-                empty={projects()?.length === 0}
-                shares={shares()}
-                sharesError={sharesError()}
-              />
+              <Switch>
+                <Match when={driveRoute()}>
+                  {(at) => (
+                    <FolderView
+                      source={at().source}
+                      folder={at().folder}
+                      documents={sameSource(at().source, source()) ? shown() : undefined}
+                      readError={readError()}
+                      host={host}
+                    />
+                  )}
+                </Match>
+                <Match when={props.route.kind === "shared"}>
+                  <SharedView />
+                </Match>
+                <Match when={true}>
+                  <HomeView projects={projects()} readError={readError()} />
+                </Match>
+              </Switch>
             }
           >
             {(open) => (
@@ -289,87 +331,9 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
           </Show>
         </section>
         <listWidth.Edge label="Resize the documents list" />
+        <Show when={dialog()}>{(open) => <ActionDialog state={open()} host={host} />}</Show>
       </div>
     </main>
-  );
-}
-
-/** The main pane with no document open: the live links, or a note that says what to do. */
-function MainList(props: {
-  view: View;
-  empty: boolean;
-  shares: Share[] | undefined;
-  sharesError: string;
-}) {
-  return (
-    <Switch>
-      <Match when={props.view === "shared" && props.sharesError}>
-        <p class="error" role="alert">
-          {props.sharesError}
-        </p>
-      </Match>
-      <Match when={props.view === "shared" && props.shares === undefined}>
-        <p class="fine">Loading...</p>
-      </Match>
-      <Match when={props.view === "shared" && !props.shares?.length}>
-        <div class="empty">
-          <p>No live links.</p>
-          <p class="fine">
-            Open a document and press Share, or run <code>ktrl cloud share</code>, to make a link
-            anyone can read.
-          </p>
-        </div>
-      </Match>
-      <Match when={props.view === "shared" && props.shares}>
-        {(list) => (
-          <div class="main-list">
-            <p class="label">shared links</p>
-            <ul class="doc-list">
-              <For each={list()}>
-                {(link) => (
-                  <li>
-                    <a
-                      class="doc-row"
-                      href={documentHref(link.document.id, "shared")}
-                      onClick={(e) => follow(e, documentHref(link.document.id, "shared"))}
-                    >
-                      <span class="doc-title">
-                        {link.document.title || link.document.path.split("/").pop()}
-                      </span>
-                      <span class="doc-path">
-                        {link.document.machine} / {link.document.project} / {link.document.path}
-                      </span>
-                      <span class="doc-meta">
-                        {link.expires_at
-                          ? `expires ${shortDate(link.expires_at!)}`
-                          : "never expires"}
-                      </span>
-                    </a>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        )}
-      </Match>
-      <Match when={props.empty}>
-        <div class="reader-empty">
-          <p class="label">reader</p>
-          <h1>No documents yet</h1>
-          <p class="lede">
-            Documents you share from ktrlr show up here. Run <code>ktrl cloud push</code> to send
-            one.
-          </p>
-        </div>
-      </Match>
-      <Match when={true}>
-        <div class="reader-empty">
-          <p class="label">reader</p>
-          <h1>Nothing open</h1>
-          <p class="lede">Pick a document to read it here.</p>
-        </div>
-      </Match>
-    </Switch>
   );
 }
 

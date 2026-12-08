@@ -6,6 +6,10 @@
 
 - Plugin inputs take `about`, `options`, `min` and `max` in `plugin.yaml`. A plugin's Settings page shows the about line and a number's bounds, and an input with options is a picker instead of a text field. A value outside them is refused. A value a machine set earlier that no longer fits says so on the page, and the default applies.
 
+### Improvements
+
+- Ktrlr Cloud has a page for every project and folder. The home lists every project with its machine, documents, last push and links, then the 10 latest pushes. A project or folder shows its folders and documents in a table with kind, last push, version and link; a click on a column header sorts it, and the browser keeps the sort. Each row has Share and a menu: open, open in a new tab, copy its link, share, copy the share link and stop sharing. Breadcrumbs lead back up, and a folder's name in the tree opens its page while the arrow beside it folds it. Every page has its own link (`/drive/<machine>/<project>/<folder>`, `/shared`) that survives a reload and a sign-in. A folder link that holds nothing now says so and links to the nearest folder that does.
+
 ## [0.1.173] - 2026-12-08
 
 ### Features

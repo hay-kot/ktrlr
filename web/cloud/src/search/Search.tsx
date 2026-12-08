@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createSignal, onSettled } from "solid-js";
 import { type SearchHit, type TextPart, api } from "../api";
-import { documentHref } from "../pages/Documents";
-import { follow, location, navigate } from "../router";
+import { follow, navigate } from "../router";
+import { documentHref } from "../routes";
 
 /** Hive's search waited this long after the last key, so a fast typist sends one request, not one per letter. */
 const DEBOUNCE_MS = 200;
@@ -65,10 +65,7 @@ function Marked(props: { parts: TextPart[] }) {
   );
 }
 
-/** The open document's view, so a result opens in the list the person was looking at. */
-function hrefFor(hit: SearchHit) {
-  return documentHref(hit.document.id, location().query.get("view") ?? "");
-}
+const hrefFor = (hit: SearchHit) => documentHref(hit.document.id);
 
 function Palette(props: { onClose: () => void }) {
   const [query, setQuery] = createSignal("");

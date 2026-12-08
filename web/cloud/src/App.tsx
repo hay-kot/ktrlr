@@ -2,20 +2,15 @@ import mark from "../../../site/docs/assets/images/ktrlr.svg";
 import { Match, Show, Switch, createEffect, onSettled } from "solid-js";
 import { api } from "./api";
 import { AccountPage } from "./pages/AccountPage";
-import { DocumentsPage, viewFrom } from "./pages/Documents";
+import { DocumentsPage } from "./pages/Documents";
 import { SharedPage, shareSlug } from "./pages/Share";
 import { CodePage, SignInPage, afterSignIn } from "./pages/SignIn";
 import { SearchButton } from "./search/Search";
 import { follow, location, navigate } from "./router";
+import { HOME_HREF, redirectFor, routeFrom } from "./routes";
 import { account, loadAccount, setAccount } from "./session";
 
 const SIGN_IN = "/sign-in";
-
-/** The id in a `/documents/<id>` path: the URL `ktrl cloud push` prints. */
-function documentId(path: string): string | undefined {
-  const match = /^\/documents\/([^/]+)\/?$/.exec(path);
-  return match ? decodeURIComponent(match[1]!) : undefined;
-}
 
 export function App() {
   void loadAccount();
@@ -27,8 +22,27 @@ export function App() {
       // A share link is for anyone, signed in or not.
       if (who === undefined || shareSlug(path)) return;
       const onSignIn = path === SIGN_IN || path.startsWith(`${SIGN_IN}/`);
-      if (who === null && !onSignIn) navigate(SIGN_IN, { replace: true });
+      // A signed-in page's link comes back after the sign-in, so a deep link survives it.
+      if (who === null && !onSignIn) {
+        const back =
+          routeFrom(path) && path !== HOME_HREF
+            ? `?next=${encodeURIComponent(path + window.location.search)}`
+            : "";
+        navigate(`${SIGN_IN}${back}`, { replace: true });
+      }
       if (who && onSignIn) navigate(afterSignIn(), { replace: true });
+    },
+  );
+
+  // Old list links (`?view=recent`, `?view=shared`) and unknown paths land on the page that replaced them.
+  createEffect(
+    () => [account(), location()] as const,
+    ([who, at]) => {
+      if (!who || shareSlug(at.path) || at.path.startsWith(SIGN_IN) || at.path === "/account")
+        return;
+      const moved = redirectFor(at.path, at.query);
+      if (moved) navigate(moved, { replace: true });
+      else if (!routeFrom(at.path)) navigate(HOME_HREF, { replace: true });
     },
   );
 
@@ -47,10 +61,7 @@ export function App() {
           <AccountPage />
         </Match>
         <Match when={account()}>
-          <DocumentsPage
-            openId={documentId(location().path)}
-            view={viewFrom(location().query.get("view"))}
-          />
+          <DocumentsPage route={routeFrom(location().path) ?? { kind: "home" }} />
         </Match>
       </Switch>
     </div>

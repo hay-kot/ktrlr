@@ -1,0 +1,419 @@
+/* The main pane without a document: breadcrumbs, the Drive home, folder views, the row menu and dialogs, in the
+   docs site's square, ruled manner. */
+
+/* The top row: the Files button (narrow windows only), the breadcrumbs, and a note that never moves them. */
+.main-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  margin-bottom: 20px;
+  min-width: 0;
+}
+.main-top .files-button {
+  margin: 0;
+  align-self: center;
+  align-items: center;
+  flex: none;
+}
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font: 12.5px var(--mono);
+  color: var(--dim);
+  white-space: nowrap;
+}
+/* Earlier crumbs give up their room first: where you are stays whole. */
+.crumbs a,
+.crumb-here {
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crumbs a {
+  color: var(--muted);
+  text-decoration: none;
+}
+.crumbs a:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.crumb-here[aria-current="page"] {
+  color: var(--text);
+  flex: none;
+  max-width: 60%;
+}
+.crumb-sep {
+  flex: none;
+  color: var(--faint);
+}
+.main-notice {
+  margin-left: auto;
+  flex: none;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+
+.folder-view {
+  width: 100%;
+  min-width: 0;
+}
+.view-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 4px 16px;
+  margin-bottom: 20px;
+}
+.view-head h1 {
+  font-size: clamp(24px, 2.4vw, 30px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.view-meta {
+  grid-row: 2;
+  margin: 0;
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+.view-tools {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+.view-section {
+  margin: 36px 0 10px;
+  font: 12px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  font-weight: 400;
+}
+
+/* Folder and project tables: rules between rows, a quiet header with no fill, the name taking the room. */
+.drive-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13.5px;
+}
+.drive-table:focus {
+  outline: none;
+}
+.drive-table th {
+  height: 32px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line-strong);
+  font: 400 11.5px var(--mono);
+  color: var(--dim);
+  text-align: left;
+  white-space: nowrap;
+}
+.drive-table td {
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font: 12px var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drive-table .col-name {
+  width: auto;
+}
+.drive-table th:not(.col-name) {
+  width: 14%;
+}
+.drive-table .col-kind,
+.drive-table .col-version {
+  width: 10%;
+}
+.drive-table .col-actions {
+  width: 96px;
+  padding: 0 6px;
+}
+.sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+.sort-button:hover,
+th[aria-sort] .sort-button {
+  color: var(--text);
+}
+.sort-mark {
+  display: inline-block;
+  width: 10px;
+}
+.drive-row:hover {
+  background: var(--raised);
+}
+.drive-row.is-selected {
+  background: var(--amber-tint);
+}
+.drive-table:focus-visible .drive-row.is-selected {
+  box-shadow: inset 0 0 0 1px var(--amber-deep);
+}
+.row-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 40px;
+  text-decoration: none;
+}
+.row-title {
+  font: 14px var(--sans);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+  max-width: 60%;
+}
+.row-file {
+  font: 11.5px var(--mono);
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.is-shared {
+  color: var(--amber-deep);
+}
+.drive-table td.is-shared {
+  color: var(--amber-deep);
+}
+
+/* Row actions show on hover, focus or selection, and take no room of their own: the row never moves. */
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  opacity: 0;
+}
+.drive-row:hover .row-actions,
+.drive-row.is-selected .row-actions,
+.row-actions:focus-within {
+  opacity: 1;
+}
+.row-share,
+.row-more {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+.row-more {
+  width: 26px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+.row-share:hover,
+.row-more:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+/* The Drive home's latest pushes and the Shared links page. */
+.drive-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.drive-list-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  text-decoration: none;
+  min-width: 0;
+}
+.drive-list-row:hover {
+  background: var(--raised);
+}
+.drive-list-row .row-title {
+  max-width: 40%;
+}
+.drive-list-meta {
+  margin-left: auto;
+  padding-left: 12px;
+  flex: none;
+  font: 11.5px var(--mono);
+  color: var(--dim);
+}
+.drive-list-meta.is-shared {
+  color: var(--amber-deep);
+}
+
+.nothing-note {
+  max-width: 60ch;
+}
+.nothing-title {
+  color: var(--text);
+  font-weight: 500;
+}
+.nothing-note a {
+  color: var(--amber-deep);
+}
+
+/* The menu: 28 px rows, one highlighted, hung from its button or opened at a right-click. */
+.menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--app);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--page) 70%, transparent);
+}
+.menu:focus {
+  outline: none;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu-item.is-active {
+  background: var(--raised);
+}
+.menu-item[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+.menu-item.is-danger {
+  color: var(--danger);
+}
+.menu-hint {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+.menu-divider {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+/* Dialogs: a header with an X, the body, an error band, Cancel left and the primary right. */
+.dialog {
+  width: min(520px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  background: var(--app);
+  color: var(--text);
+}
+.dialog.is-narrow {
+  width: min(400px, calc(100vw - 32px));
+}
+.dialog::backdrop {
+  background: color-mix(in srgb, var(--page) 60%, transparent);
+}
+.dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px 10px;
+}
+.dialog-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dialog-x {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--dim);
+  font: 18px var(--sans);
+  line-height: 1;
+}
+.dialog-x:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.dialog-body {
+  padding: 4px 16px 16px;
+}
+.dialog-lede {
+  font-size: 14px;
+}
+.dialog-error {
+  margin: 0;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--danger);
+  font-size: 13.5px;
+}
+.dialog-foot {
+  display: flex;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.dialog-foot .quiet {
+  height: 36px;
+}
+.dialog-primary {
+  flex: 1;
+  height: 36px;
+}
+.dialog.is-narrow .dialog-foot {
+  justify-content: flex-end;
+}
+.dialog.is-narrow .dialog-primary {
+  flex: none;
+}
+
+@media (max-width: 720px) {
+  .drive-table .col-kind,
+  .drive-table .col-version,
+  .drive-table .col-link {
+    display: none;
+  }
+  .drive-table th:not(.col-name, .col-actions) {
+    width: 30%;
+  }
+  .row-file {
+    display: none;
+  }
+  .row-title {
+    max-width: 100%;
+    flex: 1;
+  }
+  .row-actions {
+    opacity: 1;
+  }
+  .row-share {
+    display: none;
+  }
+  .drive-table .col-actions {
+    width: 40px;
+  }
+}

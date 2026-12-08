@@ -1,3 +1,4 @@
+import { routeFrom } from "../routes";
 import { type ParentProps, Show, createSignal } from "solid-js";
 import { api } from "../api";
 import { follow, location, navigate } from "../router";
@@ -9,7 +10,11 @@ import { setAccount } from "../session";
  */
 export function afterSignIn(): string {
   const next = location().query.get("next") ?? "";
-  return next.startsWith("/s/") ? next : "/";
+  // Only a page of this app: a share link or a signed-in route, never another origin (`//host`).
+  if (!next.startsWith("/") || next.startsWith("//")) return "/";
+  return next.startsWith("/s/") || routeFrom(new URL(next, window.location.origin).pathname)
+    ? next
+    : "/";
 }
 
 function codePath(email: string) {

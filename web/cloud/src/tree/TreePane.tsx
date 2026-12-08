@@ -38,12 +38,15 @@ export type TreePaneProps = {
   /** The open document's id, and its path when it belongs to the shown source. */
   openId?: string;
   openPath?: string;
+  /** The folder the main pane shows (`""` for the project root), when it belongs to the shown source. */
+  openFolder?: string;
   sharedHref: string;
   sharedCount: number | undefined;
   sharedOpen: boolean;
   /** The last list read's error. The last good tree stays under it. */
   readError: string;
   documentHref: (id: string) => string;
+  folderHref: (path: string) => string;
   /** After a row opens something, so the narrow drawer can close. */
   onOpened: () => void;
 };
@@ -59,15 +62,16 @@ export function TreePane(props: TreePaneProps) {
   const [cursor, setCursor] = createSignal<string | null>(null);
   const [byKeyboard, setByKeyboard] = createSignal(false);
 
-  // A new source brings its kept folds; opening a document then unfolds the folders it sits in, once per opening,
-  // so folding them again afterwards sticks. One effect, so the kept folds never land after the unfold.
+  // A new source brings its kept folds; opening a document or a folder then unfolds the folders it sits in (and the
+  // folder itself), once per opening, so folding them again afterwards sticks. One effect, so the kept folds never
+  // land after the unfold.
   let shownSource = "";
   let unfoldedFor = "";
   createEffect(
     () =>
       [
         props.source && JSON.stringify([props.source.machine, props.source.project]),
-        props.openPath,
+        props.openFolder ? `${props.openFolder}/` : props.openPath,
       ] as const,
     ([key, path]) => {
       let next = folded();
@@ -108,12 +112,13 @@ export function TreePane(props: TreePaneProps) {
     keepSections(next);
   };
 
+  // A folder opens its folder view and unfolds, as a click on its name does; only the chevron and Left fold.
   const activate = (row: Row) => {
-    if (row.kind === "folder") fold(row.path, !row.open);
-    else {
-      navigate(props.documentHref(row.document.id));
-      props.onOpened();
-    }
+    if (row.kind === "folder") {
+      if (!row.open) fold(row.path, true);
+      navigate(props.folderHref(row.path));
+    } else navigate(props.documentHref(row.document.id));
+    props.onOpened();
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -151,23 +156,40 @@ export function TreePane(props: TreePaneProps) {
       <Show
         when={doc()}
         fallback={
-          <div
+          <a
             id={rowId(row())}
             role="treeitem"
             aria-level={row().depth + 1}
             aria-expanded={folder()?.open ? "true" : "false"}
+            href={props.folderHref(row().path)}
+            tabindex="-1"
             class={{ "tree-row": true, "is-cursor": marked() }}
             style={indent()}
-            onClick={() => {
+            aria-current={props.openFolder === row().path ? "page" : undefined}
+            onClick={(e) => {
               pointed(row());
-              fold(row().path, !folder()?.open);
+              follow(e, props.folderHref(row().path));
+              if (!e.defaultPrevented) return;
+              if (!folder()?.open) fold(row().path, true);
+              props.onOpened();
             }}
           >
             {guides(row().depth)}
-            <Chevron open={!!folder()?.open} />
+            <span
+              class="tree-fold"
+              aria-hidden="true"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                pointed(row());
+                fold(row().path, !folder()?.open);
+              }}
+            >
+              <Chevron open={!!folder()?.open} />
+            </span>
             <FolderIcon />
             <span class="tree-label">{row().name}</span>
-          </div>
+          </a>
         }
       >
         {(d) => {
@@ -283,7 +305,7 @@ export function TreePane(props: TreePaneProps) {
                 onKeyDown={onKey}
                 onFocus={() => {
                   if (cursorAt() >= 0 || !rows().length) return;
-                  const open = rows().find((r) => r.path === props.openPath);
+                  const open = rows().find((r) => r.path === (props.openFolder || props.openPath));
                   setCursor((open ?? rows()[0]!).path);
                 }}
               >

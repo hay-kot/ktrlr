@@ -3,7 +3,7 @@ import { type Document, type Share, type SharedDocument, api } from "../api";
 import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 
-const EXPIRIES = [
+export const EXPIRIES = [
   ["", "Never"],
   ["30d", "30 days"],
   ["7d", "7 days"],
