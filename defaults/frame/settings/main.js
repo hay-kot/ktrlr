@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
 import { SideWidth, versionHeader, releaseItems } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -264,6 +264,11 @@ export default class Settings extends View {
     this.browseField.on("focus", (_e, cx) => { this.browseFocused = true; cx.notify(); });
     this.browseField.on("blur", (_e, cx) => { this.browseFocused = false; cx.notify(); });
     this.browseField.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
+    this.collectionAdd = null; // the Add collection form while open: { machine, busy, error }
+    this.collectionField = InputState.new({ placeholder: "Folder with a ktrlr-plugins.yaml, such as ~/plugins" });
+    this.collectionField.on("focus", (_e, cx) => { this.collectionFocused = true; cx.notify(); });
+    this.collectionField.on("blur", (_e, cx) => { this.collectionFocused = false; cx.notify(); });
+    this.collectionField.on("submit", (_e, cx) => this.addCollection(cx));
     const linked = pluginPageId(this.section);
     if (linked) {
       const { anchor, machine } = props() ?? {};
@@ -1904,6 +1909,7 @@ export default class Settings extends View {
 
   // Collections and install sources, one row per name across machines.
   sourcesBlock(t, data) {
+    const down = this.downMachines(data);
     const named = data.machines.length > 1;
     const where = (rows) => named ? `On ${rows.map((r) => this.machineInText(r.machine)).join(", ")}.` : null;
     const collections = new Map();
@@ -1931,9 +1937,97 @@ export default class Settings extends View {
     return v_flex().id("st-pblock-sources").w_full()
       .child(h_flex().w_full().items_center().justify_between()
         .child(this.heading(t, "Sources"))
-        .child(div().pb(8).child(this.button(t, "st-psrc-browse", "Browse sources", (_e, cx) => this.openBrowse(null, null, cx)))))
+        .child(h_flex().pb(8).gap(6)
+          .child(this.button(t, "st-psrc-add", "Add collection...", (_e, cx) => this.openCollectionAdd(cx), Boolean(this.collectionAdd)))
+          .child(this.button(t, "st-psrc-browse", "Browse sources", (_e, cx) => this.openBrowse(null, null, cx)))))
+      .when(Boolean(this.collectionAdd), (el) => el.child(this.collectionAddForm(t, data, down)))
       .child(rows.length ? this.card(t, rows) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No collections yet. The daemon makes a default one when it starts."))
-      .child(this.caption(t, "Add a collection with `ktrl plugin collection add <folder>`. Browse sources reads what a source offers and installs from it."));
+      .child(this.caption(t, "A collection is a folder of plugins with a ktrlr-plugins.yaml. Browse sources reads what a source offers and installs from it."));
+  }
+
+  openCollectionAdd(cx) {
+    this.collectionAdd = { machine: "local", busy: false, error: null };
+    this.collectionField.set_value("");
+    this.collectionField.focus();
+    cx.notify();
+  }
+
+  closeCollectionAdd() {
+    this.collectionAdd = null;
+    this.collectionFocused = false;
+    this.handle.focus();
+  }
+
+  pickCollectionMachine(machine, cx) {
+    this.collectionAdd = { ...this.collectionAdd, machine, error: null };
+    this.picking = null;
+    this.collectionField.focus();
+    cx.notify();
+  }
+
+  // The system's folder picker shows this computer's folders, so it fills the field only for the local machine.
+  chooseCollectionFolder(cx) {
+    cx.spawn(async (cx) => {
+      const folder = await pickFolder({ prompt: "Add" });
+      if (!folder || !this.collectionAdd) return;
+      this.collectionField.set_value(folder);
+      this.collectionAdd = { ...this.collectionAdd, error: null };
+      cx.notify();
+    });
+  }
+
+  // plugin_collection.add checks the path on the chosen machine; its refusal stays in the form with what was typed.
+  addCollection(cx) {
+    const form = this.collectionAdd;
+    const path = this.collectionField.value().trim();
+    if (!form || form.busy || !path) return;
+    this.collectionAdd = { ...form, busy: true, error: null };
+    cx.notify();
+    cx.spawn(async () => {
+      const answer = await daemonCall("plugin_collection.add", { machine: form.machine, path });
+      if (!this.collectionAdd) return;
+      if (answer.ok) {
+        this.closeCollectionAdd();
+        this.loadPlugins(cx);
+      } else {
+        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
+        this.collectionAdd = { ...this.collectionAdd, busy: false, error: [message, hint].filter(Boolean).join(" ") };
+      }
+      cx.notify();
+    });
+  }
+
+  collectionAddForm(t, data, down) {
+    const form = this.collectionAdd;
+    if (!form) return null;
+    const { machine, busy, error } = form;
+    const isDown = down.has(machine);
+    const typed = this.collectionField.value().trim().length > 0;
+    const pick = "st-pcoll-machine";
+    const label = `On ${this.machineInText(machine)}`;
+    const machinePicker = data.machines.length < 2 ? null : (() => {
+      const { open, trigger } = this.pickerButton(t, pick, label, busy);
+      const choices = data.machines.map((m) => [m.name, down.has(m.name) ? `${this.machineLabel(m.name)} · unreachable` : this.machineLabel(m.name), (cx) => this.pickCollectionMachine(m.name, cx), m.name === machine]);
+      return Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
+    })();
+    const here = machine === "local";
+    const choose = div().id("st-pcoll-choose-slot").flex_none()
+      .when(!here, (el) => el.tooltip(`The folder picker shows this computer's folders. Type a path on ${this.machineInText(machine)}.`))
+      .child(this.button(t, "st-pcoll-choose", "Choose...", (_e, cx) => this.chooseCollectionFolder(cx), busy || !here));
+    const field = h_flex().w_full().gap(6).items_center()
+      .child(Input.new(this.collectionField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.collectionFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+      .child(choose);
+    const actions = h_flex().w_full().gap(6).justify_end()
+      .child(this.button(t, "st-pcoll-cancel", "Cancel", (_e, cx) => { this.closeCollectionAdd(); cx.notify(); }, busy))
+      .child(this.button(t, "st-pcoll-add", busy ? "Adding..." : "Add collection", (_e, cx) => this.addCollection(cx), busy || !typed || isDown, true));
+    return v_flex().id("st-pcoll-form").w_full().gap(8).p(SETTING.padX).rounded(RADIUS.lg).border_1().border_color(t.border).mb(8)
+      .child(h_flex().w_full().gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(TEXT.body).line_height("17px").text_color(t.muted)
+          .child("A folder that holds a ktrlr-plugins.yaml. The machine loads the plugins it lists. A path with ~ starts at that machine's home."))
+        .when(machinePicker !== null, (el) => el.child(machinePicker)))
+      .child(field)
+      .when(Boolean(error), (el) => el.child(div().id("st-pcoll-error").text_size(TEXT.body).line_height("17px").text_color(t.danger).child(error)))
+      .child(actions);
   }
 
   // One line under the page for the machines that didn't answer, the errors on hover (the Drive strip's rule).
@@ -3327,6 +3421,7 @@ export default class Settings extends View {
           if (this.picking) this.picking = null;
           else if (this.navText() || this.navFilterFocused) this.clearNavFilter(cx);
           else if (this.browseFocused) this.browseFocused = false;
+          else if (this.collectionAdd) this.closeCollectionAdd();
           else return this.close();
           this.handle.focus();
         } else if ((k === "up" || k === "down") && navKeys) {

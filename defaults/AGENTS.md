@@ -4620,7 +4620,10 @@ use as a release.
   lists what the source's index offers (`plugin.catalog`) with Install, Open for one
   already installed, or why one can't install. An install from a source the machine
   doesn't trust waits on the page under Waiting for trust, with what it adds, until
-  Trust and install. Each problem on the page links to its section, and Needs you's Open goes
+  Trust and install. Sources' Add collection... takes a machine (default this computer)
+  and a folder on it that holds a `ktrlr-plugins.yaml` (Choose... opens the folder picker,
+  this computer only), and calls `plugin_collection.add`; a refusal stays in the form.
+  Each problem on the page links to its section, and Needs you's Open goes
   there. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.

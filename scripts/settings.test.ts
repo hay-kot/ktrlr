@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
+// What the system folder picker answers: a folder, or null when the person cancels.
+const picked: { folder: string | null } = { folder: null };
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
@@ -146,6 +148,7 @@ const values: Record<string, any> = {
   shared: () => shown.name,
   openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
   appHome: () => "/home",
+  pickFolder: async () => picked.folder,
   notify: (n: any) => { disk.toasts.push(n); },
   readTextFile: async () => {
     if (disk.readFail) throw new Error(disk.readFail);
@@ -863,6 +866,7 @@ const pluginsView = () => {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, installConfirm: null,
     inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
     browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(),
+    collectionAdd: null, collectionField: fakeField(),
   });
   return view;
 };
@@ -992,6 +996,54 @@ test("Browse sources reads a source on the picked machine, installs from it, and
     expect([view.section, view.pluginMachine.graveyard]).toEqual(["plugin:graveyard", "box"]);
   } finally {
     record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("Add collection adds a folder on the picked machine, keeps a refusal in the form, and picks folders only on this computer", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true })], undefined, machines);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    expect(control(block, "st-pcoll-form"), "the form opens on a click").toBeUndefined();
+    control(block, "st-psrc-add")!.click!(null, plainCx);
+
+    picked.folder = "/Users/demo/plugins";
+    block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    expect(texts(control(block, "st-pcoll-machine")!)).toContain("On this computer");
+    control(block, "st-pcoll-choose")!.click!(null, plainCx);
+    await drain();
+    expect(view.collectionField.value(), "the folder picker fills the field for this computer").toBe("/Users/demo/plugins");
+
+    view.pickCollectionMachine("box", plainCx);
+    block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    expect(control(block, "st-pcoll-choose")!.click, "the picker shows this computer's folders, so it is off for box").toBeUndefined();
+    expect(control(block, "st-pcoll-choose-slot"), "and stays in place, faded with the reason").toBeDefined();
+
+    daemonAnswers["plugin_collection.add"] = { ok: false, error: { message: "/srv/team has no ktrlr-plugins.yaml", hint: "create the index first" } };
+    view.collectionField.set_value("/srv/team");
+    control(block, "st-pcoll-add")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_collection.add", { machine: "box", path: "/srv/team" }]);
+    block = control(view.pluginsSection({}, plainCx), "st-pblock-sources")!;
+    expect(texts(control(block, "st-pcoll-error")!)).toEqual(["/srv/team has no ktrlr-plugins.yaml create the index first"]);
+    expect(view.collectionField.value(), "a refusal keeps what was typed").toBe("/srv/team");
+
+    daemonAnswers["plugin_collection.add"] = { ok: true, result: {} };
+    const calls = daemonCalls.length;
+    control(block, "st-pcoll-add")!.click!(null, plainCx);
+    await drain();
+    expect(view.collectionAdd, "an added collection closes the form").toBeNull();
+    expect(daemonCalls.slice(calls).some(([m]) => m === "plugin_collection.list"), "and reads the lists again").toBe(true);
+  } finally {
+    record = false;
+    picked.folder = null;
     daemonAnswers = {};
   }
 });
