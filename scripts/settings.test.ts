@@ -1130,13 +1130,15 @@ test("a plugin's inbox keys show what they point at, and the picker binds on the
     await drain();
     let tree = pageOf(view.pluginPage({}, "standup", plainCx));
     const text = texts(tree);
-    expect(text).toContain("Inbox Alerts, kept with its items");
+    expect(text).toContain("Kept with its items");
     expect(text).toContain("Folder /drive/notes");
+    expect(texts(control(tree, "st-bind-pick-local/standup/inbox.alerts")!), "the closed selector names the bound inbox").toContain("Alerts");
     expect(control(tree, "st-bind-pick-local/standup/drive.notes")).toBeUndefined();
     view.pluginMachine.standup = "box";
     tree = pageOf(view.pluginPage({}, "standup", plainCx));
     expect(texts(tree)).toContain("Not bound here");
     expect(texts(tree)).toContain("two inboxes could be it: in-a, in-b");
+    expect(texts(control(tree, "st-bind-pick-box/standup/inbox.alerts")!)).toContain("Choose an inbox...");
 
     control(tree, "st-bind-pick-box/standup/inbox.alerts")!.click!(null, plainCx);
     await drain();
@@ -1152,6 +1154,40 @@ test("a plugin's inbox keys show what they point at, and the picker binds on the
     control(pageOf(view.pluginPage({}, "standup", plainCx)), "st-bind-pick-box/standup/inbox.alerts-new")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_binding.set", { machine: "box", plugin: "standup", binding: "inbox.alerts" }]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("an inbox key's selector names its inbox, and says so when the key is unbound, its inbox is gone or the key is orphaned", () => {
+  const view = pluginsView();
+  expect(view.bindingChoice(bindingRow())).toEqual({ text: "Alerts", tone: "value" });
+  expect(view.bindingChoice(bindingRow({ target: null, label: null }))).toEqual({ text: "Choose an inbox...", tone: "placeholder" });
+  expect(view.bindingChoice(bindingRow({ label: null }))).toEqual({ text: "Inbox missing", tone: "warning" });
+  expect(view.bindingChoice(bindingRow({ orphaned: true }))).toEqual({ text: "No longer declared", tone: "warning" });
+  expect(view.bindingText(bindingRow({ adopted: false })), "a bound key adds no line the selector already says").toBe(null);
+  expect(view.bindingText(bindingRow({ label: null }))).toBe("Points at in-1, which is gone");
+});
+
+test("an open inbox selector marks the bound inbox", async () => {
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true })], undefined, machines);
+  daemonAnswers["plugin_binding.list"] = { ok: true, result: { machines, bindings: [bindingRow({ target: "in-2", label: "Builds" })] } };
+  daemonAnswers["inbox.list"] = { ok: true, result: { folders: [], machines, inboxes: [{ machine: "local", id: "in-1", title: "Alerts" }, { machine: "local", id: "in-2", title: "Builds" }] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    control(pageOf(view.pluginPage({}, "standup", plainCx)), "st-bind-pick-local/standup/inbox.alerts")!.click!(null, plainCx);
+    await drain();
+    const tree = pageOf(view.pluginPage({}, "standup", plainCx));
+    // The row is its label, plus the check mark when chosen; the recording mock keeps no svg path.
+    const marked = (key: string) => control(tree, `st-bind-pick-local/standup/inbox.alerts-${key}`)!.items.length === 2;
+    expect(marked("in-2")).toBe(true);
+    expect(marked("in-1")).toBe(false);
   } finally {
     record = false;
     daemonAnswers = {};

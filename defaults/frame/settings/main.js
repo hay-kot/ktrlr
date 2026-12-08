@@ -45,6 +45,8 @@ const PIECE_KINDS = { workspace: "Workspace", workflow: "Workflow", skill: "Skil
 // One machine's dot in an Installed row, and its name in the band above.
 const DOT_COLUMN = 52;
 const LEVEL = shell().status.level;
+// An inbox's name in a plugin key's selector stops here and shows whole on hover.
+const BINDING_PICKER_WIDTH = 240;
 
 const I = (name) => name.includes("/") ? name : `frame/settings/${name}.svg`;
 
@@ -1483,9 +1485,20 @@ export default class Settings extends View {
     return `${b.machine}/${b.plugin}/${b.binding}`;
   }
 
+  // The line under a key: a Drive folder's path, or what the inbox selector can't say on its own.
   bindingText(b) {
-    if (b.label) return `${b.binding.startsWith("drive.") ? "Folder" : "Inbox"} ${b.label}${b.adopted ? ", kept with its items" : ""}`;
-    return b.target ? `Points at ${b.target}` : "Not bound here";
+    if (b.binding.startsWith("drive.")) return b.label ? `Folder ${b.label}` : "Not bound here";
+    if (!b.target) return "Not bound here";
+    if (!b.label) return `Points at ${b.target}, which is gone`;
+    return b.adopted ? "Kept with its items" : null;
+  }
+
+  // What the closed inbox selector reads: the bound inbox's name, a placeholder while unbound, a warning when the binding is broken.
+  bindingChoice(b) {
+    if (b.orphaned) return { text: "No longer declared", tone: "warning" };
+    if (!b.target) return { text: "Choose an inbox...", tone: "placeholder" };
+    if (!b.label) return { text: "Inbox missing", tone: "warning" };
+    return { text: b.label, tone: "value" };
   }
 
   loadInboxes(machine, cx) {
@@ -1536,19 +1549,22 @@ export default class Settings extends View {
         .when(Boolean(chosen), (el) => el.child(svg("icons/ui/check.svg").size(12).text_color(t.accent)))));
   }
 
-  pickerButton(t, id, label, disabled, onOpen) {
+  // `color` tints the label (a placeholder or a warning); `maxWidth` cuts a long label, whose whole text shows on hover.
+  pickerButton(t, id, label, disabled, onOpen, { color = null, maxWidth = null } = {}) {
     const open = this.picking === id;
+    const text = div().min_w(0).truncate().text_color(disabled ? t.dim : color ?? t.foreground).child(label);
     const trigger = h_flex().id(id).flex_none().h(28).px(12).gap(8).items_center()
       .rounded(RADIUS.control).border_1().border_color(open ? t.accent : t.ring)
-      .text_size(TEXT.field).text_color(disabled ? t.dim : t.foreground)
+      .text_size(TEXT.field)
+      .when(maxWidth !== null, (el) => el.max_w(maxWidth).tooltip(label))
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
         this.picking = open ? null : id;
         if (open) this.handle.focus();
         else onOpen?.(cx);
         cx.notify();
       }))
-      .child(label)
-      .child(svg("icons/ui/chevron-down.svg").size(12).text_color(t.muted));
+      .child(text)
+      .child(svg("icons/ui/chevron-down.svg").flex_none().size(12).text_color(t.muted));
     return { open, trigger };
   }
 
@@ -1558,7 +1574,9 @@ export default class Settings extends View {
     const id = this.bindingId(b);
     const busy = Boolean(this.inputBusy[id]);
     const pick = `st-bind-pick-${id}`;
-    const { open, trigger } = this.pickerButton(t, pick, busy ? "Changing..." : "Inbox", down || busy, (cx) => this.loadInboxes(b.machine, cx));
+    const choice = this.bindingChoice(b);
+    const color = { value: null, placeholder: t.muted, warning: t[LEVEL.needs.token] }[choice.tone];
+    const { open, trigger } = this.pickerButton(t, pick, busy ? "Changing..." : choice.text, down || busy || b.orphaned, (cx) => this.loadInboxes(b.machine, cx), { color, maxWidth: BINDING_PICKER_WIDTH });
     const known = this.inboxChoices[b.machine];
     const choices = [
       ["new", "A new inbox", (cx) => this.bind(b, null, cx), false],
@@ -1572,8 +1590,9 @@ export default class Settings extends View {
   bindingRow(t, b, down) {
     const id = this.bindingId(b);
     const title = div().font_family(mono()).child(b.binding);
+    const line = this.bindingText(b);
     const about = v_flex().gap(2)
-      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(this.bindingText(b)))
+      .when(line !== null, (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(line)))
       .when(Boolean(b.problem), (el) => el.child(div().id(`st-bind-p-${id}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(b.problem)));
     return div().id(`st-bind-row-${id}`).w_full().when(down, (el) => el.opacity(FADE.inactive)).child(this.row(t, title, about, this.bindingControl(t, b, down)));
   }
