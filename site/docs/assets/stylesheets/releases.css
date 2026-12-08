@@ -25,31 +25,75 @@
 }
 .md-typeset .rn-filter[hidden] { display: none; }
 
+.md-typeset .rn-filter input[type="search"],
+.md-typeset .rn-kind {
+  box-sizing: border-box;
+  height: 1.8rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0;
+}
+
 .md-typeset .rn-filter input[type="search"] {
   flex: 1 1 14rem;
   min-width: 0;
-  padding: .35rem .6rem;
+  padding: 0 .6rem;
   font: inherit;
   font-size: .75rem;
   color: var(--md-default-fg-color);
   background: var(--md-code-bg-color);
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: 0;
   outline: none;
 }
 .md-typeset .rn-filter input[type="search"]:focus { border-color: var(--md-accent-fg-color); }
 
-.md-typeset .rn-kinds { display: flex; flex-wrap: wrap; gap: .25rem .9rem; }
+/* Section toggles: real checkboxes, drawn as chips. On is a filled chip with
+   a solid marker; off is an outlined chip with a hollow marker, so the state
+   does not rest on colour. */
+.md-typeset .rn-kinds { display: flex; flex-wrap: wrap; gap: .4rem; }
 .md-typeset .rn-kind {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: .3rem;
+  gap: .4rem;
+  padding: 0 .6rem;
   font-size: .7rem;
-  color: var(--md-default-fg-color--light);
+  color: var(--md-default-fg-color--lighter);
+  background: transparent;
   cursor: pointer;
   user-select: none;
+  transition: background-color .15s, border-color .15s, color .15s;
 }
-.md-typeset .rn-kind input { margin: 0; accent-color: var(--md-accent-fg-color); }
+.md-typeset .rn-kind[data-kind="features"] { --rn-kind-color: var(--rn-features); }
+.md-typeset .rn-kind[data-kind="fixes"] { --rn-kind-color: var(--rn-fixes); }
+.md-typeset .rn-kind[data-kind="improvements"] { --rn-kind-color: var(--rn-improvements); }
+.md-typeset .rn-kind::before {
+  content: "";
+  box-sizing: border-box;
+  width: .45rem;
+  height: .45rem;
+  border: 1.5px solid var(--rn-kind-color, var(--rn-changes));
+  background: transparent;
+}
+/* Hidden from sight, not from the keyboard or screen readers. */
+.md-typeset .rn-kind input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.md-typeset .rn-kind:hover { color: var(--md-default-fg-color--light); border-color: var(--md-default-fg-color--lighter); }
+.md-typeset .rn-kind:has(input:checked) {
+  color: var(--md-default-fg-color);
+  background: var(--md-code-bg-color);
+  border-color: var(--md-default-fg-color--lighter);
+}
+.md-typeset .rn-kind:has(input:checked)::before { background: var(--rn-kind-color, var(--rn-changes)); }
+.md-typeset .rn-kind:has(input:focus-visible) {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: 2px;
+}
 
 .md-typeset .rn-count { margin: 0; font-size: .7rem; color: var(--md-default-fg-color--lighter); }
 .md-typeset .rn-count:empty { display: none; }
@@ -121,6 +165,7 @@
   /* On a phone the bar wraps to two rows and would cover a fifth of the
      screen, so it scrolls away; the theme's contents button still jumps. */
   .md-typeset .rn-filter { position: static; }
+  .md-typeset .rn-kinds { flex: 1 1 100%; }
   .md-typeset .rn-release h3,
   .md-typeset h2.rn-day { scroll-margin-top: 3.4rem; }
 }
