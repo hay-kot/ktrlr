@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.165] - 2026-12-08
+
 ### Features
 
 - The Drive send dialogs suggest the likely agent first and pick it: the session the document is open beside, then sessions of the document's own project, each with its reason.
