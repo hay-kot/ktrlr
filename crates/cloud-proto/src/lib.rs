@@ -151,6 +151,14 @@ pub struct Document {
     pub updated_at: String,
 }
 
+/// A document and its text: what the owner's reader shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentBody {
+    pub document: Document,
+    /// The text as pushed, front matter included.
+    pub content: String,
+}
+
 /// The answer to [`DocumentPush`]: 201 for a new document, 200 for one that existed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentPushed {

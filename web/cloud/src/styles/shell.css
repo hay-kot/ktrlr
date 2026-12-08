@@ -166,11 +166,6 @@ p {
   margin-bottom: 0;
 }
 
-.reader-pane {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 .reader-empty {
   max-width: 46ch;
   text-align: center;
@@ -205,6 +200,9 @@ p {
   max-width: 32ch;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bar-nav button {
   white-space: nowrap;
 }
 .bar-link:hover,

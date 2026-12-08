@@ -13,7 +13,12 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.4",
-    "solid-js": "2.0.4"
+    "markdown-it": "15.0.3",
+    "markdown-it-task-lists": "2.1.1",
+    "mermaid": "12.4.1",
+    "shiki": "4.6.0",
+    "solid-js": "2.0.4",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",

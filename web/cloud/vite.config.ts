@@ -11,7 +11,7 @@ export default defineConfig({
     fs: { allow: [repoRoot] },
   },
   build: {
-    target: "es2022",
+    target: "es2023",
     assetsInlineLimit: 0,
   },
 });

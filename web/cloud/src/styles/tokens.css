@@ -33,6 +33,10 @@
   --amber-tint: #f5b23f21;
   --grid-dot: #ffffff0f;
   --danger: #f87171;
+  /* The site's status colours: added and open read green, changed reads yellow. */
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --info: #7aa2f7;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --col: 1180px;
@@ -59,5 +63,8 @@
     --amber-tint: #f5a52421;
     --grid-dot: #00000014;
     --danger: #dc2626;
+    --ok: #16a34a;
+    --warn: #b45309;
+    --info: #2563eb;
   }
 }

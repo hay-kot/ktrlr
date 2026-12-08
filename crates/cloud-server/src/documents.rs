@@ -1,7 +1,7 @@
 //! Documents pushed from ktrlr. A document's source is `(machine, project, path)` within its owner's account, so a
 //! push from the same source replaces it and two machines never collide. Content lives once per SHA-256 in `blobs`.
 
-use ktrlr_cloud_proto::{Document, DocumentKind, DocumentPush};
+use ktrlr_cloud_proto::{Document, DocumentBody, DocumentKind, DocumentPush};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -179,6 +179,24 @@ impl Store {
             ))?;
             let rows = stmt.query_map([account_id], row)?;
             rows.collect()
+        })
+    }
+
+    /// A document with its text, when the account owns it.
+    pub fn document(&self, account_id: &str, id: &str) -> anyhow::Result<Option<DocumentBody>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT d.id, d.machine, d.project, d.path, d.kind, d.title, d.sha256, d.size, d.version, d.created_at, d.updated_at, blobs.content
+                 FROM documents d JOIN blobs ON blobs.sha256 = d.sha256 WHERE d.account_id = ?1 AND d.id = ?2",
+                params![account_id, id],
+                |r| {
+                    Ok(DocumentBody {
+                        document: row(r)?,
+                        content: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(11)?).into_owned(),
+                    })
+                },
+            )
+            .optional()
         })
     }
 

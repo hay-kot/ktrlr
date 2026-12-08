@@ -2,11 +2,18 @@ import mark from "../../../site/docs/assets/images/ktrlr.svg";
 import { Match, Show, Switch, createEffect } from "solid-js";
 import { api } from "./api";
 import { AccountPage } from "./pages/AccountPage";
+import { DocumentsPage } from "./pages/Documents";
 import { CodePage, SignInPage } from "./pages/SignIn";
 import { follow, location, navigate } from "./router";
 import { account, loadAccount, setAccount } from "./session";
 
 const SIGN_IN = "/sign-in";
+
+/** The id in a `/documents/<id>` path: the URL `ktrl cloud push` prints. */
+function documentId(path: string): string | undefined {
+  const match = /^\/documents\/([^/]+)\/?$/.exec(path);
+  return match ? decodeURIComponent(match[1]!) : undefined;
+}
 
 export function App() {
   void loadAccount();
@@ -36,7 +43,7 @@ export function App() {
           <AccountPage />
         </Match>
         <Match when={account()}>
-          <Documents />
+          <DocumentsPage openId={documentId(location().path)} />
         </Match>
       </Switch>
     </div>
@@ -79,30 +86,5 @@ function Bar() {
         </Show>
       </div>
     </header>
-  );
-}
-
-function Documents() {
-  return (
-    <main class="band body-band">
-      <div class="wrap panes">
-        <nav class="pane list-pane" aria-label="Documents">
-          <p class="label">documents</p>
-          <div class="empty">
-            <p>No documents yet.</p>
-            <p class="fine">Documents you share from ktrlr show up here.</p>
-          </div>
-        </nav>
-        <section class="pane reader-pane" aria-label="Reader">
-          <div class="reader-empty">
-            <p class="label">reader</p>
-            <h1>Nothing open</h1>
-            <p class="lede">
-              Pick a document to read it here. Comment threads sit beside the text.
-            </p>
-          </div>
-        </section>
-      </div>
-    </main>
   );
 }

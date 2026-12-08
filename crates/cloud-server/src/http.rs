@@ -30,8 +30,9 @@ pub const SESSION_COOKIE: &str = "__Host-ktrlr_cloud_session";
 /// The session cookie on plain-http loopback, where a Secure cookie would not stick in every browser.
 pub const LOOPBACK_SESSION_COOKIE: &str = "ktrlr_cloud_session";
 
-const PAGE_CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
-    frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/// `wasm-unsafe-eval` lets the reader compile Shiki's Oniguruma regex engine; it allows WebAssembly only, not `eval`.
+const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; \
+    style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const MAX_DISPLAY_NAME: usize = 64;
@@ -86,6 +87,7 @@ pub fn router(state: AppState) -> Router {
                 // JSON escapes can grow a document's text; the handler holds it to MAX_CONTENT_BYTES.
                 .layer(DefaultBodyLimit::max(4 * documents::MAX_CONTENT_BYTES)),
         )
+        .route("/api/v1/documents/{id}", get(get_document))
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -533,6 +535,25 @@ async fn list_documents(
     Ok(Json(
         blocking(move || Ok(store.documents(&principal.account.id)?)).await?,
     ))
+}
+
+/// Another account's document answers like a missing one, so an id says nothing about who owns it.
+async fn get_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let principal = state.principal(&headers).await?;
+    let store = state.store.clone();
+    let body = blocking(move || Ok(store.document(&principal.account.id, &id)?)).await?;
+    let Some(body) = body else {
+        return Err(AuthError::NotFound("no such document".into()).into());
+    };
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {

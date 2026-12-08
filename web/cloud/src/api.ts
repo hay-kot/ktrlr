@@ -19,6 +19,22 @@ export type ApiToken = {
 
 export type TokenCreated = { secret: string; token: ApiToken };
 
+export type Document = {
+  id: string;
+  machine: string;
+  project: string;
+  path: string;
+  kind: "markdown" | "html";
+  title?: string;
+  sha256: string;
+  size: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DocumentBody = { document: Document; content: string };
+
 export class ApiFailure extends Error {
   constructor(
     readonly status: number,
@@ -77,4 +93,6 @@ export const api = {
   createToken: (name: string, scope: string, expires_in: string) =>
     call<TokenCreated>("POST", "/tokens", { name, scope, expires_in }),
   revokeToken: (id: string) => call<void>("DELETE", `/tokens/${encodeURIComponent(id)}`),
+  documents: () => call<Document[]>("GET", "/documents"),
+  document: (id: string) => call<DocumentBody>("GET", `/documents/${encodeURIComponent(id)}`),
 };

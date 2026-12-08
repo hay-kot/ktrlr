@@ -34,7 +34,7 @@
   text-transform: lowercase;
 }
 
-input,
+input:not([type="checkbox"], [type="radio"]),
 select {
   font: 15px var(--sans);
   color: var(--text);
@@ -60,7 +60,7 @@ input::placeholder {
   color: var(--faint);
 }
 /* A fixed value: a dashed outline, like the empty states, so it never reads as a box to type in. */
-input:disabled {
+input:not([type="checkbox"], [type="radio"]):disabled {
   color: var(--dim);
   background: transparent;
   border-style: dashed;

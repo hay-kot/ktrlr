@@ -1,0 +1,461 @@
+/* The document list and the reader. The prose follows the docs pages (site/docs/assets/stylesheets/ktrlr.css):
+   square corners, amber links, code on the chrome colour inside a 1px rule. */
+
+/* The list. */
+.doc-group + .doc-group {
+  margin-top: 20px;
+}
+.doc-source {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 6px;
+  font: 12px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-weight: 400;
+  min-width: 0;
+}
+.doc-source > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc-source-sep {
+  color: var(--faint);
+  flex: none;
+}
+.doc-list {
+  list-style: none;
+  margin: 0 calc(-1 * var(--pad));
+  padding: 0;
+}
+.doc-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px var(--pad);
+  text-decoration: none;
+  min-width: 0;
+}
+.doc-row:hover {
+  background: var(--raised);
+}
+.doc-row[aria-current="page"] {
+  background: var(--raised);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+.doc-title {
+  font-size: 14px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc-path {
+  font: 11px var(--mono);
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The reader pane: the empty state centres; a document reads from the top. */
+.reader-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.reader-empty {
+  margin: auto;
+}
+.reader-column {
+  width: 100%;
+  max-width: 78ch;
+  margin: 0 auto;
+  padding: 8px 0 64px;
+}
+.back-link {
+  display: none;
+  font: 12px var(--mono);
+  color: var(--dim);
+  text-decoration: none;
+  margin-bottom: 16px;
+}
+.reader-head {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
+  margin-bottom: 24px;
+}
+.reader-head .label {
+  margin-bottom: 6px;
+}
+.reader-path {
+  font: 14px var(--mono);
+  color: var(--text);
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+.reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font: 12px var(--mono);
+  color: var(--dim);
+  margin: 0;
+}
+
+/* Front matter. */
+.properties {
+  border: 1px solid var(--line);
+  background: var(--chrome);
+  margin-bottom: 24px;
+}
+.properties > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font: 12px var(--mono);
+  color: var(--muted);
+  list-style: none;
+}
+.properties > summary::-webkit-details-marker {
+  display: none;
+}
+.properties > summary::before {
+  content: "▸";
+  color: var(--faint);
+}
+.properties[open] > summary::before {
+  content: "▾";
+}
+.properties > summary:hover {
+  color: var(--text);
+}
+.properties-count {
+  color: var(--faint);
+}
+.properties dl {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.property {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.3fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.property:last-child {
+  border-bottom: 0;
+}
+.property dt {
+  font: 12px/1.9 var(--mono);
+  color: var(--dim);
+}
+.property dd {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.properties-empty {
+  padding: 8px 12px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  font: 12px var(--mono);
+  color: var(--muted);
+  border: 1px solid var(--line-strong);
+  padding: 0 7px;
+}
+
+/* The Markdown body. */
+.markdown {
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: break-word;
+}
+.markdown p,
+.markdown li {
+  color: var(--text);
+}
+.markdown p {
+  margin: 0 0 14px;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  margin: 32px 0 12px;
+  color: var(--text);
+}
+.markdown-part:first-child > :first-child {
+  margin-top: 0;
+}
+.markdown h1 {
+  font-size: 30px;
+  letter-spacing: -0.03em;
+}
+.markdown h2 {
+  font-size: 22px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.markdown h3 {
+  font-size: 18px;
+}
+.markdown :is(h4, h5, h6) {
+  font-size: 16px;
+}
+.markdown a[href] {
+  color: var(--amber-deep);
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 2px;
+}
+@media (prefers-color-scheme: dark) {
+  .markdown a[href] {
+    color: var(--amber);
+  }
+}
+.markdown a[href]:hover {
+  text-decoration-color: currentColor;
+}
+.markdown .dead-link,
+.markdown .wikilink.is-broken {
+  color: var(--muted);
+  text-decoration: underline dotted var(--faint);
+}
+.markdown :is(ul, ol) {
+  margin: 0 0 14px;
+  padding-left: 1.6em;
+}
+.markdown li + li,
+.markdown li > :is(ul, ol) {
+  margin-top: 4px;
+}
+.markdown li > p {
+  margin-bottom: 6px;
+}
+.markdown .contains-task-list {
+  list-style: none;
+  padding-left: 0.4em;
+}
+.markdown .task-list-item-checkbox {
+  accent-color: var(--amber);
+  margin: 0 8px 0 0;
+  vertical-align: -1px;
+}
+.markdown blockquote {
+  margin: 0 0 14px;
+  padding: 2px 16px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+}
+.markdown blockquote p {
+  color: var(--muted);
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 28px 0;
+}
+.markdown img {
+  max-width: 100%;
+}
+.markdown table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0 0 16px;
+  font-size: 14px;
+  border: 1px solid var(--line);
+  max-width: 100%;
+  width: max-content;
+}
+.markdown :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+.markdown th {
+  background: var(--chrome);
+  font-weight: 600;
+}
+.markdown details {
+  border: 1px solid var(--line);
+  margin: 0 0 14px;
+  padding: 0 14px;
+}
+.markdown details > summary {
+  cursor: pointer;
+  padding: 8px 0;
+  color: var(--muted);
+}
+.markdown details[open] > summary {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+
+/* Inline code reads like the site's; block code sits in a ruled box with its language and a copy button. */
+.markdown :not(pre) > code {
+  font-size: 0.88em;
+  background: var(--raised);
+  padding: 0.1em 0.35em;
+}
+.code-block {
+  border: 1px solid var(--line);
+  background: var(--chrome);
+  margin: 0 0 16px;
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.code-lang {
+  font: 11px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+.code-copy {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: var(--dim);
+  background: none;
+  border: 0;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.code-copy:hover {
+  color: var(--text);
+  background: var(--raised);
+}
+.code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font: 13px/1.6 var(--mono);
+  font-variant-ligatures: none;
+  background: none !important;
+}
+.code-block pre code {
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+.shiki span {
+  color: var(--shiki-light);
+}
+@media (prefers-color-scheme: dark) {
+  .shiki span {
+    color: var(--shiki-dark);
+  }
+}
+
+/* GitHub alerts, in the site's colours. */
+.markdown-alert {
+  border-left: 2px solid var(--alert);
+  background: color-mix(in srgb, var(--alert) 7%, transparent);
+  padding: 10px 16px;
+  margin: 0 0 16px;
+}
+.markdown-alert > :last-child {
+  margin-bottom: 0;
+}
+.markdown .markdown-alert-title {
+  font: 12px var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+  color: var(--alert);
+  margin-bottom: 4px;
+}
+.markdown-alert-note {
+  --alert: var(--info);
+}
+.markdown-alert-tip {
+  --alert: var(--ok);
+}
+.markdown-alert-important {
+  --alert: var(--amber-deep);
+}
+.markdown-alert-warning {
+  --alert: var(--warn);
+}
+.markdown-alert-caution {
+  --alert: var(--danger);
+}
+@media (prefers-color-scheme: dark) {
+  .markdown-alert-important {
+    --alert: var(--amber);
+  }
+}
+
+/* Fences that are components. */
+.fence-host {
+  margin: 0 0 16px;
+}
+.fence-error {
+  font: 12px var(--mono);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  border-bottom: 0;
+  padding: 6px 12px;
+  margin: 0;
+}
+.fence-error + .markdown .code-block {
+  margin-bottom: 0;
+}
+.fence-mermaid {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  background: var(--chrome);
+  overflow-x: auto;
+  text-align: center;
+  min-height: 80px;
+}
+/* Mermaid's SVG names its node text .label, which the app's own .label (lowercase, a // prefix) would restyle. */
+.fence-mermaid .label {
+  font: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  color: inherit;
+  margin: 0;
+}
+.fence-mermaid .label::before {
+  content: none;
+}
+.fence-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* A phone shows one pane at a time: the list, or the document with a way back. */
+@media (max-width: 720px) {
+  .panes:not(.is-reading) .reader-pane,
+  .panes.is-reading .list-pane {
+    display: none;
+  }
+  .back-link {
+    display: inline-block;
+  }
+  .reader-column {
+    padding-top: 0;
+  }
+  .markdown h1 {
+    font-size: 26px;
+  }
+}

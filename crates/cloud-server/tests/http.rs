@@ -785,5 +785,22 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
         .await
         .json();
     assert!(theirs.is_empty(), "an account lists only its own documents");
+
+    let path = format!("/api/v1/documents/{}", made.document.id);
+    let owner = format!("Bearer {pusher}");
+    let opened = client.get(&path, &[("Authorization", &owner)]).await;
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    let opened: ktrlr_cloud_proto::DocumentBody = opened.json();
+    assert_eq!(opened.document.id, made.document.id);
+    assert_eq!(opened.content, "# a");
+    let not_theirs = client.get(&path, &[("Authorization", &auth)]).await;
+    assert_eq!(
+        not_theirs.status, 404,
+        "another account's document answers like a missing one"
+    );
+    let missing = client
+        .get("/api/v1/documents/d-missing", &[("Authorization", &owner)])
+        .await;
+    assert_eq!(missing.status, 404);
     server.stop().await;
 }
