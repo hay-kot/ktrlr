@@ -538,7 +538,9 @@ export function Commented(props: {
         </div>
         <Show when={closed()}>
           <p class="thread-note" role="status">
-            This link no longer opens, so its comments stopped updating.
+            {"owner" in props.at
+              ? "This document was deleted from Ktrlr Cloud, so its comments stopped updating."
+              : "This link no longer opens, so its comments stopped updating."}
           </p>
         </Show>
         <Show when={loadError()}>

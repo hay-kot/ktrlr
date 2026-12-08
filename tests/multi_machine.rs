@@ -123,6 +123,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("cloud.push", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub reads the document there and pushes it itself (Ktrlr Cloud decision 6)"),
     ("cloud.share", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub pushes the document from there and makes its link itself (Ktrlr Cloud decision 6)"),
     ("cloud.unshare", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub finds what it pushed from there and revokes the link itself (Ktrlr Cloud decision 6)"),
+    ("cloud.delete", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub finds what it pushed from there and deletes the cloud copy itself (Ktrlr Cloud decision 6)"),
     ("cloud.pull_comments", "the project id carries the machine (`box/drive/hay-kot/ktrlr`), and without one the hub pulls every document it pushed from every machine; it reads the server itself and stores the threads on each document's machine with drive.cloud_threads (Ktrlr Cloud decision 6)"),
     ("cloud.reply", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub posts to the server itself, then stores the threads on that machine (Ktrlr Cloud decision 6)"),
     ("cloud.resolve", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub resolves on the server itself, then stores the threads on that machine (Ktrlr Cloud decision 6)"),

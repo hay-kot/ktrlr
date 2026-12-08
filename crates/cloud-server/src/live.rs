@@ -19,6 +19,8 @@ pub enum Change {
     Document,
     /// The link went: streams that came through it close. The owner's streams go on.
     Unshared,
+    /// The document went: every stream on it closes, the owner's too.
+    Deleted,
 }
 
 #[derive(Debug, Clone)]

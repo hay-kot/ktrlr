@@ -197,11 +197,12 @@ impl Store {
                  FROM documents_fts f JOIN documents d ON d.id = f.document_id
                  WHERE documents_fts MATCH ?1 AND f.account_id = ?2 AND d.account_id = ?2
                    AND (?6 IS NULL OR d.machine = ?6) AND (?7 IS NULL OR d.project = ?7)
+                   AND (?8 IS NULL OR d.path = ?8)
                  ORDER BY bm25(documents_fts, 20.0, 10.0, 1.0), d.updated_at DESC
                  LIMIT ?5",
             )?;
             let rows = stmt.query_map(
-                params![query, account_id, start, end, limit, filter.machine, filter.project],
+                params![query, account_id, start, end, limit, filter.machine, filter.project, filter.path],
                 |r| {
                 let snippet = parts(&r.get::<_, String>(13)?);
                 Ok(SearchHit {

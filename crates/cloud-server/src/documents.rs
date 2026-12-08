@@ -126,6 +126,8 @@ const D_COLUMNS: &str = "d.id, d.machine, d.project, d.path, d.kind, d.title, d.
 pub struct SourceFilter {
     pub machine: Option<String>,
     pub project: Option<String>,
+    /// One document's path, so a hub can ask whether the server still holds what it pushed.
+    pub path: Option<String>,
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Document> {
@@ -181,13 +183,13 @@ fn check_quota(
     )?;
     if replacing.is_none() && others as u64 >= quota.documents {
         return Err(AuthError::TooLarge(format!(
-            "the account holds at most {} documents",
+            "the account holds at most {} documents: delete documents you no longer need to make room",
             quota.documents
         )));
     }
     if (bytes + size) as u64 > quota.bytes {
         return Err(AuthError::TooLarge(format!(
-            "the account holds at most {} of documents: this push would make it {}",
+            "the account holds at most {} of documents: this push would make it {}. Delete documents you no longer need to make room",
             mib(quota.bytes),
             mib((bytes + size) as u64)
         )));
@@ -376,6 +378,7 @@ impl Store {
                  LEFT JOIN shares s ON s.document_id = d.id AND (s.expires_at IS NULL OR s.expires_at > ?4)
                  WHERE d.account_id = ?1
                    AND (?2 IS NULL OR d.machine = ?2) AND (?3 IS NULL OR d.project = ?3)
+                   AND (?8 IS NULL OR d.path = ?8)
                    AND (?5 IS NULL OR d.updated_at < ?5 OR (d.updated_at = ?5 AND d.id > ?6))
                  ORDER BY d.updated_at DESC, d.id LIMIT ?7"
             ))?;
@@ -387,7 +390,8 @@ impl Store {
                     now,
                     after.map(|a| a.0),
                     after.map(|a| a.1),
-                    page.fetch()
+                    page.fetch(),
+                    filter.path
                 ],
                 |r| {
                     let document = row(r)?;
@@ -479,6 +483,33 @@ impl Store {
             )
             .optional()
         })
+    }
+
+    /// Removes one of the account's documents with everything that hangs off it: its link, threads and comments go by
+    /// `ON DELETE CASCADE`, its search row by the `documents_fts_gone` trigger, and its blob when no other document
+    /// holds the same bytes. The quota counts `documents` rows, so the room comes back at once. False when the account
+    /// holds no document with this id, another account's included, so a stranger's id reads as a missing one.
+    pub fn delete_document(&self, account_id: &str, id: &str) -> anyhow::Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let Some(sha256) = tx
+            .query_row(
+                "SELECT sha256 FROM documents WHERE id = ?1 AND account_id = ?2",
+                params![id, account_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM documents WHERE id = ?1", [id])?;
+        // Only this document's blob: a scan of every blob would hold the lock for the whole store (audit L14).
+        tx.execute(
+            "DELETE FROM blobs WHERE sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM documents WHERE sha256 = ?1)",
+            [&sha256],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// A document's text, when the account owns it.

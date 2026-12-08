@@ -11,7 +11,7 @@ use std::sync::Arc;
 use base64::Engine;
 use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, Thread};
 use ktrlr_kernel::Timestamp;
-use ktrlr_ops::agent::cloud::{CloudAccount, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
+use ktrlr_ops::agent::cloud::{CloudAccount, CloudDelete, CloudDeleteIn, CloudDeleteOut, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
 use ktrlr_ops::agent::drive::DriveCloudThreadsOut;
 use ktrlr_ops::core::drive::{DriveFileOut, DriveReadOut, EntryKind};
 use ktrlr_ops::core::machines::LOCAL;
@@ -144,11 +144,17 @@ fn status(inner: &Arc<Inner>, input: CloudStatusIn) -> Result<CloudStatusOut, Rp
             Err(e) => (None, Some(e.to_string())),
         },
     };
+    // Only when the token works: a server that did not answer says nothing about what it holds.
+    let held = match (&account, cloud.base_url(), &token) {
+        (Some(_), Some(base), Some(token)) => Client::new(&base, token).document_ids().ok().map(|ids| (base, ids)),
+        _ => None,
+    };
     let machine = input.machine.as_deref().map(str::trim).filter(|m| !m.is_empty());
     let uploads = inner.cloud_uploads.list(machine).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;
     let uploads = uploads
         .into_iter()
         .map(|u| CloudUpload {
+            missing: held.as_ref().is_some_and(|(base, ids)| *base == u.server && !ids.contains(&u.document)),
             project: format!("{}/drive/{}", u.machine, u.project),
             url: Client::new(&u.server, "").document_url(&u.document),
             machine: u.machine,
@@ -185,13 +191,16 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
     let path = read.path;
     let client = Client::new(&base, &token);
     let recorded = inner.cloud_uploads.get(&base, &machine, &project, &path).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;
+    // The server keeps sources from every hub of the account, where `local` would mean a different computer each time.
+    let source = if machine == LOCAL { host_name() } else { machine.clone() };
+    // The record says what this hub sent, not what the server still holds: a delete on the web leaves the record behind,
+    // and a skip then would keep the document off the server for good. So a skip asks first, and a failed ask pushes.
+    let still_held = |upload: &Upload| client.held(&source, &project, &path).ok().flatten().is_some_and(|d| d.id == upload.document && d.sha256 == upload.sha256);
     if !input.force
-        && let Some(upload) = recorded.filter(|u| u.sha256 == sha256)
+        && let Some(upload) = recorded.filter(|u| u.sha256 == sha256 && still_held(u))
     {
         return Ok(CloudPushOut { url: client.document_url(&upload.document), machine, project: input.project.trim().to_owned(), path, document: upload.document, sha256, version: upload.version, skipped: true, changed: false });
     }
-    // The server keeps sources from every hub of the account, where `local` would mean a different computer each time.
-    let source = if machine == LOCAL { host_name() } else { machine.clone() };
     let body = DocumentPush { machine: source, project: project.clone(), path: path.clone(), kind, title: read.title, content, sha256: sha256.clone() };
     let pushed = client.push(&body).map_err(|e| match e {
         CallError::Unreachable(_) => e.into_rpc("; the hub recorded nothing, and pushing again is safe"),
@@ -228,6 +237,19 @@ fn unshare(inner: &Arc<Inner>, input: CloudUnshareIn) -> Result<CloudUnshareOut,
     let upload = inner.cloud_uploads.get(&base, machine, project, path).map_err(db_error)?.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no link here")).hint("ktrl cloud shares lists the account's links"))?;
     Client::new(&base, &token).unshare(&upload.document).map_err(|e| e.into_rpc("; the link did not change"))?;
     Ok(CloudUnshareOut { machine: machine.to_owned(), project: id.to_owned(), path: path.to_owned(), document: upload.document })
+}
+
+/// Deletes the cloud copy and forgets the upload, so the next push sends the document again. A copy the server no longer
+/// holds is forgotten too: the person asked for it to be gone, and it is.
+fn delete(inner: &Arc<Inner>, input: CloudDeleteIn) -> Result<CloudDeleteOut, RpcError> {
+    let id = input.project.trim();
+    let (machine, project) = crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (base, token) = ready(inner)?;
+    let path = input.path.trim();
+    let upload = inner.cloud_uploads.get(&base, machine, project, path).map_err(db_error)?.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no copy to delete")).hint("ktrl cloud status lists what this hub pushed"))?;
+    let deleted = Client::new(&base, &token).delete(&upload.document).map_err(|e| e.into_rpc("; nothing was deleted"))?;
+    inner.cloud_uploads.forget(&base, machine, project, path).map_err(|e| RpcError::new(ErrorKind::Internal, format!("the server deleted the copy, but cloud.db still records it: {e}")))?;
+    Ok(CloudDeleteOut { machine: machine.to_owned(), project: id.to_owned(), path: path.to_owned(), document: upload.document, deleted })
 }
 
 fn shares(inner: &Arc<Inner>, input: CloudSharesIn) -> Result<CloudSharesOut, RpcError> {
@@ -390,6 +412,7 @@ pub fn handlers(router: &mut Router) {
     router.bind_free::<CloudPush>(push);
     router.bind_free::<CloudShare>(share);
     router.bind_free::<CloudUnshare>(|inner, _, input| unshare(inner, input));
+    router.bind_free::<CloudDelete>(|inner, _, input| delete(inner, input));
     router.bind_free::<CloudShares>(|inner, _, input| shares(inner, input));
     router.bind_free::<CloudPullComments>(pull_comments);
     router.bind_free::<CloudReply>(reply);

@@ -718,6 +718,64 @@
     },
     {
       "effect": "write",
+      "guidance": "Destructive on the server: the document's copy goes, with its read link, its comment threads and its search entry, and there is no undo there. The file in the Drive stays, so the next cloud.push or cloud.share uploads it again as a new document with a new link. Comment threads already copied home by cloud.pull_comments stay in drive.comments. The space counts against the account's quota no more. Fails when this hub never pushed the document to the server in cloud.url. Needs `ktrl cloud login` first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path in the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The Drive project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "CloudDeleteIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deleted": {
+            "description": "False when the server no longer held it (deleted on the web or from another hub). The hub forgets it either way.",
+            "type": "boolean"
+          },
+          "document": {
+            "description": "The id the document had on the server.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "document",
+          "deleted"
+        ],
+        "title": "CloudDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete a Drive document's copy from Ktrlr Cloud",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
       "guidance": "Checks the token with the server, then keeps it in the token file (`cloud.token_file` in daemon.json, default `cloud-token` in the config home, mode 0600) and saves url as `cloud.url`. Nothing is saved when the server refuses the token. Make the token on the cloud's account page with scope push. `ktrl cloud login --url <address>` reads the token from stdin. Run it on the hub: it pushes every machine's documents, so other machines need no token. The person's call: a caller that is an agent's session is refused.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -937,7 +995,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Reads the document on its project's machine and sends it from the hub, so a document on a linked machine needs nothing on that machine. Only Markdown and HTML documents push. The server keeps one document per source (machine, project, path) and replaces it on the next push. The hub skips a document whose content it already pushed to this server (by SHA-256) and answers skipped; force sends it anyway. Needs `ktrl cloud login` first. A push that fails changed nothing on the server.",
+      "guidance": "Reads the document on its project's machine and sends it from the hub, so a document on a linked machine needs nothing on that machine. Only Markdown and HTML documents push. The server keeps one document per source (machine, project, path) and replaces it on the next push. The hub skips a document whose content it already pushed to this server (by SHA-256) and the server still holds, and answers skipped; force sends it anyway. Needs `ktrl cloud login` first. A push that fails changed nothing on the server.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1338,7 +1396,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Asks the server who the token belongs to, with a short deadline, and lists the uploads this hub recorded, each with the machine whose Drive holds the document. error says what is missing or wrong. machine narrows the uploads to one machine's documents.",
+      "guidance": "Asks the server who the token belongs to, with a short deadline, and lists the uploads this hub recorded, each with the machine whose Drive holds the document. An upload the server no longer holds says missing; the next cloud.push uploads it again. error says what is missing or wrong. machine narrows the uploads to one machine's documents.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1389,6 +1447,11 @@
               "machine": {
                 "description": "The machine whose Drive holds the document.",
                 "type": "string"
+              },
+              "missing": {
+                "default": false,
+                "description": "True when the server answered and no longer holds the document: it was deleted on the web or with cloud.delete from\nanother hub. The next cloud.push uploads it again. False when the server did not answer.",
+                "type": "boolean"
               },
               "path": {
                 "type": "string"

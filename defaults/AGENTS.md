@@ -3365,7 +3365,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   document if the server lacks it and answers a read link anyone can open without
   signing in; sharing again keeps the link and sets the expiry anew. `ktrl cloud
   unshare <project> <path>` revokes it, and `ktrl cloud shares [--machine box]`
-  lists the account's live links. Comments people write in the web come home:
+  lists the account's live links. `ktrl cloud delete <project> <path>` deletes the
+  cloud copy with its link, comment threads and search entry (no undo there) and
+  frees its room in the account's quota; the Drive file stays, and the next push
+  uploads it again with a new link. `ktrl cloud status` marks an upload `missing`
+  when the server no longer holds it, and a push never skips one. Comments people write in the web come home:
   `ktrl cloud pull_comments [<project> [<path>]]` copies the threads of the
   documents this hub pushed into each document's machine (it calls `ktrl drive
   cloud_threads` there), so `ktrl drive comments` lists each thread as a review with

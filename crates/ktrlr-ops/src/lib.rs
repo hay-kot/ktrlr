@@ -322,6 +322,7 @@ impl Catalog {
                 info::<agent::cloud::CloudPush>(),
                 info::<agent::cloud::CloudShare>(),
                 info::<agent::cloud::CloudUnshare>(),
+                info::<agent::cloud::CloudDelete>(),
                 info::<agent::cloud::CloudShares>(),
                 info::<agent::cloud::CloudPullComments>(),
                 info::<agent::cloud::CloudReply>(),

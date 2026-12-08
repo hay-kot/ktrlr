@@ -2639,3 +2639,261 @@ async fn signing_out_other_sessions_ends_them_and_keeps_this_one() {
     assert_eq!(status(laptop).await, 401);
     server.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_document_takes_its_link_threads_search_row_and_frame_and_frees_quota() {
+    use ktrlr_cloud_proto::{
+        DocumentBody, DocumentKind, DocumentList, DocumentPush, DocumentPushed, SearchHit, Share,
+        ShareList,
+    };
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    const CONTENT: &str = "content.test:8443";
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(
+        dir.path(),
+        &format!(
+            r#", "public_url": "http://app.test", "usercontent_url": "http://{CONTENT}", "quota": {{"documents": 3, "bytes": 100000}}"#
+        ),
+    )
+    .await;
+    let addr = server.local_addr();
+    let client = Client { addr };
+    let (ada, ada_id) = push_token(&server, "ada@example.com");
+    let (bo, _) = push_token(&server, "bo@example.com");
+    let reader = format!(
+        "Bearer {}",
+        server
+            .auth()
+            .mint_token(&ada_id, "reader", Scope::Read, "")
+            .unwrap()
+            .0
+    );
+    let push = |path: &str, kind: DocumentKind, content: &str| {
+        let body = serde_json::to_string(&DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: path.into(),
+            kind,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        })
+        .unwrap();
+        let (client, ada) = (&client, ada.clone());
+        async move {
+            client
+                .call(
+                    "PUT",
+                    "/api/v1/documents",
+                    &[("Authorization", &ada)],
+                    &body,
+                )
+                .await
+        }
+    };
+
+    let plan = "# Tide plan\n\nWatch the pontoon.\n";
+    let doomed: DocumentPushed = push("plan.md", DocumentKind::Markdown, plan).await.json();
+    // Same bytes under another path: the blob is shared and must outlive the delete.
+    let twin: DocumentPushed = push("copy.md", DocumentKind::Markdown, plan).await.json();
+    let page: DocumentPushed = push(
+        "page.html",
+        DocumentKind::Html,
+        "<!doctype html><title>t</title><p>pontoon</p>",
+    )
+    .await
+    .json();
+    assert_eq!(
+        push("full.md", DocumentKind::Markdown, "# x").await.status,
+        413
+    );
+
+    let id = doomed.document.id.clone();
+    let doc_path = format!("/api/v1/documents/{id}");
+    let share: Share = client
+        .call(
+            "PUT",
+            &format!("{doc_path}/share"),
+            &[("Authorization", &ada)],
+            "{}",
+        )
+        .await
+        .json();
+    let thread = client
+        .call(
+            "POST",
+            &format!("{doc_path}/threads"),
+            &[("Authorization", &ada)],
+            &format!(
+                r#"{{"document_sha256": "{}", "body": "Check the cleats."}}"#,
+                sha256_hex(plan.as_bytes())
+            ),
+        )
+        .await;
+    assert_eq!(thread.status, 201, "{}", thread.body);
+    let frame_raw = {
+        let body: DocumentBody = client
+            .get(
+                &format!("/api/v1/documents/{}", page.document.id),
+                &[("Authorization", &ada)],
+            )
+            .await
+            .json();
+        body.frame_url
+            .unwrap()
+            .strip_prefix(&format!("http://{CONTENT}"))
+            .unwrap()
+            .to_owned()
+    };
+    let from_frame = [("Host", CONTENT), ("Sec-Fetch-Dest", "iframe")];
+    assert_eq!(client.get(&frame_raw, &from_frame).await.status, 200);
+
+    let owner_path = format!("{doc_path}/events");
+    let link_path = format!("/api/v1/public/{}/events", share.slug);
+    let owner_auth = ada.clone();
+    let (mut owner, mut anonymous) = tokio::task::spawn_blocking(move || {
+        (
+            Events::open(addr, &owner_path, Some(&owner_auth)),
+            Events::open(addr, &link_path, None),
+        )
+    })
+    .await
+    .unwrap();
+
+    // Another account's id reads as a missing one, and a read token cannot delete.
+    let stranger = client
+        .call("DELETE", &doc_path, &[("Authorization", &bo)], "")
+        .await;
+    assert_eq!(stranger.status, 404, "{}", stranger.body);
+    let read_only = client
+        .call("DELETE", &doc_path, &[("Authorization", &reader)], "")
+        .await;
+    assert_eq!(read_only.status, 403, "{}", read_only.body);
+    assert_eq!(client.call("DELETE", &doc_path, &[], "").await.status, 401);
+    assert_eq!(
+        client
+            .get(&doc_path, &[("Authorization", &ada)])
+            .await
+            .status,
+        200
+    );
+    // A hub asks by path whether the server still holds what it pushed.
+    let by_path = "/api/v1/documents?machine=box&project=shared&path=plan.md";
+    let held: DocumentList = client.get(by_path, &[("Authorization", &ada)]).await.json();
+    assert_eq!(
+        held.documents
+            .iter()
+            .map(|d| d.document.id.as_str())
+            .collect::<Vec<_>>(),
+        [id.as_str()],
+        "the path narrows the listing to one document"
+    );
+
+    let deleted = client
+        .call("DELETE", &doc_path, &[("Authorization", &ada)], "")
+        .await;
+    assert_eq!(deleted.status, 204, "{}", deleted.body);
+    tokio::task::spawn_blocking(move || {
+        owner.expect("closed");
+        anonymous.expect("closed");
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        client
+            .get(&doc_path, &[("Authorization", &ada)])
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        client
+            .get(&format!("{doc_path}/threads"), &[("Authorization", &ada)])
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        client
+            .get(&format!("/api/v1/public/{}", share.slug), &[])
+            .await
+            .status,
+        404,
+        "the link stops working"
+    );
+    let shares: ShareList = client
+        .get("/api/v1/shares", &[("Authorization", &ada)])
+        .await
+        .json();
+    assert!(shares.shares.is_empty());
+    let held: DocumentList = client.get(by_path, &[("Authorization", &ada)]).await.json();
+    assert!(
+        held.documents.is_empty(),
+        "the path finds nothing once it is deleted"
+    );
+    let hits: Vec<SearchHit> = client
+        .get("/api/v1/search?q=pontoon", &[("Authorization", &ada)])
+        .await
+        .json();
+    let mut found: Vec<_> = hits.into_iter().map(|h| h.document.id).collect();
+    found.sort();
+    let mut want = vec![twin.document.id.clone(), page.document.id.clone()];
+    want.sort();
+    assert_eq!(found, want, "the search row goes with the document");
+    let comments: i64 = server
+        .store()
+        .with(|c| {
+            c.query_row(
+                "SELECT (SELECT COUNT(*) FROM threads) + (SELECT COUNT(*) FROM comments)",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(comments, 0, "its threads and comments go");
+    let twin_body: DocumentBody = client
+        .get(
+            &format!("/api/v1/documents/{}", twin.document.id),
+            &[("Authorization", &ada)],
+        )
+        .await
+        .json();
+    assert_eq!(
+        twin_body.content, plan,
+        "a blob another document holds stays"
+    );
+    assert_eq!(
+        client
+            .call("DELETE", &doc_path, &[("Authorization", &ada)], "")
+            .await
+            .status,
+        404,
+        "a second delete finds nothing"
+    );
+
+    // The quota counts documents, so the room is back at once.
+    assert_eq!(
+        push("full.md", DocumentKind::Markdown, "# x").await.status,
+        201
+    );
+
+    // An HTML document's frame stops serving once the document goes, even with a token minted before.
+    let page_path = format!("/api/v1/documents/{}", page.document.id);
+    assert_eq!(
+        client
+            .call("DELETE", &page_path, &[("Authorization", &ada)], "")
+            .await
+            .status,
+        204
+    );
+    assert_eq!(client.get(&frame_raw, &from_frame).await.status, 404);
+    let blobs: i64 = server
+        .store()
+        .with(|c| c.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(blobs, 2, "only the blobs that documents still hold stay");
+    server.stop().await;
+}

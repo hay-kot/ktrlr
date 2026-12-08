@@ -84,6 +84,11 @@ impl Uploads {
         self.conn().execute("DELETE FROM cloud_uploads WHERE server = ? AND account <> ?", params![server, account])
     }
 
+    /// Forgets one upload, after its copy went from the server, so the next push sends it again instead of skipping it.
+    pub fn forget(&self, server: &str, machine: &str, project: &str, path: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn().execute("DELETE FROM cloud_uploads WHERE server = ? AND machine = ? AND project = ? AND path = ?", params![server, machine, project, path])? > 0)
+    }
+
     /// Newest first; `machine` narrows it to one machine's documents.
     pub fn list(&self, machine: Option<&str>) -> rusqlite::Result<Vec<Upload>> {
         let conn = self.conn();

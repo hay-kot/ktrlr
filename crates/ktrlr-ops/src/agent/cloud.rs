@@ -154,6 +154,10 @@ pub struct CloudUpload {
     pub version: u32,
     /// RFC 3339, UTC.
     pub pushed_at: String,
+    /// True when the server answered and no longer holds the document: it was deleted on the web or with cloud.delete from
+    /// another hub. The next cloud.push uploads it again. False when the server did not answer.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -189,6 +193,7 @@ impl Op for CloudStatus {
         toolset: TOOLSET,
         summary: "Show whether this hub can push to Ktrlr Cloud, and what it pushed",
         guidance: "Asks the server who the token belongs to, with a short deadline, and lists the uploads this hub recorded, each with the machine whose Drive holds the document. \
+                   An upload the server no longer holds says missing; the next cloud.push uploads it again. \
                    error says what is missing or wrong. machine narrows the uploads to one machine's documents.",
     };
     type In = CloudStatusIn;
@@ -250,7 +255,7 @@ impl Op for CloudPush {
         summary: "Push one Drive document to Ktrlr Cloud",
         guidance: "Reads the document on its project's machine and sends it from the hub, so a document on a linked machine needs nothing on that machine. \
                    Only Markdown and HTML documents push. The server keeps one document per source (machine, project, path) and replaces it on the next push. \
-                   The hub skips a document whose content it already pushed to this server (by SHA-256) and answers skipped; force sends it anyway. \
+                   The hub skips a document whose content it already pushed to this server (by SHA-256) and the server still holds, and answers skipped; force sends it anyway. \
                    Needs `ktrl cloud login` first. A push that fails changed nothing on the server.",
     };
     type In = CloudPushIn;
@@ -372,6 +377,57 @@ impl Op for CloudUnshare {
     };
     type In = CloudUnshareIn;
     type Out = CloudUnshareOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudDeleteIn {
+    /// The Drive project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path in the project.
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for CloudDeleteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.project.trim().is_empty() {
+            return Err(invalid("give the Drive project's id, as drive.projects shows it"));
+        }
+        if self.path.trim().is_empty() {
+            return Err(invalid("give the document's path in the project"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudDeleteOut {
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    /// The id the document had on the server.
+    pub document: String,
+    /// False when the server no longer held it (deleted on the web or from another hub). The hub forgets it either way.
+    pub deleted: bool,
+}
+
+pub struct CloudDelete;
+
+impl Op for CloudDelete {
+    const SPEC: Spec = Spec {
+        name: "cloud.delete",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Delete a Drive document's copy from Ktrlr Cloud",
+        guidance: "Destructive on the server: the document's copy goes, with its read link, its comment threads and its search entry, and there is no undo there. \
+                   The file in the Drive stays, so the next cloud.push or cloud.share uploads it again as a new document with a new link. \
+                   Comment threads already copied home by cloud.pull_comments stay in drive.comments. The space counts against the account's quota no more. \
+                   Fails when this hub never pushed the document to the server in cloud.url. Needs `ktrl cloud login` first.",
+    };
+    type In = CloudDeleteIn;
+    type Out = CloudDeleteOut;
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]

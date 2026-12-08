@@ -303,6 +303,56 @@ fn login_status_push_and_logout_against_the_real_server() {
 }
 
 #[test]
+fn a_deleted_copy_goes_from_the_server_and_the_next_push_uploads_it_again() {
+    let cloud = Cloud::start();
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.drive("shared/plan.md", "# Plan\n");
+    h.drive("shared/notes.md", "# Notes\n");
+    let token = cloud.token("ada@example.com", Scope::Push);
+    conn.call("cloud.login", json!({"url": cloud.url(), "token": token})).unwrap();
+    let target = json!({"project": "local/drive/shared", "path": "plan.md"});
+    let first = conn.call("cloud.push", target.clone()).unwrap();
+    let document = first["document"].as_str().unwrap().to_owned();
+    conn.call("cloud.share", target.clone()).unwrap();
+    conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "notes.md"})).unwrap();
+
+    // DELETE /api/v1/documents/{id}
+    let deleted = conn.call("cloud.delete", target.clone()).unwrap();
+    assert_eq!((deleted["document"].as_str(), deleted["deleted"].as_bool(), deleted["machine"].as_str()), (Some(document.as_str()), Some(true), Some("local")), "{deleted}");
+    assert_eq!(cloud.documents("ada@example.com").iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["notes.md"], "only that document went");
+    assert_eq!(conn.call("cloud.shares", json!({})).unwrap()["shares"], json!([]), "its link went with it");
+    let uploads = conn.call("cloud.status", json!({})).unwrap()["uploads"].clone();
+    assert_eq!(uploads.as_array().unwrap().iter().map(|u| u["path"].as_str().unwrap()).collect::<Vec<_>>(), ["notes.md"], "the hub forgot it: {uploads}");
+    let again = conn.call("cloud.delete", target.clone()).unwrap_err();
+    assert!(message(&again).contains("never pushed"), "{again}");
+
+    let repushed = conn.call("cloud.push", target.clone()).unwrap();
+    assert_eq!((repushed["skipped"].as_bool(), repushed["changed"].as_bool(), repushed["version"].as_u64()), (Some(false), Some(true), Some(1)), "unchanged content goes up again: {repushed}");
+    assert_ne!(repushed["document"], document.as_str(), "as a new document");
+
+    // A delete on the web leaves this hub's record behind: status marks it, and a push does not skip it.
+    let account = cloud.server().store().account_by_email("ada@example.com").unwrap().unwrap();
+    assert!(cloud.server().store().delete_document(&account.id, repushed["document"].as_str().unwrap()).unwrap());
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    let missing: Vec<(&str, bool)> = status["uploads"].as_array().unwrap().iter().map(|u| (u["path"].as_str().unwrap(), u["missing"].as_bool().unwrap())).collect();
+    assert!(missing.contains(&("plan.md", true)) && missing.contains(&("notes.md", false)), "{status}");
+    let restored = conn.call("cloud.push", target.clone()).unwrap();
+    assert_eq!((restored["skipped"].as_bool(), restored["changed"].as_bool()), (Some(false), Some(true)), "{restored}");
+    assert_eq!(cloud.documents("ada@example.com").len(), 2);
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    assert!(status["uploads"].as_array().unwrap().iter().all(|u| u["missing"] == false), "{status}");
+    let skipped = conn.call("cloud.push", target.clone()).unwrap();
+    assert_eq!(skipped["skipped"], true, "a copy the server holds is still skipped: {skipped}");
+
+    // Deleted on the web, then deleted here: the hub forgets it and says the server had nothing.
+    let account_id = account.id.clone();
+    assert!(cloud.server().store().delete_document(&account_id, restored["document"].as_str().unwrap()).unwrap());
+    let gone = conn.call("cloud.delete", target).unwrap();
+    assert_eq!(gone["deleted"], false, "{gone}");
+}
+
+#[test]
 fn a_server_that_does_not_answer_fails_fast_and_records_nothing() {
     let h = Harness::start();
     let mut conn = h.conn();

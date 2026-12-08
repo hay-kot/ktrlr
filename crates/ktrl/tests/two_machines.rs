@@ -5801,6 +5801,24 @@ fn two_machines_cloud_unshare() {
 }
 
 #[test]
+fn two_machines_cloud_delete() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+    let there = local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    let here = local.json(&["cloud", "push", "local/drive/shared", "notes.md"]);
+
+    let deleted = local.json(&["cloud", "delete", "box/drive/shared", "notes.md"]);
+    assert_eq!((deleted["machine"].as_str(), deleted["document"].clone(), deleted["deleted"].as_bool()), (Some("box"), there["document"].clone(), Some(true)), "{deleted}");
+    let left: Vec<String> = cloud.documents().into_iter().map(|d| d.id).collect();
+    assert_eq!(left, [here["document"].as_str().unwrap()], "only the box's copy went");
+
+    let again = local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    assert_eq!((again["skipped"].as_bool(), again["changed"].as_bool()), (Some(false), Some(true)), "the box kept its file, and the next push uploads it again: {again}");
+}
+
+#[test]
 fn two_machines_cloud_shares() {
     let cloud = Cloud::start();
     let machines = drive_machines();

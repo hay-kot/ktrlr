@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_cloud_proto::{Account, ApiError, Comment, CommentBody, DocumentPush, DocumentPushed, Share, ShareCreate, ShareList, Thread, ThreadList, ThreadUpdate};
+use ktrlr_cloud_proto::{Account, ApiError, Comment, CommentBody, Document, DocumentList, DocumentPush, DocumentPushed, Share, ShareCreate, ShareList, Thread, ThreadList, ThreadUpdate};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -139,6 +139,42 @@ impl Client {
     pub fn unshare(&self, document: &str) -> Result<(), CallError> {
         let response = agent(STATUS_DEADLINE).delete(self.url(&format!("/api/v1/documents/{}/share", path_part(document)))).header("Authorization", self.bearer()).call();
         answer_empty(response)
+    }
+
+    /// `DELETE /api/v1/documents/{id}`: remove the document's copy with its link and threads. False when the server no
+    /// longer holds it.
+    pub fn delete(&self, document: &str) -> Result<bool, CallError> {
+        let response = agent(STATUS_DEADLINE).delete(self.url(&format!("/api/v1/documents/{}", path_part(document)))).header("Authorization", self.bearer()).call();
+        match answer_empty(response) {
+            Ok(()) => Ok(true),
+            Err(CallError::Server(404, _)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/v1/documents?machine=&project=&path=`: the document the server holds at this source, if any.
+    pub fn held(&self, machine: &str, project: &str, path: &str) -> Result<Option<Document>, CallError> {
+        let url = self.url(&format!("/api/v1/documents?machine={}&project={}&path={}&limit=1", path_part(machine), path_part(project), path_part(path)));
+        let page: DocumentList = answer(agent(STATUS_DEADLINE).get(url).header("Authorization", self.bearer()).call())?;
+        Ok(page.documents.into_iter().next().map(|d| d.document))
+    }
+
+    /// `GET /api/v1/documents`: the ids of every document the account holds, every page.
+    pub fn document_ids(&self) -> Result<std::collections::HashSet<String>, CallError> {
+        let mut ids = std::collections::HashSet::new();
+        let mut after: Option<String> = None;
+        loop {
+            let path = match &after {
+                Some(after) => format!("/api/v1/documents?limit=200&after={}", path_part(after)),
+                None => "/api/v1/documents?limit=200".to_owned(),
+            };
+            let page: DocumentList = answer(agent(STATUS_DEADLINE).get(self.url(&path)).header("Authorization", self.bearer()).call())?;
+            ids.extend(page.documents.into_iter().map(|d| d.document.id));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(ids),
+            }
+        }
     }
 
     /// `GET /api/v1/shares`: the account's live read links, every page.

@@ -140,7 +140,10 @@ pub fn router(state: AppState) -> Router {
                 // JSON escapes can grow a document's text; the handler holds it to MAX_CONTENT_BYTES.
                 .layer(DefaultBodyLimit::max(4 * documents::MAX_CONTENT_BYTES)),
         )
-        .route("/api/v1/documents/{id}", get(get_document))
+        .route(
+            "/api/v1/documents/{id}",
+            get(get_document).delete(delete_document),
+        )
         .route("/api/v1/projects", get(list_projects))
         .route(
             "/api/v1/documents/{id}/share",
@@ -777,11 +780,12 @@ fn page_at(params: PageQuery, default: usize, max: usize) -> ApiResult<PageAt> {
     Ok(params.at(default, max))
 }
 
-/// `?machine=&project=` on a listing or a search: each narrows it to that source. An empty value does not narrow.
+/// `?machine=&project=&path=` on a listing or a search: each narrows it. An empty value does not narrow.
 #[derive(serde::Deserialize)]
 struct SourceParams {
     machine: Option<String>,
     project: Option<String>,
+    path: Option<String>,
 }
 
 impl SourceParams {
@@ -789,6 +793,7 @@ impl SourceParams {
         SourceFilter {
             machine: self.machine.filter(|m| !m.is_empty()),
             project: self.project.filter(|p| !p.is_empty()),
+            path: self.path.filter(|p| !p.is_empty()),
         }
     }
 }
@@ -913,6 +918,27 @@ async fn unshare_document(
         return Err(AuthError::NotFound("no such document".into()).into());
     }
     state.live.send(&document_id, Change::Unshared);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Removes the document from the cloud: its link, threads, comments and search row go with it, and every open
+/// stream on it closes. The file on the machine that pushed it stays; the next push uploads it again. Another
+/// account's id answers 404, as a missing one does.
+async fn delete_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let principal = state.principal(&headers).await?;
+    principal.require(Scope::Push)?;
+    state.limit(&state.limits.writes_per_account, &principal.account.id)?;
+    let store = state.store.clone();
+    let document_id = id.clone();
+    let deleted = blocking(move || Ok(store.delete_document(&principal.account.id, &id)?)).await?;
+    if !deleted {
+        return Err(AuthError::NotFound("no such document".into()).into());
+    }
+    state.live.send(&document_id, Change::Deleted);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1105,6 +1131,7 @@ async fn document_events(
                     Change::Document => "document",
                     Change::Unshared if link => "closed",
                     Change::Unshared => continue,
+                    Change::Deleted => "closed",
                 };
                 if tx.send(signal(name)).await.is_err() || name == "closed" {
                     return;

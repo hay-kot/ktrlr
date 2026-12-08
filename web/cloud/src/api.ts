@@ -247,6 +247,7 @@ export const api = {
   share: (id: string, expires_in: string) =>
     call<Share>("PUT", `/documents/${encodeURIComponent(id)}/share`, { expires_in }),
   unshare: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}/share`),
+  deleteDocument: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}`),
   /** The whole account's documents, or one source's when `source` is given. */
   search: (q: string, source?: { machine: string; project: string }) =>
     call<SearchHit[]>(

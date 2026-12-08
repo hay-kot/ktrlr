@@ -21,7 +21,8 @@ export type ActionHost = {
 
 export type DialogState =
   | { kind: "share"; document: ListedDocument }
-  | { kind: "unshare"; document: ListedDocument };
+  | { kind: "unshare"; document: ListedDocument }
+  | { kind: "delete"; document: ListedDocument };
 
 const absolute = (href: string) => `${window.location.origin}${href}`;
 
@@ -62,6 +63,12 @@ export function documentMenu(doc: ListedDocument, host: ActionHost): MenuItem[] 
       disabled: doc.link ? undefined : NO_LINK,
       run: () => host.setDialog({ kind: "unshare", document: doc }),
     },
+    "divider",
+    {
+      label: "Delete from cloud...",
+      danger: true,
+      run: () => host.setDialog({ kind: "delete", document: doc }),
+    },
   ];
 }
 
@@ -94,7 +101,7 @@ async function copyShareLink(doc: ListedDocument, host: ActionHost) {
 
 const docName = (doc: ListedDocument) => fileName(doc.path);
 
-/** The open dialog: Share (make a link or change its expiry, then show it) or the Stop sharing confirm. */
+/** The open dialog: Share (make a link or change its expiry, then show it), or the Stop sharing or Delete confirm. */
 export function ActionDialog(props: { state: DialogState; host: ActionHost }) {
   return (
     <Switch>
@@ -103,6 +110,9 @@ export function ActionDialog(props: { state: DialogState; host: ActionHost }) {
       </Match>
       <Match when={props.state.kind === "unshare" && props.state.document}>
         {(doc) => <UnshareDialog document={doc()} host={props.host} />}
+      </Match>
+      <Match when={props.state.kind === "delete" && props.state.document}>
+        {(doc) => <DeleteDialog document={doc()} host={props.host} />}
       </Match>
     </Switch>
   );
@@ -210,6 +220,43 @@ function UnshareDialog(props: { document: ListedDocument; host: ActionHost }) {
     >
       <p class="dialog-lede">
         Its link stops working for everyone who has it. A new link has a new address.
+      </p>
+    </Dialog>
+  );
+}
+
+/** The copy goes from the server only: the file stays on its machine, and the next push brings it back as a new document. */
+function DeleteDialog(props: { document: ListedDocument; host: ActionHost }) {
+  const [working, setWorking] = createSignal("");
+  const [error, setError] = createSignal("");
+  const close = () => props.host.setDialog(null);
+  const remove = async () => {
+    setWorking("Deleting...");
+    setError("");
+    try {
+      await api.deleteDocument(props.document.id);
+      props.host.say(`${docName(props.document)} deleted from Ktrlr Cloud`);
+      props.host.changed();
+      close();
+    } catch (e) {
+      setError((e as Error).message);
+      setWorking("");
+    }
+  };
+  return (
+    <Dialog
+      title={`Delete ${docName(props.document)}?`}
+      primary="Delete"
+      danger
+      narrow
+      onPrimary={() => void remove()}
+      onCancel={close}
+      working={working()}
+      error={error()}
+    >
+      <p class="dialog-lede">
+        Its copy on Ktrlr Cloud goes: its link stops working and its comments go. The file on{" "}
+        {props.document.machine} stays, and the next push uploads it again.
       </p>
     </Dialog>
   );
