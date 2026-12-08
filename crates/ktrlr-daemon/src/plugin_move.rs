@@ -70,7 +70,11 @@ fn run(inner: &Arc<Inner>, input: &PieceMoveIn, moving: bool) -> Result<PieceMov
         crate::inbox::rename_workflow_id(inner, &from, &to, Some(&rewrite.text))?;
         crate::pieces::move_job_switches(inner, PieceKind::Workflow, &from, &to)?;
     } else {
-        crate::inbox::write_new_workflow(inner, &to, &rewrite.text)?;
+        crate::inbox::share_scope(inner, &to, &from)?;
+        if let Err(e) = crate::inbox::write_new_workflow(inner, &to, &rewrite.text) {
+            crate::inbox::forget_scope(inner, &to);
+            return Err(e);
+        }
     }
     Ok(PieceMoveOut {
         machine: LOCAL.to_owned(),

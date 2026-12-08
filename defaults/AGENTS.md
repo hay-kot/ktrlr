@@ -3525,7 +3525,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   for a `$inbox.<key>` the plugin does not declare, and for a `plugin.yaml` with
   comments that already has `inboxes:` (the error gives the lines to add).
   `ktrl plugin copy workflow <id> --to <plugin>` writes the same file and keeps the
-  original; the copy starts switched off everywhere. `ktrl plugin move workspace
+  original; the copy starts switched off everywhere. On this machine the copy finds the
+  original's script and cron items, so switching the copy on and the original off
+  delivers nothing twice: whichever runs owns those items. `ktrl plugin move workspace
   <key> --to <plugin>` moves a workspace folder into the plugin's `workspaces/` as
   `<plugin>:<name>`; its chats, schedule state and switches, memories and Drive
   project follow. It is refused while a chat could be resumed (delete it first: the

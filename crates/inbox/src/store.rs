@@ -77,6 +77,8 @@ CREATE TABLE start_baselines (
 CREATE TABLE start_items (
   machine TEXT NOT NULL, workflow TEXT NOT NULL, node TEXT NOT NULL, item TEXT NOT NULL, recorded_at INTEGER NOT NULL,
   PRIMARY KEY (machine, workflow, node, item));
+", "
+CREATE TABLE workflow_scopes (workflow TEXT PRIMARY KEY, scope TEXT NOT NULL);
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -986,8 +988,49 @@ impl InboxStore {
         for table in ["node_kv", "notify_baselines", "notify_occurrences", "start_baselines", "start_items"] {
             moved += tx.execute(&format!("UPDATE {table} SET workflow = ?2 WHERE workflow = ?1"), params![from, to])?;
         }
+        // A renamed copy keeps sharing; copies of a renamed original follow its items to the new id.
+        tx.execute("UPDATE workflow_scopes SET workflow = ?2 WHERE workflow = ?1", params![from, to])?;
+        tx.execute("UPDATE workflow_scopes SET scope = ?2 WHERE scope = ?1", params![from, to])?;
+        tx.execute("DELETE FROM workflow_scopes WHERE workflow = scope", [])?;
         tx.commit()?;
         Ok(moved)
+    }
+
+    /// The workflow id whose exec and cron items `workflow`'s sources make and update: its own, or the original's for a copy
+    /// (`share_scope`).
+    pub fn workflow_scope(&self, workflow: &str) -> Result<String, InboxError> {
+        let scope: Option<String> = self.conn.query_row("SELECT scope FROM workflow_scopes WHERE workflow = ?", params![workflow], |row| row.get(0)).optional()?;
+        Ok(scope.unwrap_or_else(|| workflow.to_owned()))
+    }
+
+    /// Makes the exec and cron sources of `copy` key their items as `original`'s do (`<original>/<node>`), so a copy that takes
+    /// over from its original finds the same items instead of making a second one per key (t-cmewt8xw). GitHub items are keyed by
+    /// host and are shared anyway. A copy of a copy shares the first original's.
+    pub fn share_scope(&mut self, copy: &str, original: &str) -> Result<(), InboxError> {
+        let scope = self.workflow_scope(original)?;
+        if scope == copy {
+            return self.forget_scope(copy);
+        }
+        self.conn.execute("INSERT OR REPLACE INTO workflow_scopes (workflow, scope) VALUES (?, ?)", params![copy, scope])?;
+        Ok(())
+    }
+
+    /// Hands `source` the memberships other sources hold on the exec and cron items of `scope` (`<workflow>/<node>`), so the source
+    /// that answers for those items now decides when one leaves its inbox. A copy and its original share a scope; whichever runs
+    /// last owns its items, and one the other delivered still leaves when it ends (t-cmewt8xw). Returns how many moved.
+    pub fn claim_scope_members(&mut self, scope: &str, source: &str) -> Result<usize, InboxError> {
+        let tx = self.conn.transaction()?;
+        let scoped = "SELECT id FROM items WHERE key_kind IN ('exec', 'cron') AND key_scope = ?1";
+        tx.execute(&format!("INSERT OR IGNORE INTO memberships (inbox, item_id, source) SELECT inbox, item_id, ?2 FROM memberships WHERE source != ?2 AND item_id IN ({scoped})"), params![scope, source])?;
+        let moved = tx.execute(&format!("DELETE FROM memberships WHERE source != ?2 AND item_id IN ({scoped})"), params![scope, source])?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Forgets what `share_scope` recorded for `workflow`.
+    pub fn forget_scope(&mut self, workflow: &str) -> Result<(), InboxError> {
+        self.conn.execute("DELETE FROM workflow_scopes WHERE workflow = ?", params![workflow])?;
+        Ok(())
     }
 
     /// Deletes the `kv` rows of the nodes of `workflow` that are not in `live`: a script node left the workflow file, or the workflow is gone.
@@ -1659,6 +1702,24 @@ mod tests {
             store.count_migration(&migration).unwrap(),
             MigrationCounts::default()
         );
+    }
+
+    /// t-cmewt8xw: a copy keys its exec items as its original does, a copy of the copy too, and they follow a rename of either.
+    #[test]
+    fn a_copy_shares_its_originals_item_scope_through_renames() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        assert_eq!(store.workflow_scope("work").unwrap(), "work", "a workflow keys its own");
+        store.share_scope("lab:work", "work").unwrap();
+        store.share_scope("pantry:work", "lab:work").unwrap();
+        assert_eq!((store.workflow_scope("lab:work").unwrap(), store.workflow_scope("pantry:work").unwrap()), ("work".to_owned(), "work".to_owned()));
+        store.rename_workflow("work", "ops:work").unwrap();
+        assert_eq!(store.workflow_scope("lab:work").unwrap(), "ops:work", "the copies follow the original's items");
+        store.rename_workflow("lab:work", "lab:daily").unwrap();
+        assert_eq!(store.workflow_scope("lab:daily").unwrap(), "ops:work", "a renamed copy keeps sharing");
+        store.share_scope("ops:work", "lab:daily").unwrap();
+        assert_eq!(store.workflow_scope("ops:work").unwrap(), "ops:work", "sharing its own scope records nothing new");
+        store.forget_scope("lab:daily").unwrap();
+        assert_eq!(store.workflow_scope("lab:daily").unwrap(), "lab:daily");
     }
 
     #[test]

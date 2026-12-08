@@ -7768,6 +7768,77 @@ fn moving_a_workflow_into_a_plugin_keys_its_inboxes_and_keeps_its_items_and_a_co
     assert_eq!(kind(&refused), "invalid", "a workflow that is there already is refused: {refused}");
 }
 
+/// t-cmewt8xw: switching a copy on and its original off delivered every exec item a second time, because exec items were keyed by
+/// the workflow's own id. A copy keys them as its original does, and a move takes the key with it, so whichever runs finds the same
+/// items: one per source key in each inbox, after every swap.
+#[test]
+fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
+    let h = Harness::start();
+    fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
+    let mut conn = h.conn();
+    let builds = new_inbox(&mut conn, "Builds");
+    let prs = new_inbox(&mut conn, "Reviews");
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}]"#);
+    let dir = h.paths.data_home.display();
+    let command = serde_json::to_string(EXEC_LISTING).unwrap();
+    let text = format!(
+        "name: Feeds\nnodes:\n  - id: builds\n    type: exec\n    command: {command}\n    timeout: 5s\n    env: {{ LIST_DIR: \"{dir}\" }}\n  - {{ id: to-builds, type: deliver, inbox: {builds} }}\n  - {{ id: prs, type: github, query: \"is:open is:pr\" }}\n  - {{ id: to-prs, type: deliver, inbox: {prs} }}\nwires:\n  - {{ from: builds, to: to-builds }}\n  - {{ from: prs, to: to-prs }}\n"
+    );
+    conn.call("workflow.put", json!({"workflow": "feeds", "text": text})).unwrap();
+    wait_until("both sources to deliver", || item_titles(&mut conn, &builds).len() == 2 && item_titles(&mut conn, &prs).len() == 2);
+    let once = |conn: &mut Conn, step: &str| {
+        let mut got = (item_titles(conn, &builds), item_titles(conn, &prs));
+        got.0.sort();
+        got.1.sort();
+        assert_eq!(got, (vec!["Build 1".to_owned(), "Build 2".to_owned()], vec!["Add inbox".to_owned(), "Fix poll".to_owned()]), "{step}: one item per key in each inbox");
+    };
+    // Waits for a poll of each source after a swap: the exec command runs, and `gh` searches.
+    let poll_both = |conn: &mut Conn| {
+        let searched = gh_polls(&h);
+        refresh_exec(&h, conn, &builds);
+        conn.call("workflow.refresh", json!({"inbox": prs})).unwrap();
+        wait_until("a search", || gh_polls(&h) > searched);
+        std::thread::sleep(Duration::from_millis(300));
+    };
+
+    conn.call("plugin.new", json!({"name": "lab"})).unwrap();
+    conn.call("plugin.copy", json!({"kind": "workflow", "piece": "feeds", "to": "lab"})).unwrap();
+    wait_until("the copy to load", || job_row_maybe(&mut conn, "workflow:lab:feeds").is_some());
+    conn.call("plugin_job.set", json!({"job": "workflow:feeds", "on": false})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:lab:feeds", "on": true})).unwrap();
+    poll_both(&mut conn);
+    once(&mut conn, "the copy took over");
+
+    // A new key reaches the same items whichever workflow runs it.
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}, {"id": "b3", "title": "Build 3"}]"#);
+    refresh_exec(&h, &mut conn, &builds);
+    wait_until("the copy to deliver the new key", || item_titles(&mut conn, &builds).len() == 3);
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}]"#);
+    conn.call("plugin_job.set", json!({"job": "workflow:lab:feeds", "on": false})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:feeds", "on": true})).unwrap();
+    poll_both(&mut conn);
+    once(&mut conn, "the original took back over");
+
+    // A move: the same workflow file, moved with its state into a plugin whose inboxes are its own.
+    let more_builds = new_inbox(&mut conn, "More builds");
+    let more_prs = new_inbox(&mut conn, "More reviews");
+    let more = text.replace("name: Feeds", "name: More").replace(&builds, &more_builds).replace(&prs, &more_prs);
+    conn.call("workflow.put", json!({"workflow": "more", "text": more})).unwrap();
+    wait_until("both sources to deliver", || item_titles(&mut conn, &more_builds).len() == 2 && item_titles(&mut conn, &more_prs).len() == 2);
+    conn.call("plugin.new", json!({"name": "pantry"})).unwrap();
+    conn.call("plugin.move", json!({"kind": "workflow", "piece": "more", "to": "pantry"})).unwrap();
+    wait_until("the moved workflow to load", || job_row_maybe(&mut conn, "workflow:pantry:more").is_some());
+    let searched = gh_polls(&h);
+    refresh_exec(&h, &mut conn, &more_builds);
+    conn.call("workflow.refresh", json!({"inbox": more_prs})).unwrap();
+    wait_until("a search", || gh_polls(&h) > searched);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut got = (item_titles(&mut conn, &more_builds), item_titles(&mut conn, &more_prs));
+    got.0.sort();
+    got.1.sort();
+    assert_eq!(got, (vec!["Build 1".to_owned(), "Build 2".to_owned()], vec!["Add inbox".to_owned(), "Fix poll".to_owned()]), "the move: one item per key in each inbox");
+}
+
 #[test]
 fn moving_a_workspace_into_a_plugin_keeps_its_schedule_switch_and_a_copy_takes_only_its_authored_files() {
     let h = Harness::start();

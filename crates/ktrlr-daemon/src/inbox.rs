@@ -1471,6 +1471,18 @@ pub(crate) fn write_new_workflow(inner: &Arc<Inner>, id: &str, text: &str) -> Re
     Ok(())
 }
 
+/// A copy of workflow `original` named `copy` finds the original's exec and cron items (`Store::share_scope`). Written before the
+/// copy's file, so its first poll already keys them that way.
+pub(crate) fn share_scope(inner: &Arc<Inner>, copy: &str, original: &str) -> Result<(), RpcError> {
+    inner.state().inbox.store.share_scope(copy, original).map_err(store_error)
+}
+
+pub(crate) fn forget_scope(inner: &Arc<Inner>, workflow: &str) {
+    if let Err(e) = inner.state().inbox.store.forget_scope(workflow) {
+        tracing::warn!(error = %e, workflow, "cannot forget a copy's item scope");
+    }
+}
+
 fn undo_inbox_rename(state: &mut State, from: &str, to: &str) {
     if let Err(e) = state.inbox.store.rename_workflow(from, to) {
         tracing::error!(error = %e, from, to, "cannot move a workflow's inbox rows back after its rename failed");
@@ -1809,6 +1821,8 @@ fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::Recomm
 
 struct Job {
     address: String,
+    /// `<workflow>/<node>` for the exec and cron items it makes: the original's workflow id for a plugin copy.
+    scope: String,
     source: Source,
     /// The workflow as it was when the job was made, with its graph.
     workflow: Workflow,
@@ -1842,6 +1856,13 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 continue;
             }
             let address = workflow.address(&node.id);
+            let scope = match inbox.store.workflow_scope(&workflow.id) {
+                Ok(scope) => format!("{scope}/{}", node.id),
+                Err(e) => {
+                    tracing::warn!(error = %e, workflow = %workflow.id, "cannot read the workflow's item scope; it keys its own");
+                    address.clone()
+                }
+            };
             let scripts: Vec<_> = workflow
                 .scripts()
                 .map(|(node, script)| (&node.id, script))
@@ -1859,6 +1880,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 .unwrap_or_default();
             jobs.push(Job {
                 address,
+                scope,
                 source: source.clone(),
                 workflow: workflow.clone(),
                 node: node.id.clone(),
@@ -2187,7 +2209,7 @@ fn route_snapshot(
     for (node, inbox) in &job.deliveries {
         let mut keys: Vec<String> = Vec::new();
         for message in run.landed.get(node).into_iter().flatten() {
-            let observation = match route::observation(message, job.source.type_name(), &job.source.key_scope(&job.address)) {
+            let observation = match route::observation(message, job.source.type_name(), &job.source.key_scope(&job.scope)) {
                 Ok(observation) => observation,
                 Err(error) => {
                     tracing::warn!(inbox = %inbox, %error, "inbox dropped a message");
@@ -2427,9 +2449,15 @@ fn record_scripts(
 /// The items this source holds, not archived, that `observations` leave out.
 fn missing_items(inner: &Arc<Inner>, job: &Job, observations: &[Observation]) -> Vec<(String, String)> {
     let present: Vec<&str> = observations.iter().map(|o| o.key_id.as_str()).collect();
-    let state = inner.state();
+    let mut state = inner.state();
     if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
         return Vec::new();
+    }
+    // A complete answer speaks for every item of its scope, also the ones a copy or original that shares it delivered.
+    if job.source.answers_completely()
+        && let Err(error) = state.inbox.store.claim_scope_members(&job.source.key_scope(&job.scope), &job.address)
+    {
+        tracing::warn!(source = %job.address, %error, "cannot take over the items of the source's scope");
     }
     match state.inbox.store.absent_members(&job.address, &[]) {
         Ok(items) => items.into_iter().filter(|item| item.archived_at.is_none() && !present.contains(&item.key_id.as_str())).map(|item| (item.id, item.key_id)).collect(),
@@ -2579,6 +2607,9 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
             changed.push(id.clone());
         }
         ids.push(id);
+    }
+    if job.source.answers_completely() {
+        state.inbox.store.claim_scope_members(&job.source.key_scope(&job.scope), &job.address).map_err(store_failed)?;
     }
     let mut keep: Vec<String> = Vec::new();
     for item in state.inbox.store.absent_members(&job.address, &ids).map_err(store_failed)? {
