@@ -4339,11 +4339,11 @@ still fail a rule the schema can't express (an id used twice, a wire to a node
 that does not exist): the daemon's problems in step 8 have the last word.
 
 1. Find the own collection: `ktrl plugin collection list` (the first row; its
-   `path` holds `ktrlr-plugins.yaml`). Making the plugin's entry is the
-   person's call: ask them to run `ktrl plugin new <id> --description "..."`
-   (an agent's session is refused). It makes `<id>/workspaces/`, adds the entry
-   and switches the plugin on here. Don't add the entry to the index by hand to
-   get around that. The id is `[a-z0-9-]`, no `--`, not `scratch` or `ktrlr`,
+   `path` holds `ktrlr-plugins.yaml`). Make the plugin with
+   `ktrl plugin new <id> --description "..."`, and tell the person which id
+   you made. It makes `<id>/workspaces/`, adds the entry and switches the
+   plugin on here, so prefer it to writing the entry into the index by hand.
+   The id is `[a-z0-9-]`, no `--`, not `scratch` or `ktrlr`,
    and it stays: workspace keys (`<id>:<name>`), workflow ids
    (`<id>:<stem>`), job switches, inputs, secrets, inbox bindings and Drive
    projects (`workspaces/<id>--<name>`) are all keyed by it.
@@ -4461,11 +4461,11 @@ that does not exist): the daemon's problems in step 8 have the last word.
    plugin's page in Settings (`ktrlr do app.settings '{"section": "plugin:lab"}'`).
 
 What only the person runs (an agent's session is refused, so say the command
-and ask): `plugin new` and `plugin add`, `plugin collection add|remove`,
+and ask): `plugin add`, `plugin collection add|remove`,
 `plugin install|update|pin|remove`, `plugin source trust|untrust`,
-`plugin secret set|unset` and `cloud login|logout`. Switching plugins and jobs,
-setting inputs and bindings, and `plugin copy|move` are open to agents: say what
-you switched.
+`plugin secret set|unset` and `cloud login|logout`. Making a plugin
+(`plugin new`), switching plugins and jobs, setting inputs and bindings, and
+`plugin copy|move` are open to agents: say what you made or switched.
 
 To share a plugin, put its collection in git (a repo with
 `ktrlr-plugins.yaml` at the top) and tag a release `<id>-v<semver>`: others
@@ -4529,8 +4529,8 @@ use as a release.
   `path:`, written `~/...` under the home folder) and switches it on there; the id
   defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
   makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
-  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id, and are the
-  person's call like collection changes. Deleting the workspace at the top of an
+  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id. `plugin add`
+  is the person's call like collection changes; agents may run `plugin new`. Deleting the workspace at the top of an
   outside path removes its plugin's entry; the folder stays. The root's old
   `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
   an outside-path plugin named after the folder (two folders with one name get the

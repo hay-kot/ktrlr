@@ -15,7 +15,7 @@ const TOOLSET: &str = "plugins";
 /// The message of the refusal an agent gets for adding or removing a collection.
 pub const PERSON_ONLY: &str = "choosing which plugins and collections a machine lists is the person's call";
 /// Its hint.
-pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin add|new, or ktrl plugin collection add|remove";
+pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin add, or ktrl plugin collection add|remove; to make a plugin, use plugin.new";
 
 fn local() -> String {
     LOCAL.to_owned()
@@ -393,7 +393,7 @@ impl Op for PluginNew {
         summary: "Make an empty plugin in the machine's own collection",
         guidance: "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry to ktrlr-plugins.yaml and switches it on there. \
                    Refused when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]`, or when the folder exists. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Open to agents: an agent makes the plugin itself and says which one it made.",
     };
     type In = PluginNewIn;
     type Out = PluginRow;

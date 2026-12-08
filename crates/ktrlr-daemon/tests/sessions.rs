@@ -2948,7 +2948,7 @@ fn plugin_add_lists_an_outside_folder_and_refuses_the_rest() {
 }
 
 #[test]
-fn an_agent_cannot_add_or_make_a_plugin() {
+fn an_agent_can_make_a_plugin_but_not_add_an_outside_folder() {
     let h = chat_harness();
     let outside = tempfile::tempdir().unwrap();
     let mut conn = h.conn();
@@ -2956,10 +2956,10 @@ fn an_agent_cannot_add_or_make_a_plugin() {
     let id = created["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &id);
     let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
-    for (method, params) in [("plugin.add", json!({"path": outside.path().to_str().unwrap()})), ("plugin.new", json!({"name": "mine"}))] {
-        let error = agent.call(method, params).unwrap_err();
-        assert!(message(&error).contains("person"), "{method}: {error}");
-    }
+    let error = agent.call("plugin.add", json!({"path": outside.path().to_str().unwrap()})).unwrap_err();
+    assert!(message(&error).contains("person"), "{error}");
+    let made = agent.call("plugin.new", json!({"name": "mine"})).unwrap();
+    assert_eq!((made["name"].as_str(), made["enabled"].as_bool()), (Some("mine"), Some(true)), "{made}");
 }
 
 /// A connection whose `hello` names `session` and sends `token`.

@@ -20,7 +20,7 @@ static EDITING: Mutex<()> = Mutex::new(());
 
 pub fn plugin_index_handlers(router: &mut Router) {
     router.bind_free::<PluginAdd>(|inner, caller, input| add(inner, caller, &input));
-    router.bind_free::<PluginNew>(|inner, caller, input| new(inner, caller, &input));
+    router.bind_free::<PluginNew>(|inner, _caller, input| new(inner, &input));
 }
 
 fn invalid(message: String) -> RpcError {
@@ -140,8 +140,9 @@ fn add(inner: &Arc<Inner>, caller: Option<&Caller>, input: &PluginAddIn) -> Resu
     row_of(inner, &name)
 }
 
-fn new(inner: &Arc<Inner>, caller: Option<&Caller>, input: &PluginNewIn) -> Result<PluginRow, RpcError> {
-    refuse_agent(caller)?;
+/// Open to agents, unlike plugin.add: it only makes an empty folder inside the machine's own collection, which an agent could write
+/// by hand anyway, and lists no folder from elsewhere on the disk.
+fn new(inner: &Arc<Inner>, input: &PluginNewIn) -> Result<PluginRow, RpcError> {
     this_machine(&input.machine)?;
     let name = input.name.trim().to_owned();
     let registry = with_registry(inner, Clone::clone);
@@ -183,7 +184,7 @@ mod tests {
     use ktrlr_ops::agent::plugins::PERSON_ONLY;
 
     #[test]
-    fn an_agent_is_refused_at_the_hub_and_on_the_machine_and_the_index_stays() {
+    fn an_agent_may_make_a_plugin_but_adding_an_outside_folder_is_refused_at_the_hub_and_on_the_machine() {
         let dir = tempfile::tempdir().unwrap();
         let paths = ktrlr_proto::Paths::under(dir.path());
         let collection = dir.path().join("plugins");
@@ -200,14 +201,22 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
         for machine in ["local", "box"] {
-            for (method, params) in [("plugin.add", json!({"machine": machine, "path": outside})), ("plugin.new", json!({"machine": machine, "name": "lab"}))] {
-                let refused = crate::call(inner, Some(&agent), method, params).unwrap_err();
-                assert_eq!(refused.message, PERSON_ONLY, "{machine} {method}: the hub refuses before it forwards");
-            }
+            let refused = crate::call(inner, Some(&agent), "plugin.add", json!({"machine": machine, "path": outside})).unwrap_err();
+            assert_eq!(refused.message, PERSON_ONLY, "{machine}: the hub refuses before it forwards");
         }
         let here = crate::call_here(inner, Some(&agent), "plugin.add", json!({"path": outside})).unwrap_err();
         assert_eq!(here.message, PERSON_ONLY, "a call that reaches the handler is refused there too");
         assert_eq!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap(), index);
+
+        let made = crate::call(inner, Some(&agent), "plugin.new", json!({"name": "lab"})).unwrap();
+        assert_eq!((made["name"].as_str(), made["enabled"].as_bool()), (Some("lab"), Some(true)), "{made}");
+        assert!(collection.join("lab").join("workspaces").is_dir());
+        assert!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap().contains("name: lab"));
+        let taken = crate::call(inner, Some(&agent), "plugin.new", json!({"name": "lab"})).unwrap_err();
+        assert_ne!(taken.message, PERSON_ONLY, "a taken id is refused for its own reason: {}", taken.message);
+        for name in ["ktrlr", "scratch", "Bad_Name"] {
+            assert!(crate::call(inner, Some(&agent), "plugin.new", json!({"name": name})).is_err(), "{name} is refused for an agent too");
+        }
         let added = crate::call(inner, Some(&Caller::free("s-1")), "plugin.add", json!({"path": outside})).unwrap();
         assert_eq!(added["name"], "outside", "an unproved session name is a person's call");
         daemon.stop();

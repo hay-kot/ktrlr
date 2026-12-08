@@ -22269,7 +22269,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry to ktrlr-plugins.yaml and switches it on there. Refused when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]`, or when the folder exists. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry to ktrlr-plugins.yaml and switches it on there. Refused when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]`, or when the folder exists. Open to agents: an agent makes the plugin itself and says which one it made.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

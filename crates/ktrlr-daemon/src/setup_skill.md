@@ -53,7 +53,7 @@ Do each step only if it is not done. Each one ends with a check that it worked.
 
 An agent's call is refused for these. Explain the step, give the exact command, and let them run it (in a terminal, or with `!` in front in this chat):
 
-- making or adding a plugin: `ktrl plugin new <id>`, `ktrl plugin add <path>`
+- listing a folder from elsewhere as a plugin: `ktrl plugin add <path>` (making a new one, `ktrl plugin new <id>`, is open to you)
 - adding or removing a plugin collection: `ktrl plugin collection add <path>`
 - installing, updating, pinning or removing a plugin, and trusting a source: `ktrl plugin install ...`, `ktrl plugin source trust <source>`
 - setting a plugin secret: `ktrl plugin secret set <plugin> <key>` (it reads the value from stdin; never ask for a secret in the chat)

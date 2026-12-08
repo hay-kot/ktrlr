@@ -20,7 +20,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "plugin_binding.list" => merged_list(inner, caller, "plugin_binding.list", "bindings", params),
         "plugin_input.list" => merged_list(inner, caller, "plugin_input.list", "inputs", params),
         // A forwarded call carries no caller on the other machine, so the refusal for an agent is made here, whichever machine it names.
-        "plugin_collection.add" | "plugin_collection.remove" | "plugin.add" | "plugin.new" => match crate::plugins::refuse_agent(caller) {
+        "plugin_collection.add" | "plugin_collection.remove" | "plugin.add" => match crate::plugins::refuse_agent(caller) {
             Ok(()) => by_machine(inner, method, params),
             Err(e) => Routed::Done(Err(e)),
         },
