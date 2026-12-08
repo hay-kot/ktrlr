@@ -11,13 +11,14 @@ use gpui::*;
 
 use super::data::User;
 use super::memory_data::{FeedbackRow, MemoryDetail, Relocation, RevisionRow, relocations, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
+use super::memory_query::{self, Query};
 use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RelocateEvent, RelocateForm, RetireEvent, RetireForm};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
 use crate::settings::{color as c, z};
 use crate::ui::list_nav::{self, Edge, Nav, NavKey, PAGE, nav_key, step};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Button, ButtonKind, Icon, SelectItem, sidebar_icons, tokens};
+use crate::ui::{self, Button, ButtonKind, Icon, QueryEvent, QueryField, SelectItem, sidebar_icons, tokens};
 use serde_json::{Value, json};
 
 const LIST: Spec = Spec { key: "drive.memories.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
@@ -46,13 +47,16 @@ pub(super) struct Memories {
     feedback: Option<(Entity<FeedbackForm>, Subscription)>,
     /// The selected memory's changes while History is open: None while it is closed.
     history: Option<Load<Vec<RevisionRow>>>,
+    /// The filter over the list, made when the page first opens (it needs a window).
+    search: Option<(Entity<QueryField>, Subscription)>,
+    query: Query,
     /// A write of the selected memory is with the daemon: its actions wait.
     writing: bool,
 }
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, relocate: None, feedback: None, history: None, writing: false }
+        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, relocate: None, feedback: None, history: None, search: None, query: Query::default(), writing: false }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -65,6 +69,11 @@ impl Memories {
             Some((_, Load::Ready(list))) => &list.rows,
             _ => &[],
         }
+    }
+
+    /// The rows the filter lets through, in the list's order.
+    fn shown_rows(&self) -> impl Iterator<Item = &MemoryRow> {
+        self.rows().iter().filter(|r| self.query.matches(r))
     }
 }
 
@@ -112,6 +121,7 @@ impl DriveView {
             }
             *load = Load::from_result(result.map_err(SharedString::from));
             let ready = matches!(load, Load::Ready(_));
+            this.refresh_memory_filter(cx);
             // A memory that left the list (deleted, retired, moved to another scope) is not shown on.
             let selected = this.memories.selected.clone();
             match selected {
@@ -143,6 +153,7 @@ impl DriveView {
     /// Shows the page in the reader's place, with `memory` selected when given.
     pub fn open_memories(&mut self, memory: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.memories.open = true;
+        self.ensure_memory_search(window, cx);
         if self.memories.list.is_none() {
             self.load_memories(window, cx);
         }
@@ -168,9 +179,49 @@ impl DriveView {
         self.memories.rows().iter().find(|r| crate::daemon::own_id(&r.id) == own).map(|r| r.title.clone())
     }
 
-    /// The ids the list shows, top to bottom.
+    /// The ids the list shows, top to bottom: the filter's.
     pub fn listed_memories(&self) -> Vec<String> {
-        self.memories.rows().iter().map(|r| r.id.clone()).collect()
+        self.memories.shown_rows().map(|r| r.id.clone()).collect()
+    }
+
+    fn ensure_memory_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.memories.search.is_some() {
+            return;
+        }
+        let field = cx.new(|cx| QueryField::new("drive-memories-search", "Filter", &memory_query::GRAMMAR, window, cx).sidebar(memory_query::HINT));
+        let subscription = cx.subscribe_in(&field, window, |this, field, event: &QueryEvent, window, cx| match event {
+            QueryEvent::Change(text) => this.set_memory_filter(text, cx),
+            QueryEvent::MenuClosed => {}
+            QueryEvent::Escape => {
+                field.update(cx, |f, cx| f.set_text(String::new(), false, window, cx));
+                this.set_memory_filter("", cx);
+            }
+        });
+        self.memories.search = Some((field, subscription));
+        self.refresh_memory_filter(cx);
+    }
+
+    fn set_memory_filter(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.memories.query = Query::parse(text);
+        self.refresh_memory_filter(cx);
+        cx.notify();
+    }
+
+    /// The Filter dropdown's values follow the rows read and the text.
+    fn refresh_memory_filter(&mut self, cx: &mut Context<Self>) {
+        let Some((field, _)) = &self.memories.search else { return };
+        let text = field.read(cx).text(cx);
+        let fields = memory_query::fields(self.memories.rows(), &text);
+        let extra = std::collections::HashMap::from([("is".to_owned(), memory_query::IS.iter().map(|w| (*w).to_owned()).collect())]);
+        field.update(cx, |f, cx| f.set_fields(fields, extra, cx));
+    }
+
+    #[cfg(test)]
+    pub fn filter_memories_for_test(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.memories.search.as_ref().expect("the page made its filter").0.clone();
+        field.update(cx, |f, cx| f.set_text(text.to_owned(), false, window, cx));
+        // Text set from code sends no Change, as a person's typing does.
+        self.set_memory_filter(text, cx);
     }
 
     fn select_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,7 +255,8 @@ impl DriveView {
     /// Up, Down, Home, End and the Page keys move the selection itself while the page has the keyboard: the
     /// list has a detail pane, so the row that is selected is the row that is open (as in Runs and the Inbox).
     pub(super) fn memories_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.memories.open || keystroke.modifiers.modified() || self.tree_focus.contains_focused(window, cx) || self.memories.edit.is_some() || self.memories.retire.is_some() || self.memories.relocate.is_some() {
+        let typing = self.memories.search.as_ref().is_some_and(|(f, _)| f.read(cx).typing(window, cx));
+        if !self.memories.open || typing || keystroke.modifiers.modified() || self.tree_focus.contains_focused(window, cx) || self.memories.edit.is_some() || self.memories.retire.is_some() || self.memories.relocate.is_some() {
             return false;
         }
         let key = match nav_key(&keystroke.key) {
@@ -312,9 +364,13 @@ impl DriveView {
         let note = match &self.memories.list {
             None => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
             Some((_, Load::Failed(e))) => Some(ui::failed_note("drive-memories-failed", e.clone(), ui::Place::List, Some(retry_button("drive-memories-retry", cx)))),
+            Some((_, Load::Ready(list))) if !list.rows.is_empty() && self.memories.shown_rows().next().is_none() => Some(ui::empty_hint("No memory matches the filter.").into_any_element()),
             Some((_, load)) => ui::load_note("drive-memories-note", load, |list| list.rows.is_empty(), &empty_text, ui::Place::List),
         };
-        let rows: Vec<AnyElement> = self.memories.rows().iter().map(|row| self.memory_row(row, cx)).collect();
+        let rows: Vec<AnyElement> = self.memories.shown_rows().map(|row| self.memory_row(row, cx)).collect();
+        let search = self.memories.search.as_ref().map(|(field, _)| {
+            div().debug_selector(|| "drive-memories-search-row".into()).flex().flex_none().items_center().h(z(ui::shell::BAR)).pl(z(16.0)).pr(z(8.0)).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(field.clone()))
+        });
         let strip_lines = match &self.memories.list {
             Some((_, Load::Ready(list))) => list.unreachable.iter().map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
             _ => Vec::new(),
@@ -334,6 +390,7 @@ impl DriveView {
             .panel("drive-memories-edge", |v: &mut Self| &mut v.memories.width, cx)
             .flex()
             .flex_col()
+            .children(search)
             .child(list)
             .children(ui::connection_strip::strip("drive-memories-machine-errors", strip_lines));
         let adding = self.memories.edit.as_ref().filter(|(form, _)| form.read(cx).is_new()).map(|(form, _)| form.clone().into_any_element());
@@ -1308,5 +1365,28 @@ mod tests {
         click(cx, "drive-memory-relocate-cancel");
         view.read_with(cx, |v, _| assert!(v.memories.relocate.is_none()));
         let _ = form;
+    }
+
+    #[gpui::test]
+    fn the_filter_narrows_the_list_and_says_when_nothing_matches(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        store.added.lock().unwrap().push("mem-b".into());
+        view.update_in(cx, |v, window, cx| v.load_memories(window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("drive-memories-search-row").is_some(), "the filter sits over the list");
+        view.update_in(cx, |v, window, cx| v.filter_memories_for_test("author:person", window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-b"], "the added one is a person's"));
+        view.update_in(cx, |v, window, cx| v.filter_memories_for_test("-author:person build", window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-a"], "words match the title"));
+        view.update_in(cx, |v, window, cx| v.filter_memories_for_test("status:retired", window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |v, _| assert!(v.listed_memories().is_empty()));
+        assert!(cx.debug_bounds("drive-memories-note").is_none() && cx.debug_bounds("drive-memory-mem-a").is_none(), "no row, and no 'no memories yet'");
+        view.update_in(cx, |v, window, cx| v.filter_memories_for_test("", window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-a", "mem-b"]));
     }
 }

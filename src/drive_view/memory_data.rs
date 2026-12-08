@@ -58,6 +58,11 @@ pub struct MemoryRow {
     pub status: String,
     /// A person verified it (`memory.approve`).
     pub approved: bool,
+    /// `agent` or `person`: what the filter's `author:` reads.
+    pub author_kind: String,
+    /// Kept out of other users' lists.
+    pub private: bool,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -89,6 +94,9 @@ impl MemoryList {
                     updated_at: text(m, "updated_at"),
                     status: text(m, "status"),
                     approved: m["approved"].as_bool().unwrap_or(false),
+                    author_kind: if m["author_kind"] == "agent" { "agent" } else { "person" }.to_owned(),
+                    private: m["visibility"] == "private",
+                    tags: m["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
                 })
             })
             .collect();

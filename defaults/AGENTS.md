@@ -1064,7 +1064,11 @@ The main ones:
   machine, the same list on each machine's personal project. While daemon.json
   names no user, a line under its Memories row asks for your name and opens the
   welcome, whose first step sets it. Rows of a machine that did not answer show faded, as last seen, and the machine
-  shows in the strip under the list. Retired memories stay listed, faded. New
+  shows in the strip under the list. Retired memories stay listed, faded. The
+  filter over the list takes `scope:` (a whole scope, or a kind such as `repo`
+  or `user`), `kind:`, `status:`, `author:agent|person`, `tag:`, `machine:` and
+  `is:approved|private`, a comma list each and `-` to negate; other words match
+  the title. New
   memory in the page's top bar adds one: it applies to the shown project's
   scope unless the person picks another Drive project's (a repository, a
   workspace, a machine's `global` or their own `user` scope, which alone can be

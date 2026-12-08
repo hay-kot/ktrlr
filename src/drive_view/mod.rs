@@ -16,6 +16,7 @@ pub mod images;
 mod memories;
 pub mod memory_data;
 mod memory_form;
+mod memory_query;
 mod code;
 mod picture;
 mod search;
