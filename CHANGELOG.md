@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- A workflow can start a chat: a `chat` node starts an unattended chat in an agent workspace for each new message, at most `max_live` at a time (default 1). With a `cron` source it runs a workspace prompt on a schedule from a workflow.
+
 ### Improvements
 
 - Each repo in Sessions and each workspace in Chats is its own rounded box, with its name larger and bolder and no count or letter mark. A colour picked for a group tints its name, and a session's colour square moves to the end of its row, so every session name starts on the same edge.

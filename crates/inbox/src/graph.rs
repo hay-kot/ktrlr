@@ -17,6 +17,7 @@ fn field_order(kind: &str) -> &'static [&'static str] {
         "script" => &["code", "outputs", "timeout"],
         "deliver" => &["inbox"],
         "notify" => &["title", "body", "level", "cooldown"],
+        "chat" => &["workspace", "machine", "prompt", "max_live"],
         _ => &[],
     }
 }
@@ -28,7 +29,7 @@ pub fn ports(workflow: &Workflow) -> Value {
         let (inputs, outputs) = match &node.kind {
             NodeKind::Source(_) => (0, 1),
             NodeKind::Script(script) => (1, script.outputs),
-            NodeKind::Deliver(_) | NodeKind::Notify(_) => (1, 0),
+            NodeKind::Deliver(_) | NodeKind::Notify(_) | NodeKind::Start(_) => (1, 0),
         };
         ports.insert(node.id.clone(), json!({"inputs": inputs, "outputs": outputs}));
     }
@@ -465,6 +466,7 @@ mod tests {
             ("script", "code: return msg;\n    outputs: 2\n    timeout: 1s"),
             ("deliver", "inbox: in-1"),
             ("notify", "title: t\n    body: b\n    level: needs\n    cooldown: 1h"),
+            ("chat", "workspace: homelab\n    machine: box\n    prompt: p\n    max_live: 2"),
         ] {
             let text = format!("nodes:\n  - id: a\n    type: {kind}\n    {example}\n");
             parse_one(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));

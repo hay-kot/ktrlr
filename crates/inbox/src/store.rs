@@ -70,6 +70,13 @@ CREATE INDEX notify_occurrences_seen ON notify_occurrences(seen_at);
 ALTER TABLE folders ADD COLUMN parent TEXT;
 ", "
 ALTER TABLE folders ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;
+", "
+CREATE TABLE start_baselines (
+  machine TEXT NOT NULL, workflow TEXT NOT NULL, node TEXT NOT NULL, baselined_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, workflow, node));
+CREATE TABLE start_items (
+  machine TEXT NOT NULL, workflow TEXT NOT NULL, node TEXT NOT NULL, item TEXT NOT NULL, recorded_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, workflow, node, item));
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -255,6 +262,15 @@ pub struct MigrationCounts {
 
 /// What a notify node recorded before, as `notify::History` reads it.
 pub type NotifyHistory = crate::notify::History;
+
+/// What a start node recorded about the message ids of one poll.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StartHistory {
+    /// The node has had its first poll.
+    pub baselined: bool,
+    /// The ids the node recorded: started, or seen at its first poll.
+    pub recorded: std::collections::HashSet<String>,
+}
 
 /// What `prune` removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -995,6 +1011,38 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// What a start node recorded about `items` (message ids), and whether it has had its first poll.
+    pub fn start_history(&self, workflow: &str, node: &str, items: &[String]) -> Result<StartHistory, InboxError> {
+        let baselined = self
+            .conn
+            .query_row("SELECT 1 FROM start_baselines WHERE machine = ? AND workflow = ? AND node = ?", params![LOCAL, workflow, node], |_| Ok(()))
+            .optional()?
+            .is_some();
+        let mut statement = self.conn.prepare("SELECT item FROM start_items WHERE machine = ? AND workflow = ? AND node = ? AND item IN (SELECT value FROM json_each(?))")?;
+        let recorded = statement
+            .query_map(params![LOCAL, workflow, node, serde_json::to_string(items).unwrap_or_default()], |row| row.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(StartHistory { baselined, recorded })
+    }
+
+    /// Records a start node's first poll: every id it saw, so none of them starts later. A node that had its first poll is left as it is.
+    pub fn start_baseline(&mut self, workflow: &str, node: &str, now: i64, items: &[String]) -> Result<(), InboxError> {
+        let tx = self.conn.transaction()?;
+        if tx.execute("INSERT OR IGNORE INTO start_baselines (machine, workflow, node, baselined_at) VALUES (?, ?, ?, ?)", params![LOCAL, workflow, node, now])? == 1 {
+            for item in items {
+                tx.execute("INSERT OR IGNORE INTO start_items (machine, workflow, node, item, recorded_at) VALUES (?, ?, ?, ?, ?)", params![LOCAL, workflow, node, item, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records that a start node starts `item`. False when it was recorded already, so two polls never start one id twice.
+    pub fn start_claim(&mut self, workflow: &str, node: &str, item: &str, now: i64) -> Result<bool, InboxError> {
+        let inserted = self.conn.execute("INSERT OR IGNORE INTO start_items (machine, workflow, node, item, recorded_at) VALUES (?, ?, ?, ?, ?)", params![LOCAL, workflow, node, item, now])?;
+        Ok(inserted == 1)
     }
 
     /// Deletes the `kv` rows that expired before `now`.
@@ -1855,6 +1903,24 @@ mod tests {
             "another workflow's rows stay"
         );
         assert_eq!(store.kv_keys("w", "a", "", 0, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_start_node_baselines_once_and_claims_each_id_once() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let items = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert_eq!(store.start_history("w", "n", &items).unwrap(), StartHistory::default());
+        store.start_baseline("w", "n", 1000, &items[..1]).unwrap();
+        store.start_baseline("w", "n", 2000, &items).unwrap();
+        let history = store.start_history("w", "n", &items).unwrap();
+        assert!(history.baselined);
+        assert_eq!(history.recorded, ["a".to_owned()].into(), "a second baseline records nothing");
+        assert!(store.start_claim("w", "n", "b", 3000).unwrap());
+        assert!(!store.start_claim("w", "n", "b", 4000).unwrap(), "an id is claimed once");
+        assert!(!store.start_claim("w", "n", "a", 4000).unwrap(), "a baselined id is never started");
+        assert_eq!(store.start_history("w", "n", &items).unwrap().recorded.len(), 2);
+        let other = store.start_history("w", "other", &items).unwrap();
+        assert!(!other.baselined && other.recorded.is_empty());
     }
 
     #[test]

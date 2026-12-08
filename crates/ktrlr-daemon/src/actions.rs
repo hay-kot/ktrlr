@@ -393,7 +393,7 @@ fn start_launch(inner: &Arc<Inner>, spec: RunSpec, launch: &LaunchSession, subje
 
 /// The item's title as a session name: the characters a name allows, at most `MAX_LENGTH` with a short suffix, so a second launch from the
 /// same item does not fail on a name that is taken. An item with no usable title takes the action's label.
-fn session_name(title: &str, label: &str) -> String {
+pub(crate) fn session_name(title: &str, label: &str) -> String {
     let clean = |text: &str| -> String {
         let spaced: String = text.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '/' | '-') { c } else { ' ' }).collect();
         let words: Vec<&str> = spaced.split_whitespace().collect();

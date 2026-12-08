@@ -7201,6 +7201,67 @@ fn notify_rows(conn: &mut Conn) -> Vec<Value> {
     conn.call("notification.list", json!({"kind": "inbox"})).unwrap()["notifications"].as_array().unwrap().clone()
 }
 
+fn workflow_chats(conn: &mut Conn) -> Vec<Value> {
+    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "ci/triage").collect()
+}
+
+#[test]
+fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_max_live() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}", "url": "https://ci.example/b/{n}"}}"#);
+    set_listing(&h, &format!("[{}]", build(1)));
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: home\n    prompt: \"Look at {{title}}: {{url}}\"\nwires:\n  - { from: builds, to: triage }\n");
+    write_workflow(&h, "ci", &text);
+    wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(workflow_chats(&mut conn).is_empty(), "the first poll only records");
+
+    set_listing(&h, &format!("[{}, {}, {}]", build(1), build(2), build(3)));
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("a chat for the first new build", || workflow_chats(&mut conn).len() == 1);
+    let chat = workflow_chats(&mut conn)[0].clone();
+    assert_eq!((chat["workspace"].as_str(), chat["props"]["ktrlr.workflow_item"].as_str()), (Some(HOME), Some("b2")), "{chat}");
+    assert!(chat["name"].as_str().unwrap().starts_with("Build 2"), "{chat}");
+    let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
+    assert!(line.contains("\"triage\" node of the workflow \"Ci\"") && line.contains("Look at Build 2: https://ci.example/b/2") && line.contains("ktrl session end"), "{line}");
+    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (1, Some("succeeded"), chat["id"].as_str()), "{runs}");
+
+    refresh_exec(&h, &mut conn, &ci);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(workflow_chats(&mut conn).len(), 1, "max_live 1 holds build 3 while the chat of build 2 is active");
+
+    conn.call("session.stop", json!({"session": chat["id"]})).unwrap();
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the held build to start", || workflow_chats(&mut conn).len() == 2);
+    let items: Vec<String> = workflow_chats(&mut conn).iter().map(|chat| chat["props"]["ktrlr.workflow_item"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(items, ["b2", "b3"], "each id starts once, and build 1 never");
+}
+
+#[test]
+fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(&h, "[]");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: nowhere\n    prompt: go\nwires:\n  - { from: builds, to: triage }\n");
+    write_workflow(&h, "ci", &text);
+    let node_error = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "chat").map(|row| row["error"].clone());
+    wait_until("the chat node to show", || node_error(&mut conn).is_some());
+    refresh_exec(&h, &mut conn, &ci);
+
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}]"#);
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the failed start to show on the node", || node_error(&mut conn).is_some_and(|error| error.as_str().is_some_and(|text| text.contains("nowhere"))));
+    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str()), (1, Some("failed")), "{runs}");
+    refresh_exec(&h, &mut conn, &ci);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"].as_array().unwrap().len(), 1, "a failed start is not retried");
+}
+
 #[test]
 fn a_notify_node_baselines_its_first_poll_then_raises_one_inbox_notification_per_new_item() {
     let h = Harness::start();

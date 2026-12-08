@@ -423,13 +423,17 @@ fn chat_name(schedule: &Schedule, at: &ZonedDateTime) -> String {
 
 /// What a scheduled agent starts with: who it is, that nobody watches, the task, and how to end the chat so the next fire is not blocked.
 fn framed_prompt(source: &ScheduleSource, schedule: &Schedule) -> String {
+    unattended_prompt(&format!("the scheduled task \"{}\"", schedule.display_name()), &source.name, &schedule.prompt, "A chat left active blocks this schedule's next run.")
+}
+
+/// The first message of a chat nobody watches: `started_as` says what started it (`the scheduled task "x"`), and `left_active` what a
+/// chat that does not end holds up.
+pub(crate) fn unattended_prompt(started_as: &str, workspace: &str, task: &str, left_active: &str) -> String {
     format!(
-        "You are running as the scheduled task \"{}\" in the \"{}\" workspace. Nobody is watching this chat. Do the task below without asking questions; if something blocks you, say what it is and stop.\n\n{}\n\n\
+        "You are running as {started_as} in the \"{workspace}\" workspace. Nobody is watching this chat. Do the task below without asking questions; if something blocks you, say what it is and stop.\n\n{}\n\n\
          When your task is complete you MUST end this session. Run this command, exactly as written, as your last step:\n\n    ktrl session end\n\n\
-         ktrlr stops this chat a few seconds later and keeps its record. Anything worth keeping belongs in a file or a document, not in this conversation. A chat left active blocks this schedule's next run.",
-        schedule.display_name(),
-        source.name,
-        schedule.prompt.trim_end()
+         ktrlr stops this chat a few seconds later and keeps its record. Anything worth keeping belongs in a file or a document, not in this conversation. {left_active}",
+        task.trim_end()
     )
 }
 

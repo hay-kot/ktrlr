@@ -3661,7 +3661,7 @@ wires:
 - An item a script drops is handled like one the search stopped returning: it
   is looked up, and leaves the inbox unless it was archived.
 - A wire must name nodes of the workflow, `out` must exist on its node, a source
-  node takes no wire in, a `deliver` or `notify` node has none out, and wires
+  node takes no wire in, a `deliver`, `notify` or `chat` node has none out, and wires
   cannot make a cycle. A script that does not compile is a workflow error, so the last good
   version keeps running. Each machine runs its own workflows and scripts.
 
@@ -3723,6 +3723,39 @@ wires:
   example after a link came back, is not shown. Call `input.active` yourself
   only to say the person is at an app; the app id is `app-` and 8 lowercase
   letters or digits.
+
+A `chat` node starts an unattended chat in an agent workspace for each new
+message that reaches it. Like `notify`, it takes one input, has no output, and
+keeps a source polled on its own. With a `cron` source it does what a workspace
+schedule does, from a workflow.
+
+```yaml
+nodes:
+  - { id: failing, type: exec, command: ./failing-builds.sh, timeout: 30s }
+  - id: triage
+    type: chat
+    workspace: homelab        # required: the workspace's key, the last part of its id
+    machine: box              # optional: the workspace's machine, default this one
+    prompt: "Find out why {{title}} fails: {{url}}"   # required: a template over the message
+    max_live: 1               # 1 to 20, default 1
+wires:
+  - { from: failing, to: triage }
+```
+
+- The chat starts on the workspace's machine, in its folder, with its command,
+  named after the message's `title`. Its first message is `prompt` with the
+  message filled in (the same templates as `notify`), framed as a scheduled
+  chat's is: nobody watches, and the agent ends the chat with `ktrl session end`.
+- The node starts once per message `id`, ever. Its first poll only records the
+  ids it sees, so wiring it to a source that already holds items starts nothing.
+- At most `max_live` of the node's chats are active or still starting. A
+  message over the cap is not recorded, so a later poll starts it once a chat
+  ends. The count reads the sessions' `ktrlr.workflow` prop (`<workflow>/<node>`);
+  `ktrlr.workflow_item` holds the message `id`.
+- The node does not wait for the chat to end. Each start is a `workflow.start`
+  run linked to the chat. A start that fails is a failed run and shows on the
+  node's row in `workflow list` sources, and it is not tried again.
+- `workflow preview` lists what would reach the node and starts nothing.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in the inboxes it delivers to, and an

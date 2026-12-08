@@ -112,6 +112,10 @@ pub(crate) struct InboxState {
     scripts: BTreeMap<String, ScriptStatus>,
     /// By notify node address: why its last poll could not record or raise a notification. A node that worked has no entry.
     notify_errors: BTreeMap<String, String>,
+    /// By start node address: why its last starts failed. A node whose last starts worked has no entry.
+    start_errors: BTreeMap<String, String>,
+    /// By start node address: the turn its start threads take (`workflow_starts`).
+    start_turns: BTreeMap<String, Arc<Mutex<()>>>,
     /// How many times each workflow was loaded, so the poller knows when to compile its scripts again.
     generations: BTreeMap<String, u64>,
     /// What each source returned in its last poll, by source address, for `workflow.preview`. The settings it was polled with come first.
@@ -119,6 +123,17 @@ pub(crate) struct InboxState {
 }
 
 impl InboxState {
+    pub(crate) fn set_start_error(&mut self, address: &str, error: Option<String>) {
+        match error {
+            Some(error) => self.start_errors.insert(address.to_owned(), error),
+            None => self.start_errors.remove(address),
+        };
+    }
+
+    pub(crate) fn start_turn(&mut self, address: &str) -> Arc<Mutex<()>> {
+        Arc::clone(self.start_turns.entry(address.to_owned()).or_default())
+    }
+
     pub(crate) fn new(store: InboxStore) -> Self {
         InboxState {
             store,
@@ -128,6 +143,8 @@ impl InboxState {
             sources: BTreeMap::new(),
             scripts: BTreeMap::new(),
             notify_errors: BTreeMap::new(),
+            start_errors: BTreeMap::new(),
+            start_turns: BTreeMap::new(),
             generations: BTreeMap::new(),
             snapshots: BTreeMap::new(),
         }
@@ -696,7 +713,7 @@ fn sources_of(store: &InboxStore, workflow: &Workflow, inbox: Option<&str>) -> V
                 .into_iter()
                 .filter_map(|(_, inbox)| inbox)
                 .collect();
-            let notifies = inbox.is_none() && !workflow.notifies_of(&node.id).is_empty();
+            let notifies = inbox.is_none() && (!workflow.notifies_of(&node.id).is_empty() || !workflow.starts_of(&node.id).is_empty());
             notifies || (!fed.is_empty() && inbox.is_none_or(|wanted| fed.iter().any(|target| target == wanted)))
         })
         .map(|node| workflow.address(&node.id))
@@ -829,11 +846,13 @@ fn accept(inner: &Arc<Inner>, folder: &Path, workflow: Workflow, text: String) {
         .filter(|node| matches!(node.kind, NodeKind::Notify(_)))
         .map(|node| node.id.clone())
         .collect();
+    let starts: Vec<String> = workflow.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Start(_))).map(|node| node.id.clone()).collect();
     {
         let mut state = inner.state();
         *state.inbox.generations.entry(id.clone()).or_default() += 1;
         state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{id}/")) || scripts.iter().any(|node| *address == format!("{id}/{node}")));
         state.inbox.notify_errors.retain(|address, _| !address.starts_with(&format!("{id}/")) || notifies.iter().any(|node| *address == format!("{id}/{node}")));
+        state.inbox.start_errors.retain(|address, _| !address.starts_with(&format!("{id}/")) || starts.iter().any(|node| *address == format!("{id}/{node}")));
         if let Err(e) = state.inbox.store.kv_retain_nodes(&id, &scripts) {
             tracing::warn!(error = %e, workflow = %id, "cannot drop the kv rows of script nodes that left a workflow");
         }
@@ -883,6 +902,7 @@ fn remove(inner: &Arc<Inner>, folder: &Path, stem: &str) {
     state.inbox.generations.remove(stem);
     state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     state.inbox.notify_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
+    state.inbox.start_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     if let Err(e) = state.inbox.store.kv_retain_nodes(stem, &[]) {
         tracing::warn!(error = %e, workflow = stem, "cannot drop the kv rows of a removed workflow");
     }
@@ -964,6 +984,7 @@ fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOu
                     ("deliver".to_owned(), None, inbox.deliver_error(deliver))
                 }
                 NodeKind::Notify(_) => ("notify".to_owned(), None, inbox.notify_errors.get(&address).cloned()),
+                NodeKind::Start(start) => (start.type_name().to_owned(), None, inbox.start_errors.get(&address).cloned()),
                 NodeKind::Script(_) => {
                     let status = inbox.scripts.get(&address);
                     (
@@ -1166,6 +1187,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
                 let error = match &node.kind {
                     NodeKind::Deliver(deliver) => state.inbox.deliver_error(deliver),
                     NodeKind::Notify(_) => state.inbox.notify_errors.get(&workflow.address(&node.id)).cloned(),
+                    NodeKind::Start(_) => state.inbox.start_errors.get(&workflow.address(&node.id)).cloned(),
                     _ => None,
                 };
                 if let Some(error) = error {
@@ -1302,6 +1324,10 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
                 NodeKind::Notify(_) => {
                     let ids = run.notified.get(&node.id).into_iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
                     ("notify", ids, None)
+                }
+                NodeKind::Start(start) => {
+                    let ids = run.started.get(&node.id).into_iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
+                    (start.type_name(), ids, None)
                 }
                 NodeKind::Deliver(deliver) => {
                     let mut ids: Vec<String> = run
@@ -1444,7 +1470,8 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 .filter_map(|(node, target)| Some((node.clone(), target.clone()?)))
                 .collect();
             let notifies: Vec<_> = workflow.notifies_of(&node.id).into_iter().map(|(node, notify)| (&node.id, notify)).collect();
-            if deliveries.is_empty() && notifies.is_empty() {
+            let starts: Vec<_> = workflow.starts_of(&node.id).into_iter().map(|(node, start)| (&node.id, start)).collect();
+            if deliveries.is_empty() && notifies.is_empty() && starts.is_empty() {
                 continue;
             }
             let address = workflow.address(&node.id);
@@ -1452,7 +1479,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 .scripts()
                 .map(|(node, script)| (&node.id, script))
                 .collect();
-            let signature = format!("{source:?}{reached:?}{scripts:?}{notifies:?}{:?}", workflow.wires);
+            let signature = format!("{source:?}{reached:?}{scripts:?}{notifies:?}{starts:?}{:?}", workflow.wires);
             let status = inbox.sources.entry(address.clone()).or_default();
             if status.signature != signature {
                 status.signature.clone_from(&signature);
@@ -1740,7 +1767,8 @@ fn poll(inner: &Arc<Inner>, jobs: &[Job], runtimes: &mut HashMap<String, (u64, S
     let looked_up = look_up_missing(inner, jobs, &observed);
     for (job, observed) in jobs.iter().zip(observed) {
         let verdicts = verdicts(job, &observed, &looked_up);
-        settle(inner, job, observed.routed, &verdicts);
+        let starts = settle(inner, job, observed.routed, &verdicts);
+        crate::workflow_starts::spawn(inner, starts);
     }
 }
 
@@ -1762,11 +1790,12 @@ fn observe(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, S
 }
 
 /// Writes a poll's outcome, unless the workflow reloaded since the job was made: its answer is for settings that are gone, and the
-/// reload already queued a new poll.
-fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdicts: &HashMap<String, Option<String>>) {
+/// reload already queued a new poll. Returns what the start nodes it reaches have to start, for the caller to start once the state
+/// lock is released.
+fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdicts: &HashMap<String, Option<String>>) -> Vec<crate::workflow_starts::Pending> {
     let mut state = inner.state();
     if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
-        return;
+        return Vec::new();
     }
     let now = now_ms();
     if let Ok(routed) = &routed {
@@ -1775,6 +1804,10 @@ fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdict
     if let Ok(routed) = &routed {
         raise_notifications(&mut state, job, routed, now);
     }
+    let starts = match &routed {
+        Ok(routed) => pending_starts(&mut state.inbox, job, routed, now),
+        Err(_) => Vec::new(),
+    };
     let outcome = routed.and_then(|routed| apply(&mut state, job, &routed, verdicts, now));
     if let Err(error) = &outcome {
         tracing::warn!(source = %job.address, %error, "inbox poll failed");
@@ -1783,6 +1816,34 @@ fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdict
         status.last_poll_at = Some(now);
         status.error = outcome.err();
     }
+    starts
+}
+
+/// The messages of this poll that each start node the source reaches has not recorded. A node's first poll records every id it sees
+/// and starts nothing, so wiring a node to a source that holds items already does not start a session for each.
+fn pending_starts(inbox: &mut InboxState, job: &Job, routed: &Routed, now: i64) -> Vec<crate::workflow_starts::Pending> {
+    let mut pending = Vec::new();
+    for (node, start) in job.workflow.starts_of(&job.node) {
+        let address = job.workflow.address(&node.id);
+        let messages = routed.run.started.get(&node.id).map_or(&[][..], Vec::as_slice);
+        let ids: Vec<String> = messages.iter().filter_map(rules::occurrence).map(|(id, _)| id).collect();
+        let history = match inbox.store.start_history(&job.workflow.id, &node.id, &ids) {
+            Ok(history) => history,
+            Err(error) => {
+                inbox.start_errors.insert(address, error.to_string());
+                continue;
+            }
+        };
+        if !history.baselined {
+            if let Err(error) = inbox.store.start_baseline(&job.workflow.id, &node.id, now, &ids) {
+                inbox.start_errors.insert(address, error.to_string());
+            }
+            continue;
+        }
+        let messages = ::inbox::start::candidates(messages, &history.recorded).into_iter().map(|(id, message)| (id, message.clone())).collect();
+        pending.push(crate::workflow_starts::Pending { workflow_id: job.workflow.id.clone(), workflow_name: job.workflow.name.clone(), node: node.id.clone(), start: start.clone(), messages });
+    }
+    pending
 }
 
 /// Runs the notify nodes the source reaches over this poll's messages: records what they saw, then raises what is new. The record

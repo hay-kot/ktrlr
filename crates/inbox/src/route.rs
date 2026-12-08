@@ -43,6 +43,8 @@ pub struct Run {
     pub landed: BTreeMap<String, Vec<Value>>,
     /// The messages each notify node received, by node id.
     pub notified: BTreeMap<String, Vec<Value>>,
+    /// The messages each start node (chat) received, by node id.
+    pub started: BTreeMap<String, Vec<Value>>,
 }
 
 /// Compiles every script node of `workflow` into one runtime. The error names the node and the problem.
@@ -76,7 +78,7 @@ pub fn run(
             NodeKind::Script(script) => {
                 (inputs.remove(&node.id).unwrap_or_default(), script.outputs)
             }
-            NodeKind::Deliver(_) | NodeKind::Notify(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
+            NodeKind::Deliver(_) | NodeKind::Notify(_) | NodeKind::Start(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
         };
         let mut report = NodeReport { received: messages.len(), emitted: vec![PortReport::default(); outputs], ..NodeReport::default() };
         let mut ports: Vec<Vec<Value>> = vec![Vec::new(); outputs];
@@ -111,6 +113,10 @@ pub fn run(
             NodeKind::Notify(_) => {
                 report.emitted.clear();
                 run.notified.insert(node.id.clone(), messages);
+            }
+            NodeKind::Start(_) => {
+                report.emitted.clear();
+                run.started.insert(node.id.clone(), messages);
             }
         }
         for (port, messages) in ports.iter().enumerate() {

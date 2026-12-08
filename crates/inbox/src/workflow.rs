@@ -58,6 +58,18 @@
 //!     cooldown: 5m        # default, 0s to 24h
 //! ```
 //!
+//! A `chat` node starts an unattended chat in an agent workspace for each new message that reaches it, with no output of its own
+//! (`start.rs` has the rules: once per id, a first poll that only records, and `max_live`).
+//!
+//! ```yaml
+//!   - id: triage
+//!     type: chat
+//!     workspace: homelab     # the workspace's key
+//!     machine: box           # optional: default the workflow's machine
+//!     prompt: "Look at {{title}}: {{url}}"
+//!     max_live: 1            # default 1, at most 20
+//! ```
+//!
 //! `description` is optional Markdown on the workflow and on every node of every type. It is for people: the daemon never reads it as
 //! anything but text.
 //!
@@ -71,6 +83,8 @@ use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 
 pub use crate::cron::{CronSource, Missed};
+use crate::start;
+pub use crate::start::{Chat, Start};
 
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 100;
@@ -111,6 +125,7 @@ pub enum NodeKind {
     Script(Script),
     Deliver(Deliver),
     Notify(Notify),
+    Start(Start),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -286,6 +301,19 @@ impl Workflow {
             .collect()
     }
 
+    /// The start nodes a source node can reach, in the order of the nodes.
+    pub fn starts_of(&self, source: &str) -> Vec<(&Node, &Start)> {
+        let seen = self.reachable_from(source);
+        self.nodes
+            .iter()
+            .filter(|node| seen.contains(&node.id.as_str()))
+            .filter_map(|node| match &node.kind {
+                NodeKind::Start(start) => Some((node, start)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The nodes in an order where every wire goes from an earlier node to a later one. Workflow parsing refuses cycles, so every
     /// node is in the answer.
     pub fn topological_order(&self) -> Vec<&Node> {
@@ -375,6 +403,15 @@ struct RawDeliver {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawChat {
+    workspace: String,
+    machine: Option<String>,
+    prompt: String,
+    max_live: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawNotify {
     title: Option<String>,
     body: Option<String>,
@@ -432,6 +469,9 @@ pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
                     "wires[{index}]: {} -> {}: a notify node has no output",
                     wire.from, wire.to
                 ));
+            }
+            NodeKind::Start(start) => {
+                return Err(format!("wires[{index}]: {} -> {}: a {} node has no output", wire.from, wire.to, start.type_name()));
             }
         };
         if let NodeKind::Source(source) = &to.kind {
@@ -493,9 +533,10 @@ fn parse_node(value: Value) -> Result<Node, String> {
         "script" => NodeKind::Script(script(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "deliver" => NodeKind::Deliver(deliver(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "notify" => NodeKind::Notify(notify(rest).map_err(|e| format!("node {id:?}: {e}"))?),
+        "chat" => NodeKind::Start(Start::Chat(chat(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         other => {
             return Err(format!(
-                "node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify)"
+                "node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat)"
             ));
         }
     };
@@ -649,6 +690,20 @@ fn notify(rest: Value) -> Result<Notify, String> {
         return Err("cooldown is between 0s and 24h".into());
     }
     Ok(Notify { title, body, level, cooldown })
+}
+
+fn chat(rest: Value) -> Result<Chat, String> {
+    let raw: RawChat = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    let workspace = raw.workspace.trim().to_owned();
+    if workspace.is_empty() || workspace.contains('/') {
+        return Err(format!("workspace {workspace:?} is a workspace's key: the last part of its id"));
+    }
+    if raw.prompt.trim().is_empty() {
+        return Err("prompt is empty".into());
+    }
+    let machine = start::machine(raw.machine)?;
+    let max_live = start::max_live(raw.max_live, start::DEFAULT_CHAT_MAX_LIVE)?;
+    Ok(Chat { workspace, machine, prompt: raw.prompt, max_live })
 }
 
 /// `90s`, `1m`, `2h` or `1d`.
