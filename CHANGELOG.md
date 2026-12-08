@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.169] - 2026-12-08
+
 ### Features
 
 - `ktrlr-cloud accounts disable`, `enable` and `delete --yes` let a Ktrlr Cloud operator lock an account out at once or remove it with its documents. A deleted person's comments on other people's documents stay, shown as "someone".
