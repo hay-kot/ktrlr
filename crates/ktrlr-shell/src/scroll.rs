@@ -121,7 +121,8 @@ where
 
         // The wrapper's area has one content child, while script indices name
         // the content's children. Measure those without changing their layout.
-        let content = if let Some(index) = requested {
+        let content = if let Some(request) = requested {
+            let index = request.index;
             let items = ScrollHandle::default();
             let measured = items.clone();
             let area = scroll_handle.clone();
@@ -130,11 +131,12 @@ where
                 let Some(child) = measured.bounds_for_item(index) else { return };
                 let viewport = area.bounds();
                 let mut offset = area.offset();
+                let delta = |start, end, near, far| if request.top { near - start } else { reveal_delta(start, end, near, far) };
                 if axis.has_horizontal() {
-                    offset.x += reveal_delta(child.left(), child.right(), viewport.left(), viewport.right());
+                    offset.x += delta(child.left(), child.right(), viewport.left(), viewport.right());
                 }
                 if axis.has_vertical() {
-                    offset.y += reveal_delta(child.top(), child.bottom(), viewport.top(), viewport.bottom());
+                    offset.y += delta(child.top(), child.bottom(), viewport.top(), viewport.bottom());
                 }
                 if offset != area.offset() {
                     window.on_next_frame(move |window, _| {

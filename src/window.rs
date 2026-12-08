@@ -248,6 +248,16 @@ pub(crate) fn layout_path(name: &str) -> PathBuf {
     mods::plugin_layout_file(name).unwrap_or_else(|| file(&format!("layouts/{name}.json")))
 }
 
+/// `app.settings`'s section, anchor and machine, with the short form `plugin:<id>#<anchor>@<machine>` split out of the section.
+/// Plugin ids are `[a-z0-9-]`, so neither mark occurs in one; a part given as its own argument wins over the short form's.
+fn settings_target(section: Option<String>, anchor: Option<String>, machine: Option<String>) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(full) = section else { return (None, anchor, machine) };
+    let (rest, short_machine) = full.split_once('@').map_or((full.as_str(), None), |(rest, machine)| (rest, Some(machine)));
+    let (section, short_anchor) = rest.split_once('#').map_or((rest, None), |(section, anchor)| (section, Some(anchor)));
+    let given = |part: Option<&str>| part.filter(|part| !part.is_empty()).map(str::to_owned);
+    (Some(section.to_owned()), anchor.or_else(|| given(short_anchor)), machine.or_else(|| given(short_machine)))
+}
+
 /// Layout names on disk, in order: main first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
@@ -8642,7 +8652,7 @@ impl AppWindow {
             }
             "app.settings" => {
                 // Once: a second press doesn't stack another; asking for a section opens it there.
-                let section = Self::owned(a, "section");
+                let (section, anchor, machine) = settings_target(Self::owned(a, "section"), Self::owned(a, "anchor"), Self::owned(a, "machine"));
                 let open = self.overlays.iter().any(|o| o.id == "settings");
                 if open && section.is_some() {
                     self.close_overlay("settings", window, cx);
@@ -8651,7 +8661,7 @@ impl AppWindow {
                     // A share of the window, so a big window gives the pages room, held between a
                     // size the two columns fit and one past which lines get too long to read. A
                     // fixed height: the dialog keeps its size from section to section.
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 0.8, "height": 0.85, "minWidth": 760, "maxWidth": 1180, "minHeight": 520, "maxHeight": 860, "props": { "section": section } });
+                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 0.8, "height": 0.85, "minWidth": 760, "maxWidth": 1180, "minHeight": 520, "maxHeight": 860, "props": { "section": section, "anchor": anchor, "machine": machine } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -20474,6 +20484,22 @@ export default class SystemToast extends View {
         assert_eq!(again.len(), 1, "repeats keep the one toast");
         assert_eq!(again[0].0, first[0].0);
         assert!(again[0].1 >= first[0].1, "a repeat keeps it up at least as long");
+    }
+
+    #[test]
+    fn the_settings_short_form_splits_into_section_anchor_and_machine() {
+        let target = |section: Option<&str>, anchor: Option<&str>, machine: Option<&str>| {
+            let own = |part: Option<&str>| part.map(str::to_owned);
+            super::settings_target(own(section), own(anchor), own(machine))
+        };
+        let parts = |section: &str, anchor: Option<&str>, machine: Option<&str>| (Some(section.to_owned()), anchor.map(str::to_owned), machine.map(str::to_owned));
+        assert_eq!(target(Some("plugin:homelab#inputs@lab-agent-01"), None, None), parts("plugin:homelab", Some("inputs"), Some("lab-agent-01")));
+        assert_eq!(target(Some("plugin:homelab#jobs"), None, None), parts("plugin:homelab", Some("jobs"), None));
+        assert_eq!(target(Some("plugin:homelab@box"), None, None), parts("plugin:homelab", None, Some("box")));
+        assert_eq!(target(Some("plugin:homelab#@"), None, None), parts("plugin:homelab", None, None), "empty parts are left out");
+        assert_eq!(target(Some("look"), None, None), parts("look", None, None));
+        assert_eq!(target(Some("plugin:homelab#jobs@box"), Some("source"), Some("local")), parts("plugin:homelab", Some("source"), Some("local")), "arguments win");
+        assert_eq!(target(None, Some("jobs"), None), (None, Some("jobs".to_owned()), None));
     }
 
     #[test]

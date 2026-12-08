@@ -9,6 +9,7 @@
 
 ### Improvements
 
+- Links into a plugin's Settings page land on a section: `ktrlr do app.settings:plugin:<id>#<section>@<machine>` (or `anchor` and `machine` arguments) scrolls it to the top and marks it for a moment. Each problem on the page has a Go to link to the section that fixes it, and Open in Needs you goes there.
 - `ktrl plugin list` and `ktrl plugin show` give each plugin problem the section of the plugin's Settings page that fixes it, and the `ktrlr do` target that opens it there on the problem's machine.
 
 ## [0.1.168] - 2026-12-08

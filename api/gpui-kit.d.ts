@@ -21409,11 +21409,13 @@ declare module "gpui-base" {
 
   /** A plain scroll area's position. Create in init() and attach with track_scroll. */
   export interface ScrollHandle extends ScrollPosition {
-    /** Reveal the zero-based direct child with the smallest scroll needed.
+    /** Reveal the zero-based direct child. `"nearest"` (the default) scrolls the
+     * least that shows it, so a child already on screen stays put; `"top"` brings
+     * its top to the top of the area, as far as the content lets it scroll.
      * Works on plain overflow_*_scroll and overflow_*_scrollbar elements.
-     * Requests are consumed once, after layout; already visible children stay put.
+     * Requests are consumed once, after layout.
      */
-    scroll_to_item(index: number): void;
+    scroll_to_item(index: number, strategy?: "nearest" | "top"): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }

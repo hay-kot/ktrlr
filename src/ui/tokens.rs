@@ -137,6 +137,8 @@ pub mod motion {
     pub const SHORT: Duration = Duration::from_millis(200);
     /// One turn of a working spinner.
     pub const SPIN: Duration = Duration::from_millis(900);
+    /// How long a mark stays on what a link opened (a Settings section), before it fades out over `SHORT`.
+    pub const FLASH: Duration = Duration::from_millis(1600);
 }
 
 /// The scales as `shell()` gives them to a mod.
@@ -158,7 +160,7 @@ pub fn spec() -> Value {
             "row": size::ROW_ICON, "rowButton": size::ROW_BUTTON, "header": size::HEADER_ICON,
             "headerButton": size::HEADER_BUTTON, "chevron": size::CHEVRON,
         },
-        "motion": { "micro": motion::MICRO.as_millis() as u64, "short": motion::SHORT.as_millis() as u64, "spin": motion::SPIN.as_millis() as u64 },
+        "motion": { "micro": motion::MICRO.as_millis() as u64, "short": motion::SHORT.as_millis() as u64, "spin": motion::SPIN.as_millis() as u64, "flash": motion::FLASH.as_millis() as u64 },
     })
 }
 

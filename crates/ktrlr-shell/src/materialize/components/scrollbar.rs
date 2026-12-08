@@ -120,12 +120,16 @@ pub(in crate::materialize) fn track_scroll_position<E: StatefulInteractiveElemen
     }
     let mut element = element;
     let handle = if let Some(owned) = owned {
-        if let Some(index) = owned.pending.take() {
+        if let Some(request) = owned.pending.take() {
             let requested = owned.handle.clone();
             // Native scrolling needs the viewport and overflow from a completed layout.
             element = element.on_prepaint(move |_, window, _| {
                 window.on_next_frame(move |window, _| {
-                    requested.scroll_to_item(index);
+                    if request.top {
+                        requested.scroll_to_top_of_item(request.index);
+                    } else {
+                        requested.scroll_to_item(request.index);
+                    }
                     window.refresh();
                 });
             });

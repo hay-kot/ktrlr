@@ -1,7 +1,7 @@
 // App-owned settings mod. Writes changes immediately; no Save step.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
 import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
 import { SideWidth } from "ktrlr-ui";
 
@@ -12,6 +12,7 @@ const SETTING = shell().setting;
 const FADE = shell().fade;
 const ICON = shell().icon;
 const BAR = shell().bar;
+const MOTION = shell().motion;
 // Paths read in the terminal's face, as ids and code do.
 const mono = () => settings()?.font_family ?? "JetBrains Mono";
 const bytes = (n) => n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -27,10 +28,13 @@ const SECRET_SAVED = "settings.plugin-secret-saved";
 
 // A job table's machine column: wide enough for a machine's name over its switch.
 const JOB_COLUMN = 92;
+// The room between a plugin page's sections, each a child of the scrolling body.
+const PIECE_GAP = 20;
 
 // A plugin page's sections in page order, each drawn as `st-ppage-<anchor>`: what `app.settings` takes as `anchor`. Every section the
 // daemon names on a problem must be here (a ktrlr-daemon test reads this line).
 const PLUGIN_ANCHORS = ["problems", "machine", "inputs", "bindings", "jobs", "source"];
+const PLUGIN_SECTION_TITLES = { machine: "On this machine", inputs: "Inputs", bindings: "Inboxes and Drive", jobs: "Jobs", source: "Version and source" };
 // One machine's dot in an Installed row, and its name in the band above.
 const DOT_COLUMN = 52;
 const LEVEL = shell().status.level;
@@ -230,6 +234,16 @@ export default class Settings extends View {
     this.pluginToken = 0;
     this.pluginPending = {}; // "machine/plugin" -> the state a switch is going to
     this.pluginMachine = {}; // plugin id -> the machine its page shows, once picked
+    // A link into a plugin page: { id, anchor }, until the page has drawn and scrolled to it. A plugin no machine has opens All plugins.
+    this.reveal = null;
+    this.flash = null; // { anchor, fading } of the section a link scrolled to, marked for a moment
+    this.bodyScroll = ScrollHandle.new();
+    const linked = pluginPageId(this.section);
+    if (linked) {
+      const { anchor, machine } = props() ?? {};
+      if (machine) this.pluginMachine[linked] = machine;
+      this.reveal = { id: linked, anchor: anchor ?? null };
+    }
     this.navPlugins = null; // the plugin ids with a nav entry, fixed at the first good read after Settings opens
     this.jobPending = {}; // "machine/job" -> the state a job switch is going to
     this.installBusy = {}; // "machine/plugin" or "machine/source key" -> the action running on it
@@ -998,8 +1012,52 @@ export default class Settings extends View {
       }
       if (token !== this.pluginToken) return;
       this.pluginData = next;
+      this.landLink();
       cx.notify();
     });
+  }
+
+  // A link to a plugin that no machine has goes to All plugins instead of an empty page.
+  landLink() {
+    const want = this.reveal;
+    if (!want || this.section !== `plugin:${want.id}` || this.pluginData.error || this.pluginRowsOf(this.pluginData, want.id).length) return;
+    this.reveal = null;
+    this.section = "plugins";
+  }
+
+  // Shows a section of a plugin page: the link's target once the page has drawn it, scrolled to the top and marked for a moment.
+  goToSection(id, anchor, cx) {
+    this.reveal = { id, anchor };
+    cx.notify();
+  }
+
+  // Called by the page with the sections it drew, in order under its header (the body's first child).
+  revealAnchor(id, shown, cx) {
+    const want = this.reveal;
+    if (want?.id !== id) return;
+    this.reveal = null;
+    const at = want.anchor ? shown.indexOf(want.anchor) : -1;
+    if (at < 0) return;
+    this.bodyScroll.scroll_to_item(at + 1, "top");
+    const flash = (this.flash = { anchor: want.anchor, fading: false });
+    cx.timer.after(MOTION.flash, (cx) => {
+      if (this.flash !== flash) return;
+      flash.fading = true;
+      cx.notify();
+    });
+    cx.timer.after(MOTION.flash + MOTION.short, (cx) => {
+      if (this.flash !== flash) return;
+      this.flash = null;
+      cx.notify();
+    });
+  }
+
+  // A ring over the section a link opened, which fades out. It floats over the section, so nothing moves.
+  flashed(t, anchor, block) {
+    if (this.flash?.anchor !== anchor) return block;
+    return div().relative().child(block)
+      .child(div().id(`st-flash-${anchor}`).absolute().top(-6).bottom(-6).left(-8).right(-8).rounded(RADIUS.lg).border_2().border_color(t.pane_focus)
+        .opacity(this.flash.fading ? 0 : 1).transition("opacity", MOTION.short));
   }
 
   togglePlugin(row, cx) {
@@ -1617,9 +1675,10 @@ export default class Settings extends View {
     ];
   }
 
-  openPluginOn(id, machine, cx) {
+  openPluginOn(id, machine, cx, anchor = null) {
     this.pluginMachine[id] = machine;
     this.open(`plugin:${id}`, cx);
+    if (anchor) this.reveal = { id, anchor };
   }
 
   needRow(t, need, down) {
@@ -1657,7 +1716,7 @@ export default class Settings extends View {
       v_flex().gap(2)
         .child(line(`st-need-p-about-${key}`, first.piece ? `${first.piece}: ${first.message}` : first.message))
         .when(more > 0, (el) => el.child(line(`st-need-p-more-${key}`, more === 1 ? "1 more problem" : `${more} more problems`, t.dim))),
-      this.button(t, `st-need-open-${key}`, "Open", (_e, cx) => this.openPluginOn(r.name, r.machine, cx))));
+      this.button(t, `st-need-open-${key}`, "Open", (_e, cx) => this.openPluginOn(r.name, r.machine, cx, first.section))));
   }
 
   needsBlock(t, data, down) {
@@ -1845,12 +1904,24 @@ export default class Settings extends View {
       .when(Boolean(row.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(row.description)));
   }
 
-  // The picked machine's problems, then one line per other machine that has some; a click there shows that machine.
-  pluginProblems(t, id, row, rows) {
+  // The picked machine's problems, each with a link to the section that fixes it when the page has one, then one line per other
+  // machine that has some; a click there shows that machine.
+  pluginProblems(t, id, row, rows, shown, cx) {
     const others = rows.filter((r) => r !== row && r.problems.length);
     if (!row.problems.length && !others.length) return null;
+    const line = (p, i) => {
+      const key = `st-plugin-p-${row.machine}-${id}-${i}`;
+      const text = this.pluginProblemLine(t, key, p);
+      if (!shown.includes(p.section) || !PLUGIN_SECTION_TITLES[p.section]) return text;
+      return h_flex().w_full().gap(12).items_start()
+        .child(div().flex_1().min_w(0).child(text))
+        .child(div().id(`${key}-go`).flex_none().cursor_pointer().text_size(TEXT.body).line_height("17px").text_color(t.muted)
+          .hover((st) => st.text_color(t.foreground))
+          .on_click((_e, cx) => this.goToSection(id, p.section, cx))
+          .child(`Go to ${PLUGIN_SECTION_TITLES[p.section]}`));
+    };
     return v_flex().id("st-ppage-problems").w_full().gap(2).px(14).py(10).rounded(SETTING.radius).border_1().border_color(t.danger)
-      .children(row.problems.map((p, i) => this.pluginProblemLine(t, `st-plugin-p-${row.machine}-${id}-${i}`, p)))
+      .children(row.problems.map(line))
       .children(others.map((r) => div().id(`st-ppage-more-${r.machine}`).cursor_pointer().text_size(TEXT.body).line_height("17px").text_color(t.muted)
         .on_click((_e, cx) => this.pickPluginMachine(id, r.machine, cx))
         .child(`${r.problems.length === 1 ? "1 problem" : `${r.problems.length} problems`} on ${this.machineInText(r.machine)}`)));
@@ -1909,13 +1980,13 @@ export default class Settings extends View {
   pluginPage(t, id, cx) {
     this.keepPluginsFresh(cx);
     const data = this.pluginData;
-    if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
+    if (!data) return [div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...")];
     const rows = this.pluginRowsOf(data, id);
     if (!rows.length) {
-      return v_flex().w_full().gap(10)
+      return [v_flex().w_full().gap(10)
         .child(div().id("st-ppage-back").px(2).cursor_pointer().text_size(TEXT.body).text_color(t.muted).on_click((_e, cx) => this.open("plugins", cx)).child("All plugins"))
         .child(div().id("st-ppage-missing").px(2).text_size(TEXT.body).text_color(t.dim).child(`No machine has a plugin called ${id} now.`))
-        .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).text_color(t.danger).child(data.error)));
+        .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).text_color(t.danger).child(data.error)))];
     }
     const down = this.downMachines(data);
     const machine = this.pageMachine(id, rows);
@@ -1923,7 +1994,6 @@ export default class Settings extends View {
     const mine = (list) => (list ?? []).filter((x) => x.plugin === id && x.machine === machine);
     const jobs = this.jobGroups(data.jobs).get(id) ?? [];
     const sections = {
-      problems: () => this.pluginProblems(t, id, row, rows),
       machine: () => row.origin === "built-in" ? null : this.pluginSwitchBlock(t, id, row, rows, down),
       inputs: () => this.inputsBlock(t, mine(data.inputs), down.has(machine)),
       bindings: () => this.bindingsBlock(t, mine(data.bindings), down.has(machine)),
@@ -1933,12 +2003,36 @@ export default class Settings extends View {
         .child(this.jobsTable(t, "st-pjobs", jobs, data.machines.map((m) => m.name), down)) : null,
       source: () => this.pluginSourceBlock(t, id, row, down),
     };
-    const blocks = PLUGIN_ANCHORS.map((anchor) => sections[anchor]()).filter(Boolean);
-    return v_flex().w_full().gap(20)
-      .child(this.pluginPageHeader(t, id, row, rows, machine, down))
-      .children(blocks)
-      .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)))
-      .children([this.unreachableStrip(t, "st-ppage-down", data)].filter(Boolean));
+    const blocks = Object.fromEntries(Object.entries(sections).map(([anchor, build]) => [anchor, build()]));
+    blocks.problems = this.pluginProblems(t, id, row, rows, PLUGIN_ANCHORS.filter((anchor) => blocks[anchor]), cx);
+    const shown = PLUGIN_ANCHORS.filter((anchor) => blocks[anchor]);
+    this.revealAnchor(id, shown, cx);
+    // The body's direct children, one per section, so a link can scroll one to the top.
+    return [
+      this.pluginPageHeader(t, id, row, rows, machine, down),
+      ...shown.map((anchor) => this.flashed(t, anchor, blocks[anchor])),
+      data.error ? div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error) : null,
+      this.unreachableStrip(t, "st-ppage-down", data),
+    ].filter(Boolean);
+  }
+
+  // What the body shows, as its direct children: a plugin page's sections each on their own, so a link can scroll to one.
+  pagePieces(t, cx) {
+    const id = pluginPageId(this.section);
+    if (id) return this.pluginPage(t, id, cx);
+    return [
+      this.section === "setup" ? this.setupSection(t, cx)
+      : this.section === "look" ? this.look(t, cx)
+      : this.section === "features" ? this.featureToggles(t)
+      : this.section === "drive" ? this.drive(t)
+      : this.section === "plugins" ? this.pluginsSection(t, cx)
+      : this.section === "keyboard" ? this.keyboard(t)
+      : this.section === "machines" ? this.machines(t)
+      : this.section === "alerts" ? this.alerts(t, cx)
+      : this.section === "privacy" ? this.privacy(t)
+      : this.section === "config" ? this.configSection(t, cx)
+      : this.updates(t),
+    ];
   }
 
   // Config ---------------------------------------------------------------
@@ -2654,6 +2748,8 @@ export default class Settings extends View {
     this.section = id;
     this.picking = null;
     this.machineEdit = null;
+    this.reveal = null;
+    this.flash = null;
     this.handle.focus();
     if (id === "setup") this.runSetupChecks(cx);
     if (id === "config") this.loadConfig(this.configMachine, cx);
@@ -2821,6 +2917,7 @@ export default class Settings extends View {
     const compact = viewport.width / zoom < 700;
     this.keepPluginsFresh(cx);
     const nav = this.navList(t, waiting);
+    const pieces = this.pagePieces(t, cx);
     return h_flex()
       .id("settings")
       // The theme's own page colour under Settings, its bars' colour under the list of sections, and the
@@ -2893,43 +2990,19 @@ export default class Settings extends View {
               .id("st-body")
               .size_full()
               .overflow_y_scroll()
+              .track_scroll(this.bodyScroll)
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(
+              .children(pieces.map((piece, i) =>
                 div()
                   // Rows past this width read as two far-apart halves, label and control.
                   .max_w(PAGE_WIDTH)
                   .mx_auto()
                   .px(compact ? 14 : 28)
-                  .pt(compact ? 16 : 22)
+                  .pt(i === 0 ? (compact ? 16 : 22) : PIECE_GAP)
                   // Room under the last caption, so the end of a page never sits on the panel's edge.
-                  .pb(compact ? 32 : 44)
-                  .child(
-                    this.section === "setup"
-                      ? this.setupSection(t, cx)
-                    : this.section === "look"
-                      ? this.look(t, cx)
-                      : this.section === "features"
-                        ? this.featureToggles(t)
-                      : this.section === "drive"
-                        ? this.drive(t)
-                      : this.section === "plugins"
-                        ? this.pluginsSection(t, cx)
-                      : pluginPageId(this.section)
-                        ? this.pluginPage(t, pluginPageId(this.section), cx)
-                      : this.section === "keyboard"
-                        ? this.keyboard(t)
-                      : this.section === "machines"
-                        ? this.machines(t)
-                      : this.section === "alerts"
-                        ? this.alerts(t, cx)
-                        : this.section === "privacy"
-                          ? this.privacy(t)
-                        : this.section === "config"
-                          ? this.configSection(t, cx)
-                          : this.updates(t),
-                  ),
-              ),
+                  .when(i === pieces.length - 1, (el) => el.pb(compact ? 32 : 44))
+                  .child(piece))),
           )
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
       )

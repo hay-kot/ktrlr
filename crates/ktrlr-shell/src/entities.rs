@@ -181,7 +181,14 @@ enum Record {
 #[derive(Clone, Default)]
 pub(crate) struct PlainScrollHandle {
     pub(crate) handle: gpui::ScrollHandle,
-    pub(crate) pending: Rc<Cell<Option<usize>>>,
+    pub(crate) pending: Rc<Cell<Option<ScrollRequest>>>,
+}
+
+/// A script's `scroll_to_item(index, strategy)`: which direct child, and whether it goes to the top or only into view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScrollRequest {
+    pub(crate) index: usize,
+    pub(crate) top: bool,
 }
 
 // HERDR: script editor construction options, decoded before retaining any state.

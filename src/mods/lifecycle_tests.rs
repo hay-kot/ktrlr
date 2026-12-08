@@ -138,6 +138,64 @@ export default class extends View {
 }
 
 #[gpui::test]
+fn a_plain_mod_scroll_handle_brings_a_visible_child_to_the_top_when_asked(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    for overflow in ["overflow_y_scroll", "overflow_y_scrollbar"] {
+        let source = r#"
+import { View, div } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
+import { note } from "fixture";
+export default class extends View {
+  init(_, cx) {
+    this.scroll = ScrollHandle.new();
+    this.focus = cx.focus_handle();
+    this.focus.focus();
+  }
+  render() {
+    return div().size_full().track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        this.scroll.scroll_to_item(Number(e.key), "top");
+        cx.notify();
+      })
+      .child(div().id("area").flex().flex_col().w(40).h(120).OVERFLOW().track_scroll(this.scroll)
+        .children([0, 1, 2, 3, 4].map(i => div().id("item-" + i).w(40).h(40).flex_none()
+          .on_click(() => note(i)).child(String(i)))));
+  }
+}"#.replace("OVERFLOW", overflow);
+        let fixture = Fixture::new(&source);
+        let notes = Rc::new(RefCell::new(Vec::new()));
+        let calls = notes.clone();
+        ktrlr_shell::policy::set_default(Policy::new().with_host_module(
+            HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.number(0)? as usize);
+                Ok(HostValue::Null)
+            })
+        ).unwrap());
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
+        let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+        let settle = |visual: &mut VisualTestContext| for _ in 0..3 {
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        };
+        settle(&mut visual);
+        visual.simulate_keystrokes("1");
+        settle(&mut visual);
+        visual.simulate_click(gpui::point(gpui::px(20.), gpui::px(10.)), Default::default());
+        assert_eq!(*notes.borrow(), vec![1], "{overflow}: a child already on screen goes to the top");
+        visual.simulate_keystrokes("4");
+        settle(&mut visual);
+        visual.simulate_click(gpui::point(gpui::px(20.), gpui::px(10.)), Default::default());
+        assert_eq!(*notes.borrow(), vec![1, 2], "{overflow}: the last child goes only as far as the content scrolls");
+        visual.update(|window, _| window.remove_window());
+        visual.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn plain_mod_scroll_handles_reveal_children_once_without_moving_visible_items(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     for (overflow, horizontal) in [("overflow_x_scroll", true), ("overflow_x_scrollbar", true), ("overflow_y_scroll", false), ("overflow_y_scrollbar", false)] {

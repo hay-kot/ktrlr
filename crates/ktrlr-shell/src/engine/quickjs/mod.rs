@@ -6800,11 +6800,14 @@ globalThis.__gpui = (() => {
 
   const scrollHandle = (handle) => ({
     __handle: handle,
-    scroll_to_item: (index) => {
+    scroll_to_item: (index, strategy) => {
       if (!Number.isSafeInteger(index) || index < 0) {
         throw new TypeError("scroll_to_item(index) needs a whole, non-negative index");
       }
-      __scroll_to_item(handle, index);
+      if (strategy !== undefined && strategy !== "nearest" && strategy !== "top") {
+        throw new TypeError(`scroll_to_item(index, strategy): strategy is "nearest" or "top", not ${JSON.stringify(strategy)}`);
+      }
+      __scroll_to_item(handle, index, strategy === "top");
     },
     ...scrollPosition(handle),
     release: () => __scroll_release(handle),

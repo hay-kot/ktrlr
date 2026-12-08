@@ -745,8 +745,8 @@ export function shell(): {
   row: { tree: number; indent: number; sectionHeader: number; list: number; listTall: number; menu: number };
   icon: { row: number; rowButton: number; header: number; headerButton: number; chevron: number };
   /** Durations in ms: `micro` for hover and focus, `short` for a state change, `spin` for one turn of
-   *  a working spinner. */
-  motion: { micro: number; short: number; spin: number };
+   *  a working spinner, `flash` for how long a mark stays on what a link opened before it fades. */
+  motion: { micro: number; short: number; spin: number; flash: number };
   /** How each status reads, keyed by its word: the theme token to draw it in, its words, its chip tone
    *  and (agents) its rank, blocked highest. Use it instead of mapping a status yourself, e.g.
    *  `theme()[shell().status.agent[a.status].token]`. */
