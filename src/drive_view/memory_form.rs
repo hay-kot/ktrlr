@@ -1,5 +1,6 @@
 //! The Memories page's forms, drawn in the detail pane in place of the memory: New and Edit (where it applies,
-//! title, kind, tags, paths and the Markdown body) and Retire (why it no longer holds). They hold what the person types and say when they are
+//! title, kind, tags, paths and the Markdown body) and Retire (why it no longer holds). Feedback sits under the
+//! memory: a verdict with an optional note. They hold what the person types and say when they are
 //! done; the page makes the daemon writes.
 
 use gpui::prelude::FluentBuilder as _;
@@ -383,5 +384,102 @@ impl Render for RetireForm {
                     .child(Button::new("drive-memory-retire-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(RetireEvent::Cancel))))
                     .child(Button::new("drive-memory-retire-confirm", "Retire", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|this, _, _, cx| this.retire(cx)))),
             )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeedbackEvent {
+    /// A verdict, and the note when one was typed.
+    Send { verdict: &'static str, note: Option<String> },
+}
+
+/// Accurate or Wrong on the shown memory, with an optional note on why. The note clears once the daemon takes it.
+pub struct FeedbackForm {
+    note: Entity<InputState>,
+    error: Option<String>,
+    sending: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<FeedbackEvent> for FeedbackForm {}
+
+impl FeedbackForm {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let note = cx.new(|cx| line("", "Why, for the agents that recall it (optional)", window, cx));
+        let subscriptions = vec![cx.subscribe_in(&note, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) && this.error.take().is_some() {
+                cx.notify();
+            }
+        })];
+        FeedbackForm { note, error: None, sending: false, _subscriptions: subscriptions }
+    }
+
+    fn send(&mut self, verdict: &'static str, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        let note = self.note.read(cx).value().trim().to_owned();
+        self.sending = true;
+        cx.notify();
+        cx.emit(FeedbackEvent::Send { verdict, note: (!note.is_empty()).then_some(note) });
+    }
+
+    /// The daemon took the verdict: the note was for it.
+    pub fn sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sending = false;
+        self.note.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    pub fn failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.sending = false;
+        self.error = Some(error);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn set_note_for_test(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.note.update(cx, |s, cx| s.set_value(note.to_owned(), window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn note_for_test(&self, cx: &App) -> String {
+        self.note.read(cx).value().to_string()
+    }
+}
+
+impl Render for FeedbackForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
+        let focused = self.note.read(cx).focus_handle(cx).is_focused(window);
+        let verdict = |id: &'static str, label: &'static str, verdict: &'static str, tip: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("{id}-tip")))
+                .child(Button::new(id, label, ButtonKind::Secondary).compact().disabled(self.sending).on_click(cx.listener(move |this, _, _, cx| this.send(verdict, cx))))
+                .tooltip(move |_, cx| cx.new(|_| crate::ui::Tip(tip.into())).into())
+        };
+        div()
+            .debug_selector(|| "drive-memory-feedback-form".into())
+            .flex()
+            .flex_col()
+            .gap(z(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(z(8.0))
+                    .child(div().flex_1().min_w_0().child(text_field("Note", true, &self.note, focused)))
+                    // The buttons sit level with the field's box, not its label.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(8.0))
+                            .h(z(40.0))
+                            .child(verdict("drive-memory-accurate", "Accurate", "accurate", "It holds: adds 1 to its score", cx))
+                            .child(verdict("drive-memory-wrong", "Wrong", "wrong", "It is wrong: takes 2 from its score, and recall ranks it lower", cx)),
+                    ),
+            )
+            .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
     }
 }

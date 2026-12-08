@@ -1074,7 +1074,9 @@ The main ones:
   tags, paths for a repository's memory, and the Markdown body, in place;
   Cmd+Enter saves, Esc cancels), Approve (marks it Verified in every list, and
   recall ranks it first; Remove approval takes it back), Retire (asks why) or
-  Restore, and Delete. `drive.memory_delete {id}` is the page's Delete: a
+  Restore, and Delete. Under its body, Feedback shows the score and every
+  verdict, newest first, and Accurate (+1) or Wrong (-2) records a person's
+  verdict with an optional note (`memory.feedback`). `drive.memory_delete {id}` is the page's Delete: a
   person confirms first unless `confirmed` is true, an agent's call deletes at
   once and answers `{id}`. Agents write memories with `ktrl memory`. Opening a
   document leaves it. Drive also opens

@@ -117,6 +117,30 @@ pub struct MemoryDetail {
     pub approved_by: Option<String>,
     /// Why it retired, while it is.
     pub retired_reason: Option<String>,
+    /// Oldest first.
+    pub feedback: Vec<FeedbackRow>,
+}
+
+/// One verdict on a memory (`memory.feedback`), as `memory.show` lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedbackRow {
+    /// accurate, wrong, outdated, or a word of the giver's own.
+    pub verdict: String,
+    pub note: String,
+    /// Who gave it, in words: the person, or "an agent for sam".
+    pub by: String,
+    /// RFC 3339, UTC.
+    pub at: String,
+}
+
+/// What a verdict does to the score, as the store counts it: accurate adds 1, wrong takes 2, outdated takes 1.
+pub fn verdict_weight(verdict: &str) -> i64 {
+    match verdict {
+        "accurate" => 1,
+        "wrong" => -2,
+        "outdated" => -1,
+        _ => 0,
+    }
 }
 
 impl MemoryDetail {
@@ -150,6 +174,12 @@ impl MemoryDetail {
             body: text(m, "body"),
             approved_by: m["approved"].is_object().then(|| text(&m["approved"], "by")),
             retired_reason: m["retired"]["reason"].as_str().map(str::to_owned),
+            feedback: reply["feedback"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| FeedbackRow { verdict: text(f, "verdict"), note: text(f, "note"), by: author(f["by_kind"].as_str().unwrap_or_default(), "", f["by"].as_str().unwrap_or_default()), at: text(f, "created_at") })
+                .collect(),
         })
     }
 }
@@ -427,5 +457,16 @@ mod tests {
         assert_eq!(add_params(&draft), Ok(json!({ "title": "Prefers hyphens", "kind": "lesson", "scope": "user", "machine": "local", "body": "Never em-dashes.", "visibility": "private" })));
         assert!(add_params(&MemoryDraft { title: "T".into(), paths: "src/**".into(), ..MemoryDraft::new_in(mine.clone()) }).is_err(), "paths only fit a repository");
         assert!(add_params(&MemoryDraft::new_in(mine)).is_err(), "a title first");
+    }
+
+    #[test]
+    fn a_shown_memory_keeps_its_feedback_oldest_first() {
+        let reply = json!({ "memory": { "id": "mem-a", "title": "T", "score": -1 }, "feedback": [
+            { "id": "f1", "verdict": "accurate", "by_kind": "agent", "by": "sam", "created_at": "2026-12-06T10:00:00Z" },
+            { "id": "f2", "verdict": "wrong", "note": "just moved", "by_kind": "human", "by": "sam", "created_at": "2026-12-07T10:00:00Z" },
+        ] });
+        let detail = MemoryDetail::from_json(&reply).unwrap();
+        assert_eq!(detail.feedback.iter().map(|f| (f.verdict.as_str(), f.note.as_str(), f.by.as_str())).collect::<Vec<_>>(), [("accurate", "", "an agent for sam"), ("wrong", "just moved", "sam")]);
+        assert_eq!(detail.feedback.iter().map(|f| verdict_weight(&f.verdict)).sum::<i64>(), detail.score);
     }
 }

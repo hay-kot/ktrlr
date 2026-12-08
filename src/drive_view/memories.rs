@@ -1,16 +1,16 @@
 //! A Drive project's Memories page: the Memories row at the top of the tree opens it in the
 //! reader's place, with the memories of the project's scope in a list on the left and the one
 //! selected on the right, its body rendered as Markdown. A person has the controls agents have
-//! through `ktrl memory`: add one where it applies, edit in place, approve as verified (only a person can), retire or
-//! restore, and delete after the window's confirm. Every write is a daemon op on the memory's own
+//! through `ktrl memory`: add one where it applies, edit in place, approve as verified (only a person can), say
+//! whether it is accurate or wrong, retire or restore, and delete after the window's confirm. Every write is a daemon op on the memory's own
 //! machine, and a `memory.*` event from any machine reads the list again.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::data::User;
-use super::memory_data::{MemoryDetail, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices};
-use super::memory_form::{MemoryForm, MemoryFormEvent, RetireEvent, RetireForm};
+use super::memory_data::{FeedbackRow, MemoryDetail, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
+use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RetireEvent, RetireForm};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
 use crate::settings::{color as c, z};
@@ -39,13 +39,15 @@ pub(super) struct Memories {
     edit: Option<(Entity<MemoryForm>, Subscription)>,
     /// Retire's reason, under the memory's actions.
     retire: Option<(Entity<RetireForm>, Subscription)>,
+    /// Accurate or Wrong with a note, under the selected memory: a fresh one for each memory selected.
+    feedback: Option<(Entity<FeedbackForm>, Subscription)>,
     /// A write of the selected memory is with the daemon: its actions wait.
     writing: bool,
 }
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, writing: false }
+        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, feedback: None, writing: false }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -174,6 +176,7 @@ impl DriveView {
         self.memories.selected = Some(id.clone());
         self.memories.detail = Some(Load::Loading);
         self.close_memory_forms();
+        self.open_feedback(id.clone(), window, cx);
         self.read_memory(id, window, cx);
         cx.notify();
     }
@@ -485,6 +488,25 @@ impl DriveView {
         });
     }
 
+    fn open_feedback(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| FeedbackForm::new(window, cx));
+        let subscription = cx.subscribe_in(&form, window, move |this, form, FeedbackEvent::Send { verdict, note }, window, cx| {
+            let mut params = json!({ "id": id, "verdict": verdict });
+            if let Some(note) = note {
+                params["note"] = json!(note);
+            }
+            let (form, id) = (form.clone(), id.clone());
+            this.write_memory("memory.feedback", params, window, cx, move |this, result, window, cx| match result {
+                Ok(_) => {
+                    form.update(cx, |f, cx| f.sent(window, cx));
+                    this.read_memory(id, window, cx);
+                }
+                Err(e) => form.update(cx, |f, cx| f.failed(e, cx)),
+            });
+        });
+        self.memories.feedback = Some((form, subscription));
+    }
+
     /// The toast a failed write raises when no form is there to hold its error.
     fn memory_write_failed(&self, method: &str, result: &Result<Value, String>, cx: &mut Context<Self>) {
         if let Err(e) = result {
@@ -621,7 +643,7 @@ impl DriveView {
     /// The selected memory: its title, who wrote it and where it applies, its actions, its tags and paths, then its body.
     fn memory_detail(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> AnyElement {
         let approved = memory.approved_by.as_ref().map(|by| if by.is_empty() { "verified".to_owned() } else { format!("verified by {by}") });
-        let facts = [Some(memory.kind.clone()), Some(memory.author.clone()), Some(score(memory.score)), approved, Some(format!("updated {}", ui::time::ago(&memory.updated_at))), Some(memory.machine.clone())]
+        let facts = [Some(memory.kind.clone()), Some(memory.author.clone()), approved, Some(format!("updated {}", ui::time::ago(&memory.updated_at))), Some(memory.machine.clone())]
             .into_iter()
             .flatten()
             .filter(|p| !p.is_empty())
@@ -653,10 +675,64 @@ impl DriveView {
                     .children(self.memories.retire.as_ref().map(|(form, _)| form.clone()))
                     .children(tags)
                     .children(paths)
-                    .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)))),
+                    .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories))))
+                    .child(self.memory_feedback(memory)),
             )
             .into_any_element()
     }
+
+    /// Under the body: the score, Accurate and Wrong with a note, and every verdict so far, newest first.
+    fn memory_feedback(&self, memory: &MemoryDetail) -> Div {
+        let count = match memory.feedback.len() {
+            0 => "no feedback yet".to_owned(),
+            1 => "1 verdict".to_owned(),
+            n => format!("{n} verdicts"),
+        };
+        div()
+            .debug_selector(|| "drive-memory-feedback".into())
+            .flex()
+            .flex_col()
+            .gap(z(10.0))
+            .pt(z(12.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .child(ui::section_label("Feedback"))
+                    .child(div().debug_selector(|| "drive-memory-score".into()).text_size(z(tokens::text::DETAIL)).text_color(c("foreground")).child(score(memory.score)))
+                    .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)),
+            )
+            .children(self.memories.feedback.as_ref().map(|(form, _)| form.clone()))
+            .children(memory.feedback.iter().rev().enumerate().map(|(i, f)| feedback_row(i, f)))
+    }
+}
+
+/// One verdict: what it said and did to the score, who gave it and when, then its note.
+fn feedback_row(i: usize, f: &FeedbackRow) -> Div {
+    let weight = match verdict_weight(&f.verdict) {
+        0 => String::new(),
+        w if w > 0 => format!("+{w}"),
+        w => format!("\u{2212}{}", -w),
+    };
+    let who = [f.by.clone(), ui::time::ago(&f.at)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+    div()
+        .debug_selector(move || format!("drive-memory-feedback-{i}"))
+        .flex()
+        .flex_col()
+        .gap(z(2.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .child(ui::chip(f.verdict.clone(), None, ui::Tone::Neutral))
+                .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(weight))
+                .child(div().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(who)),
+        )
+        .when(!f.note.is_empty(), |d| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(f.note.clone())))
 }
 
 #[cfg(test)]
@@ -682,6 +758,8 @@ mod tests {
         refuse: Mutex<Option<String>>,
         /// Memories added in the page's scope, listed after `mem-a`.
         added: Mutex<Vec<String>>,
+        /// `mem-a`'s verdicts, oldest first.
+        feedback: Mutex<Vec<Value>>,
     }
 
     impl Backend for Store {
@@ -716,6 +794,8 @@ mod tests {
         }
         fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
             let mut memory = json!({ "id": id, "machine": "local", "scope": "repo/acme/app", "title": *self.title.lock().unwrap(), "body": "Run cargo through `just`.", "kind": "lesson", "status": "active", "tags": ["build"], "paths": [], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
+            let feedback = self.feedback.lock().unwrap().clone();
+            memory["score"] = json!(feedback.iter().map(|f| super::verdict_weight(f["verdict"].as_str().unwrap_or_default())).sum::<i64>());
             if *self.approved.lock().unwrap() {
                 memory["approved"] = json!({ "at": "2026-12-06T12:00:00Z", "by": "sam" });
             }
@@ -723,7 +803,7 @@ mod tests {
                 memory["status"] = json!("retired");
                 memory["retired"] = json!({ "at": "2026-12-06T12:00:00Z", "reason": reason });
             }
-            Ok(MemoryDetail::from_json(&json!({ "memory": memory })).unwrap())
+            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback })).unwrap())
         }
         fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
             self.writes.lock().unwrap().push((method.to_owned(), params.clone()));
@@ -734,6 +814,7 @@ mod tests {
                 "memory.approve" => *self.approved.lock().unwrap() = params.get("remove").is_none(),
                 "memory.retire" => *self.retired.lock().unwrap() = params["reason"].as_str().map(str::to_owned),
                 "memory.restore" => *self.retired.lock().unwrap() = None,
+                "memory.feedback" => self.feedback.lock().unwrap().push(json!({ "verdict": params["verdict"], "note": params.get("note").cloned().unwrap_or(json!("")), "by_kind": "human", "by": "sam", "created_at": "2026-12-07T12:00:00Z" })),
                 "memory.add" => {
                     if params["scope"] == "repo/acme/app" {
                         self.added.lock().unwrap().push("mem-new".into());
@@ -920,5 +1001,44 @@ mod tests {
         click(cx, "drive-memory-form-cancel");
         assert!(cx.debug_bounds("drive-memory-actions").is_some(), "the selected memory is back");
         view.read_with(cx, |v, _| assert_eq!(v.selected_memory(), Some("mem-a")));
+    }
+
+    fn feedback_form(cx: &mut VisualTestContext, view: &Entity<DriveView>) -> Entity<super::FeedbackForm> {
+        view.read_with(cx, |v, _| v.memories.feedback.as_ref().expect("the selected memory takes feedback").0.clone())
+    }
+
+    fn score_shown(cx: &mut VisualTestContext, view: &Entity<DriveView>) -> i64 {
+        view.read_with(cx, |v, _| v.shown_memory().expect("a memory is shown").score)
+    }
+
+    #[gpui::test]
+    fn accurate_and_wrong_send_a_verdict_with_the_note_and_move_the_score(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        assert!(cx.debug_bounds("drive-memory-score").is_some(), "the score shows under the memory");
+        assert!(cx.debug_bounds("drive-memory-feedback-0").is_none(), "no verdicts yet");
+        click(cx, "drive-memory-accurate");
+        assert_eq!(writes(&store), [("memory.feedback".to_owned(), json!({ "id": "mem-a", "verdict": "accurate" }))], "a note is optional");
+        assert_eq!(score_shown(cx, &view), 1);
+
+        let form = feedback_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_note_for_test("  the recipe was renamed  ", window, cx));
+        click(cx, "drive-memory-wrong");
+        assert_eq!(writes(&store)[1], ("memory.feedback".to_owned(), json!({ "id": "mem-a", "verdict": "wrong", "note": "the recipe was renamed" })));
+        assert_eq!(score_shown(cx, &view), -1);
+        assert_eq!(form.read_with(cx, |f, cx| f.note_for_test(cx)), "", "a sent note clears");
+        assert!(cx.debug_bounds("drive-memory-feedback-1").is_some(), "both verdicts are listed");
+        view.read_with(cx, |v, _| assert_eq!(v.shown_memory().unwrap().feedback.last().map(|f| f.note.as_str()), Some("the recipe was renamed")));
+    }
+
+    #[gpui::test]
+    fn a_refused_verdict_keeps_the_note_and_says_why(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = feedback_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_note_for_test("password = hunter2hunter2", window, cx));
+        *store.refuse.lock().unwrap() = Some("the note looks like it holds a secret".into());
+        click(cx, "drive-memory-wrong");
+        assert!(cx.debug_bounds("drive-memory-feedback-form").is_some());
+        assert_eq!(form.read_with(cx, |f, cx| f.note_for_test(cx)), "password = hunter2hunter2", "what was typed stays");
+        assert_eq!(score_shown(cx, &view), 0);
     }
 }
