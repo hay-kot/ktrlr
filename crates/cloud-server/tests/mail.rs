@@ -156,10 +156,7 @@ async fn a_failed_send_is_retried_and_fixing_the_relay_sends_at_once() {
             relay.addr
         )),
     );
-    eventually("the mail to go out", || {
-        outbox(&server).is_some_and(|(_, _, sent)| sent)
-    })
-    .await;
+    eventually("the mail to go out", || outbox(&server).is_none()).await;
     let messages = relay.messages();
     assert_eq!(messages.len(), 1);
     let message = &messages[0];
@@ -204,27 +201,22 @@ async fn with_no_relay_mail_waits_and_dev_log_mail_turns_on_live() {
 
     write_config(dir.path(), &config(r#", "dev_log_mail": true"#));
     eventually("the logged mail to count as sent", || {
-        outbox(&server).is_some_and(|(_, _, sent)| sent)
+        outbox(&server).is_none()
     })
     .await;
     server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_sweep_drops_sent_mail() {
+async fn sent_mail_leaves_the_outbox_at_once() {
     let dir = tempfile::tempdir().unwrap();
     write_config(dir.path(), &config(r#", "dev_log_mail": true"#));
     let server = Server::start(dir.path(), None).await.unwrap();
     ask_code(&server, "ada@example.com");
-    eventually("the mail to go out", || {
-        outbox(&server).is_some_and(|(_, _, sent)| sent)
-    })
+    eventually(
+        "sent mail, which holds a live code, to leave the outbox",
+        || outbox(&server).is_none(),
+    )
     .await;
-    server.auth().sweep().unwrap();
-    assert_eq!(
-        outbox(&server),
-        None,
-        "sent mail holds a live code: it goes"
-    );
     server.stop().await;
 }

@@ -40,6 +40,9 @@ impl Server {
         std::fs::create_dir_all(data)
             .with_context(|| format!("cannot create {}", data.display()))?;
         let config = Arc::new(config::load(data).map_err(anyhow::Error::msg)?);
+        for warning in config.warnings() {
+            tracing::warn!("{warning}");
+        }
         let store = Store::open(data)?;
         let listener = config
             .listen_addr()
@@ -53,7 +56,12 @@ impl Server {
         let (addr_tx, addr_rx) = watch::channel(listener.local_addr()?);
         let (stop_tx, stop_rx) = oneshot::channel();
         let clock = system_clock();
-        let auth = Auth::new(store.clone(), config_rx.clone(), clock.clone());
+        let auth = Auth::new(
+            store.clone(),
+            config_rx.clone(),
+            clock.clone(),
+            crate::auth::load_code_key(data)?,
+        );
         let live = Hub::default();
         let frames = FrameKey::load_or_create(data)?;
         let app = router(AppState {

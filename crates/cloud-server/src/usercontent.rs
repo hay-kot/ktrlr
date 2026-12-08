@@ -56,22 +56,7 @@ pub struct FrameKey(Arc<[u8; 32]>);
 impl FrameKey {
     /// Reads `<data>/usercontent.key`, or makes it (mode 0600) on the first start.
     pub fn load_or_create(data: &Path) -> anyhow::Result<FrameKey> {
-        let path = data.join(KEY_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let bytes = decode_hex(text.trim())
-                    .with_context(|| format!("{} is not 64 hex digits", path.display()))?;
-                Ok(FrameKey(Arc::new(bytes)))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut bytes = [0u8; 32];
-                getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-                write_private(&path, &format!("{}\n", encode_hex(&bytes)))
-                    .with_context(|| format!("cannot write {}", path.display()))?;
-                Ok(FrameKey(Arc::new(bytes)))
-            }
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-        }
+        Ok(FrameKey(Arc::new(load_or_create_key(data, KEY_FILE)?)))
     }
 
     #[cfg(test)]
@@ -209,7 +194,7 @@ pub fn content_csp(app_origin: &str, bridge_url: &str) -> String {
 }
 
 /// Device and browser features a shared page never gets, even where the frame's own policy would allow them.
-const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), \
+pub(crate) const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), \
     clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), \
     hid=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), \
     screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=()";
@@ -414,7 +399,7 @@ fn common_headers(h: &mut axum::http::HeaderMap) {
 }
 
 /// HMAC-SHA256 (RFC 2104), written out to keep the server's dependencies to what it already links.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
     let mut block = [0u8; BLOCK];
     if key.len() > BLOCK {
@@ -451,6 +436,23 @@ fn decode_hex(text: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
     }
     Some(out)
+}
+
+/// Reads the 32-byte key in `<data>/<file>`, or makes one (mode 0600) on the first start.
+pub(crate) fn load_or_create_key(data: &Path, file: &str) -> anyhow::Result<[u8; 32]> {
+    let path = data.join(file);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => decode_hex(text.trim())
+            .with_context(|| format!("{} is not 64 hex digits", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+            write_private(&path, &format!("{}\n", encode_hex(&bytes)))
+                .with_context(|| format!("cannot write {}", path.display()))?;
+            Ok(bytes)
+        }
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
 }
 
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {

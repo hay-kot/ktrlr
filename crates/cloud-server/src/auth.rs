@@ -24,6 +24,8 @@ pub const CODE_MAX_ATTEMPTS: i64 = 5;
 pub const CODE_MAX_TOTAL_ATTEMPTS: i64 = 25;
 /// How long a session lives past its last use.
 pub const SESSION_TTL_MS: i64 = 30 * DAY_MS;
+/// How long a session lives at most, used or not: a stolen cookie in daily use still ends (audit L5).
+pub const SESSION_MAX_MS: i64 = 90 * DAY_MS;
 /// Expiry and last-use writes happen at most this often, so a busy session or token is not a write per request.
 const TOUCH_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -178,15 +180,31 @@ pub struct Auth {
     config: watch::Receiver<Arc<Config>>,
     clock: Clock,
     mail_queued: Arc<Notify>,
+    code_key: Arc<[u8; 32]>,
+}
+
+/// The key sign-in codes are hashed with, in the data folder beside `cloud.db`.
+pub const CODE_KEY_FILE: &str = "signin.key";
+
+/// Reads `<data>/signin.key`, or makes it (mode 0600) on the first start.
+pub fn load_code_key(data: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+    crate::usercontent::load_or_create_key(data, CODE_KEY_FILE)
 }
 
 impl Auth {
-    pub fn new(store: Store, config: watch::Receiver<Arc<Config>>, clock: Clock) -> Self {
+    /// `code_key` keys the sign-in code hashes: see [`load_code_key`].
+    pub fn new(
+        store: Store,
+        config: watch::Receiver<Arc<Config>>,
+        clock: Clock,
+        code_key: [u8; 32],
+    ) -> Self {
         Auth {
             store,
             config,
             clock,
             mail_queued: Arc::new(Notify::new()),
+            code_key: Arc::new(code_key),
         }
     }
 
@@ -237,7 +255,7 @@ impl Auth {
             tx.execute(
                 "INSERT INTO sign_in_codes (email, code_hash, attempts, expires_at) VALUES (?1, ?2, 0, ?3)
                  ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at",
-                params![email, code_hash(&email, &code), now + CODE_TTL_MS],
+                params![email, self.code_hash(&email, &code), now + CODE_TTL_MS],
             )?;
             tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
             tx.execute(
@@ -291,7 +309,7 @@ impl Auth {
                 }
                 Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
                 Some((hash, _, _))
-                    if constant_time_eq(hash.as_bytes(), code_hash(&email, &code).as_bytes()) =>
+                    if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) =>
                 {
                     forget(&tx)?;
                     true
@@ -353,30 +371,33 @@ impl Auth {
         Ok(value)
     }
 
-    /// The caller behind a session cookie. Slides the expiry at most hourly.
+    /// The caller behind a session cookie. Slides the expiry at most hourly, never past [`SESSION_MAX_MS`] from
+    /// the sign-in.
     pub fn resolve_session(&self, value: &str) -> Result<Principal> {
         let invalid = || AuthError::Unauthenticated("not signed in".into());
         let now = self.now();
-        let row: Option<(String, String, i64)> = self.store.with(|c| {
+        let row: Option<(String, String, i64, i64)> = self.store.with(|c| {
             c.query_row(
-                "SELECT id, account_id, expires_at FROM web_sessions WHERE value_hash = ?1",
+                "SELECT id, account_id, expires_at, created_at FROM web_sessions WHERE value_hash = ?1",
                 [sha256_hex(value)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
         })?;
-        let Some((id, account_id, expires_at)) = row else {
+        let Some((id, account_id, expires_at, created_at)) = row else {
             return Err(invalid());
         };
-        if now >= expires_at {
+        let cap = created_at + SESSION_MAX_MS;
+        if now >= expires_at || now >= cap {
             return Err(invalid());
         }
         let (account, policy) = self.admitted(&account_id)?.ok_or_else(invalid)?;
-        if now + SESSION_TTL_MS - expires_at >= TOUCH_MS {
+        let slid = (now + SESSION_TTL_MS).min(cap);
+        if slid - expires_at >= TOUCH_MS {
             self.store.with(|c| {
                 c.execute(
                     "UPDATE web_sessions SET expires_at = ?2 WHERE id = ?1",
-                    params![id, now + SESSION_TTL_MS],
+                    params![id, slid],
                 )
             })?;
         }
@@ -387,6 +408,17 @@ impl Auth {
             policy: policy.name,
             credential: Credential::Session(id),
         })
+    }
+
+    /// Ends every session of the account but `keep`, and answers how many ended: for a person who signed in
+    /// somewhere they no longer trust (audit L5).
+    pub fn sign_out_others(&self, account_id: &str, keep: &str) -> Result<usize> {
+        Ok(self.store.with(|c| {
+            c.execute(
+                "DELETE FROM web_sessions WHERE account_id = ?1 AND id != ?2",
+                params![account_id, keep],
+            )
+        })?)
     }
 
     /// Ends a session. An unknown value is not an error.
@@ -556,19 +588,28 @@ impl Auth {
         })?)
     }
 
-    /// Deletes expired codes and sessions, and mail that went out or whose code has expired: a mail holds a live
-    /// code, so it is kept no longer than it is useful.
+    /// Deletes expired codes and sessions, and unsent mail whose code has expired: a mail holds a live code, so it
+    /// is kept no longer than it is useful. Sent mail is gone already: the outbox deletes it on sending.
     pub fn sweep(&self) -> Result<()> {
         let now = self.now();
         self.store.with(|c| {
             c.execute("DELETE FROM sign_in_codes WHERE expires_at <= ?1", [now])?;
             c.execute("DELETE FROM web_sessions WHERE expires_at <= ?1", [now])?;
             c.execute(
-                "DELETE FROM mail_outbox WHERE sent_at IS NOT NULL OR created_at <= ?1",
+                "DELETE FROM mail_outbox WHERE created_at <= ?1",
                 [now - CODE_TTL_MS],
             )
         })?;
         Ok(())
+    }
+
+    /// Bound to the email, since two people can be sent the same eight digits, and keyed, since eight digits are
+    /// a moment's offline search for whoever reads an unkeyed hash out of the database (audit L11).
+    fn code_hash(&self, email: &str, code: &str) -> String {
+        crate::usercontent::hmac_sha256(&*self.code_key, format!("{email}\0{code}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 }
 
@@ -576,11 +617,6 @@ pub(crate) fn rfc3339(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms)
         .map(|t| t.to_string())
         .unwrap_or_default()
-}
-
-/// Bound to the email: two people can be sent the same eight digits.
-fn code_hash(email: &str, code: &str) -> String {
-    sha256_hex(&format!("{email}\0{code}"))
 }
 
 fn sha256_hex(text: &str) -> String {

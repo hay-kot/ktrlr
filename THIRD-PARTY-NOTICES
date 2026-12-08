@@ -82,8 +82,8 @@ Input-SHA256: fd0385cf550b5c8048651d2e3ffb0ac7fac307df86cdda0dfc2f81f222575e9f v
 Input-SHA256: 752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a vendor/gpui-pre/LICENSE-APACHE
 Input-SHA256: d98d4bb75c6a1f9fcd3d8db8febb95eaa15dbddf1e5ce02c06fd1bf41d33b751 vendor/quickjs-jit-runtime/Cargo.toml
 Input-SHA256: 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 vendor/quickjs-jit-runtime/LICENSE
-Input-SHA256: f2127995cd4e08eaf17f46484c672edd409923f0784c377263dd2963f91c2eda web/cloud/bun.lock
-Input-SHA256: d01a18475e12d6fe802ba96daa1dd9f7f603c16a8a27aafb14523ca340678d2d web/cloud/package.json
+Input-SHA256: 162a70d235d5a7e5624c0b9883d41d4c539915eeaf10cf005449e54fc6b67dcb web/cloud/bun.lock
+Input-SHA256: d3aea2b0e5aa99b95eeba5354a2b318ce1395f79a19c07b6462c17793fc16531 web/cloud/package.json
 
 Cargo dependencies
 ==================

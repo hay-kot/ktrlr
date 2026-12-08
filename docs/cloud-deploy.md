@@ -77,6 +77,12 @@ docker compose exec cloud ktrlr-cloud accounts list
 docker compose exec cloud ktrlr-cloud accounts add someone@example.com
 # A push token without signing in, for when mail does not work. It prints the secret once.
 docker compose exec cloud ktrlr-cloud accounts token create --email you@example.com --name laptop --scope push
+# Refuse every request from an account at once and end its sessions; its data stays. enable undoes it.
+docker compose exec cloud ktrlr-cloud accounts disable someone@example.com
+docker compose exec cloud ktrlr-cloud accounts enable someone@example.com
+# Remove an account with its sessions, tokens, documents and links. Its comments on other people's documents stay,
+# shown as "someone". There is no undo.
+docker compose exec cloud ktrlr-cloud accounts delete someone@example.com --yes
 ```
 
 Tokens expire after 90 days unless you pass `--expires` (`1d`, `7d`, `30d`, `365d` or `never`); the account page picks 90 days too.
@@ -93,9 +99,21 @@ ktrl cloud login --url https://cloud.example.com   # reads the token from stdin
 
 The [app guide](../defaults/AGENTS.md) covers `ktrl cloud push`, `share` and the rest.
 
+## Hardening
+
+The server takes care of these itself. Each line says how to check it.
+
+- At every start the data folder becomes `0700` and `cloud.db` with its `-wal` and `-shm` files `0600`, whatever the volume's modes or the umask. The keys `usercontent.key` (frame links) and `signin.key` (sign-in code hashes) are made `0600`. Check: `ls -la data`.
+- `/healthz` answers only `{"ok":true}` or `{"ok":false}` with 503. The reason goes to the log.
+- When `public_url` is https, every app answer carries `Strict-Transport-Security: max-age=31536000`. Every app answer carries a `Permissions-Policy` that turns off camera, microphone, location and the like. Check: `curl -sI https://cloud.example.com/ | grep -iE 'strict|permissions'`.
+- At start and after each applied edit, the log warns when `public_url` is https and `trusted_proxies` is empty (behind Caddy every client would share one rate-limit budget), and when `dev_log_mail` is on with an https `public_url` (anyone who reads the log could sign in as anyone).
+- A browser session ends 30 days after its last use and 90 days after sign-in at most, used or not. The account page has "Sign out other sessions".
+- Sign-in codes are stored only as an HMAC under `signin.key`, and a sign-in mail leaves the outbox once it is sent. Codes asked for before an update to this version stop working; ask for a new one.
+- Shared Markdown shows only inline `data:image/...` pictures: any other image source would make the viewer's browser send a request with their cookie, so its alt text shows instead. Diagrams get a second sanitize pass, and their CSS stays inside the diagram.
+
 ## Back up and update
 
-Everything the server keeps is in `data/`. Stop it for a consistent copy of the database, or copy while it runs and accept the last few writes may be missing:
+Everything the server keeps is in `data/`, including `signin.key` and `usercontent.key`: a backup without them still works, but codes and frame links made before it stop working. Stop it for a consistent copy of the database, or copy while it runs and accept the last few writes may be missing:
 
 ```sh
 docker compose stop cloud && tar czf cloud-backup.tgz data && docker compose start cloud

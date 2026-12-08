@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createEffect, createSignal, onSettled } from "solid-js";
+import { mountDiagram, mountedSvg } from "../diagram/sanitize";
 import { type FullPage, type FullPageEvent, fullPage } from "../diagram/fullpage";
 import {
   CLICK_SLOP,
@@ -19,7 +20,7 @@ import {
 
 /** Sizes the rendered SVG to the diagram's own size, so the view's transform alone scales it. */
 function prepare(canvas: HTMLElement): Size | null {
-  const svg = canvas.querySelector("svg");
+  const svg = mountedSvg(canvas);
   if (!svg) return null;
   const size = svgSize(svg);
   if (!size) return null;
@@ -188,7 +189,7 @@ export function Diagram(props: { svg: string }) {
   const fullViewport = (): Size => ({ width: fullBox.clientWidth, height: fullBox.clientHeight });
   const openFull = () => {
     if (!size) return;
-    fullCanvas.innerHTML = props.svg;
+    mountDiagram(fullCanvas, props.svg);
     prepare(fullCanvas);
     dialog.showModal();
     send({ type: "open", returnTo: box, diagram: size, viewport: fullViewport() });
@@ -201,13 +202,14 @@ export function Diagram(props: { svg: string }) {
   // A new colour scheme renders the diagram again: measure the new SVG once it is in the page.
   createEffect(
     () => props.svg,
-    () => {
+    (markup) => {
+      mountDiagram(canvas, markup);
       queueMicrotask(() => {
         size = prepare(canvas);
         width = box.clientWidth;
         reset();
         if (full.open) {
-          fullCanvas.innerHTML = props.svg;
+          mountDiagram(fullCanvas, markup);
           prepare(fullCanvas);
         }
         commit();
@@ -288,7 +290,6 @@ export function Diagram(props: { svg: string }) {
         <div
           class="diagram-canvas"
           style={{ transform: transform(shown().view) }}
-          innerHTML={props.svg}
           ref={(el) => (canvas = el)}
         />
       </div>

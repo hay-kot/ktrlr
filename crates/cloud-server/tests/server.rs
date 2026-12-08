@@ -70,10 +70,7 @@ async fn probes_api_and_web_app_answer() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Health>(&body).unwrap(),
-        Health {
-            ok: true,
-            error: None
-        }
+        Health { ok: true }
     );
 
     let (status, body) = get_async(addr, "/version").await.unwrap();
@@ -373,6 +370,136 @@ async fn the_operator_adds_accounts_and_makes_tokens_without_mail() {
         text(&outsider.stderr).contains("no policy"),
         "{}",
         text(&outsider.stderr)
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_disables_enables_and_deletes_accounts() {
+    use ktrlr_cloud_proto::{DocumentKind, DocumentPush, ThreadCreate};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+    use ktrlr_cloud_server::store::PageAt;
+    use ktrlr_cloud_server::threads::{Actor, Readers};
+
+    let dir = tempfile::tempdir().unwrap();
+    write_config(
+        dir.path(),
+        r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#,
+    );
+    let server = Server::start(dir.path(), None).await.unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
+            .arg("--data")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let store = server.store();
+    let push = |account: &str, path: &str, content: &str| {
+        store
+            .push_document(
+                account,
+                &DocumentPush {
+                    machine: "box".into(),
+                    project: "shared".into(),
+                    path: path.into(),
+                    kind: DocumentKind::Markdown,
+                    title: None,
+                    content: content.into(),
+                    sha256: sha256_hex(content.as_bytes()),
+                },
+                &Default::default(),
+            )
+            .unwrap()
+            .document
+    };
+    let blob = |content: &str| -> bool {
+        store
+            .with(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM blobs WHERE sha256 = ?1",
+                    [sha256_hex(content.as_bytes())],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .unwrap()
+            == 1
+    };
+
+    let ada = store.create_account("ada@example.com").unwrap();
+    let bo = store.create_account("bo@example.com").unwrap();
+    let (token, _) = server
+        .auth()
+        .mint_token(&ada.id, "hub", Scope::Push, "")
+        .unwrap();
+    push(&ada.id, "mine.md", "# only ada");
+    push(&ada.id, "same.md", "# both");
+    let bos = push(&bo.id, "same.md", "# both");
+    let doc = store.owned_doc(&bo.id, &bos.id).unwrap().unwrap();
+    store
+        .create_thread(
+            &doc,
+            &Actor {
+                account_id: ada.id.clone(),
+                token: None,
+            },
+            &ThreadCreate {
+                document_sha256: doc.sha256.clone(),
+                anchor: None,
+                body: "ada was here".into(),
+                agent: None,
+                person: false,
+            },
+            1,
+        )
+        .unwrap();
+
+    let disabled = cli(&["accounts", "disable", "Ada@example.com"]);
+    assert!(disabled.status.success(), "{}", text(&disabled.stderr));
+    assert!(
+        server.auth().resolve_token(&token).is_err(),
+        "refused at once"
+    );
+    let enabled = cli(&["accounts", "enable", "ada@example.com"]);
+    assert!(enabled.status.success(), "{}", text(&enabled.stderr));
+    assert!(server.auth().resolve_token(&token).is_ok());
+    assert!(
+        !cli(&["accounts", "disable", "nobody@example.com"])
+            .status
+            .success()
+    );
+
+    let unconfirmed = cli(&["accounts", "delete", "ada@example.com"]);
+    assert!(!unconfirmed.status.success());
+    assert!(
+        text(&unconfirmed.stderr).contains("--yes"),
+        "{}",
+        text(&unconfirmed.stderr)
+    );
+    assert!(store.account_by_email("ada@example.com").unwrap().is_some());
+
+    let deleted = cli(&["accounts", "delete", "ada@example.com", "--yes"]);
+    assert!(deleted.status.success(), "{}", text(&deleted.stderr));
+    assert!(
+        text(&deleted.stdout).contains("2 documents"),
+        "{}",
+        text(&deleted.stdout)
+    );
+    assert!(store.account_by_email("ada@example.com").unwrap().is_none());
+    assert!(server.auth().resolve_token(&token).is_err());
+    assert!(!blob("# only ada"), "content only ada had goes");
+    assert!(blob("# both"), "content bo's document names stays");
+    let thread = store
+        .threads(&doc.document_id, &Readers::SignedIn, &PageAt::first(10))
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(
+        thread.author.name, "someone",
+        "ada's comment on bo's document stays"
     );
     server.stop().await;
 }

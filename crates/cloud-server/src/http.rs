@@ -128,6 +128,7 @@ pub fn router(state: AppState) -> Router {
             post(verify_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)),
         )
         .route("/api/v1/auth/sign-out", post(sign_out))
+        .route("/api/v1/auth/sign-out-others", post(sign_out_others))
         .route("/api/v1/me", get(me).patch(update_me))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/tokens/self", delete(revoke_own_token))
@@ -271,6 +272,25 @@ async fn security_headers(State(state): State<AppState>, request: Request, next:
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    // The app uses no camera, microphone, location or the like, so nothing it frames or loads may ask (audit D5).
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static(usercontent::PERMISSIONS_POLICY),
+    );
+    // Only when people reach the app over https: on plain http the browser ignores it, and on localhost it would
+    // pin every other local server to https for a year (audit D1).
+    if state
+        .config
+        .borrow()
+        .public_url
+        .as_deref()
+        .is_some_and(|url| url.starts_with("https://"))
+    {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
     if shared {
         h.insert(
             "x-robots-tag",
@@ -574,6 +594,23 @@ async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
 
 /// The caller's account. For a browser it also renews the cookie, so a session in use keeps living past the
 /// 30 days its first cookie had.
+/// Ends every other browser session of the account, from a signed-in browser only.
+async fn sign_out_others(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    let principal = state.session_principal(&headers).await?;
+    let Credential::Session(keep) = principal.credential else {
+        return Err(ApiFail::new(
+            StatusCode::FORBIDDEN,
+            "sign in on the web to do this: a token cannot",
+        ));
+    };
+    let auth = state.auth.clone();
+    let ended = blocking(move || auth.sign_out_others(&principal.account.id, &keep)).await?;
+    Ok(Json(serde_json::json!({ "ended": ended })))
+}
+
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
     let mut response = Json(principal.account).into_response();
@@ -1173,30 +1210,13 @@ async fn delete_comment(
 
 async fn healthz(State(state): State<AppState>) -> Response {
     let store = state.store.clone();
-    let checked = tokio::task::spawn_blocking(move || store.check()).await;
-    match checked {
-        Ok(Ok(())) => Json(Health {
-            ok: true,
-            error: None,
-        })
-        .into_response(),
-        Ok(Err(e)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(Health {
-                ok: false,
-                error: Some(format!("database: {e:#}")),
-            }),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(Health {
-                ok: false,
-                error: Some(e.to_string()),
-            }),
-        )
-            .into_response(),
-    }
+    let failure = match tokio::task::spawn_blocking(move || store.check()).await {
+        Ok(Ok(())) => return Json(Health { ok: true }).into_response(),
+        Ok(Err(e)) => format!("database: {e:#}"),
+        Err(e) => e.to_string(),
+    };
+    tracing::error!(error = %failure, "health check failed");
+    (StatusCode::SERVICE_UNAVAILABLE, Json(Health { ok: false })).into_response()
 }
 
 async fn version() -> Json<Version> {

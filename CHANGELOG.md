@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Features
+
+- `ktrlr-cloud accounts disable`, `enable` and `delete --yes` let a Ktrlr Cloud operator lock an account out at once or remove it with its documents. A deleted person's comments on other people's documents stay, shown as "someone".
+
 ### Fixes
 
+- Ktrlr Cloud keeps its data folder `0700` and its database files `0600`, stores sign-in codes only under a keyed hash, and removes a sign-in mail once it is sent. A browser session now ends 90 days after sign-in at most, and the account page can sign out every other session. `/healthz` no longer shows database errors. On https the app sends HSTS and a Permissions-Policy, and the log warns when `trusted_proxies` is empty or `dev_log_mail` is on. Shared Markdown shows only inline images, and diagrams get a second sanitize pass with their CSS kept inside the diagram.
 - Ktrlr Cloud link readers who are not signed in no longer see a commenter's email name or a token's name. They see the name the person set, or else `Owner` or `Reader` with a short code that stays the same within the document, and agents' comments carry the badge `agent`. Document titles are one line of at most 1,024 bytes and token names at most 64 characters, and paths, titles, display names, token names and agent badges with bidi control characters are refused, so a name cannot pass for another.
 - Ktrlr Cloud holds each account to a quota of 2,000 documents and 512 MiB of document text, set by `quota` in `cloud.json` and applied without a restart; a push past it answers 413. Link reads, thread lists and search are limited to 300 a minute per client address, and search to 60 a minute per account, so one reader cannot slow the server for everyone. Document, share and thread lists come in pages. A search ignores one-letter words. A push removes only the content it replaced, and a flood of new addresses or emails can no longer reset someone's rate limit.
 

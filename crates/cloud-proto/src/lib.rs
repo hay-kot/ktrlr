@@ -6,10 +6,8 @@ use serde::{Deserialize, Serialize};
 /// `GET /healthz`: 200 when the server answers and its database opens, 503 otherwise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
+    /// Why the server is unhealthy goes to its log, not here: anyone may ask (audit L6).
     pub ok: bool,
-    /// Why the server is unhealthy. Absent when `ok`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 /// `GET /version`.

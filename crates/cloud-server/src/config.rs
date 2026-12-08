@@ -200,6 +200,31 @@ impl Config {
             .collect()
     }
 
+    /// Settings that load but look wrong for a server people reach over https, for the log at start and on each
+    /// applied edit.
+    pub fn warnings(&self) -> Vec<String> {
+        let https = self
+            .public_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://"));
+        let mut warnings = Vec::new();
+        if https && self.trusted_proxies.is_empty() {
+            warnings.push(
+                "public_url is https but trusted_proxies is empty: behind a reverse proxy every client shares one \
+                 rate-limit budget, so one person can use up everyone's sign-in codes. List the proxy's addresses."
+                    .into(),
+            );
+        }
+        if https && self.dev_log_mail {
+            warnings.push(
+                "dev_log_mail is on for an https server: every sign-in code goes to the log, and anyone who reads \
+                 the log can sign in as anyone. Turn it off and set smtp."
+                    .into(),
+            );
+        }
+        warnings
+    }
+
     fn validate(&self) -> Result<(), String> {
         self.listen_addr()?;
         EnvFilter::try_new(&self.log).map_err(|e| format!("log {:?}: {e}", self.log))?;
@@ -392,6 +417,9 @@ impl Reloader {
             return true;
         }
         tracing::info!("cloud.json applied");
+        for warning in next.warnings() {
+            tracing::warn!("{warning}");
+        }
         self.current = Arc::new(next);
         self.shared.send_replace(self.current.clone());
         self.applied
@@ -420,6 +448,37 @@ fn clear_error(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_https_server_warns_about_a_missing_proxy_list_and_logged_mail() {
+        let https = Config {
+            public_url: Some("https://cloud.example.com".into()),
+            ..Config::default()
+        };
+        let warnings = https.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("trusted_proxies"));
+        let logged = Config {
+            dev_log_mail: true,
+            trusted_proxies: vec!["10.0.0.0/8".into()],
+            ..https.clone()
+        };
+        assert!(logged.warnings()[0].contains("dev_log_mail"));
+        let local = Config {
+            public_url: Some("http://cloud.localhost:8088".into()),
+            dev_log_mail: true,
+            ..Config::default()
+        };
+        assert!(
+            local.warnings().is_empty(),
+            "plain http is for trying it out"
+        );
+        let ready = Config {
+            trusted_proxies: vec!["10.0.0.0/8".into()],
+            ..https
+        };
+        assert!(ready.warnings().is_empty());
+    }
 
     #[test]
     fn a_missing_file_is_the_defaults() {

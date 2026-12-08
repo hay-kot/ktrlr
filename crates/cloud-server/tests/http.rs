@@ -355,6 +355,10 @@ async fn on_https_the_cookie_is_host_only_and_secure() {
     );
     let me = client.get("/api/v1/me", &[("Cookie", &cookie)]).await;
     assert!(me.header("set-cookie").unwrap().contains("; Secure"));
+    assert_eq!(
+        me.header("strict-transport-security"),
+        Some("max-age=31536000")
+    );
     server.stop().await;
 }
 
@@ -631,6 +635,16 @@ async fn every_answer_carries_the_security_headers() {
             "{path}"
         );
         assert_eq!(r.header("referrer-policy"), Some("no-referrer"), "{path}");
+        assert!(
+            r.header("permissions-policy")
+                .is_some_and(|p| p.contains("camera=()")),
+            "{path}"
+        );
+        assert_eq!(
+            r.header("strict-transport-security"),
+            None,
+            "{path}: plain http sends no HSTS"
+        );
         if path.starts_with("/api") {
             assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
         }
@@ -2317,5 +2331,44 @@ async fn documents_shares_and_threads_list_in_pages() {
     ] {
         assert_eq!(get(bad.into()).await.status, 400, "{bad}");
     }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_other_sessions_ends_them_and_keeps_this_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let here = sign_in(&server, &client, "ada@example.com").await;
+    let laptop = sign_in(&server, &client, "ada@example.com").await;
+    let (token, _) = push_token(&server, "bo@example.com");
+
+    let refused = client
+        .call(
+            "POST",
+            "/api/v1/auth/sign-out-others",
+            &[("Authorization", &token)],
+            "",
+        )
+        .await;
+    assert_eq!(refused.status, 403, "a token has no sessions to end");
+    let ended = client
+        .post("/api/v1/auth/sign-out-others", &[("Cookie", &here)], "")
+        .await;
+    assert_eq!(ended.status, 200, "{}", ended.body);
+    assert_eq!(ended.json::<serde_json::Value>()["ended"], 1);
+    let status = |cookie: String| {
+        let client = &client;
+        async move {
+            client
+                .get("/api/v1/me", &[("Cookie", &cookie)])
+                .await
+                .status
+        }
+    };
+    assert_eq!(status(here.clone()).await, 200);
+    assert_eq!(status(laptop).await, 401);
     server.stop().await;
 }

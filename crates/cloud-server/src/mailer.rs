@@ -196,12 +196,10 @@ impl Outbox {
             let sent = send(delivery, &mail).await;
             let now = self.now();
             let recorded = match &sent {
-                Ok(()) => self.store.with(|c| {
-                    c.execute(
-                        "UPDATE mail_outbox SET sent_at = ?2, last_error = NULL WHERE id = ?1",
-                        params![mail.id, now],
-                    )
-                }),
+                // The body holds a live code: once it is out, the row has nothing left to do (audit L11).
+                Ok(()) => self
+                    .store
+                    .with(|c| c.execute("DELETE FROM mail_outbox WHERE id = ?1", [&mail.id])),
                 Err(error) => {
                     tracing::warn!(mail = %mail.id, %error, "sign-in mail not sent; it will be tried again");
                     self.store.with(|c| {

@@ -158,12 +158,23 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens or creates the database in `dir` and migrates it.
+    /// Opens or creates the database in `dir` and migrates it. The folder ends up 0700 and the database files 0600,
+    /// whatever the umask or the volume's modes: they hold token hashes, emails, documents and mail (audit L4, D4).
     pub fn open(dir: &Path) -> anyhow::Result<Store> {
         let path = dir.join(FILE);
+        make_private(dir, 0o700)?;
         let mut conn =
             Connection::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        // SQLite gives the -wal and -shm files the database file's mode, so this comes before WAL starts; an older
+        // database's existing ones are set too.
+        make_private(&path, 0o600)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        for suffix in ["-wal", "-shm"] {
+            let side = dir.join(format!("{FILE}{suffix}"));
+            if side.exists() {
+                make_private(&side, 0o600)?;
+            }
+        }
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn).with_context(|| format!("cannot migrate {}", path.display()))?;
@@ -270,6 +281,84 @@ impl Store {
             .optional()
         })
     }
+
+    /// Disables or enables the account with `email`. A disabled account keeps its data, but every request it makes
+    /// is refused at once, its read links stop opening, and it cannot sign in. Ends its sessions too, so enabling it
+    /// again needs a fresh sign-in. None when no account has the email.
+    pub fn set_disabled(&self, email: &str, disabled: bool) -> anyhow::Result<Option<Account>> {
+        let email = normalize_email(email);
+        let at = disabled.then(|| jiff::Timestamp::now().to_string());
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let account = tx
+            .query_row(
+                &format!("UPDATE accounts SET disabled_at = ?2 WHERE email = ?1 RETURNING {ACCOUNT_COLUMNS}"),
+                params![email, at],
+                account_row,
+            )
+            .optional()?;
+        if let Some(account) = &account
+            && disabled
+        {
+            tx.execute(
+                "DELETE FROM web_sessions WHERE account_id = ?1",
+                [&account.id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(account)
+    }
+
+    /// Deletes the account with `email` and everything it owns: sessions, tokens, documents with their links,
+    /// threads and comments, and the content no other document names. Its comments on other people's documents
+    /// stay, under the name "someone", so those conversations keep their shape. None when no account has the email.
+    pub fn delete_account(&self, email: &str) -> anyhow::Result<Option<DeletedAccount>> {
+        let email = normalize_email(email);
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let Some(id) = tx
+            .query_row("SELECT id FROM accounts WHERE email = ?1", [&email], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let held: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT DISTINCT sha256 FROM documents WHERE account_id = ?1")?;
+            stmt.query_map([&id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let documents: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM documents WHERE account_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [&id])?;
+        tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+        tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
+        for sha256 in &held {
+            tx.execute(
+                "DELETE FROM blobs WHERE sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM documents WHERE sha256 = ?1)",
+                [sha256],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Some(DeletedAccount {
+            id,
+            email,
+            documents: documents as u64,
+        }))
+    }
+}
+
+/// What [`Store::delete_account`] removed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeletedAccount {
+    pub id: String,
+    pub email: String,
+    pub documents: u64,
 }
 
 const ACCOUNT_COLUMNS: &str = "id, email, display_name, created_at, disabled_at, last_sign_in_at";
@@ -299,6 +388,19 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
         tx.pragma_update(None, "user_version", at as u32 + 1)?;
         tx.commit()?;
     }
+    Ok(())
+}
+
+/// Sets `path`'s permission bits to `mode`. A no-op off Unix.
+pub(crate) fn make_private(path: &Path, mode: u32) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("cannot set {} to mode {mode:o}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
     Ok(())
 }
 
@@ -382,6 +484,31 @@ pub(crate) fn new_id(prefix: &str) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_and_database_files_are_private_whatever_their_modes_were() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.create_account("ada@example.com").unwrap();
+        assert_eq!(mode(dir.path()), 0o700);
+        for name in [FILE, "cloud.db-wal", "cloud.db-shm"] {
+            assert_eq!(mode(&dir.path().join(name)), 0o600, "{name}");
+        }
+        drop(store);
+        // An older database whose files a permissive umask made readable is fixed on the next start.
+        for name in [FILE, "cloud.db-wal", "cloud.db-shm"] {
+            let path = dir.path().join(name);
+            if path.exists() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        let _again = Store::open(dir.path()).unwrap();
+        assert_eq!(mode(&dir.path().join(FILE)), 0o600);
+    }
 
     #[test]
     fn opening_migrates_once_and_keeps_rows() {

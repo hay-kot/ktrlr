@@ -4,10 +4,13 @@
 //     escaped. The details block rule admits exact <details>/<summary> lines and emits those tags itself.
 //   - markdown-it's link validator drops javascript:, vbscript: and non-image data: URLs, and the link rule below
 //     keeps only web and mail addresses and links to sibling documents.
+//   - an image keeps its src only when it is an inline data:image/* URL (see images.ts). Any other src would make
+//     every viewer's browser send a request with the viewer's cookie, so the alt text renders as plain text instead.
 // The rules follow Hive's githubMarkdown.ts, so a document reads the same as it did there.
 import MarkdownIt from "markdown-it";
 import type { MarkdownIt as Md, RendererRule, StateBlock, Token } from "markdown-it";
 import taskLists from "markdown-it-task-lists";
+import { isInlineImage } from "./images";
 import { type DocumentLinks, linkTarget, resolveWikilink } from "./links";
 
 /** Highlighted HTML for a fence, or null to keep the escaped `<pre><code>`. */
@@ -187,6 +190,17 @@ function sourceLineAttrs(md: Md) {
   });
 }
 
+function inlineImagesOnly(md: Md) {
+  const keep = md.renderer.rules.image!;
+  md.renderer.rules.image = (tokens, index, options, env, self) => {
+    const token = tokens[index]!;
+    if (isInlineImage(String(token.attrGet("src") ?? "")))
+      return keep(tokens, index, options, env, self);
+    const alt = self.renderInlineAsText(token.children ?? [], options, env);
+    return md.utils.escapeHtml(alt);
+  };
+}
+
 function wikilinks(md: Md) {
   md.inline.ruler.before("link", "wikilink", (state, silent) => {
     if (!(state.env as Env).links) return false;
@@ -273,7 +287,8 @@ const md = new MarkdownIt({
   .use(alertsAndComments)
   .use(sourceLineAttrs)
   .use(wikilinks)
-  .use(documentLinks);
+  .use(documentLinks)
+  .use(inlineImagesOnly);
 
 // The reader's click handler finds this button and copies the sibling <pre>'s text.
 export const COPY_BUTTON_CLASS = "code-copy";

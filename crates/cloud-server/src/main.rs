@@ -49,6 +49,18 @@ enum Accounts {
         #[arg(long)]
         json: bool,
     },
+    /// Refuse every request from an account at once and end its sessions. Its data stays.
+    Disable { email: String },
+    /// Let a disabled account sign in again.
+    Enable { email: String },
+    /// Delete an account with its sessions, tokens, documents, links and their comments. Its comments on other
+    /// people's documents stay, shown as "someone". There is no undo.
+    Delete {
+        email: String,
+        /// Confirms the delete.
+        #[arg(long)]
+        yes: bool,
+    },
     /// The account's API tokens.
     #[command(subcommand)]
     Token(Token),
@@ -83,6 +95,11 @@ fn main() -> anyhow::Result<()> {
         Command::Healthcheck => healthcheck(&cli.data),
         Command::Accounts(Accounts::List { json }) => list_accounts(&cli.data, json),
         Command::Accounts(Accounts::Add { email, json }) => add_account(&cli.data, &email, json),
+        Command::Accounts(Accounts::Disable { email }) => set_disabled(&cli.data, &email, true),
+        Command::Accounts(Accounts::Enable { email }) => set_disabled(&cli.data, &email, false),
+        Command::Accounts(Accounts::Delete { email, yes }) => {
+            delete_account(&cli.data, &email, yes)
+        }
         Command::Accounts(Accounts::Token(Token::Create {
             email,
             name,
@@ -213,6 +230,33 @@ fn add_account(data: &std::path::Path, email: &str, json: bool) -> anyhow::Resul
     Ok(())
 }
 
+fn set_disabled(data: &std::path::Path, email: &str, disabled: bool) -> anyhow::Result<()> {
+    let Some(account) = Store::open_existing(data)?.set_disabled(email, disabled)? else {
+        bail!("no account has {email}");
+    };
+    let state = if disabled { "disabled" } else { "enabled" };
+    writeln!(std::io::stdout().lock(), "{} {state}", account.email)?;
+    Ok(())
+}
+
+fn delete_account(data: &std::path::Path, email: &str, yes: bool) -> anyhow::Result<()> {
+    if !yes {
+        bail!(
+            "deleting {email} removes its documents and cannot be undone: run it again with --yes"
+        );
+    }
+    let Some(deleted) = Store::open_existing(data)?.delete_account(email)? else {
+        bail!("no account has {email}");
+    };
+    writeln!(
+        std::io::stdout().lock(),
+        "{} deleted with {} documents",
+        deleted.email,
+        deleted.documents
+    )?;
+    Ok(())
+}
+
 fn create_token(
     data: &std::path::Path,
     email: &str,
@@ -231,7 +275,12 @@ fn create_token(
     warn_unless_admitted(data, email)?;
     let config = config::load(data).map_err(anyhow::Error::msg)?;
     let (_, config) = tokio::sync::watch::channel(Arc::new(config));
-    let auth = Auth::new(store, config, system_clock());
+    let auth = Auth::new(
+        store,
+        config,
+        system_clock(),
+        ktrlr_cloud_server::auth::load_code_key(data)?,
+    );
     let expires = if expires == "never" { "" } else { expires };
     let (secret, token) = auth
         .mint_token(&account.id, name, scope, expires)

@@ -16,8 +16,8 @@ Input-SHA256: 21290ff37e29b5e74a7cab3d895e420231487a44384349525fbd1464dd063eea l
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 59555f142a0c518647849867e4e5b90a25e6a261b9f52f98ea521f5a0348989f scripts/cloud-notices.hbs
 Input-SHA256: f67e1d0c5228ca772d65415663c4db2a9188ada4e1dee935a0c71a6cf363a34b scripts/notices.ts
-Input-SHA256: f2127995cd4e08eaf17f46484c672edd409923f0784c377263dd2963f91c2eda web/cloud/bun.lock
-Input-SHA256: d01a18475e12d6fe802ba96daa1dd9f7f603c16a8a27aafb14523ca340678d2d web/cloud/package.json
+Input-SHA256: 162a70d235d5a7e5624c0b9883d41d4c539915eeaf10cf005449e54fc6b67dcb web/cloud/bun.lock
+Input-SHA256: d3aea2b0e5aa99b95eeba5354a2b318ce1395f79a19c07b6462c17793fc16531 web/cloud/package.json
 
 Cargo dependencies
 ==================

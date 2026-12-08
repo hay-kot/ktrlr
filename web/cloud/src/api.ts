@@ -199,6 +199,7 @@ export const api = {
   sendCode: (email: string) => call<void>("POST", "/auth/code", { email }),
   verify: (email: string, code: string) => call<Account>("POST", "/auth/verify", { email, code }),
   signOut: () => call<void>("POST", "/auth/sign-out"),
+  signOutOthers: () => call<{ ended: number }>("POST", "/auth/sign-out-others"),
   rename: (display_name: string) => call<Account>("PATCH", "/me", { display_name }),
   tokens: () => call<ApiToken[]>("GET", "/tokens"),
   createToken: (name: string, scope: string, expires_in: string) =>

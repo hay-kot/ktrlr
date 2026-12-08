@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use ktrlr_cloud_server::auth::Auth;
 use ktrlr_cloud_server::auth::{
-    AuthError, CODE_MAX_ATTEMPTS, CODE_MAX_TOTAL_ATTEMPTS, CODE_TTL_MS, SESSION_TTL_MS, Scope, Via,
-    WRONG_CODE,
+    AuthError, CODE_MAX_ATTEMPTS, CODE_MAX_TOTAL_ATTEMPTS, CODE_TTL_MS, Credential, SESSION_TTL_MS,
+    Scope, Via, WRONG_CODE,
 };
 use ktrlr_cloud_server::config::{Config, Policy};
 use ktrlr_cloud_server::store::Store;
@@ -45,6 +45,7 @@ fn env(policies: Vec<Policy>) -> Env {
         store.clone(),
         rx,
         Arc::new(move || now.load(Ordering::SeqCst)),
+        [7; 32],
     );
     Env {
         auth,
@@ -312,6 +313,67 @@ fn sessions_slide_and_expire_and_sign_out_ends_them() {
     env.auth.sign_out(&session).unwrap();
     unauthenticated(env.auth.resolve_session(&session));
     unauthenticated(env.auth.resolve_session("made-up"));
+}
+
+#[test]
+fn a_session_in_daily_use_still_ends_90_days_after_sign_in() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let session = env.sign_in("ada@example.com");
+    let day = 24 * 60 * 60 * 1000;
+    for _ in 0..89 {
+        env.advance(day);
+        env.auth.resolve_session(&session).unwrap();
+    }
+    env.advance(day);
+    unauthenticated(env.auth.resolve_session(&session));
+}
+
+#[test]
+fn signing_out_other_sessions_keeps_this_one_and_other_accounts() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let here = env.sign_in("ada@example.com");
+    let laptop = env.sign_in("ada@example.com");
+    let phone = env.sign_in("ada@example.com");
+    let bo = env.sign_in("bo@example.com");
+    let me = env.auth.resolve_session(&here).unwrap();
+    let Credential::Session(keep) = me.credential else {
+        panic!("a session")
+    };
+    assert_eq!(env.auth.sign_out_others(&me.account.id, &keep).unwrap(), 2);
+    env.auth.resolve_session(&here).unwrap();
+    env.auth.resolve_session(&bo).unwrap();
+    unauthenticated(env.auth.resolve_session(&laptop));
+    unauthenticated(env.auth.resolve_session(&phone));
+    assert_eq!(env.auth.sign_out_others(&me.account.id, &keep).unwrap(), 0);
+}
+
+#[test]
+fn sign_in_codes_are_stored_under_a_keyed_hash() {
+    use sha2::{Digest, Sha256};
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("ada@example.com");
+    let stored: String = env
+        .store
+        .with(|c| {
+            c.query_row(
+                "SELECT code_hash FROM sign_in_codes WHERE email = 'ada@example.com'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let unkeyed: String = Sha256::digest(format!("ada@example.com\0{code}").as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_ne!(
+        stored, unkeyed,
+        "eight digits under a bare hash are a quick offline search"
+    );
+    assert!(!stored.contains(&code));
+    env.auth
+        .verify("ada@example.com", &code, "1.1.1.1")
+        .unwrap();
 }
 
 #[test]

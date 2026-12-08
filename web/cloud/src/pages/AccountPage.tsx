@@ -29,6 +29,7 @@ export function AccountPage() {
           <h1>Account</h1>
         </header>
         <Profile />
+        <Sessions />
         <Tokens />
       </div>
     </main>
@@ -85,6 +86,51 @@ function Profile() {
           Save
         </button>
       </form>
+      <Show when={message()}>
+        {(m) => (
+          <p class={m().error ? "error" : "notice"} role={m().error ? "alert" : "status"}>
+            {m().text}
+          </p>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+function Sessions() {
+  const [busy, setBusy] = createSignal(false);
+  const [message, setMessage] = createSignal<{ error: boolean; text: string } | null>(null);
+
+  const signOutOthers = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const { ended } = await api.signOutOthers();
+      setMessage({
+        error: false,
+        text:
+          ended === 0
+            ? "No other sessions were signed in."
+            : `Signed out ${ended} other ${ended === 1 ? "session" : "sessions"}.`,
+      });
+    } catch (e) {
+      setMessage({ error: true, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section class="section" aria-labelledby="sessions-title">
+      <div class="section-head">
+        <h2 id="sessions-title">Sessions</h2>
+        <p class="fine">Sign out every other browser that is signed in to your account.</p>
+      </div>
+      <div class="form row-form">
+        <button type="button" class="quiet" disabled={busy()} onClick={signOutOthers}>
+          Sign out other sessions
+        </button>
+      </div>
       <Show when={message()}>
         {(m) => (
           <p class={m().error ? "error" : "notice"} role={m().error ? "alert" : "status"}>
