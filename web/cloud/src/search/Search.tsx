@@ -2,6 +2,7 @@ import { For, Match, Show, Switch, createEffect, createSignal, onSettled } from 
 import { type SearchHit, type TextPart, api } from "../api";
 import { follow, navigate } from "../router";
 import { documentHref } from "../routes";
+import { paletteKey } from "./keys";
 
 /** Hive's search waited this long after the last key, so a fast typist sends one request, not one per letter. */
 const DEBOUNCE_MS = 200;
@@ -124,20 +125,12 @@ function Palette(props: { onClose: () => void }) {
   };
 
   const onKey = (event: KeyboardEvent) => {
-    const count = hits().length;
-    if (event.key === "ArrowDown" && count) {
-      event.preventDefault();
-      setActive((at) => (at + 1) % count);
-    } else if (event.key === "ArrowUp" && count) {
-      event.preventDefault();
-      setActive((at) => (at - 1 + count) % count);
-    } else if (event.key === "Enter" && !event.isComposing) {
-      const hit = hits()[active()];
-      if (hit) {
-        event.preventDefault();
-        open(hit);
-      }
-    }
+    const move = paletteKey(hits().length, active(), event.key, event.isComposing);
+    if (!move) return;
+    event.preventDefault();
+    if ("close" in move) dialog.close();
+    else if ("active" in move) setActive(move.active);
+    else open(hits()[move.open]);
   };
 
   return (

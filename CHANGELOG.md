@@ -15,6 +15,7 @@
 
 ### Fixes
 
+- One Esc closes Ktrlr Cloud's search palette (Cmd+K), with or without text in its field. Chrome took two.
 - A plugin's inputs list in the order its `plugin.yaml` writes them, on its Settings page and in `ktrl plugin input list`, instead of by key.
 
 ## [0.1.174] - 2026-12-08
