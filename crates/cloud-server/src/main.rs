@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use ktrlr_cloud_proto::TokenCreated;
 use ktrlr_cloud_server::auth::{Auth, Scope, system_clock};
-use ktrlr_cloud_server::{Server, config, store::Store};
+use ktrlr_cloud_server::{Server, config, health, store::Store};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, reload};
@@ -30,6 +30,8 @@ enum Command {
     /// The people who can sign in.
     #[command(subcommand)]
     Accounts(Accounts),
+    /// Ask the running server's /healthz on the address cloud.json listens on; exit 1 unless it answers 200.
+    Healthcheck,
 }
 
 #[derive(Subcommand)]
@@ -78,6 +80,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve => serve(cli.data),
+        Command::Healthcheck => healthcheck(&cli.data),
         Command::Accounts(Accounts::List { json }) => list_accounts(&cli.data, json),
         Command::Accounts(Accounts::Add { email, json }) => add_account(&cli.data, &email, json),
         Command::Accounts(Accounts::Token(Token::Create {
@@ -98,7 +101,12 @@ fn serve(data: PathBuf) -> anyhow::Result<()> {
         reload::Layer::new(EnvFilter::try_new(&initial).unwrap_or_else(|_| EnvFilter::new("info")));
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                // Colour codes would litter `docker logs` and journald.
+                .with_ansi(std::io::stderr().is_terminal()),
+        )
         .init();
     let on_log = Box::new(move |log: &str| match EnvFilter::try_new(log) {
         Ok(filter) => {
@@ -118,6 +126,13 @@ fn serve(data: PathBuf) -> anyhow::Result<()> {
             server.stop().await;
             Ok(())
         })
+}
+
+fn healthcheck(data: &std::path::Path) -> anyhow::Result<()> {
+    let config = config::load(data).map_err(anyhow::Error::msg)?;
+    let body = health::check(health::probe_addr(&config.listen)?)?;
+    println!("{body}");
+    Ok(())
 }
 
 async fn shutdown_signal() {

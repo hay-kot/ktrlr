@@ -208,3 +208,8 @@ site-build: site-sync
 
 site-serve: site-sync
     cd site && uv run zensical serve
+
+# The Ktrlr Cloud container image (deploy/cloud/Dockerfile), built locally as ktrlr-cloud:dev. Pushes nowhere.
+[unix]
+cloud-image tag="ktrlr-cloud:dev":
+    {{nice}} docker build -f deploy/cloud/Dockerfile --build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS --build-arg VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1) -t {{tag}} .

@@ -1,0 +1,18 @@
+# The image builds from the repo root; send only what the web app and the cloud server need.
+.git
+.hive
+.brain
+.claude
+.playwright-mcp
+**/node_modules
+**/target
+/dist
+web/cloud/dist
+site/.cache
+site/.venv
+site/build
+site/docs/docs
+site/docs/assets/demo
+vendor/ghostty
+**/__pycache__
+**/.DS_Store

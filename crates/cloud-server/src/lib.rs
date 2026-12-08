@@ -9,6 +9,7 @@ pub mod config;
 mod dev_web;
 pub mod documents;
 pub mod guard;
+pub mod health;
 pub mod http;
 pub mod live;
 pub mod mailer;

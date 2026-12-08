@@ -44,6 +44,7 @@ Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Ad
 - `just build`: debug build.
 - `just test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork.
 - `just install`: release build, installed with the platform installer.
+- `just cloud-image`: the Ktrlr Cloud container image (`deploy/cloud/Dockerfile`), built locally as `ktrlr-cloud:dev`. Docker builds load the machine too: build one at a time.
 - `just target-size`: how much disk this checkout's `target/` takes.
 - `just trim`: drops stale build output (see below).
 - `just box-test`: the tests against a real machine over real ssh (`crates/ktrl/tests/box_ssh.rs`), after `scripts/box up` starts the Docker container (OrbStack) with sshd and a Linux ktrl. Manual only, never in `just test`; `scripts/box down` when done.
