@@ -6,6 +6,7 @@
 //! It also keeps this machine's secret inputs ([`secrets`]).
 
 pub mod edit;
+pub mod fetch;
 pub mod index;
 pub mod manifest;
 pub mod problem;
