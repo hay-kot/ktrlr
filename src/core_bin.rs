@@ -586,7 +586,9 @@ mod tests {
             p
         };
         let chatty = shell("chatty", "echo 'Last login: today'; export KTRLR_FROM_RC=yes; exec /bin/sh -c \"$2\"");
-        let env = capture_env(&chatty, true, Duration::from_secs(5)).unwrap();
+        // The capture ends when the shell exits (about 150 ms); the limit only bounds a failure. 5 s failed once in a
+        // full test run while the machine was loaded (t-n4elt6ss), so a working shell gets room to finish.
+        let env = capture_env(&chatty, true, Duration::from_secs(60)).unwrap_or_else(|e| panic!("chatty shell: {e}"));
         assert!(env.iter().any(|(k, v)| k == "KTRLR_FROM_RC" && v == "yes"), "{env:?}");
         assert!(env.iter().any(|(k, _)| k == "PATH"));
 
