@@ -68,6 +68,8 @@ mod rules_copy;
 mod rules_handlers;
 mod run_service;
 mod scheduler;
+// Only the lock tests build the schemas: the built-in plugin ships the checked-in copies in api/schemas/.
+#[cfg(test)]
 mod schemas;
 mod session_runs;
 mod session_setup;
