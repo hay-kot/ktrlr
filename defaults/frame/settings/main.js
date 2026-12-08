@@ -197,6 +197,7 @@ export default class Settings extends View {
     this.pluginsSeen = null; // plugins().changed at the last read
     this.pluginToken = 0;
     this.pluginPending = {}; // "machine/plugin" -> the state a switch is going to
+    this.jobPending = {}; // "machine/job" -> the state a job switch is going to
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -928,11 +929,11 @@ export default class Settings extends View {
     cx.spawn(async (cx) => {
       let next;
       try {
-        const [collections, list] = await Promise.all([daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {})]);
-        for (const answer of [collections, list]) if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
+        const [collections, list, jobs] = await Promise.all([daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {}), daemonCall("plugin_job.list", {})]);
+        for (const answer of [collections, list, jobs]) if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
         const machines = [...list.result.machines];
-        for (const m of collections.result.machines) if (!machines.some((x) => x.name === m.name)) machines.push(m);
-        next = { collections: collections.result.collections, plugins: list.result.plugins, machines, error: null };
+        for (const m of [...collections.result.machines, ...(jobs.result.machines ?? [])]) if (!machines.some((x) => x.name === m.name)) machines.push(m);
+        next = { collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs, machines, error: null };
       } catch (e) {
         next = { ...this.pluginData, error: String(e?.message ?? e) };
       }
@@ -960,6 +961,90 @@ export default class Settings extends View {
       else this.loadPlugins(cx);
       cx.notify();
     });
+  }
+
+  toggleJob(row, cx) {
+    const key = `${row.machine}/${row.job}`;
+    if (key in this.jobPending) return;
+    this.jobPending[key] = !row.on;
+    cx.notify();
+    cx.spawn(async () => {
+      let failure = null;
+      try {
+        const answer = await daemonCall("plugin_job.set", { machine: row.machine, job: row.job, on: !row.on });
+        if (!answer.ok) throw new Error(answer.error?.message || "The daemon refused.");
+      } catch (e) {
+        failure = String(e?.message ?? e);
+      }
+      delete this.jobPending[key];
+      if (failure) notify({ title: "Couldn't change the job", body: `${/[.!?]$/.test(failure) ? failure : `${failure}.`} Nothing changed.`, level: "needs" });
+      else this.loadPlugins(cx);
+      cx.notify();
+    });
+  }
+
+  // One entry per job id, with its row on each machine that has it. Jobs of no plugin group under null.
+  jobGroups(jobs) {
+    const byPlugin = new Map();
+    for (const row of jobs ?? []) {
+      const plugin = row.plugin ?? null;
+      if (!byPlugin.has(plugin)) byPlugin.set(plugin, new Map());
+      const byJob = byPlugin.get(plugin);
+      if (!byJob.has(row.job)) byJob.set(row.job, { job: row.job, kind: row.kind, title: row.title, plugin, rows: [] });
+      byJob.get(row.job).rows.push(row);
+    }
+    return new Map([...byPlugin].map(([plugin, byJob]) => [plugin, [...byJob.values()]]));
+  }
+
+  machineLabel(name) {
+    return name === "local" ? "This computer" : name;
+  }
+
+  // Where a job runs now: on and not stopped by its plugin's switch.
+  runsOn(entry, down) {
+    const where = entry.rows.filter((r) => r.on && !r.stopped && !down.has(r.machine)).map((r) => this.machineLabel(r.machine));
+    return where.length ? `Runs on ${where.join(", ")}` : "Runs on no linked machine";
+  }
+
+  jobSwitch(t, entry, machine, down, named) {
+    const row = entry.rows.find((r) => r.machine === machine);
+    const key = `${machine}/${entry.job}`;
+    const id = `st-job-${key}`;
+    const pending = key in this.jobPending;
+    const why = !row ? `Not on ${this.machineLabel(machine)}` : down.has(machine) ? "This machine isn't reachable now" : null;
+    const on = row ? (pending ? this.jobPending[key] : row.on) : false;
+    const off = Boolean(why) || pending;
+    const sw = Switch.new(id).checked(on).disabled(off)
+      .on_change((_next, cx) => this.toggleJob(row, cx))
+      .flex_none().rounded_full().border_1().border_color("#00000000")
+      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+      .child(SwitchFace.new(`${id}-face`, { on }));
+    return h_flex().id(`${id}-slot`).flex_none().gap(6).items_center()
+      .when(off, (el) => el.opacity(pending ? FADE.inactive : FADE.disabled))
+      .when(Boolean(why), (el) => el.tooltip(why))
+      .when(named, (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).child(this.machineLabel(machine))))
+      .child(sw);
+  }
+
+  jobRow(t, entry, machines, down) {
+    const named = machines.length > 1;
+    const fresh = entry.rows.filter((r) => r.new);
+    const stopped = entry.rows.filter((r) => r.stopped && r.on);
+    const about = v_flex().gap(2)
+      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${entry.kind === "workflow" ? "Workflow" : "Schedule"} · ${this.runsOn(entry, down)}`))
+      .children(fresh.map((r) => div().id(`st-job-new-${r.machine}-${entry.job}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
+        .child(`New on ${this.machineLabel(r.machine)}: it arrived by sync and stays off until you turn it on.`)))
+      .children(stopped.map((r) => div().id(`st-job-stop-${r.machine}-${entry.job}`).text_size(TEXT.body).line_height("17px").text_color(t.dim)
+        .child(`Not on ${this.machineLabel(r.machine)}: ${r.stopped}`)));
+    const control = h_flex().flex_none().gap(14).items_center().children(machines.map((m) => this.jobSwitch(t, entry, m, down, named)));
+    return div().id(`st-job-row-${entry.job}`).w_full().child(this.row(t, entry.title || entry.job, about, control));
+  }
+
+  jobsBlock(t, id, entries, machines, down) {
+    if (!entries?.length) return null;
+    return v_flex().id(id).w_full().pt(10)
+      .child(div().px(2).pb(6).text_size(TEXT.body).text_color(t.dim).child("Jobs: a switch per machine says where each one runs."))
+      .child(this.card(t, entries.map((e) => this.jobRow(t, e, machines, down))));
   }
 
   // One group per collection name, the built-in plugin last. A name two machines share is one group with a row per
@@ -1049,19 +1134,27 @@ export default class Settings extends View {
     const named = data.machines.length > 1;
     const { named: groups, builtIn } = this.pluginGroups(data);
     const rowsOf = (rows) => rows.map((r) => this.pluginRow(t, r, named || r.machine !== "local", down.has(r.machine)));
+    const machineNames = data.machines.map((m) => m.name);
+    const jobs = this.jobGroups(data.jobs);
+    const jobsOf = (id, rows) => this.jobsBlock(t, id, [...new Set(rows.map((r) => r.name))].flatMap((name) => jobs.get(name) ?? []), machineNames, down);
     const blocks = [
       ...groups.map((g) => v_flex().id(`st-pgroup-${g.name}`).w_full()
         .child(this.pluginHeading(t, g, named))
-        .child(g.rows.length ? this.card(t, rowsOf(g.rows)) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection."))),
+        .child(g.rows.length ? this.card(t, rowsOf(g.rows)) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection."))
+        .children([jobsOf(`st-pjobs-${g.name}`, g.rows)].filter(Boolean))),
       ...(builtIn.length ? [v_flex().id("st-pgroup-built-in").w_full()
         .child(this.heading(t, "Built-in"))
-        .child(this.card(t, rowsOf(builtIn)))] : []),
+        .child(this.card(t, rowsOf(builtIn)))
+        .children([jobsOf("st-pjobs-built-in", builtIn)].filter(Boolean))] : []),
+      ...(jobs.get(null)?.length ? [v_flex().id("st-pgroup-other-jobs").w_full()
+        .child(this.heading(t, "Jobs of no plugin"))
+        .child(this.jobsBlock(t, "st-pjobs-none", jobs.get(null), machineNames, down))] : []),
     ];
     const lines = data.machines.filter((m) => m.state !== "connected")
       .map((m) => ({ name: m.name, error: m.error || "Not connected." }));
     return v_flex().w_full().gap(20)
       .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted)
-        .child("Plugins add workflows, schedules and more from folders called collections. A switch turns a plugin on or off on one machine."))
+        .child("Plugins add workflows, schedules and more from folders called collections. A switch turns a plugin on or off on one machine, and each of its jobs has a switch per machine too."))
       .when(!data.collections.length, (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.dim)
         .child("No collections yet. The daemon makes a default one when it starts. Add another with `ktrl plugin collection add <folder>`.")))
       .children(blocks)

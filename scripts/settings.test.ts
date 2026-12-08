@@ -754,3 +754,54 @@ test("the Plugins page draws the machine label, the problems, and one line for a
     daemonAnswers = {};
   }
 });
+
+const jobRow = (over: any = {}) => ({ machine: "local", plugin: "standup", job: "workflow:digest", kind: "workflow", title: "Digest", on: true, new: false, stopped: null, ...over });
+
+test("a plugin's jobs show where they run, a new one says so, and a switch goes to its machine", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true }), pluginRow({ machine: "box", enabled: true })], undefined, machines);
+  daemonAnswers["plugin_job.list"] = {
+    ok: true,
+    result: {
+      jobs: [
+        jobRow(),
+        jobRow({ machine: "box", on: false, new: true }),
+        jobRow({ job: "schedule:standup:standup#daily", kind: "schedule", title: "Daily in Standup", on: false }),
+        jobRow({ machine: "box", plugin: null, job: "schedule:/x/gtm#daily", kind: "schedule", title: "Daily in GTM", on: false, new: true }),
+      ],
+      machines,
+    },
+  };
+  record = true;
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, jobPending: {} });
+    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    view.readShownSection(cx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_job.list", {}]);
+    const text = [...renderedItems(view.pluginsSection({}, cx))].filter((item): item is string => typeof item === "string");
+    expect(text).toContain("Workflow · Runs on This computer");
+    expect(text).toContain("Schedule · Runs on no linked machine");
+    expect(text).toContain("New on box: it arrived by sync and stays off until you turn it on.");
+    expect(text).toContain("Jobs of no plugin");
+    expect(text).toContain("Daily in GTM");
+
+    daemonCalls.length = 0;
+    view.toggleJob(jobRow({ machine: "box", on: false, new: true }), cx);
+    expect(view.jobPending["box/workflow:digest"]).toBe(true);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_job.set", { machine: "box", job: "workflow:digest", on: true }]);
+    expect(view.jobPending).toEqual({});
+
+    daemonAnswers["plugin_job.set"] = { ok: false, error: { kind: "not_found", message: "no job workflow:digest on box" } };
+    view.toggleJob(jobRow({ machine: "box", on: false }), cx);
+    await drain();
+    expect(disk.toasts).toEqual([{ title: "Couldn't change the job", body: "no job workflow:digest on box. Nothing changed.", level: "needs" }]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});

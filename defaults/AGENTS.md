@@ -3332,7 +3332,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   true } } }, "jobs": { "schedule:/Users/me/code/gtm#weekly": false } }`, the top
   level for jobs of no plugin); a hand edit applies live. Deleting a workflow or a
   schedule through an op drops its switch, and `piece rename` moves it. `workflow
-  list` and `schedule list` rows carry `job`, `on` and `new` too.
+  list` and `schedule list` rows carry `job`, `on` and `new` too. Settings > Plugins
+  lists each plugin's jobs under it with a switch per machine, "Runs on ..." or
+  "Runs on no linked machine", and a "New on <machine>" line for a job no one
+  switched yet. A job added with `plugin add` (an outside folder) starts off too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
