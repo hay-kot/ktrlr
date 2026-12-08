@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.155] - 2026-12-08
+
+### Fixes
+
+- A codex conversation loads its earlier turns page by page, as current codex expects, and an older codex that refuses the newer resume options keeps its conversation instead of starting a new one. (Experimental.)
+
 ## [0.1.154] - 2026-12-08
 
 ### Fixes
