@@ -5,7 +5,7 @@ Ktrlr Cloud is the web app that shares Drive documents. It is one server, `ktrlr
 ## What you need
 
 - A Linux VPS with Docker and the compose plugin, and ports 80 and 443 open.
-- Two domains that point at the VPS: one for the app (`cloud.example.com`), and a second, separate registrable domain (`example-usercontent.com`) for shared HTML documents. The server does not serve HTML documents yet, but Caddy claims the name and its certificate now.
+- Two domains that point at the VPS: one for the app (`cloud.example.com`), and a second, separate registrable domain (`example-usercontent.com`) for shared HTML documents. A subdomain of the app's domain is not enough: the HTML runs someone else's scripts, and they must not share a site with the app's cookies.
 - An SMTP relay for the sign-in codes: the server signs people in with codes it emails them.
 
 ## The image
@@ -35,7 +35,7 @@ Copy `deploy/cloud` to the VPS, then in that folder:
     sudo chown -R 65532:65532 data
     ```
 
-3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `policies` say whose email may sign in, and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's.
+3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `usercontent_url` is `https://` plus your `USERCONTENT_DOMAIN`, `policies` say whose email may sign in, and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's.
 4. Put the SMTP password in `secrets/smtp_password`, readable by the server:
 
     ```sh
@@ -51,6 +51,10 @@ Copy `deploy/cloud` to the VPS, then in that folder:
     ```
 
 Open `https://cloud.example.com` and sign in with an email a policy admits.
+
+## HTML documents
+
+An HTML document opens in the reader inside a sandboxed frame from `usercontent_url`. The page runs its own inline scripts and styles, with data: images and fonts, but it has no cookies or storage, cannot reach its parent page, and cannot load anything from the network: no fetches, external scripts, images, fonts or forms. Pages that load a library from a CDN do not work there; inline it before you push. Without `usercontent_url` the reader says HTML documents need it.
 
 ## Change settings
 
@@ -92,7 +96,7 @@ To update, pull the new image and start again: `docker compose pull && docker co
 ```sh
 cd deploy/cloud
 mkdir -p data secrets && touch secrets/smtp_password
-printf '{"listen":"0.0.0.0:8080","public_url":"http://cloud.localhost:8088","dev_log_mail":true,"trusted_proxies":["10.231.0.0/24"],"policies":[{"name":"me","matches":["*@example.com"]}]}\n' > data/cloud.json
+printf '{"listen":"0.0.0.0:8080","public_url":"http://cloud.localhost:8088","usercontent_url":"http://content.localhost:8088","dev_log_mail":true,"trusted_proxies":["10.231.0.0/24"],"policies":[{"name":"me","matches":["*@example.com"]}]}\n' > data/cloud.json
 docker compose -f compose.yaml -f compose.local.yaml --env-file .env.local up
 ```
 

@@ -252,6 +252,7 @@ export function SharedPage(props: { slug: string }) {
                   <Reader
                     kind={doc().kind}
                     content={doc().content}
+                    frameUrl={doc().frame_url}
                     path={doc().name}
                     siblings={new Map()}
                     head={

@@ -35,7 +35,8 @@ export type Document = {
   updated_at: string;
 };
 
-export type DocumentBody = { document: Document; content: string };
+/** `frame_url`: for an HTML document, the sandboxed frame's URL on the usercontent origin, for this version only. */
+export type DocumentBody = { document: Document; content: string; frame_url?: string };
 
 export type Share = {
   id: string;
@@ -55,6 +56,7 @@ export type SharedDocument = {
   /** The version the reader sees: a new thread names it, and a stale one answers 409. */
   sha256: string;
   content: string;
+  frame_url?: string;
 };
 
 /** A run of plain text; `hit` marks the words a search matched. Shown as text, never as markup. */

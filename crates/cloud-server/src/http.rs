@@ -11,10 +11,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
-    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, Document, DocumentPush,
-    DocumentPushed, Health, SearchHit, Share, ShareCreate, SharedDocument, SignInStart,
-    SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated,
-    Version, Viewer,
+    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, Document, DocumentKind,
+    DocumentPush, DocumentPushed, Health, SearchHit, Share, ShareCreate, SharedDocument,
+    SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate,
+    TokenCreated, Version, Viewer,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -29,6 +29,7 @@ use crate::search::{DEFAULT_LIMIT, MAX_QUERY};
 use crate::shares;
 use crate::store::{self, Store};
 use crate::threads::{Actor, Doc};
+use crate::usercontent::{self, FrameFor, FrameKey};
 
 /// The session cookie on https. `__Host-` makes the browser refuse it unless it is Secure, for this host only and
 /// for path `/`, so a sibling subdomain cannot plant one.
@@ -39,6 +40,20 @@ pub const LOOPBACK_SESSION_COOKIE: &str = "ktrlr_cloud_session";
 /// `wasm-unsafe-eval` lets the reader compile Shiki's Oniguruma regex engine; it allows WebAssembly only, not `eval`.
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; \
     style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+/// The app's CSP: [`PAGE_CSP`], plus the usercontent origin as the one place a frame may load from.
+fn page_csp(config: &Config) -> HeaderValue {
+    let frames = config
+        .usercontent_url
+        .as_deref()
+        .map(|url| format!("; frame-src {}", url.trim_end_matches('/')));
+    match frames {
+        // validate() made usercontent_url a plain origin, so this always parses; without it the app frames nothing.
+        Some(frames) => HeaderValue::from_str(&format!("{PAGE_CSP}{frames}"))
+            .unwrap_or(HeaderValue::from_static(PAGE_CSP)),
+        None => HeaderValue::from_static(PAGE_CSP),
+    }
+}
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const MAX_DISPLAY_NAME: usize = 64;
@@ -78,6 +93,8 @@ pub struct AppState {
     pub limits: Arc<Limits>,
     pub clock: Clock,
     pub live: Hub,
+    /// Signs the frame URLs of HTML documents (`usercontent`).
+    pub frames: FrameKey,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -144,11 +161,28 @@ pub fn router(state: AppState) -> Router {
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
-        .with_state(state);
+        .with_state(state.clone());
     api.merge(web_app())
         .layer(middleware::from_fn(cross_origin_guard))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
+        // Outside the app's own layers: the usercontent host gets none of the app's routes or headers.
+        .layer(middleware::from_fn_with_state(state, split_origins))
         .layer(TraceLayer::new_for_http())
+}
+
+/// Sends a request for the usercontent host to [`usercontent::serve`], and every other request to the app.
+async fn split_origins(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok());
+    if usercontent::is_usercontent_host(&state.config.borrow(), host) {
+        return usercontent::serve(state, request).await;
+    }
+    next.run(request).await
 }
 
 fn web_app() -> Router {
@@ -175,7 +209,7 @@ fn embedded_web_app() -> Router {
     .clone()
 }
 
-async fn security_headers(request: Request, next: Next) -> Response {
+async fn security_headers(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let api = path.starts_with("/api");
     // A shared link is for the people it was sent to, not for search engines.
@@ -184,7 +218,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
     let h = response.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(PAGE_CSP),
+        page_csp(&state.config.borrow()),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -320,6 +354,10 @@ async fn blocking<T: Send + 'static>(
 impl AppState {
     fn now(&self) -> i64 {
         (self.clock)()
+    }
+
+    fn frame_url(&self, via: FrameFor, sha256: &str) -> Option<String> {
+        usercontent::frame_url(&self.config.borrow(), &self.frames, via, sha256, self.now())
     }
 
     fn limit(&self, limiter: &Limiter, key: &str) -> ApiResult<()> {
@@ -614,10 +652,20 @@ async fn get_document(
 ) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
     let store = state.store.clone();
-    let body = blocking(move || Ok(store.document(&principal.account.id, &id)?)).await?;
-    let Some(body) = body else {
+    let account_id = principal.account.id.clone();
+    let body = blocking(move || Ok(store.document(&account_id, &id)?)).await?;
+    let Some(mut body) = body else {
         return Err(AuthError::NotFound("no such document".into()).into());
     };
+    if body.document.kind == DocumentKind::Html {
+        body.frame_url = state.frame_url(
+            FrameFor::Owner {
+                account_id: principal.account.id.clone(),
+                document_id: body.document.id.clone(),
+            },
+            &body.document.sha256,
+        );
+    }
     let mut response = Json(body).into_response();
     response
         .headers_mut()
@@ -723,15 +771,20 @@ async fn public_document(
     let store = state.store.clone();
     let auth = state.auth.clone();
     let now = state.now();
+    let link = slug.clone();
     let read = blocking(move || {
-        let Some(read) = store.shared_document(&slug, now)? else {
+        let Some(read) = store.shared_document(&link, now)? else {
             return Ok(None);
         };
         Ok(auth.admits_owner(&read.account_id)?.map(|_| read.document))
     })
     .await?;
-    read.map(Json)
-        .ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND))
+    let mut document =
+        read.ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND))?;
+    if document.kind == DocumentKind::Html {
+        document.frame_url = state.frame_url(FrameFor::Link { slug }, &document.sha256);
+    }
+    Ok(Json(document))
 }
 
 /// The document a thread route names: by id for its owner, or by slug for anyone the link reaches. A link that does

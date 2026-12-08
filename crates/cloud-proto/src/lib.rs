@@ -157,6 +157,10 @@ pub struct DocumentBody {
     pub document: Document,
     /// The text as pushed, front matter included.
     pub content: String,
+    /// For an HTML document on a server with a usercontent origin: the URL the reader puts in its sandboxed frame.
+    /// It names this version only and expires, so read the document again for a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_url: Option<String>,
 }
 
 /// The answer to [`DocumentPush`]: 201 for a new document, 200 for one that existed.
@@ -210,6 +214,9 @@ pub struct SharedDocument {
     /// The lowercase hex SHA-256 of `content`: what a new thread names as the version it was made on.
     pub sha256: String,
     pub content: String,
+    /// As [`DocumentBody::frame_url`], for a link's readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_url: Option<String>,
 }
 
 /// Where a thread sits in a Markdown document: 1-based source lines, front matter included, and the rendered text

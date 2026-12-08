@@ -163,6 +163,7 @@ impl Store {
                             updated_at: r.get(5)?,
                             sha256: r.get(8)?,
                             content: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(6)?).into_owned(),
+                            frame_url: None,
                         },
                     })
                 },

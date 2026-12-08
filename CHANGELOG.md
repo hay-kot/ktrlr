@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Ktrlr Cloud shows HTML documents. The reader runs a pushed HTML page in a sandboxed frame from a second domain (`usercontent_url` in `cloud.json`), so its scripts work but cannot read your cookies or storage, reach the app, or use the network. A push reloads the frame, for the owner and for readers of a share link.
+
 ## [0.1.163] - 2026-12-08
 
 ### Features

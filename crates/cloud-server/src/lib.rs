@@ -18,5 +18,6 @@ pub mod server;
 pub mod shares;
 pub mod store;
 pub mod threads;
+pub mod usercontent;
 
 pub use server::Server;

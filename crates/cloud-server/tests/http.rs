@@ -58,7 +58,10 @@ fn send(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], bo
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("host")) {
+        req.push_str(&format!("Host: {addr}\r\n"));
+    }
     for (name, value) in headers {
         req.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -1461,4 +1464,210 @@ async fn the_owner_hears_a_link_comment_live_and_a_revoked_link_closes_its_strea
         .await
         .unwrap();
     drop(owner);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
+    use ktrlr_cloud_proto::{DocumentBody, DocumentKind, DocumentPush, Share, SharedDocument};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    const APP: &str = "http://app.test";
+    const CONTENT: &str = "content.test:8443";
+    let dir = tempfile::tempdir().unwrap();
+    // No usercontent origin yet: HTML documents get no frame.
+    let server = start(dir.path(), r#", "public_url": "http://app.test""#).await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let account = server.store().create_account("ada@example.com").unwrap();
+    let secret = server
+        .auth()
+        .mint_token(&account.id, "hub", Scope::Push, "")
+        .unwrap()
+        .0;
+    let ada = format!("Bearer {secret}");
+    let push = |path: &str, kind: DocumentKind, content: &str| {
+        serde_json::to_string(&DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: path.into(),
+            kind,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        })
+        .unwrap()
+    };
+    let page = "<!doctype html><title>t</title><script>document.title = 'ran'</script>";
+    let pushed: ktrlr_cloud_proto::DocumentPushed = client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push("page.html", DocumentKind::Html, page),
+        )
+        .await
+        .json();
+    let doc_path = format!("/api/v1/documents/{}", pushed.document.id);
+    let body: DocumentBody = client
+        .get(&doc_path, &[("Authorization", &ada)])
+        .await
+        .json();
+    assert_eq!(body.frame_url, None);
+
+    // The usercontent origin applies live.
+    write_config(
+        dir.path(),
+        &format!(
+            r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}, "public_url": "{APP}", "usercontent_url": "http://{CONTENT}"}}"#
+        ),
+    );
+    let mut frame_url = String::new();
+    eventually("usercontent_url to apply", async || {
+        let body: DocumentBody = client
+            .get(&doc_path, &[("Authorization", &ada)])
+            .await
+            .json();
+        frame_url = body.frame_url.unwrap_or_default();
+        !frame_url.is_empty()
+    })
+    .await;
+    let raw = frame_url
+        .strip_prefix(&format!("http://{CONTENT}"))
+        .expect("the frame URL is on the usercontent origin")
+        .to_owned();
+    assert!(raw.starts_with("/raw/"), "{raw}");
+
+    let from_frame = [("Host", CONTENT), ("Sec-Fetch-Dest", "iframe")];
+    let served = client.get(&raw, &from_frame).await;
+    assert_eq!(served.status, 200, "{}", served.body);
+    assert_eq!(served.body, page);
+    assert_eq!(
+        served.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    let csp = served.header("content-security-policy").unwrap();
+    for part in [
+        "sandbox allow-scripts;",
+        "default-src 'none'",
+        "connect-src 'none'",
+        "form-action 'none'",
+        "frame-ancestors http://app.test",
+    ] {
+        assert!(csp.contains(part), "{part} missing from {csp}");
+    }
+    assert!(!csp.contains("allow-same-origin"));
+    assert!(
+        served
+            .header("permissions-policy")
+            .unwrap()
+            .contains("camera=()")
+    );
+    assert_eq!(served.header("cache-control"), Some("no-store"));
+    assert_eq!(served.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(served.header("set-cookie"), None);
+
+    // Only a frame loads it: not a tab, not a script, not a client that says nothing.
+    for dest in [Some("document"), Some("script"), Some("empty"), None] {
+        let mut headers = vec![("Host", CONTENT)];
+        if let Some(dest) = dest {
+            headers.push(("Sec-Fetch-Dest", dest));
+        }
+        let refused = client.get(&raw, &headers).await;
+        assert_eq!(refused.status, 403, "{dest:?}");
+        assert_ne!(refused.body, page);
+    }
+    // The usercontent host answers nothing else, cookie or token or not; the app host never serves the page.
+    for path in ["/", "/api/v1/me", "/healthz", &doc_path] {
+        let other = client
+            .get(path, &[("Host", CONTENT), ("Authorization", &ada)])
+            .await;
+        assert_eq!(other.status, 404, "{path}");
+    }
+    let tampered = format!("{}x", raw.trim_end_matches('/'));
+    assert_eq!(client.get(&tampered, &from_frame).await.status, 404);
+    let on_app = client.get(&raw, &[("Sec-Fetch-Dest", "iframe")]).await;
+    assert_ne!(on_app.body, page);
+    assert!(
+        on_app
+            .header("content-security-policy")
+            .unwrap()
+            .contains(&format!("frame-src http://{CONTENT}")),
+        "the app may frame the usercontent origin and nothing else"
+    );
+
+    // Markdown never gets a frame.
+    let md: ktrlr_cloud_proto::DocumentPushed = client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push("notes.md", DocumentKind::Markdown, "# hi"),
+        )
+        .await
+        .json();
+    let md: DocumentBody = client
+        .get(
+            &format!("/api/v1/documents/{}", md.document.id),
+            &[("Authorization", &ada)],
+        )
+        .await
+        .json();
+    assert_eq!(md.frame_url, None);
+
+    // A link's readers get their own frame, which stops when the link is revoked.
+    let share: Share = client
+        .call(
+            "PUT",
+            &format!("{doc_path}/share"),
+            &[("Authorization", &ada)],
+            "{}",
+        )
+        .await
+        .json();
+    let shared: SharedDocument = client
+        .get(&format!("/api/v1/public/{}", share.slug), &[])
+        .await
+        .json();
+    let link_raw = shared
+        .frame_url
+        .unwrap()
+        .strip_prefix(&format!("http://{CONTENT}"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(client.get(&link_raw, &from_frame).await.status, 200);
+    let revoked = client
+        .call(
+            "DELETE",
+            &format!("{doc_path}/share"),
+            &[("Authorization", &ada)],
+            "",
+        )
+        .await;
+    assert_eq!(revoked.status, 204);
+    assert_eq!(client.get(&link_raw, &from_frame).await.status, 404);
+
+    // A push makes a new version: the old frame URL stops, the new one serves the new page.
+    let page2 = "<!doctype html><p>v2</p>";
+    client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push("page.html", DocumentKind::Html, page2),
+        )
+        .await;
+    assert_eq!(client.get(&raw, &from_frame).await.status, 404);
+    let body: DocumentBody = client
+        .get(&doc_path, &[("Authorization", &ada)])
+        .await
+        .json();
+    let raw2 = body
+        .frame_url
+        .unwrap()
+        .strip_prefix(&format!("http://{CONTENT}"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(client.get(&raw2, &from_frame).await.body, page2);
 }

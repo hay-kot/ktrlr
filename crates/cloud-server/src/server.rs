@@ -14,6 +14,7 @@ use crate::http::{AppState, Limits, router};
 use crate::live::Hub;
 use crate::mailer::Outbox;
 use crate::store::Store;
+use crate::usercontent::FrameKey;
 
 /// Applies a new log filter. The binary swaps its global subscriber's filter; tests pass none, because a
 /// process installs one global subscriber and tests start many servers.
@@ -54,6 +55,7 @@ impl Server {
         let clock = system_clock();
         let auth = Auth::new(store.clone(), config_rx.clone(), clock.clone());
         let live = Hub::default();
+        let frames = FrameKey::load_or_create(data)?;
         let app = router(AppState {
             store: store.clone(),
             config: config_rx.clone(),
@@ -61,6 +63,7 @@ impl Server {
             limits: Arc::new(Limits::default()),
             clock: clock.clone(),
             live: live.clone(),
+            frames,
         });
         let workers = vec![
             tokio::spawn(

@@ -55,6 +55,8 @@ function onBodyClick(event: MouseEvent) {
 export function Reader(props: {
   kind: DocumentKind;
   content: string;
+  /** An HTML document's frame URL from the server; absent when the server has no usercontent origin. */
+  frameUrl?: string;
   path: string;
   siblings: Siblings;
   head: JSX.Element;
@@ -81,11 +83,27 @@ export function Reader(props: {
     <article class="reader" aria-labelledby="reader-path">
       {props.head}
       <Switch>
+        <Match when={props.kind === "html" && props.frameUrl}>
+          {(url) => (
+            // The page comes from the usercontent origin, and without allow-same-origin it runs with an opaque
+            // origin: its scripts cannot reach this app, its cookies or its storage. A new version is a new URL, so
+            // a push reloads the frame.
+            <iframe
+              class="html-frame"
+              src={url()}
+              sandbox="allow-scripts"
+              allow=""
+              referrerpolicy="no-referrer"
+              title={`HTML document ${props.path}`}
+            />
+          )}
+        </Match>
         <Match when={props.kind === "html"}>
           <div class="empty">
             <p>This is an HTML document.</p>
             <p class="fine">
-              HTML documents open in a sandboxed frame, which this reader does not have yet.
+              HTML documents open in a sandboxed frame on a second domain, and this server has none
+              set up. Its operator sets <code>usercontent_url</code> in cloud.json.
             </p>
           </div>
         </Match>

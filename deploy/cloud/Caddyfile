@@ -4,8 +4,8 @@
 	reverse_proxy cloud:8080
 }
 
-# The second domain serves shared HTML documents in a sandbox, apart from the app's cookies. The server does not
-# use it yet: claim the name and its certificate now, so turning it on later is a change to this block only.
+# The second domain runs shared HTML documents in a sandboxed frame, apart from the app's cookies. Caddy passes the
+# Host on, and the server answers this domain with those frames only.
 {$USERCONTENT_DOMAIN} {
-	respond 404
+	reverse_proxy cloud:8080
 }

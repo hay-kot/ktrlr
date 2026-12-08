@@ -37,6 +37,8 @@
   --ok: #4ade80;
   --warn: #fbbf24;
   --info: #7aa2f7;
+  /* Behind a shared HTML page: a browser's own default page colour, in either scheme, since the page brings its own. */
+  --paper: #ffffff;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --col: 1180px;

@@ -27,6 +27,10 @@ pub struct Config {
     /// The origin people open the web app on (`https://cloud.example.com`), for the links the server writes.
     /// None until a slice needs links.
     pub public_url: Option<String>,
+    /// The origin shared HTML documents run on (`https://example-usercontent.com`): a second registrable domain, so a
+    /// document's scripts never share a site with the app's cookies. Needs `public_url`, which is the only origin
+    /// allowed to frame it. Without it HTML documents do not open in the reader.
+    pub usercontent_url: Option<String>,
     /// Who may sign in, first match wins. No policies admits nobody. Checked on every request, so removing a
     /// policy locks its accounts out at once.
     pub policies: Vec<Policy>,
@@ -109,6 +113,7 @@ impl Default for Config {
             listen: "127.0.0.1:8080".into(),
             log: "info".into(),
             public_url: None,
+            usercontent_url: None,
             policies: Vec::new(),
             trusted_proxies: Vec::new(),
             smtp: None,
@@ -148,6 +153,29 @@ impl Config {
                 "public_url {url:?} starts with https:// or http://"
             ));
         }
+        if let Some(url) = &self.usercontent_url {
+            let Some(host) = origin_host(url) else {
+                return Err(format!(
+                    "usercontent_url {url:?} is an origin such as https://example-usercontent.com, with no path"
+                ));
+            };
+            let Some(app) = self.public_url.as_deref() else {
+                return Err(
+                    "usercontent_url needs public_url: only the app may frame shared HTML".into(),
+                );
+            };
+            if origin_host(app).is_none() {
+                return Err(format!(
+                    "public_url {app:?} is an origin such as https://cloud.example.com, with no path, when usercontent_url is set"
+                ));
+            }
+            if origin_host(app).is_some_and(|app| app.eq_ignore_ascii_case(host)) {
+                return Err(
+                    "usercontent_url must be another host than public_url: shared HTML must not run on the app's origin"
+                        .into(),
+                );
+            }
+        }
         self.proxies()?;
         if let Some(smtp) = &self.smtp {
             crate::mailer::check_smtp(smtp).map_err(|e| format!("smtp: {e}"))?;
@@ -165,6 +193,16 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// The `host[:port]` of an `http://` or `https://` origin with no path, query or user part.
+pub fn origin_host(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.strip_suffix('/').unwrap_or(rest);
+    let ok = !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ']);
+    ok.then_some(host)
 }
 
 /// Reads and checks the file. A missing file is the defaults.
@@ -324,6 +362,26 @@ mod tests {
             (r#"{"listen": "localhost"}"#, "not an address"),
             (r#"{"log": "info,=["}"#, "log"),
             (r#"{"public_url": "cloud.example.com"}"#, "public_url"),
+            (
+                r#"{"usercontent_url": "https://uc.example"}"#,
+                "needs public_url",
+            ),
+            (
+                r#"{"public_url": "https://cloud.example", "usercontent_url": "uc.example"}"#,
+                "usercontent_url",
+            ),
+            (
+                r#"{"public_url": "https://cloud.example", "usercontent_url": "https://uc.example/raw"}"#,
+                "no path",
+            ),
+            (
+                r#"{"public_url": "https://cloud.example/app", "usercontent_url": "https://uc.example"}"#,
+                "public_url",
+            ),
+            (
+                r#"{"public_url": "https://cloud.example", "usercontent_url": "https://CLOUD.example/"}"#,
+                "another host",
+            ),
             ("{", "EOF"),
             (r#"{"trusted_proxies": ["10.0.0.0/33"]}"#, "trusted_proxies"),
             (r#"{"trusted_proxies": ["proxy.local"]}"#, "trusted_proxies"),
@@ -353,6 +411,36 @@ mod tests {
             let error = load(dir.path()).unwrap_err();
             assert!(error.contains(says), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn origins_name_a_host_and_nothing_more() {
+        assert_eq!(origin_host("https://uc.example"), Some("uc.example"));
+        assert_eq!(
+            origin_host("http://localhost:8080/"),
+            Some("localhost:8080")
+        );
+        assert_eq!(origin_host("http://[::1]:8080"), Some("[::1]:8080"));
+        for bad in [
+            "uc.example",
+            "https://",
+            "https://uc.example/x",
+            "https://u@uc.example",
+            "https://uc.example?x",
+            "ftp://uc.example",
+        ] {
+            assert_eq!(origin_host(bad), None, "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"public_url": "http://127.0.0.1:8080", "usercontent_url": "http://localhost:8080"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(dir.path()).unwrap().usercontent_url.as_deref(),
+            Some("http://localhost:8080")
+        );
     }
 
     #[test]

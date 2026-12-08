@@ -300,6 +300,7 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
                         <Reader
                           kind={body().document.kind}
                           content={body().content}
+                          frameUrl={body().frame_url}
                           path={body().document.path}
                           siblings={siblings()}
                           head={<OwnerHead document={body().document} />}

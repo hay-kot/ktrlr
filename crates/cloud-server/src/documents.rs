@@ -243,6 +243,7 @@ impl Store {
                     Ok(DocumentBody {
                         document: row(r)?,
                         content: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(11)?).into_owned(),
+                        frame_url: None,
                     })
                 },
             )

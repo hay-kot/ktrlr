@@ -132,6 +132,16 @@
   margin: 0;
 }
 
+/* A shared HTML page fills the rest of the window below the header, on the browser's default white. */
+.html-frame {
+  display: block;
+  width: 100%;
+  height: max(480px, calc(100dvh - 220px));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+}
+
 .reader-head-row {
   display: flex;
   flex-wrap: wrap;
