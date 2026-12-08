@@ -218,6 +218,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
 const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
     ("meta", "the schema and root of that same index file"),
+    ("workflow_scopes", "which of this daemon's own workflows keys its script items as another (inbox.db): workflow files are this machine's, never read by another; the items it keys name their machine"),
     ("accounts", "Ktrlr Cloud's people who sign in to the web app (cloud.db): server records, not a machine's; what they share names its source machine"),
     ("sign_in_codes", "Ktrlr Cloud's pending sign-in codes, keyed by email: server records, not a machine's"),
     ("mail_outbox", "Ktrlr Cloud's queued sign-in mail: server records, not a machine's"),
