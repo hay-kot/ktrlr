@@ -237,3 +237,120 @@ async fn accounts_list_prints_every_account() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no cloud.db"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_adds_accounts_and_makes_tokens_without_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(
+        dir.path(),
+        r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#,
+    );
+    let server = Server::start(dir.path(), None).await.unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
+            .arg("--data")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+
+    let missing = cli(&[
+        "accounts",
+        "token",
+        "create",
+        "--email",
+        "ada@example.com",
+        "--name",
+        "ci",
+    ]);
+    assert!(!missing.status.success());
+    assert!(
+        text(&missing.stderr).contains("accounts add"),
+        "{}",
+        text(&missing.stderr)
+    );
+
+    let added = cli(&["accounts", "add", "Ada@Example.com"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let ada = server
+        .store()
+        .account_by_email("ada@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(text(&added.stdout).trim(), ada.id);
+    assert!(text(&added.stderr).is_empty(), "a policy admits ada");
+    let again = cli(&["accounts", "add", "ada@example.com", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Account>(&again.stdout).unwrap(),
+        ada
+    );
+
+    let made = cli(&[
+        "accounts",
+        "token",
+        "create",
+        "--email",
+        "ada@example.com",
+        "--name",
+        "ci",
+        "--scope",
+        "push",
+        "--expires",
+        "30d",
+    ]);
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    let secret = text(&made.stdout).trim().to_owned();
+    let principal = server.auth().resolve_token(&secret).unwrap();
+    assert_eq!(principal.account.id, ada.id);
+    assert_eq!(principal.scope, ktrlr_cloud_server::auth::Scope::Push);
+
+    let json = cli(&[
+        "accounts",
+        "token",
+        "create",
+        "--email",
+        "ada@example.com",
+        "--name",
+        "reader",
+        "--json",
+    ]);
+    let created: ktrlr_cloud_proto::TokenCreated = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(
+        (created.token.scope.as_str(), created.token.expires_at),
+        ("read", None)
+    );
+
+    for (args, says) in [
+        (&["--scope", "admin"][..], "read or push"),
+        (&["--expires", "2w"][..], "expires_in"),
+    ] {
+        let mut all = vec![
+            "accounts",
+            "token",
+            "create",
+            "--email",
+            "ada@example.com",
+            "--name",
+            "x",
+        ];
+        all.extend_from_slice(args);
+        let refused = cli(&all);
+        assert!(!refused.status.success());
+        assert!(
+            text(&refused.stderr).contains(says),
+            "{}",
+            text(&refused.stderr)
+        );
+    }
+
+    let outsider = cli(&["accounts", "add", "eve@elsewhere.org"]);
+    assert!(outsider.status.success());
+    assert!(
+        text(&outsider.stderr).contains("no policy"),
+        "{}",
+        text(&outsider.stderr)
+    );
+    server.stop().await;
+}

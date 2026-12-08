@@ -1,7 +1,12 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use std::sync::Arc;
+
+use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
+use ktrlr_cloud_proto::TokenCreated;
+use ktrlr_cloud_server::auth::{Auth, Scope, system_clock};
 use ktrlr_cloud_server::{Server, config, store::Store};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -35,6 +40,38 @@ enum Accounts {
         #[arg(long)]
         json: bool,
     },
+    /// Add an account, or show the one this email already has. Signing in still needs a policy that admits it.
+    Add {
+        email: String,
+        /// The account as JSON instead of its id.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The account's API tokens.
+    #[command(subcommand)]
+    Token(Token),
+}
+
+#[derive(Subcommand)]
+enum Token {
+    /// Make a token for an account without signing in, for when mail does not work. Prints the secret once.
+    Create {
+        /// The account's email.
+        #[arg(long)]
+        email: String,
+        /// What the token is for; agents' comments show it.
+        #[arg(long)]
+        name: String,
+        /// read, or push to also push documents and comments.
+        #[arg(long, default_value = "read")]
+        scope: String,
+        /// 1d, 7d, 30d, 90d or 365d; leave out for a token that never expires.
+        #[arg(long, default_value = "")]
+        expires: String,
+        /// The token and its secret as JSON instead of the secret alone.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -42,6 +79,14 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Serve => serve(cli.data),
         Command::Accounts(Accounts::List { json }) => list_accounts(&cli.data, json),
+        Command::Accounts(Accounts::Add { email, json }) => add_account(&cli.data, &email, json),
+        Command::Accounts(Accounts::Token(Token::Create {
+            email,
+            name,
+            scope,
+            expires,
+            json,
+        })) => create_token(&cli.data, &email, &name, &scope, &expires, json),
     }
 }
 
@@ -124,6 +169,64 @@ fn list_accounts(data: &std::path::Path, json: bool) -> anyhow::Result<()> {
             "{:<14} {:<width$} {:<25} {status}",
             a.id, a.email, a.created_at
         )?;
+    }
+    Ok(())
+}
+
+/// Warns when no policy admits `email`: the account exists, but nothing it holds works until one does.
+fn warn_unless_admitted(data: &std::path::Path, email: &str) -> anyhow::Result<()> {
+    let config = config::load(data).map_err(anyhow::Error::msg)?;
+    if config::policy_for(&config.policies, email).is_none() {
+        eprintln!(
+            "warning: no policy in {} admits {email}: it cannot sign in or use a token until one does",
+            config::FILE
+        );
+    }
+    Ok(())
+}
+
+fn add_account(data: &std::path::Path, email: &str, json: bool) -> anyhow::Result<()> {
+    let account = Store::open_existing(data)?.create_account(email)?;
+    warn_unless_admitted(data, email)?;
+    let mut out = std::io::stdout().lock();
+    if json {
+        serde_json::to_writer_pretty(&mut out, &account)?;
+        writeln!(out)?;
+    } else {
+        writeln!(out, "{}", account.id)?;
+    }
+    Ok(())
+}
+
+fn create_token(
+    data: &std::path::Path,
+    email: &str,
+    name: &str,
+    scope: &str,
+    expires: &str,
+    json: bool,
+) -> anyhow::Result<()> {
+    let Some(scope) = Scope::parse(scope) else {
+        bail!("--scope is read or push");
+    };
+    let store = Store::open_existing(data)?;
+    let Some(account) = store.account_by_email(email)? else {
+        bail!("no account has {email}: add it with `ktrlr-cloud accounts add {email}`");
+    };
+    warn_unless_admitted(data, email)?;
+    let config = config::load(data).map_err(anyhow::Error::msg)?;
+    let (_, config) = tokio::sync::watch::channel(Arc::new(config));
+    let auth = Auth::new(store, config, system_clock());
+    let (secret, token) = auth
+        .mint_token(&account.id, name, scope, expires)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .context("cannot make the token")?;
+    let mut out = std::io::stdout().lock();
+    if json {
+        serde_json::to_writer_pretty(&mut out, &TokenCreated { secret, token })?;
+        writeln!(out)?;
+    } else {
+        writeln!(out, "{secret}")?;
     }
     Ok(())
 }
