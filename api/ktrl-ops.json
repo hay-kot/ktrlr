@@ -39664,6 +39664,13 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -40443,6 +40450,13 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -41088,6 +41102,13 @@
               },
               "role": {
                 "$ref": "#/$defs/Role"
+              },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
@@ -41860,6 +41881,13 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -42582,6 +42610,13 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -43132,6 +43167,13 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -43681,6 +43723,13 @@
               },
               "role": {
                 "$ref": "#/$defs/Role"
+              },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
@@ -44268,6 +44317,13 @@
               "role": {
                 "$ref": "#/$defs/Role"
               },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
                 "type": [
@@ -44835,6 +44891,13 @@
               },
               "role": {
                 "$ref": "#/$defs/Role"
+              },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "status": {
                 "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
