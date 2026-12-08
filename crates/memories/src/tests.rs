@@ -468,10 +468,10 @@ fn a_use_counts_per_op_and_keeps_the_newest_time() {
     let (memory, _) = s.add(new("Relay path"), None).unwrap();
     assert_eq!(s.usage(&memory.id).unwrap(), Usage::default(), "a memory no call returned has no uses");
     let window = std::time::Duration::from_secs(600);
-    let ids = s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1"), used(&memory.id, UseOp::Search, ""), used("mem-gone", UseOp::Recall, "s-1")], window).unwrap();
+    let ids = s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1"), used(&memory.id, UseOp::Search, ""), used("mem-gone", UseOp::Recall, "s-1")], window, 200).unwrap();
     assert!(ids[0].as_deref().is_some_and(|id| id.starts_with("mu-")) && ids[1].is_some(), "{ids:?}");
     assert_eq!(ids[2], None, "a memory gone since the call records nothing");
-    s.record_uses(&[used(&memory.id, UseOp::Recall, "s-2")], window).unwrap();
+    s.record_uses(&[used(&memory.id, UseOp::Recall, "s-2")], window, 200).unwrap();
     let usage = s.usage(&memory.id).unwrap();
     assert_eq!((usage.recalled_count, usage.uses.clone()), (3, UseCounts { recall: 2, search: 1, show: 0 }));
     let newest: i64 = s.conn_for_test().query_row("SELECT MAX(created_at) FROM memory_uses", [], |row| row.get(0)).unwrap();
@@ -484,12 +484,12 @@ fn a_show_by_the_same_session_inside_the_window_counts_once() {
     let (memory, _) = s.add(new("Relay path"), None).unwrap();
     // The test clock moves 1000 ns each time a write reads it, so a 5000 ns window holds the next four calls and not the sixth.
     let window = std::time::Duration::from_nanos(5_000);
-    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap()[0].is_some());
-    assert_eq!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap(), [None], "the same session again, inside the window");
-    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-2")], window).unwrap()[0].is_some(), "another session counts");
-    assert!(s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1")], window).unwrap()[0].is_some(), "a recall always counts");
-    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "")], window).unwrap()[0].is_some() && s.record_uses(&[used(&memory.id, UseOp::Show, "")], window).unwrap()[0].is_some(), "a caller that is no session cannot be told apart, so each show counts");
-    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap()[0].is_some(), "after the window it counts again");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window, 200).unwrap()[0].is_some());
+    assert_eq!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window, 200).unwrap(), [None], "the same session again, inside the window");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-2")], window, 200).unwrap()[0].is_some(), "another session counts");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1")], window, 200).unwrap()[0].is_some(), "a recall always counts");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "")], window, 200).unwrap()[0].is_some() && s.record_uses(&[used(&memory.id, UseOp::Show, "")], window, 200).unwrap()[0].is_some(), "a caller that is no session cannot be told apart, so each show counts");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window, 200).unwrap()[0].is_some(), "after the window it counts again");
     assert_eq!(s.usage(&memory.id).unwrap().uses.show, 5);
 }
 
@@ -500,7 +500,7 @@ fn uses_page_newest_first_and_a_page_starts_below_the_last_row() {
     let (other, _) = s.add(new("Other"), None).unwrap();
     let window = std::time::Duration::ZERO;
     for session in ["s-1", "s-2", "s-3"] {
-        s.record_uses(&[used(&memory.id, UseOp::Recall, session), used(&other.id, UseOp::Search, session)], window).unwrap();
+        s.record_uses(&[used(&memory.id, UseOp::Recall, session), used(&other.id, UseOp::Search, session)], window, 200).unwrap();
     }
     let sessions = |rows: &[MemoryUse]| rows.iter().map(|row| row.session.clone()).collect::<Vec<_>>();
     let first = s.uses(&memory.id, 2, None).unwrap();
@@ -519,7 +519,7 @@ fn feedback_that_names_a_use_marks_it_and_a_use_of_another_memory_is_refused() {
     let (memory, _) = s.add(new("Relay path"), None).unwrap();
     let (other, _) = s.add(new("Other"), None).unwrap();
     let window = std::time::Duration::ZERO;
-    let ids = s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1"), used(&other.id, UseOp::Recall, "s-1")], window).unwrap();
+    let ids = s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1"), used(&other.id, UseOp::Recall, "s-1")], window, 200).unwrap();
     let (mine, theirs) = (ids[0].clone().unwrap(), ids[1].clone().unwrap());
     let score = s.get(&memory.id).unwrap().score;
     s.add_feedback(&memory.id, NewFeedback { use_id: mine.clone(), ..feedback("used") }).unwrap();
@@ -531,5 +531,31 @@ fn feedback_that_names_a_use_marks_it_and_a_use_of_another_memory_is_refused() {
     }
     assert_eq!(s.feedback(&memory.id).unwrap().len(), 1, "a refused feedback adds nothing");
     assert!(s.uses(&other.id, 10, None).unwrap()[0].acted.is_empty());
+}
+
+#[test]
+fn pruning_drops_old_rows_and_rows_past_the_cap_and_the_totals_stay() {
+    let mut s = store();
+    let (memory, _) = s.add(new("Relay path"), None).unwrap();
+    let (other, _) = s.add(new("Other"), None).unwrap();
+    let window = std::time::Duration::ZERO;
+    for _ in 0..3 {
+        s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1")], window, 200).unwrap();
+    }
+    s.record_uses(&[used(&other.id, UseOp::Search, "s-1")], window, 200).unwrap();
+    let before = s.usage(&memory.id).unwrap();
+
+    let capped = s.record_uses(&[used(&memory.id, UseOp::Show, "s-2")], window, 2).unwrap();
+    let rows = s.uses(&memory.id, 10, None).unwrap();
+    assert_eq!(rows.len(), 2, "a write past the cap drops the oldest rows");
+    assert_eq!(rows[0].id, capped[0].clone().unwrap(), "the newest stays");
+    assert_eq!(s.usage(&memory.id).unwrap().recalled_count, before.recalled_count + 1, "the totals keep every use");
+
+    let newest = rows[0].created_at.0;
+    assert_eq!(s.prune_uses(Timestamp(newest), std::time::Duration::ZERO, 1).unwrap(), 2, "the older row of memory and the other memory's older-than-now row");
+    assert_eq!(s.uses(&memory.id, 10, None).unwrap().len(), 1);
+    assert!(s.uses(&other.id, 10, None).unwrap().is_empty(), "older than the retention");
+    assert_eq!(s.usage(&other.id).unwrap().uses.search, 1, "its count stays");
+    assert_eq!(s.prune_uses(Timestamp(newest), std::time::Duration::from_secs(3600), 200).unwrap(), 0, "nothing left to drop");
 }
 

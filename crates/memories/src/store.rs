@@ -177,7 +177,9 @@ impl MemoryStore {
     /// Records that calls returned these memories, and answers each use's id in order. A show of a memory that the same session
     /// showed within `show_window` records nothing and answers None, so a client that reads one memory again and again counts
     /// once. A memory gone since the call records nothing either.
-    pub fn record_uses(&mut self, uses: &[NewUse], show_window: Duration) -> Result<Vec<Option<String>>, MemoryError> {
+    /// Past `keep` rows of a memory, its oldest go, so one memory recalled in every session cannot grow the table without
+    /// end; its totals keep the count.
+    pub fn record_uses(&mut self, uses: &[NewUse], show_window: Duration, keep: usize) -> Result<Vec<Option<String>>, MemoryError> {
         let now = (self.clock)();
         let since = now.0.saturating_sub(i64::try_from(show_window.as_nanos()).unwrap_or(i64::MAX));
         let tx = self.conn.transaction()?;
@@ -206,8 +208,35 @@ impl MemoryStore {
             )?;
             ids.push(Some(id));
         }
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        let mut touched: Vec<&str> = uses.iter().map(|one| one.memory_id.as_str()).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        for memory_id in touched {
+            tx.execute(
+                "DELETE FROM memory_uses WHERE memory_id = ?1 AND id NOT IN
+                 (SELECT id FROM memory_uses WHERE memory_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2)",
+                params![memory_id, keep],
+            )?;
+        }
         tx.commit()?;
         Ok(ids)
+    }
+
+    /// Removes the use rows older than `retention` before `now`, and each memory's rows past its newest `keep`. The totals
+    /// stay, so a memory's counts and last use do not drop. Answers how many rows went.
+    pub fn prune_uses(&mut self, now: Timestamp, retention: Duration, keep: usize) -> Result<usize, MemoryError> {
+        let before = now.0.saturating_sub(i64::try_from(retention.as_nanos()).unwrap_or(i64::MAX));
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        let tx = self.conn.transaction()?;
+        let old = tx.execute("DELETE FROM memory_uses WHERE created_at < ?1", [before])?;
+        let surplus = tx.execute(
+            "DELETE FROM memory_uses WHERE id IN (SELECT id FROM
+             (SELECT id, ROW_NUMBER() OVER (PARTITION BY memory_id ORDER BY created_at DESC, id DESC) AS n FROM memory_uses) WHERE n > ?1)",
+            [keep],
+        )?;
+        tx.commit()?;
+        Ok(old + surplus)
     }
 
     /// The memory's uses, newest first: at most `limit`, older than `before` (the last row of the page before) when given.

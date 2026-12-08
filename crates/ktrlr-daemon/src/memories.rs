@@ -212,10 +212,47 @@ fn record(state: &mut State, uses: &[NewUse]) -> Vec<Option<String>> {
     if uses.is_empty() {
         return Vec::new();
     }
-    state.memories.record_uses(uses, SHOW_WINDOW).unwrap_or_else(|e| {
+    state.memories.record_uses(uses, SHOW_WINDOW, USE_KEEP).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "cannot record which memories a call returned");
         vec![None; uses.len()]
     })
+}
+
+/// How long a use row stays: long enough to see which memories helped lately. The totals keep the counts after it goes.
+const USE_RETENTION: std::time::Duration = std::time::Duration::from_secs(90 * 24 * 60 * 60);
+/// The most use rows one memory keeps; past it the oldest go on the next write.
+const USE_KEEP: usize = 200;
+const USE_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Drops the use rows past the retention and the cap, as of `now`. Answers how many went.
+pub(crate) fn prune_uses(inner: &Inner, now: &jiff::ZonedDateTime) -> usize {
+    let now = Timestamp(i64::try_from(now.timestamp().as_nanosecond()).unwrap_or(i64::MAX));
+    match inner.state().memories.prune_uses(now, USE_RETENTION, USE_KEEP) {
+        Ok(pruned) => {
+            if pruned > 0 {
+                tracing::info!(pruned, "memory use retention removed old rows");
+            }
+            pruned
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "memory use retention failed");
+            0
+        }
+    }
+}
+
+/// Prunes the use rows at start and once a day, by the daemon's clock.
+pub(crate) fn start_use_retention(inner: &Arc<Inner>) {
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("memory-uses".into()).spawn(move || loop {
+        let Some(inner) = reach.upgrade() else { return };
+        prune_uses(&inner, &(inner.options.clock)());
+        drop(inner);
+        std::thread::sleep(USE_PRUNE_EVERY);
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the memory use retention thread");
+    }
 }
 
 /// The main folders of the repositories a call's memories cite, looked up once per repository: a lookup may scan the

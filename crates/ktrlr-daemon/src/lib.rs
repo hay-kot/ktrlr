@@ -441,6 +441,7 @@ impl Daemon {
         pins::start_migration(&inner);
         agent_alerts::start(&inner);
         cloud_news::start(&inner);
+        memories::start_use_retention(&inner);
         Ok(Daemon { inner })
     }
 
@@ -448,6 +449,11 @@ impl Daemon {
     /// Tests call it with a time of their own instead of waiting on the thread.
     pub fn tick_schedules(&self, now: &jiff::ZonedDateTime) -> usize {
         scheduler::tick(&self.inner, now)
+    }
+
+    /// Runs the memory use retention as of `now`, as its thread does each day. Returns how many rows it removed.
+    pub fn prune_memory_uses(&self, now: &jiff::ZonedDateTime) -> usize {
+        memories::prune_uses(&self.inner, now)
     }
 }
 

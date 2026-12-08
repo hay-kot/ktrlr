@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Memory
+
+#### Improvements
+
+- [CLI only] `ktrl memory uses` keeps the last 90 days, at most 200 per memory, so the database stays small. The use counts on each memory keep every use.
+
 ## [0.1.178] - 2026-12-08
 
 ### Memory

@@ -8851,6 +8851,27 @@ fn reads_answer_their_use_and_feedback_that_names_it_marks_the_use() {
     assert_eq!(kind(&conn.call("memory.feedback", json!({"id": id, "verdict": "used", "use": "box/mu-1a2b3c4d"})).unwrap_err()), "invalid", "a use on another machine");
 }
 
+/// The use retention drops rows older than 90 days by the daemon's clock, and the counts on list stay.
+#[test]
+fn memory_use_retention_drops_old_rows_and_keeps_the_counts() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = conn.call("memory.add", json!({"title": "keep.txt shouts TWO", "scope": "repo/hay-kot/ktrlr"})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("memory.search", json!({"query": "shouts"})).unwrap();
+    conn.call("memory.search", json!({"query": "keep"})).unwrap();
+    let counts = |conn: &mut Conn| conn.call("memory.list", json!({})).unwrap()["memories"][0]["recalled_count"].as_u64();
+    assert_eq!(counts(&mut conn), Some(2));
+
+    // The uses were stamped with the real time, so the clock moves from there.
+    let later = |days: i64| jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(24 * days)).unwrap().in_tz("UTC").unwrap();
+    assert_eq!(h.daemon.prune_memory_uses(&later(30)), 0, "a month old stays");
+    assert_eq!(conn.call("memory.uses", json!({"id": id})).unwrap()["uses"].as_array().unwrap().len(), 2);
+    *h.clock.lock().unwrap() = later(91);
+    assert_eq!(h.daemon.prune_memory_uses(&h.clock.lock().unwrap().clone()), 2, "past 90 days they go");
+    assert!(conn.call("memory.uses", json!({"id": id})).unwrap()["uses"].as_array().unwrap().is_empty());
+    assert_eq!(counts(&mut conn), Some(2), "the totals keep the count");
+}
+
 /// The Memories page shows a memory whose cited quote left its file: list and show check the cites against the
 /// repository's main folder on the memory's machine, as recall checks the session's checkout.
 #[test]

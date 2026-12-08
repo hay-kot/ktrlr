@@ -2935,7 +2935,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   show and recall rows answer `recalled_count`, `last_recalled_at` and `uses`
   (`recall`, `search`, `show`). `ktrl memory uses <id> [--limit 50] [--cursor
   <next>]` lists those calls newest first, each with its op, its session
-  (`local/s-1a2b`, `box/s-1a2b`) and what it asked. A read from another machine
+  (`local/s-1a2b`, `box/s-1a2b`) and what it asked: the last 90 days, at most
+  200 per memory (the counts keep every use). A read from another machine
   records on the memory's machine under the hub's session. Each recall, search
   and show row answers the use it recorded (`use`: `box/mu-1a2b3c4d`). When a
   memory helped your work, send `ktrl memory feedback <id> used --use <use id>`:
