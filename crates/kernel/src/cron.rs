@@ -1,4 +1,4 @@
-//! Cron expressions for workspace schedules.
+//! Cron expressions for workspace schedules and the `cron` workflow source.
 //!
 //! Hive parses them with robfig/cron's standard parser, so this follows it:
 //! five fields, `*` or `?`, lists, ranges, steps, month and weekday names,
@@ -9,9 +9,10 @@
 
 use jiff::civil::{DateTime, Weekday};
 use jiff::tz::AmbiguousOffset;
+use std::time::Duration;
+
 use jiff::{ToSpan, ZonedDateTime};
 
-use crate::error::Error;
 
 /// How far past the start the search goes before giving up. An expression
 /// like `0 0 29 2 *` can wait eight years across a skipped leap day.
@@ -75,15 +76,15 @@ const DOW: Bounds = Bounds {
     ],
 };
 
-fn bad(expr: &str, why: impl std::fmt::Display) -> Error {
-    Error::invalid(format!("cron {expr:?} is not valid: {why}"))
+fn bad(expr: &str, why: impl std::fmt::Display) -> String {
+    format!("cron {expr:?} is not valid: {why}")
 }
 
 impl Cron {
-    pub fn parse(expr: &str) -> Result<Cron, Error> {
+    pub fn parse(expr: &str) -> Result<Cron, String> {
         let trimmed = expr.trim();
         if trimmed.is_empty() {
-            return Err(Error::invalid("cron is required"));
+            return Err("cron is required".to_owned());
         }
         let expanded = match trimmed {
             "@yearly" | "@annually" => "0 0 1 1 *",
@@ -172,6 +173,26 @@ impl Cron {
         None
     }
 
+    /// The newest matching minute after `since` (Unix seconds) and at or
+    /// before `now`, in `now`'s zone. The walk starts no earlier than
+    /// `lookback` before `now`, which bounds the work of a frequent
+    /// expression after a long downtime.
+    pub fn latest_due(&self, since: i64, now: &ZonedDateTime, lookback: Duration) -> Option<ZonedDateTime> {
+        let now_s = now.timestamp().as_second();
+        let lookback_s = i64::try_from(lookback.as_secs()).unwrap_or(i64::MAX);
+        let from = since.max(now_s.saturating_sub(lookback_s));
+        let mut cursor = jiff::Timestamp::from_second(from).ok()?.to_zoned_datetime(now.time_zone().clone());
+        let mut latest = None;
+        while let Some(next) = self.after(&cursor) {
+            if next.timestamp() > now.timestamp() {
+                break;
+            }
+            latest = Some(next.clone());
+            cursor = next;
+        }
+        latest
+    }
+
     fn months_match(&self, month: u32) -> bool {
         self.months & (1 << month) != 0
     }
@@ -205,7 +226,7 @@ fn start_of_next_hour(at: DateTime) -> Option<DateTime> {
 }
 
 /// Returns the bit set for one field and whether it was a wildcard.
-fn parse_field(expr: &str, field: &str, bounds: &Bounds) -> Result<(u64, bool), Error> {
+fn parse_field(expr: &str, field: &str, bounds: &Bounds) -> Result<(u64, bool), String> {
     let mut bits = 0u64;
     let mut wildcard = false;
     for part in field.split(',') {
@@ -247,7 +268,7 @@ fn parse_field(expr: &str, field: &str, bounds: &Bounds) -> Result<(u64, bool), 
     Ok((bits, wildcard))
 }
 
-fn value(expr: &str, text: &str, bounds: &Bounds) -> Result<u32, Error> {
+fn value(expr: &str, text: &str, bounds: &Bounds) -> Result<u32, String> {
     let lowered = text.to_ascii_lowercase();
     let parsed = bounds
         .names

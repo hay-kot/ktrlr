@@ -4584,6 +4584,7 @@ dependencies = [
  "getrandom 0.3.4",
  "jiff",
  "ktrlr-flows",
+ "ktrlr-kernel",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4597,6 +4598,7 @@ name = "ktrlr-kernel"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "jiff",
  "schemars",
  "serde",
  "thiserror 2.0.21",
@@ -4745,6 +4747,7 @@ name = "ktrlr-workspaces"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "ktrlr-kernel",
  "regex",
  "serde",
  "serde_json",

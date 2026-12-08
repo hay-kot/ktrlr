@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::Error;
-use crate::schedule::Cron;
+use ktrlr_kernel::cron::Cron;
 use crate::template;
 use crate::yamlx::{decode, null_default};
 

@@ -27,7 +27,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use ::workspaces::manifest::{OnMissed, Schedule};
-use ::workspaces::schedule::Cron;
 use jiff::tz::TimeZone;
 use jiff::ZonedDateTime;
 use ktrlr_ops::agent::schedules::{NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, ScheduleOwn, SchedulePause, ScheduleRef, ScheduleResume, ScheduleRun, ScheduleRunOut};
@@ -36,6 +35,7 @@ use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
+use ktrlr_kernel::cron::Cron;
 use runs::Links;
 use serde_json::{Map, Value, json};
 use sessions::{Kind, ScheduleState, State as SessionState};
@@ -52,7 +52,7 @@ pub(crate) const SCHEDULE_PROP: &str = "ktrlr.schedule";
 /// A due time older than this at the tick that sees it came while the daemon was down or asleep: the tick runs every minute.
 const MISSED_AFTER_S: i64 = 120;
 /// How far back a tick looks for due times. A longer downtime fires once at the newest due time anyway; the limit bounds the work of a frequent cron.
-const LOOKBACK_S: i64 = 31 * 24 * 3600;
+const LOOKBACK: Duration = Duration::from_secs(31 * 24 * 3600);
 const CLAIM_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const CLAIMS_DIR: &str = ".ktrlr/claims";
 const OWNERS_DIR: &str = ".ktrlr/owners";
@@ -320,21 +320,6 @@ fn update_state(inner: &Arc<Inner>, key: &str, schedule: &str, now_s: i64, chang
 }
 
 /// The newest due time in (`since`, `now`]. None when nothing came due.
-fn latest_due(cron: &Cron, since: i64, now: &ZonedDateTime) -> Option<ZonedDateTime> {
-    let now_s = now.timestamp().as_second();
-    let from = since.max(now_s - LOOKBACK_S);
-    let mut cursor = jiff::Timestamp::from_second(from).ok()?.to_zoned_datetime(now.time_zone().clone());
-    let mut latest = None;
-    while let Some(next) = cron.after(&cursor) {
-        if next.timestamp() > now.timestamp() {
-            break;
-        }
-        latest = Some(next.clone());
-        cursor = next;
-    }
-    latest
-}
-
 /// One schedule at one tick. True when it started a chat.
 fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, now: &ZonedDateTime) -> bool {
     let Ok(cron) = Cron::parse(&schedule.cron) else { return false };
@@ -349,7 +334,7 @@ fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, n
         return false;
     };
     let ownership = if source.enabled { Some(settle_ownership(inner, source, schedule)) } else { None };
-    let Some(due) = latest_due(&cron, state.last_due, now) else { return false };
+    let Some(due) = cron.latest_due(state.last_due, now, LOOKBACK) else { return false };
     let due_s = due.timestamp().as_second();
     update_state(inner, &source.key, &schedule.id, now_s, |s| s.last_due = due_s);
 

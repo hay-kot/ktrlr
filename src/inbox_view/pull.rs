@@ -65,6 +65,7 @@ pub fn source_label(kind: &str, scope: &str) -> String {
         "github" if scope.is_empty() || scope == "github.com" => "GitHub".to_owned(),
         "github" => format!("GitHub · {scope}"),
         "exec" => "Command".to_owned(),
+        "cron" => "Schedule".to_owned(),
         "" => String::new(),
         other => other.to_owned(),
     }
@@ -174,5 +175,6 @@ mod tests {
         assert_eq!(source_label("github", "github.com"), "GitHub");
         assert_eq!(source_label("github", "ghe.acme.io"), "GitHub · ghe.acme.io");
         assert_eq!(source_label("exec", "work/feed"), "Command");
+        assert_eq!(source_label("cron", "work/morning"), "Schedule");
     }
 }

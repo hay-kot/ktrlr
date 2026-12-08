@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- A workflow can start from a schedule: a `cron` node emits one message per due time of a five-field cron expression, with `missed: skip` to drop a time the daemon slept through. Wired to a deliver node, the inbox holds the newest due time.
+
 ### Fixes
 
 - A claude conversation waiting on a Stop hook keeps it: a new effort is refused until the hook answers, and switching to the terminal view asks first, since either ends the hook before it can wake the agent. (Experimental.)

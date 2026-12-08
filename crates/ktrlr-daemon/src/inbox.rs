@@ -1270,7 +1270,7 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
                 match cached {
                     Some(messages) => messages,
                     // Nothing polled yet, or the unsaved text changed the source: ask once and keep the answer to this call.
-                    None => match fetch(inner, source, source.interval(), Instant::now()) {
+                    None => match fetch(inner, &node.id, source, source.interval(), Instant::now()) {
                         Ok(messages) => messages,
                         Err(error) => {
                             source_errors.insert(node.id.clone(), error);
@@ -1745,7 +1745,7 @@ fn poll(inner: &Arc<Inner>, jobs: &[Job], runtimes: &mut HashMap<String, (u64, S
 }
 
 fn observe(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) -> Observed {
-    let answer = fetch(inner, &job.source, max_age(job), now);
+    let answer = fetch(inner, &job.node, &job.source, max_age(job), now);
     let answered: Vec<String> = answer.iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
     let routed = match answer {
         Ok(messages) => compiled(runtimes, job).map(|runtime| {
@@ -1906,11 +1906,11 @@ fn look_up_missing(inner: &Inner, jobs: &[Job], observed: &[Observed]) -> HashMa
 /// The state at the source of the items this source held and its answer no longer returns, by item id: `Some` for one the source
 /// answered for, `None` for one it could not find. An item that has no entry stays as it is until a later poll.
 ///
-/// A source that answers completely (`exec`) needs no lookup: what its answer leaves out has ended. GitHub's search returns a page of
+/// A source that answers completely (`exec`, `cron`) needs no lookup: what its answer leaves out has ended. GitHub's search returns a page of
 /// the matches, so the poll looks its items up, and an item whose lookup failed has no entry.
 fn verdicts(job: &Job, observed: &Observed, looked_up: &HashMap<Option<String>, HashMap<ItemRef, Option<String>>>) -> HashMap<String, Option<String>> {
     match &job.source {
-        Source::Exec(_) => ::inbox::exec::absence_verdicts(&observed.missing, &observed.answered).into_iter().collect(),
+        Source::Exec(_) | Source::Cron(_) => ::inbox::exec::absence_verdicts(&observed.missing, &observed.answered).into_iter().collect(),
         Source::Github(github) => {
             let Some(states) = looked_up.get(&github.account) else { return HashMap::new() };
             observed.missing.iter().filter_map(|(id, key)| Some((id.clone(), states.get(&ItemRef::parse(key)?)?.clone()))).collect()
@@ -1920,13 +1920,14 @@ fn verdicts(job: &Job, observed: &Observed, looked_up: &HashMap<Option<String>, 
 
 /// Asks a source for its items, as the messages its answer holds. A github search answered no longer than `max_age` before `now`,
 /// for any source, is not asked again.
-fn fetch(inner: &Inner, source: &Source, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
+fn fetch(inner: &Inner, node: &str, source: &Source, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
     match source {
         Source::Github(github) => {
             let answer = inner.github.search(&inner.options.gh_program, &SearchKey::of(github), max_age, now)?;
             Ok(answer.into_iter().map(|observation| observation.payload).collect())
         }
         Source::Exec(exec) => fetch_exec(exec),
+        Source::Cron(cron) => Ok(cron.message(node, &(inner.options.clock)()).into_iter().collect()),
     }
 }
 
@@ -1942,7 +1943,7 @@ fn prefetch(inner: &Inner, jobs: &[Job], now: Instant) {
         .iter()
         .filter_map(|job| match &job.source {
             Source::Github(github) => Some((SearchKey::of(github), max_age(job))),
-            Source::Exec(_) => None,
+            Source::Exec(_) | Source::Cron(_) => None,
         })
         .collect();
     inner.github.prefetch(&inner.options.gh_program, &wanted, now);

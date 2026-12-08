@@ -8,6 +8,7 @@ edition.workspace = true
 
 [dependencies]
 getrandom = "0.3"
+jiff = "1.0"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

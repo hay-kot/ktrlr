@@ -3582,6 +3582,26 @@ resolved and archived by the system, with no lookup. An item whose `state` is
 `resolved`, `closed` or `done` (any case) is archived the same way, and one
 that leaves those states comes back. Two exec nodes never share items.
 
+A `cron` node is a source that emits on a schedule. It reads the expression
+in the daemon's time zone, with the same five fields and `@daily`-style
+aliases as a workspace schedule.
+
+```yaml
+  - id: morning
+    type: cron
+    schedule: "0 9 * * 1-5"   # required: five fields
+    missed: run               # default; skip drops a due time the daemon slept through
+```
+
+Each poll (every minute) emits one message for the newest due time at or
+before now: `{id, title, due, updatedAt, schedule}`, where `id`, `due` and
+`updatedAt` are that time in RFC 3339 UTC and `title` is `<node id> <local
+date and time>`. The message stays the same until the next due time, so the
+nodes after it see one new message per due time. A due time more than two
+minutes old at the poll that sees it was missed: `skip` leaves it out. The
+answer is complete, so a deliver node's inbox holds the newest due time and
+the one before it is archived.
+
 An unknown key or node type is an error. The daemon reads edits live. A
 file it refuses leaves the last good workflow running, writes the reason to
 `workflows/<id>.error` and sends `config.invalid` with `file` set to

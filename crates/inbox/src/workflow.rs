@@ -31,6 +31,15 @@
 //!     interval: 5m        # default 5m, at least 60s
 //! ```
 //!
+//! `cron` is a third: it emits one message per due time of a cron expression, for the nodes that act on a schedule.
+//!
+//! ```yaml
+//!   - id: morning
+//!     type: cron
+//!     schedule: "0 9 * * 1-5"  # five fields, in the daemon's time zone
+//!     missed: run              # default; skip drops a due time the daemon slept through
+//! ```
+//!
 //! A `deliver` node puts what reaches it into an inbox that exists on its own: `inbox` is the inbox's id, bare or `<machine>/<id>`.
 //!
 //! A `script` node sits between a source and a deliver node: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
@@ -57,8 +66,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use ktrlr_kernel::cron::Cron;
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
+
+pub use crate::cron::{CronSource, Missed};
 
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 100;
@@ -114,6 +126,7 @@ pub struct Script {
 pub enum Source {
     Github(Github),
     Exec(Exec),
+    Cron(CronSource),
 }
 
 impl Source {
@@ -122,6 +135,7 @@ impl Source {
         match self {
             Source::Github(_) => "github",
             Source::Exec(_) => "exec",
+            Source::Cron(_) => "cron",
         }
     }
 
@@ -129,22 +143,23 @@ impl Source {
         match self {
             Source::Github(github) => github.interval,
             Source::Exec(exec) => exec.interval,
+            Source::Cron(_) => crate::cron::INTERVAL,
         }
     }
 
-    /// The `key_scope` of the items the source makes, `address` being the source node's `<workflow>/<node>`. Two exec nodes never
-    /// share items, because each command has its own ids.
+    /// The `key_scope` of the items the source makes, `address` being the source node's `<workflow>/<node>`. Two exec or cron
+    /// nodes never share items, because each has its own ids.
     pub fn key_scope(&self, address: &str) -> String {
         match self {
             Source::Github(github) => github.scope().to_owned(),
-            Source::Exec(_) => address.to_owned(),
+            Source::Exec(_) | Source::Cron(_) => address.to_owned(),
         }
     }
 
     /// Whether one successful answer lists every item the source holds. An item the source held and a complete answer leaves out has
-    /// ended; a search that returns a page of the matches says nothing about the others.
+    /// ended, as a cron source's last due time has when the next one comes; a search that returns a page of the matches says nothing about the others.
     pub fn answers_completely(&self) -> bool {
-        matches!(self, Source::Exec(_))
+        matches!(self, Source::Exec(_) | Source::Cron(_))
     }
 }
 
@@ -339,6 +354,13 @@ struct RawExec {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawCron {
+    schedule: String,
+    missed: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawScript {
     code: String,
     outputs: Option<usize>,
@@ -467,12 +489,13 @@ fn parse_node(value: Value) -> Result<Node, String> {
     let kind = match kind.as_str() {
         "github" => NodeKind::Source(Source::Github(github(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "exec" => NodeKind::Source(Source::Exec(exec(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
+        "cron" => NodeKind::Source(Source::Cron(cron(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "script" => NodeKind::Script(script(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "deliver" => NodeKind::Deliver(deliver(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "notify" => NodeKind::Notify(notify(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         other => {
             return Err(format!(
-                "node {id:?}: {other:?} is not a node type this version reads (github, exec, script, deliver, notify)"
+                "node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify)"
             ));
         }
     };
@@ -548,6 +571,18 @@ fn exec(rest: Value) -> Result<Exec, String> {
         return Err(format!("interval is at least {} s", MIN_INTERVAL.as_secs()));
     }
     Ok(Exec { command: raw.command, timeout, cwd, env, interval })
+}
+
+fn cron(rest: Value) -> Result<CronSource, String> {
+    let raw: RawCron = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    let schedule = raw.schedule.trim().to_owned();
+    let cron = Cron::parse(&schedule)?;
+    let missed = match raw.missed.as_deref() {
+        None | Some("run") => Missed::Run,
+        Some("skip") => Missed::Skip,
+        Some(other) => return Err(format!("missed {other:?} is run or skip")),
+    };
+    Ok(CronSource { schedule, cron, missed })
 }
 
 fn script(rest: Value) -> Result<Script, String> {
@@ -806,6 +841,25 @@ mod tests {
         assert!(parse("w", "description: 5\nnodes: []\n").is_err());
         let error = parse("w", "nodes:\n  - { id: a, type: deliver, inbox: in-1, description: 5 }\n").unwrap_err();
         assert!(error.contains("nodes[0]") && error.contains("description"), "{error}");
+    }
+
+    #[test]
+    fn a_cron_node_reads_its_schedule_and_refuses_a_bad_one() {
+        let workflow = parse("w", "nodes:\n  - {id: c, type: cron, schedule: \" 0 9 * * 1-5 \", missed: skip}\n  - {id: d, type: cron, schedule: \"@daily\"}\n").unwrap();
+        let NodeKind::Source(source @ Source::Cron(cron)) = &workflow.nodes[0].kind else { panic!("a cron node") };
+        assert_eq!((cron.schedule.as_str(), cron.missed), ("0 9 * * 1-5", Missed::Skip));
+        assert_eq!((source.type_name(), source.key_scope("w/c"), source.answers_completely(), source.interval()), ("cron", "w/c".to_owned(), true, Duration::from_secs(60)));
+        let NodeKind::Source(Source::Cron(daily)) = &workflow.nodes[1].kind else { panic!("a cron node") };
+        assert_eq!(daily.missed, Missed::Run, "run is the default");
+        for (text, wanted) in [
+            ("{id: c, type: cron, schedule: \"0 9 * *\"}", "expected exactly 5 fields"),
+            ("{id: c, type: cron, schedule: \"0 9 * * *\", missed: later}", "missed \"later\" is run or skip"),
+            ("{id: c, type: cron}", "schedule"),
+            ("{id: c, type: cron, schedule: \"0 9 * * *\", interval: 1m}", "interval"),
+        ] {
+            let error = parse("w", &format!("nodes:\n  - {text}\n")).unwrap_err();
+            assert!(error.contains("node \"c\"") && error.contains(wanted), "{text}: {error}");
+        }
     }
 
     #[test]

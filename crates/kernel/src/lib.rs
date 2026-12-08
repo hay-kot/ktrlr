@@ -1,4 +1,4 @@
-//! What every domain store and the core ops share: timestamps, tag rules, random ids, machine names, and the pin and
+//! What every domain store and the core ops share: timestamps, cron expressions, tag rules, random ids, machine names, and the pin and
 //! notification records.
 
 mod ids;
@@ -6,6 +6,7 @@ pub mod notifications;
 pub mod pins;
 pub mod tags;
 mod timestamp;
+pub mod cron;
 
 pub use ids::{random_chars, random_id};
 pub use timestamp::Timestamp;

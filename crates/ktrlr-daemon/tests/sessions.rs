@@ -7149,6 +7149,23 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     );
 }
 
+// ---- cron sources ---------------------------------------------------------------
+
+#[test]
+fn a_cron_source_delivers_its_newest_due_time_and_the_next_one_replaces_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
+    let inbox = new_inbox(&mut conn, "Mornings");
+    let text = format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: to\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: morning, to: to }}\n");
+    write_workflow(&h, "mornings", &text);
+    wait_until("the due time to land", || item_titles(&mut conn, &inbox) == ["morning 2026-12-07 09:00"]);
+
+    *h.clock.lock().unwrap() = at("2026-12-08T09:00:10");
+    conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
+    wait_until("the next due time to replace it", || item_titles(&mut conn, &inbox) == ["morning 2026-12-08 09:00"]);
+}
+
 // ---- exec sources ---------------------------------------------------------------
 
 fn exec_workflow(h: &Harness, command: &str, timeout: &str, inbox: &str) -> String {

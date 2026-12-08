@@ -13,6 +13,7 @@ fn field_order(kind: &str) -> &'static [&'static str] {
     match kind {
         "github" => &["query", "limit", "interval", "account"],
         "exec" => &["command", "timeout", "cwd", "env", "interval"],
+        "cron" => &["schedule", "missed"],
         "script" => &["code", "outputs", "timeout"],
         "deliver" => &["inbox"],
         "notify" => &["title", "body", "level", "cooldown"],
@@ -460,6 +461,7 @@ mod tests {
         for (kind, example) in [
             ("github", "query: x\n    limit: 100\n    interval: 5m\n    account: h"),
             ("exec", "command: x\n    timeout: 1s\n    cwd: /tmp\n    env: {A: b}\n    interval: 5m"),
+            ("cron", "schedule: \"0 9 * * *\"\n    missed: skip"),
             ("script", "code: return msg;\n    outputs: 2\n    timeout: 1s"),
             ("deliver", "inbox: in-1"),
             ("notify", "title: t\n    body: b\n    level: needs\n    cooldown: 1h"),

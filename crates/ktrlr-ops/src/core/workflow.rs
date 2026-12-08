@@ -73,7 +73,7 @@ pub struct SourceRow {
     pub machine: String,
     pub workflow: String,
     pub node: String,
-    /// The node type: `github`, `exec`, `script` or `deliver`.
+    /// The node type: `github`, `exec`, `cron`, `script` or `deliver`.
     pub kind: String,
     /// When the source was last polled, in milliseconds since the Unix epoch. Null before the first poll, and for a node that is not a source.
     pub last_poll_at: Option<i64>,
@@ -261,7 +261,7 @@ impl Validate for WorkflowGetIn {
 #[serde(deny_unknown_fields)]
 pub struct GraphNode {
     pub id: String,
-    /// The node type: `github`, `exec`, `script`, `deliver` or `notify`.
+    /// The node type: `github`, `exec`, `cron`, `script`, `deliver` or `notify`.
     #[serde(rename = "type")]
     pub kind: String,
     /// What the node is for, as Markdown the person who wrote the file meant to be rendered. Null when the file has none.
@@ -436,7 +436,7 @@ pub struct PreviewPort {
 pub struct PreviewNode {
     /// The node's id in the workflow.
     pub id: String,
-    /// `github`, `exec`, `script` or `deliver`.
+    /// `github`, `exec`, `cron`, `script` or `deliver`.
     pub kind: String,
     /// How many messages the node took in. A source takes none.
     pub received: usize,

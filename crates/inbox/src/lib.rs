@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod classify;
+pub mod cron;
 pub mod exec;
 pub mod github;
 pub mod github_client;
