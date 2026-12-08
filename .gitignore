@@ -6,3 +6,12 @@
 
 # Playwright MCP snapshots and screenshots from web UI checks.
 .playwright-mcp/
+
+# Agent files ktrlr generates in each agent workspace of the ktrlr-gtm plugin.
+/workspaces/*/AGENTS.gen.md
+/workspaces/*/CLAUDE.md
+/workspaces/*/.mcp.json
+/workspaces/*/.claude/
+/workspaces/*/.agents/
+/workspaces/*/.codex/
+/workspaces/*/.pi/
