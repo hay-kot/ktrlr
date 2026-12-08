@@ -1,0 +1,10 @@
+//! Ktrlr Cloud's server (`ktrlr-cloud`): a web app on top of ktrlr that shares Drive documents.
+//! `.hive/design-docs/2026-12-07-ktrlr-cloud.md` has the plan. It links no daemon crate: the ktrl daemon is a
+//! client of this server's HTTP API, never the other way round.
+
+pub mod config;
+pub mod http;
+pub mod server;
+pub mod store;
+
+pub use server::Server;

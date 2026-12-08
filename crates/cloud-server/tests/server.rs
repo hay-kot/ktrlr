@@ -1,0 +1,239 @@
+//! The server over real sockets: probes, the web app, the operator CLI and live config reload.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use ktrlr_cloud_proto::{Account, Health, Version};
+use ktrlr_cloud_server::Server;
+use ktrlr_cloud_server::config::{ERROR_FILE, FILE};
+
+/// FSEvents can take seconds to deliver when the machine is busy.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn write_config(dir: &Path, json: &str) {
+    // Write then rename, as editors do, so the watcher never reads half a file.
+    let tmp = dir.join("cloud.json.tmp");
+    std::fs::write(&tmp, json).unwrap();
+    std::fs::rename(tmp, dir.join(FILE)).unwrap();
+}
+
+fn get(addr: SocketAddr, path: &str) -> std::io::Result<(u16, String)> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw)?;
+    let status = raw
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_owned())
+        .unwrap_or_default();
+    Ok((status, body))
+}
+
+async fn get_async(addr: SocketAddr, path: &'static str) -> std::io::Result<(u16, String)> {
+    tokio::task::spawn_blocking(move || get(addr, path))
+        .await
+        .unwrap()
+}
+
+async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(start.elapsed() < PATIENCE, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn start(dir: &Path) -> Server {
+    write_config(dir, r#"{"listen": "127.0.0.1:0"}"#);
+    Server::start(dir, None).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probes_api_and_web_app_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path()).await;
+    let addr = server.local_addr();
+
+    let (status, body) = get_async(addr, "/healthz").await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Health>(&body).unwrap(),
+        Health {
+            ok: true,
+            error: None
+        }
+    );
+
+    let (status, body) = get_async(addr, "/version").await.unwrap();
+    assert_eq!(status, 200);
+    let version: Version = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (version.name.as_str(), version.version.as_str()),
+        ("ktrlr-cloud", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(version.schema >= 1);
+
+    let (status, body) = get_async(addr, "/api/nothing-here").await.unwrap();
+    assert_eq!(status, 404);
+    assert!(body.contains("\"error\""), "{body}");
+
+    // The web app answers its own paths and every deep link, so the client can route them.
+    for path in ["/", "/d/some/deep/link"] {
+        let (status, body) = get_async(addr, path).await.unwrap();
+        assert_eq!(status, 200, "{path}");
+        assert!(body.contains("ktrlr cloud"), "{path}: {body}");
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path()).await;
+    let first = server.local_addr();
+    assert_eq!(server.config().public_url, None);
+
+    // A good edit applies without a restart.
+    write_config(
+        dir.path(),
+        r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com"}"#,
+    );
+    eventually("public_url to apply", || {
+        server.config().public_url.as_deref() == Some("https://cloud.example.com")
+    })
+    .await;
+    assert_eq!(
+        server.local_addr(),
+        first,
+        "an edit that keeps listen keeps the socket"
+    );
+
+    // A bad edit keeps the last good config, says why in cloud.error, and the server keeps serving.
+    write_config(
+        dir.path(),
+        r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "colour": "red"}"#,
+    );
+    let error_file = dir.path().join(ERROR_FILE);
+    eventually("cloud.error", || error_file.is_file()).await;
+    assert!(
+        std::fs::read_to_string(&error_file)
+            .unwrap()
+            .contains("colour")
+    );
+    assert_eq!(
+        server.config().public_url.as_deref(),
+        Some("https://cloud.example.com")
+    );
+    assert_eq!(get_async(first, "/healthz").await.unwrap().0, 200);
+
+    // Moving listen moves the server: the new address answers and the old one stops.
+    let free = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    write_config(
+        dir.path(),
+        &format!(r#"{{"listen": "{free}", "public_url": "https://cloud.example.com"}}"#),
+    );
+    let mut moved = server.addr_changes();
+    tokio::time::timeout(PATIENCE, moved.wait_for(|a| *a == free))
+        .await
+        .expect("listen to move")
+        .unwrap();
+    eventually("cloud.error to clear", || !error_file.exists()).await;
+    assert_eq!(get_async(free, "/healthz").await.unwrap().0, 200);
+    let start = Instant::now();
+    while get_async(first, "/healthz").await.is_ok() {
+        assert!(start.elapsed() < PATIENCE, "the old address still answers");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // An address the server cannot take is a bad edit too: it stays where it is.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    write_config(
+        dir.path(),
+        &format!(r#"{{"listen": "{}"}}"#, taken.local_addr().unwrap()),
+    );
+    eventually("cloud.error for a taken address", || error_file.is_file()).await;
+    assert!(
+        std::fs::read_to_string(&error_file)
+            .unwrap()
+            .contains("cannot listen")
+    );
+    assert_eq!(server.local_addr(), free);
+    assert_eq!(
+        server.config().public_url.as_deref(),
+        Some("https://cloud.example.com")
+    );
+    assert_eq!(get_async(free, "/healthz").await.unwrap().0, 200);
+
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_config_at_start_fails_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), r#"{"listen": "nowhere"}"#);
+    let error = Server::start(dir.path(), None)
+        .await
+        .err()
+        .expect("a bad config must not start");
+    assert!(error.to_string().contains("listen"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_list_prints_every_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path()).await;
+    let ada = server.store().create_account("ada@example.com").unwrap();
+    let bob = server.store().create_account("bob@example.com").unwrap();
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
+            .arg("--data")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = cli(&["accounts", "list", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Vec<Account>>(&out.stdout).unwrap(),
+        vec![ada.clone(), bob]
+    );
+
+    let out = cli(&["accounts", "list"]);
+    let table = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        table.starts_with("ID") && table.contains(&ada.id) && table.contains("bob@example.com"),
+        "{table}"
+    );
+    server.stop().await;
+
+    let empty = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
+        .arg("--data")
+        .arg(empty.path())
+        .args(["accounts", "list"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no cloud.db"));
+}

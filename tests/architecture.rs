@@ -134,6 +134,10 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-sessions", DOMAIN),
     // Inbox items come from flows: the one domain-to-domain edge.
     ("ktrlr-inbox", &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
+    // Ktrlr Cloud: a separate server the daemon calls over HTTP. It may link shared leaf crates, never the daemon,
+    // ops or a domain store (.hive/design-docs/2026-12-07-ktrlr-cloud.md, "Crate placement").
+    ("ktrlr-cloud-proto", &[]),
+    ("ktrlr-cloud-server", &["ktrlr-cloud-proto"]),
 ];
 
 /// Outside crates that open a store. The app links none of them.

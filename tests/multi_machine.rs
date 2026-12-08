@@ -204,6 +204,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
 const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
     ("meta", "the schema and root of that same index file"),
+    ("accounts", "Ktrlr Cloud's people who sign in to the web app (cloud.db): server records, not a machine's; what they share names its source machine"),
 ];
 
 /// The newest definition of every table in the store crates. A migration's

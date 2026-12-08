@@ -1,0 +1,149 @@
+//! A running server: the listener, the config watch that moves or retunes it, and its shutdown.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::Context;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use crate::config::{self, Applied, Config, Reloader};
+use crate::http::{AppState, router};
+use crate::store::Store;
+
+/// Applies a new log filter. The binary swaps its global subscriber's filter; tests pass none, because a
+/// process installs one global subscriber and tests start many servers.
+pub type OnLog = Box<dyn Fn(&str) + Send + Sync>;
+
+pub struct Server {
+    addr: watch::Receiver<SocketAddr>,
+    config: watch::Receiver<Arc<Config>>,
+    store: Store,
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl Server {
+    /// Opens the data folder, migrates the database, binds `listen` and starts serving. A bad `cloud.json`
+    /// fails the start: there is no last good config to keep yet.
+    pub async fn start(data: &Path, on_log: Option<OnLog>) -> anyhow::Result<Server> {
+        std::fs::create_dir_all(data)
+            .with_context(|| format!("cannot create {}", data.display()))?;
+        let config = Arc::new(config::load(data).map_err(anyhow::Error::msg)?);
+        let store = Store::open(data)?;
+        let listener = config
+            .listen_addr()
+            .and_then(config::bind)
+            .map_err(anyhow::Error::msg)?;
+
+        let (config_tx, config_rx) = watch::channel(config.clone());
+        let (applied_tx, applied_rx) = mpsc::unbounded_channel();
+        let watcher = Reloader::new(data, config.clone(), applied_tx, config_tx).start()?;
+
+        let (addr_tx, addr_rx) = watch::channel(listener.local_addr()?);
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let app = router(AppState {
+            store: store.clone(),
+            config: config_rx.clone(),
+        });
+        let task = tokio::spawn(supervise(
+            app, listener, addr_tx, applied_rx, stop_rx, on_log,
+        ));
+        tracing::info!(addr = %*addr_rx.borrow(), data = %data.display(), "ktrlr-cloud serving");
+        Ok(Server {
+            addr: addr_rx,
+            config: config_rx,
+            store,
+            stop: Some(stop_tx),
+            task,
+            _watcher: watcher,
+        })
+    }
+
+    /// Where the server listens now. It changes when an edit moves `listen`.
+    pub fn local_addr(&self) -> SocketAddr {
+        *self.addr.borrow()
+    }
+
+    pub fn addr_changes(&self) -> watch::Receiver<SocketAddr> {
+        self.addr.clone()
+    }
+
+    pub fn config(&self) -> Arc<Config> {
+        self.config.borrow().clone()
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Stops taking connections and waits for the open requests to finish.
+    pub async fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        let _ = (&mut self.task).await;
+    }
+}
+
+/// Serves on one listener until an edit moves `listen`; then the old listener drains in the background while the
+/// new one, already bound by the reload, takes over.
+async fn supervise(
+    app: axum::Router,
+    first: std::net::TcpListener,
+    addr: watch::Sender<SocketAddr>,
+    mut applied: mpsc::UnboundedReceiver<Applied>,
+    mut stop: oneshot::Receiver<()>,
+    on_log: Option<OnLog>,
+) {
+    let mut next = Some(first);
+    while let Some(std_listener) = next.take() {
+        let listener = match tokio::net::TcpListener::from_std(std_listener) {
+            Ok(listener) => listener,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot serve on the new listener");
+                return;
+            }
+        };
+        if let Ok(local) = listener.local_addr() {
+            addr.send_replace(local);
+            tracing::info!(addr = %local, "listening");
+        }
+        let (drain_tx, drain_rx) = oneshot::channel::<()>();
+        let serving = tokio::spawn(
+            axum::serve(listener, app.clone())
+                .with_graceful_shutdown(async move {
+                    let _ = drain_rx.await;
+                })
+                .into_future(),
+        );
+        loop {
+            tokio::select! {
+                _ = &mut stop => {
+                    let _ = drain_tx.send(());
+                    let _ = serving.await;
+                    return;
+                }
+                edit = applied.recv() => {
+                    let Some(edit) = edit else {
+                        // The watch is gone; keep serving on the last good settings until stopped.
+                        let _ = (&mut stop).await;
+                        let _ = drain_tx.send(());
+                        let _ = serving.await;
+                        return;
+                    };
+                    if let Some(on_log) = &on_log {
+                        on_log(&edit.config.log);
+                    }
+                    if let Some(moved) = edit.listener {
+                        let _ = drain_tx.send(());
+                        next = Some(moved);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}

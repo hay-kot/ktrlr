@@ -114,9 +114,9 @@ jobs:
       - name: Pick packages
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "PKGS=-p ktrlr -p ktrlr-core-client -p ktrlr-shell -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl" >>"$GITHUB_ENV"
+            echo "PKGS=-p ktrlr -p ktrlr-core-client -p ktrlr-shell -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl -p ktrlr-cloud-proto -p ktrlr-cloud-server" >>"$GITHUB_ENV"
           else
-            echo "PKGS=-p ktrlr -p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl" >>"$GITHUB_ENV"
+            echo "PKGS=-p ktrlr -p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl -p ktrlr-cloud-proto -p ktrlr-cloud-server" >>"$GITHUB_ENV"
           fi
       - name: Build tests
         run: |

@@ -1,0 +1,10 @@
+[package]
+name = "ktrlr-cloud-proto"
+version = "0.1.0"
+description = "Wire types of the Ktrlr Cloud server's HTTP API, shared by the server and its clients."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

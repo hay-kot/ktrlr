@@ -182,7 +182,7 @@
       ]
     },
     {
-      "name": "Geist Mono fonts",
+      "name": "Geist and Geist Mono fonts (the app, and Ktrlr Cloud's web app from site/docs/assets/fonts)",
       "source": "https://github.com/vercel/geist-font",
       "files": [
         "assets/fonts/OFL.txt"
@@ -236,6 +236,14 @@
       "source": "https://sqlite.org/copyright.html (amalgamation 3.54.1)",
       "files": [
         "licenses/SQLite.txt"
+      ]
+    },
+    {
+      "name": "Solid 2.0.4 (solid-js, @solidjs/web and @solidjs/signals, bundled in Ktrlr Cloud's web app)",
+      "source": "https://github.com/solidjs/solid",
+      "files": [
+        "licenses/solid-js.txt",
+        "licenses/solidjs-signals.txt"
       ]
     }
   ]

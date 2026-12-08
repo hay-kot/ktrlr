@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Ktrlr Cloud has a server: `ktrlr-cloud serve` runs the web app with health and version probes, a SQLite database, and a `cloud.json` that applies its edits while it runs. `ktrlr-cloud accounts list` shows who can sign in. Sign-in and sharing come next.
+
 ## [0.1.161] - 2026-12-08
 
 ### Features
