@@ -342,6 +342,38 @@ pub fn group_slots(rows: &[Row]) -> HashMap<usize, GroupSlot> {
     slots
 }
 
+/// Where a row sits in its repo's or workspace's well (Hayden's Well layout, t-qerkojzh): the group's header
+/// opens it and the group's last row closes it. Machine labels and the other groupings have no well.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Well {
+    pub top: bool,
+    pub bottom: bool,
+}
+
+/// Each row's place in a well, or None outside one.
+pub fn wells(rows: &[Row]) -> Vec<Option<Well>> {
+    let mut out: Vec<Option<Well>> = vec![None; rows.len()];
+    let mut open: Option<usize> = None;
+    for (i, row) in rows.iter().enumerate() {
+        if open.is_some_and(|depth| row.depth <= depth) {
+            open = None;
+        }
+        if matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_)) {
+            out[i] = Some(Well { top: true, bottom: false });
+            open = Some(row.depth);
+        } else if open.is_some() {
+            out[i] = Some(Well::default());
+        }
+    }
+    for i in 0..out.len() {
+        let next_opens_or_leaves = out.get(i + 1).copied().flatten().is_none_or(|w| w.top);
+        if let Some(well) = out[i].as_mut().filter(|_| next_opens_or_leaves) {
+            well.bottom = true;
+        }
+    }
+    out
+}
+
 /// The order to store after the session at `from` in `shown` is dropped on the row at `at`: it takes that row's place, and the
 /// rows between move one step toward where it came from. Ids in `stored` that are not shown (hidden by a filter) follow, in their
 /// stored order.
@@ -1060,6 +1092,25 @@ mod tests {
             "    p4",
         ]);
         assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
+    }
+
+    #[test]
+    fn each_repo_group_is_one_well_from_its_header_to_its_last_row() {
+        let edge = |top, bottom| Some(Well { top, bottom });
+        let rows = TreeState::default().rows(&sample());
+        let mut want = vec![edge(true, false), edge(false, true), edge(true, false)];
+        want.extend([edge(false, false); 4]);
+        want.extend([edge(false, true), edge(true, false), edge(false, false), edge(false, true)]);
+        assert_eq!(wells(&rows), want, "{:?}", outline(&rows));
+
+        let two = [session("api", Some("box"), Some("ktrlr"), vec![]), session("web", None, Some("ktrlr"), vec![])];
+        let rows = TreeState::default().rows(&two);
+        let machines: Vec<bool> = rows.iter().map(|r| matches!(r.id, NodeId::Machine(_))).collect();
+        assert!(machines.iter().any(|m| *m), "two machines label their groups: {:?}", outline(&rows));
+        for (well, machine) in wells(&rows).iter().zip(&machines) {
+            assert_eq!(well.is_none(), *machine, "a machine label stands outside the wells: {:?}", outline(&rows));
+        }
+        assert!(wells(&TreeState::new(Order::Priority).rows(&two)).iter().all(Option::is_none), "a flat list has no wells");
     }
 
     /// t-f8twf973: a repo or workspace group has no colour until someone picks one (Hayden: "default

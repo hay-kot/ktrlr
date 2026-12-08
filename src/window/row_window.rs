@@ -6,20 +6,30 @@
 //! same total height: the scroll range, the section's measured height and
 //! every row's position stay what they were.
 
-use crate::sessions::tree::{NodeId, Row};
+use crate::sessions::tree::{NodeId, Row, Well};
 use crate::ui::tree::SESSIONS;
 use std::ops::Range;
+
+/// A repo's or workspace's well (t-qerkojzh): this far in from the sidebar's edges, this far below what is above
+/// it, and this much room under its last row, so a selection stays clear of its rounded corners.
+pub(super) const WELL_INSET: f32 = 6.0;
+pub(super) const WELL_GAP: f32 = 8.0;
+pub(super) const WELL_END: f32 = 4.0;
+/// A group header inside its well: taller than a row, for its larger name, with no gap above it.
+pub(super) const WELL_HEADER: f32 = 34.0;
 
 /// The viewport assumed before the list has been laid out once.
 pub(super) const FIRST_VIEWPORT: f32 = 1200.0;
 
 /// A row's height before zoom, gap above included. Keep it in step with the row builders (`tree_shape`,
 /// `terminal_row_body`): the `sidebar_rows_window` test checks them against the rows drawn.
-pub(super) fn row_height(row: &Row) -> f32 {
-    match row.id {
-        NodeId::Terminal { .. } => SESSIONS.leaf_height(),
+pub(super) fn row_height(row: &Row, well: Option<Well>) -> f32 {
+    let row = match (&row.id, well) {
+        (_, Some(Well { top: true, .. })) => WELL_GAP + WELL_HEADER,
+        (NodeId::Terminal { .. }, _) => SESSIONS.leaf_height(),
         _ => SESSIONS.box_step(),
-    }
+    };
+    row + if well.is_some_and(|w| w.bottom) { WELL_END } else { 0.0 }
 }
 
 #[derive(Debug, PartialEq)]

@@ -12723,6 +12723,8 @@ mod tests {
         draw(cx);
         draw(cx);
         let rows = view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()));
+        let wells = crate::sessions::tree::wells(&rows);
+        assert!(wells.iter().any(|w| w.is_some_and(|w| w.top)), "the repo groups draw wells");
         let bounds = |cx: &mut gpui::VisualTestContext, row: &crate::sessions::tree::Row| cx.debug_bounds(Box::leak(format!("sessions-row-{}", row.id.key()).into_boxed_str()));
         let built = |cx: &mut gpui::VisualTestContext| rows.iter().enumerate().filter(|(_, r)| bounds(cx, r).is_some()).map(|(i, _)| i).collect::<Vec<_>>();
         let at_top = built(cx);
@@ -12734,7 +12736,9 @@ mod tests {
         for pair in at_top.windows(2) {
             let (a, b) = (bounds(cx, &rows[pair[0]]).unwrap(), bounds(cx, &rows[pair[1]]).unwrap());
             let step = f32::from(b.bottom() - a.bottom());
-            let want = super::row_window::row_height(&rows[pair[1]]) * zoom;
+            // A well's room under its last row lies after that row's bottom, so it falls in the next row's step.
+            let end = |i: usize| if wells[i].is_some_and(|w| w.bottom) { super::row_window::WELL_END } else { 0.0 };
+            let want = (super::row_window::row_height(&rows[pair[1]], wells[pair[1]]) - end(pair[1]) + end(pair[0])) * zoom;
             assert!((step - want).abs() < 0.5, "row {} ({:?}) is {step} px, row_height says {want}", pair[1], rows[pair[1]].id);
         }
 

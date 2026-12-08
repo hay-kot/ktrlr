@@ -515,6 +515,13 @@ fn add_component_tokens(t: &mut Theme) {
             }
         }
     }
+    // A repo's or workspace's well in the Sessions and Chats trees sits a step up from the section's well, at the
+    // band's shade (Hayden's Well layout, t-qerkojzh).
+    if !t.contains_key("group_well")
+        && let Some(value) = t.get("section_header").cloned()
+    {
+        t.insert("group_well".into(), value);
+    }
     // A diff's added and removed rows, its hunk lines, search matches and the marks of a Drive document's comments: a tint of the change colors on the page, so code on them
     // keeps its syntax colors in every theme. Inline code's chip is the ink at 12% on the page, as GitHub's is: `code`
     // (`raised`) sat one step off the page and vanished on dark themes. A tree's indent guides (`guide`) are half of `dim`: `border` vanishes on the sidebar's

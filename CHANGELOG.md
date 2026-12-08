@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Each repo in Sessions and each workspace in Chats is its own rounded box, with its name larger and bolder and no count or letter mark. A colour picked for a group tints its name, and a session's colour square moves to the end of its row, so every session name starts on the same edge.
+
 ## [0.1.156] - 2026-12-08
 
 ### Features
