@@ -32,6 +32,7 @@
   --amber-ink: #101318;
   --amber-tint: #f5b23f21;
   --grid-dot: #ffffff0f;
+  --danger: #f87171;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --col: 1180px;
@@ -57,5 +58,6 @@
     --amber-ink: #14100a;
     --amber-tint: #f5a52421;
     --grid-dot: #00000014;
+    --danger: #dc2626;
   }
 }

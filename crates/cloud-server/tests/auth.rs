@@ -80,7 +80,7 @@ impl Env {
             .expect("a sign-in mail");
         assert!(
             mail.body
-                .contains("https://cloud.example.com/sign-in?email="),
+                .contains("https://cloud.example.com/sign-in/code?email="),
             "{}",
             mail.body
         );

@@ -188,7 +188,7 @@ impl Auth {
         let now = self.now();
         let link = match &self.config.borrow().public_url {
             Some(url) => format!(
-                " at {}/sign-in?email={}",
+                " at {}/sign-in/code?email={}",
                 url.trim_end_matches('/'),
                 query_escape(&email)
             ),

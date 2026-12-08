@@ -1,0 +1,264 @@
+/* Fields and buttons in the site's manner: square boxes on the chrome colour, a mono label above, amber for the
+   one action that matters. */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.row-form {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+.row-form .field {
+  min-width: 160px;
+}
+.row-form .grow {
+  flex: 1;
+}
+.full {
+  flex-basis: 100%;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.field > span {
+  font: 12px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  text-transform: lowercase;
+}
+
+input,
+select {
+  font: 15px var(--sans);
+  color: var(--text);
+  background: var(--chrome);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  padding: 0 12px;
+  height: 40px;
+  width: 100%;
+  min-width: 0;
+}
+select {
+  appearance: none;
+  padding-right: 32px;
+  background:
+    linear-gradient(45deg, transparent 50%, var(--dim) 50%) calc(100% - 17px) 17px / 5px 5px
+      no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--dim) 50%) calc(100% - 12px) 17px / 5px 5px
+      no-repeat,
+    var(--chrome);
+}
+input::placeholder {
+  color: var(--faint);
+}
+/* A fixed value: a dashed outline, like the empty states, so it never reads as a box to type in. */
+input:disabled {
+  color: var(--dim);
+  background: transparent;
+  border-style: dashed;
+}
+.code-input {
+  font: 500 22px var(--mono);
+  letter-spacing: 0.3em;
+  height: 52px;
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+
+button {
+  font: 600 14px var(--sans);
+  cursor: pointer;
+  border-radius: 0;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.primary {
+  height: 40px;
+  padding: 0 18px;
+  background: var(--amber);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-deep);
+}
+.quiet {
+  font: 13px var(--mono);
+  height: 32px;
+  padding: 0 10px;
+  background: none;
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+.quiet:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.danger {
+  font: 13px var(--mono);
+  height: 32px;
+  padding: 0 10px;
+  background: none;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+.link {
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.link:hover,
+.actions a:hover {
+  color: var(--text);
+}
+.actions a {
+  color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+.error {
+  color: var(--danger);
+  font-size: 14px;
+  margin: 0;
+}
+.notice {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 0;
+}
+
+.chip {
+  font: 11px var(--mono);
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  padding: 1px 7px;
+}
+.chip-amber {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  background: var(--amber-tint);
+}
+@media (prefers-color-scheme: light) {
+  /* Amber on its own tint is too faint on white; the deep accent reads. */
+  .chip-amber {
+    color: var(--amber-deep);
+  }
+}
+
+/* The token list: a ruled table like the site's spec tables. */
+.table {
+  margin-top: 24px;
+  border: 1px solid var(--line);
+  font-size: 14px;
+}
+.tr {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) 80px repeat(3, minmax(0, 1fr)) 120px;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+.tr:first-child {
+  border-top: 0;
+}
+.th {
+  font: 12px var(--mono);
+  color: var(--dim);
+  text-transform: lowercase;
+  background: var(--chrome);
+}
+.token-name {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.dim {
+  color: var(--dim);
+}
+.cell-end {
+  justify-self: end;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A new token's secret, shown once, in the site's install box. */
+.secret {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  background: var(--amber-tint);
+}
+.secret-title {
+  color: var(--text);
+  font-size: 14px;
+}
+.install {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  background: var(--chrome);
+  margin-bottom: 12px;
+}
+.install .addr {
+  margin: 0;
+  padding: 0 12px;
+  border-right: 1px solid var(--line);
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+}
+.install code {
+  background: none;
+  padding: 12px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow-x: auto;
+  user-select: all;
+}
+.copy {
+  font: 600 13px var(--sans);
+  background: var(--amber);
+  color: var(--amber-ink);
+  border: 0;
+  border-left: 1px solid var(--amber-deep);
+  align-self: stretch;
+  padding: 0 18px;
+}
+
+@media (max-width: 720px) {
+  .tr {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .tr > :nth-child(n + 3):not(.cell-end) {
+    display: none;
+  }
+  .th {
+    display: none;
+  }
+}
