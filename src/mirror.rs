@@ -4,7 +4,7 @@ use crate::{
     model::{Agent, Model, Recent, Space, Tab},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -50,6 +50,8 @@ pub struct View {
     attention: BTreeMap<String, Seen>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     last_plugin: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    migrated: BTreeSet<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -94,6 +96,80 @@ fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
         for child in children {
             map_node(child, map);
         }
+    }
+}
+
+/// The renames of the drop-default migration (`plugin.migration`) that the app applies to its own state, by kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moves {
+    pub mods: Vec<(String, String)>,
+    pub layouts: Vec<(String, String)>,
+    pub workflows: Vec<(String, String)>,
+    pub workspaces: Vec<(String, String)>,
+}
+
+impl Moves {
+    /// The map of a `plugin.migration` answer. None while the migration has not run on that machine: the ids are still the old ones.
+    pub fn from_reply(reply: &serde_json::Value) -> Option<Self> {
+        if reply["done"] != true {
+            return None;
+        }
+        let mut moves = Self::default();
+        for entry in ["ids", "loose"].iter().filter_map(|k| reply[k].as_array()).flatten() {
+            let (Some(kind), Some(from), Some(to)) = (entry["kind"].as_str(), entry["from"].as_str(), entry["to"].as_str()) else { continue };
+            let list = match kind {
+                "mod" => &mut moves.mods,
+                "layout" => &mut moves.layouts,
+                "workflow" => &mut moves.workflows,
+                "workspace" => &mut moves.workspaces,
+                _ => continue,
+            };
+            list.push((from.to_owned(), to.to_owned()));
+        }
+        Some(moves)
+    }
+}
+
+impl Model {
+    /// Renames the workflow and workspace panes (and the workflow spaces) that name a migrated piece on `machine`. True: something
+    /// changed. A workspace pane lives in its machine's layout document, so the next flush writes the new id there.
+    pub fn migrate_pieces(&mut self, machine: &str, moves: &Moves) -> bool {
+        let mut changed = false;
+        for (from, to) in &moves.workflows {
+            let (old_ref, new_ref) = (format!("{machine}/{from}"), format!("{machine}/{to}"));
+            let (old_space, new_space) = (crate::model::workflow_space(&old_ref), crate::model::workflow_space(&new_ref));
+            changed |= self.rename_pane_prop(crate::flow_view::VIEW, "workflow", &old_ref, &new_ref);
+            if self.active.as_deref() == Some(old_space.as_str()) {
+                self.active = Some(new_space.clone());
+            }
+            if let Some(space) = self.space_mut(&old_space) {
+                space.id = new_space;
+                changed = true;
+            }
+        }
+        for (from, to) in &moves.workspaces {
+            let (old_id, new_id) = (format!("{machine}/workspace/{from}"), format!("{machine}/workspace/{to}"));
+            changed |= self.rename_pane_prop(crate::workspace_view::VIEW, "workspace", &old_id, &new_id);
+        }
+        self.migrated.insert(machine.to_owned());
+        changed
+    }
+
+    fn rename_pane_prop(&mut self, view: &str, prop: &str, old: &str, new: &str) -> bool {
+        let mut changed = false;
+        for tab in self.tabs_mut() {
+            let panes: Vec<String> = tab.root.panes().into_iter()
+                .filter(|n| matches!(n.content(), Some(Content::View { view: v, props }) if v == view && props[prop] == old))
+                .map(|n| n.id.clone())
+                .collect();
+            for pane in panes {
+                if let Some(props) = tab.root.find_mut(&pane).and_then(Node::view_props_mut) {
+                    props[prop] = serde_json::json!(new);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 }
 
@@ -162,7 +238,28 @@ impl View {
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled, unseen: t.unseen })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
             last_plugin: model.last_plugin.clone(),
+            migrated: model.migrated.clone(),
         }
+    }
+
+    /// The machines whose id map the saved view recorded as applied.
+    pub fn migrated(&self) -> &BTreeSet<String> {
+        &self.migrated
+    }
+
+    /// Renames what the saved view keys by a migrated piece: a workflow's space (`workflow:<machine>/<id>`) and the selected space.
+    /// A rename of a machine that is not in `moves` changes nothing, so the saved view of another machine is left alone.
+    pub fn migrate(&mut self, machine: &str, moves: &Moves) {
+        for (from, to) in &moves.workflows {
+            let (old, new) = (crate::model::workflow_space(&format!("{machine}/{from}")), crate::model::workflow_space(&format!("{machine}/{to}")));
+            if let Some(active) = self.spaces.remove(&old) {
+                self.spaces.insert(new.clone(), active);
+            }
+            if self.active.as_deref() == Some(old.as_str()) {
+                self.active = Some(new);
+            }
+        }
+        self.migrated.insert(machine.to_owned());
     }
 
     /// Restore saved choices when a machine's first document arrives, without
@@ -188,6 +285,7 @@ impl View {
             }
         }
         let key = machine.unwrap_or(crate::daemon::LOCAL_MACHINE);
+        merged.migrated.extend(self.migrated.iter().cloned());
         merged.last_plugin.extend(self.last_plugin.iter().filter(|(m, _)| m.as_str() == key).map(|(m, p)| (m.clone(), p.clone())));
         if machine.is_none() {
             merged.recent = self.recent.clone();
@@ -204,6 +302,7 @@ impl View {
     }
 
     pub fn preserve_unloaded(&mut self, saved: &Self, loaded: impl Fn(Option<&str>) -> bool) {
+        self.migrated.extend(saved.migrated.iter().cloned());
         let unloaded = |id: &str| !loaded(id.split_once('/').map(|(m, _)| m));
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
@@ -231,6 +330,7 @@ impl View {
         model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
         model.recent = self.recent.clone();
         model.last_plugin = self.last_plugin.clone();
+        model.migrated.extend(self.migrated.iter().cloned());
         for (a, s) in &self.attention {
             model.agents.entry(a.clone()).or_insert_with(|| Agent { word: s.word.clone(), seen: s.seen, ..Default::default() });
         }
@@ -293,6 +393,71 @@ mod tests {
         next.preserve_unloaded(&saved, |machine| machine.is_none());
         assert_eq!(next.last_plugin.get("box").map(String::as_str), Some("lab"), "saving before box loads does not drop its choice");
     }
+    fn migration_answer() -> serde_json::Value {
+        serde_json::json!({ "machine": "local", "done": true, "target": "core",
+            "ids": [{"kind": "workflow", "from": "mealie", "to": "core:mealie"}, {"kind": "mod", "from": "board", "to": "core:board"}, {"kind": "mcp", "from": "x", "to": "core:x"}],
+            "loose": [{"kind": "workspace", "from": "notes", "to": "core:notes"}, {"kind": "layout", "from": "triage", "to": "core:triage"}], "skipped": [] })
+    }
+
+    #[test]
+    fn a_migration_answer_gives_the_moves_the_app_applies_and_none_before_it_ran() {
+        let moves = Moves::from_reply(&migration_answer()).unwrap();
+        assert_eq!(moves.workflows, [("mealie".to_owned(), "core:mealie".to_owned())]);
+        assert_eq!(moves.workspaces, [("notes".to_owned(), "core:notes".to_owned())]);
+        assert_eq!((moves.mods.len(), moves.layouts.len()), (1, 1), "an mcp entry is the daemon's");
+        let mut waiting = migration_answer();
+        waiting["done"] = false.into();
+        assert_eq!(Moves::from_reply(&waiting), None);
+    }
+
+    fn migration_model() -> Model {
+        let mut m = model();
+        let flow = |machine: &str, id: &str| Content::View { view: crate::flow_view::VIEW.into(), props: serde_json::json!({ "workflow": format!("{machine}/{id}") }) };
+        m.place_tab(&crate::model::workflow_space("local/mealie"), Tab::with_pane("tb1", "mealie", Node::block("p1", flow("local", "mealie"))), "", true);
+        m.place_tab(&crate::model::workflow_space("box/mealie"), Tab::with_pane("tb2", "mealie", Node::block("p2", flow("box", "mealie"))), "", true);
+        m.place_tab("s", Tab::with_pane("tb3", "notes", Node::block("p3", Content::View { view: crate::workspace_view::VIEW.into(), props: serde_json::json!({ "workspace": "local/workspace/notes" }) })), "", true);
+        m
+    }
+
+    #[test]
+    fn a_migration_renames_workflow_panes_spaces_and_workspace_panes_of_that_machine_only() {
+        let mut m = migration_model();
+        let moves = Moves::from_reply(&migration_answer()).unwrap();
+        assert!(m.migrate_pieces("local", &moves));
+        let local = crate::model::workflow_space("local/core:mealie");
+        assert!(m.space(&local).is_some() && m.space(&crate::model::workflow_space("local/mealie")).is_none());
+        let props = |pane: &str| m.tab_of(pane).and_then(|t| t.root.find(pane)).and_then(Node::content).cloned();
+        assert_eq!(props("p1"), Some(Content::View { view: crate::flow_view::VIEW.into(), props: serde_json::json!({ "workflow": "local/core:mealie" }) }));
+        assert_eq!(props("p2"), Some(Content::View { view: crate::flow_view::VIEW.into(), props: serde_json::json!({ "workflow": "box/mealie" }) }), "box has not migrated");
+        assert_eq!(props("p3"), Some(Content::View { view: crate::workspace_view::VIEW.into(), props: serde_json::json!({ "workspace": "local/workspace/core:notes" }) }));
+        assert!(m.space(&crate::model::workflow_space("box/mealie")).is_some());
+        assert_eq!(m.migrated.iter().collect::<Vec<_>>(), ["local"]);
+        assert!(!m.migrate_pieces("local", &moves), "a second application changes nothing");
+    }
+
+    #[test]
+    fn a_saved_view_renames_the_workflow_space_keys_and_records_the_machine_as_applied() {
+        let mut m = migration_model();
+        m.active = Some(crate::model::workflow_space("local/mealie"));
+        let mut saved: View = serde_json::from_str(&serde_json::to_string(&View::capture(&m)).unwrap()).unwrap();
+        let moves = Moves::from_reply(&migration_answer()).unwrap();
+        saved.migrate("local", &moves);
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(text.contains("workflow:local/core:mealie") && !text.contains("workflow:local/mealie"));
+        assert!(text.contains("workflow:box/mealie"));
+        assert_eq!(saved.active.as_deref(), Some("workflow:local/core:mealie"));
+        let again = serde_json::to_string(&{ saved.migrate("local", &moves); saved }).unwrap();
+        assert_eq!(again, text, "a second application is a no-op");
+
+        let reread: View = serde_json::from_str(&text).unwrap();
+        let mut fresh = Model::default();
+        reread.apply_machine(&mut fresh, None);
+        assert!(fresh.migrated.contains("local") && !fresh.migrated.contains("box"), "the record is per machine and survives a restart");
+        let mut next = View::capture(&fresh);
+        next.preserve_unloaded(&reread, |_| false);
+        assert!(next.migrated().contains("local"));
+    }
+
     #[test]
     fn a_single_pane_does_not_restore_zoom() {
         let mut m = model();

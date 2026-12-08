@@ -653,6 +653,9 @@ pub struct AppWindow {
     restarting_mods: bool,
     /// The `plugin.changed` count the plugin mod folders were last asked at.
     plugin_roots_asked: Option<u64>,
+    /// The machines `plugin.migration` was asked of since they last connected, and the `plugin.changed` count that was asked at.
+    migrations_asked: BTreeSet<String>,
+    migrations_asked_at: Option<u64>,
     /// The `plugin_changes` count the last plugin problem read was for, and the problems it saw.
     plugin_problems_asked: Option<u64>,
     plugin_problems: crate::plugin_toasts::Seen,
@@ -974,6 +977,8 @@ impl AppWindow {
             runtime,
             restarting_mods: false,
             plugin_roots_asked: None,
+            migrations_asked: BTreeSet::new(),
+            migrations_asked_at: None,
             plugin_problems_asked: None,
             plugin_problems: Default::default(),
             waiting_layout: None,
@@ -1150,6 +1155,9 @@ impl AppWindow {
             tree_rename: None,
             tree_rows: Default::default(),
         };
+        if let Some(saved) = &w.initial_view {
+            w.model.migrated.extend(saved.migrated().iter().cloned());
+        }
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
             if let Some(t) = crate::place::changed(window, cx) {
@@ -1223,6 +1231,7 @@ impl AppWindow {
                         this.refresh_snapshot_mods(cx);
                     }
                     this.ask_plugin_roots(window, cx);
+                    this.ask_migrations(window, cx);
                     this.settle_sessions(cx);
                     this.toast_failed_creates(window, cx);
                     this.toast_config_error(window, cx);
@@ -5082,6 +5091,9 @@ impl AppWindow {
             let before = self.model.spaces.len();
             self.model.spaces.retain(|s| s.machine.as_deref().is_none_or(|m| states.contains_key(m)));
             changed |= before != self.model.spaces.len();
+        }
+        if changed {
+            self.ask_migrations(window, cx);
         }
         if !listing || changed || shown(&self.documents) != was {
             self.publish(cx);
@@ -9909,9 +9921,88 @@ impl AppWindow {
         .detach();
     }
 
+    /// Asks each connected machine whether its drop-default migration ran, and applies its id map once. A machine that does not know
+    /// the op (an older daemon) or answers `done: false` is asked again after it reconnects or a plugin changes. A machine's id map
+    /// waits for its layout document: the workspace panes it renames live there.
+    fn ask_migrations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::daemon::status().state != "connected" {
+            self.migrations_asked.clear();
+            return;
+        }
+        let changes = crate::daemon::plugin_changes();
+        if self.migrations_asked_at != Some(changes) {
+            self.migrations_asked_at = Some(changes);
+            self.migrations_asked.clear();
+        }
+        let mut machines = vec![crate::daemon::LOCAL_MACHINE.to_owned()];
+        machines.extend(crate::daemon::with_machines(|m| m.items.iter().filter(|(_, row)| row["link"] == "connected").map(|(name, _)| name.clone()).collect::<Vec<_>>()));
+        self.migrations_asked.retain(|asked| machines.contains(asked));
+        for machine in machines {
+            let document = if machine == crate::daemon::LOCAL_MACHINE { "" } else { machine.as_str() };
+            if self.model.migrated.contains(&machine) || self.migrations_asked.contains(&machine) || !self.documents.get(document).is_some_and(|s| s.document.is_some()) {
+                continue;
+            }
+            self.migrations_asked.insert(machine.clone());
+            cx.spawn_in(window, async move |this, cx| {
+                let asked = machine.clone();
+                let reply = cx.background_executor().spawn(async move { crate::daemon::call("plugin.migration", json!({ "machine": asked })) }).await;
+                let _ = this.update_in(cx, |this, window, cx| match reply {
+                    Ok(reply) => this.migration_answered(&machine, &reply, window, cx),
+                    Err(e) => tracing::info!("plugin.migration on {machine}: {}", e.message),
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Applies a finished migration's id map to the app's own state, once per machine: this computer's mod data, layout clicks and
+    /// layout names (the app runs mods from this computer's files only), and the workflow and workspace ids the saved view and the
+    /// open panes hold.
+    fn migration_answered(&mut self, machine: &str, reply: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(moves) = crate::mirror::Moves::from_reply(reply) else { return };
+        if self.model.migrated.contains(machine) {
+            return;
+        }
+        let local = machine == crate::daemon::LOCAL_MACHINE;
+        if local {
+            let adopted = mods::adopt_moves(&mods::app_dir(), &moves.mods, &moves.layouts);
+            if let Some((_, new)) = moves.layouts.iter().find(|(old, _)| mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(old.as_str())) {
+                mods::set_shared("layout".into(), json!(new));
+            }
+            self.note_adopted(&adopted, window, cx);
+        }
+        self.model.migrate_pieces(machine, &moves);
+        if let Some(saved) = self.initial_view.as_mut() {
+            saved.migrate(machine, &moves);
+        }
+        self.flush_documents(false, window, cx);
+        self.save_view();
+        if local {
+            self.plugin_folders_changed(window, cx);
+        }
+        self.publish_model(cx);
+        cx.notify();
+    }
+
     fn plugin_folders_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.option_projection_dirty = true;
         let adopted = mods::adopt_plugin_links(&mods::app_dir(), &mods::plugin_roots());
+        self.note_adopted(&adopted, window, cx);
+        self.sync_folders(window, cx);
+        if let Some(saved) = self.waiting_layout.take().filter(|n| layout_path(n).exists()) {
+            self.switch_layout(Some(&saved), window, cx);
+        } else if !layout_path(&self.layout_name).exists() {
+            // The layout's plugin was switched off.
+            let start = start_layout(None);
+            self.switch_layout(Some(&start), window, cx);
+        }
+        self.sync(window, cx);
+        #[cfg(target_os = "macos")]
+        crate::macos::refresh_menus(cx);
+    }
+
+    /// Follows renamed mods and layouts in what the window remembers: the mods seen before, and the layout that shows or waits to show.
+    fn note_adopted(&mut self, adopted: &mods::Adopted, window: &mut Window, cx: &mut Context<Self>) {
         let mut seen_renamed = false;
         for (old, new) in &adopted.mods {
             if self.seen.remove(old) {
@@ -9930,17 +10021,6 @@ impl AppWindow {
         if !adopted.mods.is_empty() {
             self.check_layout_file(window, cx);
         }
-        self.sync_folders(window, cx);
-        if let Some(saved) = self.waiting_layout.take().filter(|n| layout_path(n).exists()) {
-            self.switch_layout(Some(&saved), window, cx);
-        } else if !layout_path(&self.layout_name).exists() {
-            // The layout's plugin was switched off.
-            let start = start_layout(None);
-            self.switch_layout(Some(&start), window, cx);
-        }
-        self.sync(window, cx);
-        #[cfg(target_os = "macos")]
-        crate::macos::refresh_menus(cx);
     }
 
     fn sync_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {

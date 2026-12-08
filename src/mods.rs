@@ -184,6 +184,55 @@ pub struct Adopted {
     pub layouts: Vec<(String, String)>,
 }
 
+/// Moves a mod's data folder to its new name. False: the move failed, and the caller keeps the old name.
+fn move_mod_data(home: &Path, old: &str, new: &str) -> bool {
+    let (old_data, new_data) = (home.join("data").join(data_name(old)), home.join("data").join(data_name(new)));
+    if !old_data.exists() {
+        return true;
+    }
+    if new_data.exists() {
+        tracing::warn!("data/{} exists: data/{} stays where it is", data_name(new), data_name(old));
+        return true;
+    }
+    match std::fs::rename(&old_data, &new_data) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("cannot move data/{} to data/{}: {e}", data_name(old), data_name(new));
+            false
+        }
+    }
+}
+
+/// Moves a layout's saved clicks to its new name. False: the move failed.
+fn move_layout_state(home: &Path, old: &str, new: &str) -> bool {
+    let states = home.join("layouts/.state");
+    let (old_state, new_state) = (states.join(format!("{}.json", data_name(old))), states.join(format!("{}.json", data_name(new))));
+    if !old_state.exists() || new_state.exists() {
+        return true;
+    }
+    match std::fs::rename(&old_state, &new_state) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("cannot move the clicks of layout {old}: {e}");
+            false
+        }
+    }
+}
+
+/// Applies renames the daemon's drop-default migration made to mods and layouts (`plugin.migration`): each mod's data folder, each
+/// layout's clicks and the `mod` names in the app's own layouts move to the new name. A move that fails leaves that piece out of the
+/// result. Running it again changes nothing on disk.
+pub fn adopt_moves(home: &Path, mods: &[(String, String)], layouts: &[(String, String)]) -> Adopted {
+    let adopted = Adopted {
+        mods: mods.iter().filter(|(old, new)| move_mod_data(home, old, new)).cloned().collect(),
+        layouts: layouts.iter().filter(|(old, new)| move_layout_state(home, old, new)).cloned().collect(),
+    };
+    if !adopted.mods.is_empty() {
+        rename_layout_mods(&home.join("layouts"), &adopted.mods);
+    }
+    adopted
+}
+
 /// Before plugins, a mod or layout from elsewhere was a symlink in the app's `mods/` or `layouts/` (the orchestrator's `board` and
 /// `approvals`). Once that folder is an enabled plugin's, its own copy loads as `<plugin>:<name>`, so the link goes: the mod's data
 /// folder, the `mod` names in the app's own layouts and a layout's clicks move to the new name first. A link that points anywhere else,
@@ -2763,6 +2812,36 @@ mod tests {
         assert_eq!(adopt_plugin_links(&home, &roots).mods, [], "a second pass changes nothing");
         assert_eq!(adopt_plugin_links(&home, &[]), Adopted::default(), "without the plugin nothing is adopted");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_renames_move_mod_data_layout_clicks_and_layout_mod_names_once() {
+        let home = std::env::temp_dir().join(format!("ktrlr-adopt-moves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for dir in ["layouts/.state", "data/board", "data/notes"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::write(home.join("data/board/store.json"), "{}").unwrap();
+        std::fs::write(home.join("layouts/.state/triage.json"), "{}").unwrap();
+        let main = json!({"id": "root", "type": "column", "children": [{"id": "b", "type": "block", "content": {"mod": "board"}}]});
+        std::fs::write(home.join("layouts/main.json"), serde_json::to_string_pretty(&main).unwrap()).unwrap();
+        let mods = [("board".to_owned(), "core:board".to_owned())];
+        let layouts = [("triage".to_owned(), "core:triage".to_owned())];
+
+        let adopted = adopt_moves(&home, &mods, &layouts);
+        assert_eq!(adopted, Adopted { mods: mods.to_vec(), layouts: layouts.to_vec() });
+        assert!(home.join("data/core--board/store.json").is_file() && !home.join("data/board").exists());
+        assert!(home.join("layouts/.state/core--triage.json").is_file() && !home.join("layouts/.state/triage.json").exists());
+        let main: Value = serde_json::from_str(&std::fs::read_to_string(home.join("layouts/main.json")).unwrap()).unwrap();
+        assert_eq!(main["children"][0]["content"]["mod"], "core:board");
+        assert_eq!(adopt_moves(&home, &mods, &layouts), adopted, "a second pass changes nothing on disk");
+        assert!(home.join("data/core--board/store.json").is_file());
+
+        std::fs::create_dir_all(home.join("data/notes")).unwrap();
+        std::fs::create_dir_all(home.join("data/core--notes")).unwrap();
+        adopt_moves(&home, &[("notes".into(), "core:notes".into())], &[]);
+        assert!(home.join("data/notes").is_dir() && home.join("data/core--notes").is_dir(), "data at the new name already: neither folder is touched");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

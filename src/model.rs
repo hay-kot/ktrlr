@@ -7,7 +7,7 @@ use crate::status::AgentStatus;
 use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A named piece of work in a space: its terminals and how they're split.
 #[derive(Clone, Debug)]
@@ -182,6 +182,8 @@ pub struct Model {
     pub recent: Vec<Recent>,
     /// The plugin the New workspace and New workflow dialogs last made something in, by machine. Kept in view.json.
     pub last_plugin: BTreeMap<String, String>,
+    /// The machines whose drop-default id map the app has applied to its own state. Kept in view.json.
+    pub migrated: BTreeSet<String>,
     /// Each pane's live folder, for its display name.
     pub pane_folders: BTreeMap<String, String>,
     pub agents: HashMap<String, Agent>,
