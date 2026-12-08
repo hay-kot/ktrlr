@@ -9,11 +9,13 @@ pub mod edit;
 pub mod index;
 pub mod manifest;
 pub mod problem;
+pub mod provides;
 pub mod scan;
 pub mod secrets;
 
 pub use index::{Entry, Index, Location, Parsed};
 pub use problem::Problem;
+pub use provides::{DriveSpec, InboxSpec, Input, InputType, Provides};
 pub use scan::{Collection, Origin, Plugin, Registry, Source, scan};
 
 /// The root index of a collection.

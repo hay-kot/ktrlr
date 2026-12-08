@@ -1069,6 +1069,7 @@ mod tests {
             loadable,
             entry: json!({"name": "lab"}),
             manifest: None,
+            provides: Default::default(),
         }
     }
 

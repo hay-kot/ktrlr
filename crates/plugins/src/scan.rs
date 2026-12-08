@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::index::{Entry, Index, Location, Parsed};
 use crate::manifest;
+use crate::provides::{self, Provides};
 use crate::problem::{Problem, kind};
 
 /// One collection the machine lists, as its caller read it. `index` is the newest one that read, which can be older than the file when
@@ -64,6 +65,8 @@ pub struct Plugin {
     pub entry: Value,
     /// `plugin.yaml` as data, when the folder has a valid one.
     pub manifest: Option<Value>,
+    /// The inputs, inboxes and Drive folders `plugin.yaml` declares. Entries that do not read are problems and are left out.
+    pub provides: Provides,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -138,6 +141,7 @@ pub fn scan(sources: &[Source]) -> Registry {
                     loadable: false,
                     entry: bad.raw.clone(),
                     manifest: None,
+                    provides: Provides::default(),
                 },
                 Parsed::Good(entry) => good_plugin(&source.path, &name, own, entry, &mut holders),
             });
@@ -163,6 +167,7 @@ fn good_plugin(collection_path: &Path, collection: &str, own: bool, entry: &Entr
         loadable: true,
         entry: entry.raw.clone(),
         manifest: None,
+        provides: Provides::default(),
     };
     if let Some(holder) = holders.get(&entry.name) {
         plugin.problems.push(Problem::new(kind::DUPLICATE, format!("id taken by {holder}")));
@@ -170,7 +175,14 @@ fn good_plugin(collection_path: &Path, collection: &str, own: bool, entry: &Entr
         holders.insert(entry.name.clone(), format!("{collection}/{}", entry.name));
         match resolve(collection_path, entry, own) {
             Ok(folder) => match manifest::read(&folder) {
-                Ok(manifest) => plugin.manifest = manifest,
+                Ok(manifest) => {
+                    if let Some(manifest) = &manifest {
+                        let (provides, problems) = provides::read(manifest);
+                        plugin.provides = provides;
+                        plugin.problems.extend(problems);
+                    }
+                    plugin.manifest = manifest;
+                }
                 Err(problem) => plugin.problems.push(problem),
             },
             Err(problem) => plugin.problems.push(problem),
