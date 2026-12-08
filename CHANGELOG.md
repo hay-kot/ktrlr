@@ -10,6 +10,7 @@
 
 ### Fixes
 
+- `session.read` on a session in the conversation view answers the conversation's last lines and the agent's status, not "no terminal", so an orchestrator can follow what the agent does. (Experimental.)
 - A claude chat in the conversation view shows when a Stop hook wakes it: the hook's feedback shows as an event and the chat reads working until that turn ends, as it does in the terminal. (Experimental.)
 
 ## [0.1.152] - 2026-12-08

@@ -1858,6 +1858,12 @@ doesn't show.
   thumbnails with their names; a click opens one full size in a dialog. An
   item lists them in `images` (`id`, `name`, `path`, `available`); an image
   whose file is gone shows "Image not available" with its path on hover.
+- `session.read` (`ktrl session read`) on a session whose agent shows as a
+  conversation answers the conversation's last lines instead of a screen: `> `
+  before the person's messages, `* ` before tool calls (a tool's last output
+  lines under it), the answers as written, and the status in brackets last
+  (`[blocked] Waiting for your answer`). Its address is
+  `conversation/<session>`. `session.send` goes to the same conversation.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt|mode|image` (see
   "The ktrl daemon"). `conversation.image <session> <image>` answers the bytes
   (base64) of an image an item names in its `images`.

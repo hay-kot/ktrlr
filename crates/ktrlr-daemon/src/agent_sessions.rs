@@ -1211,8 +1211,12 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionDelete>(|inner, _, input| delete(inner, &input.session, input.force));
 
     router.bind_free::<SessionRead>(|inner, _, input| {
+        let lines = input.lines.unwrap_or(DEFAULT_LINES);
+        if let Some(read) = crate::conversation::read::read(inner, &input.session, input.terminal.as_deref(), lines)? {
+            return Ok(read);
+        }
         let (session, terminal, address, role) = target(inner, &input.session, input.terminal.as_deref())?;
-        let read = inner.terminals.read(&address, input.lines.unwrap_or(DEFAULT_LINES))?;
+        let read = inner.terminals.read(&address, lines)?;
         let input = if role == Role::Agent { sessions::input::read(&inner.terminals.screen(&address)?) } else { None };
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete, input })
     });

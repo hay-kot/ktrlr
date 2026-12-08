@@ -856,7 +856,9 @@ impl Op for SessionRead {
         toolset: TOOLSET,
         summary: "Read what a session's agent or terminal shows",
         guidance: "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. \
-                   For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text.",
+                   For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text. \
+                   An agent in the conversation view has no screen: the text is its conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), \
+                   ending with its status in brackets, and the address is conversation/<session>.",
     };
     type In = SessionReadIn;
     type Out = SessionReadOut;

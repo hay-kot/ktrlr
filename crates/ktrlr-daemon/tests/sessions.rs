@@ -8629,6 +8629,39 @@ fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal(
     assert_eq!(kind(&error), "not_found", "a named terminal other than the agent still goes to the terminals");
 }
 
+#[test]
+fn session_read_answers_the_conversation_of_an_agent_in_the_conversation_view() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("conv-read");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "conv-read", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+
+    conn.call("session.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let read = conn.call("session.read", json!({"session": id})).unwrap();
+    assert_eq!((read["terminal"].as_str(), read["address"].as_str()), (Some("claude"), Some(format!("conversation/{}", bare(&id)).as_str())), "{read}");
+    assert_eq!(read["text"], "> make a file\n\n* Writing a.txt (waiting for approval)\n\n[blocked] Waiting for your answer", "{read}");
+    assert_eq!(read["complete"], true);
+
+    conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let read = conn.call("session.read", json!({"session": id, "lines": 2})).unwrap();
+    assert_eq!((read["text"].as_str(), read["complete"].as_bool()), (Some("\n[idle]"), Some(false)), "a short read keeps the last lines: {read}");
+    let read = conn.call("session.read", json!({"session": id, "terminal": "agent"})).unwrap();
+    assert!(read["text"].as_str().unwrap().ends_with("  written\n\ndone\n\n[idle]"), "{read}");
+
+    let error = conn.call("session.read", json!({"session": id, "terminal": "nope"})).unwrap_err();
+    assert_eq!(kind(&error), "not_found", "a named terminal other than the agent is still read from the terminals");
+}
+
 /// A workspace chat's agent comes from its manifest's command, not the session record (whose launch agent is empty).
 /// It moves to the conversation view, and the structured process keeps the manifest's own flags (an orchestrator's
 /// `--settings` hooks). It goes back to a terminal that resumes its conversation.

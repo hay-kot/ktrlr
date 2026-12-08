@@ -16,6 +16,7 @@ pub(crate) mod codex;
 pub(crate) mod files;
 pub(crate) mod images;
 pub(crate) mod pi;
+pub(crate) mod read;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -408,8 +409,11 @@ struct Process {
 #[derive(Default)]
 struct Conversation {
     transcript: Transcript,
-    /// The transcript was read from the agent's file, so it holds the earlier turns.
+    /// The view opened the conversation: its earlier turns are in and its process was started.
     loaded: bool,
+    /// The transcript holds the earlier turns read from the agent's own history. `session.read` reads them without
+    /// starting the process, so this is apart from `loaded`.
+    history_read: bool,
     status: ConversationStatus,
     error: Option<String>,
     agent: Option<Agent>,
@@ -619,6 +623,29 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
         }
         return Ok(());
     }
+    read_history(inner, session, agent);
+    {
+        let mut state = inner.state();
+        let conversation = entry(&mut state, &session.id, agent);
+        if conversation.loaded {
+            return Ok(());
+        }
+        conversation.loaded = true;
+    }
+    // claude and pi list their models only over their own protocol, so the process starts with the view: the
+    // composer's model chip works before the first message (Hayden, t-hc0fz5hb). It waits idle until a send.
+    if let Err(e) = ensure_process(inner, session, command, agent) {
+        entry(&mut inner.state(), &session.id, agent).error = Some(e.message);
+    }
+    Ok(())
+}
+
+/// Reads claude's or pi's earlier turns from the agent's own history file into the conversation, once, and starts
+/// nothing. codex keeps its history behind `thread/resume`, so it reads nothing here.
+fn read_history(inner: &Arc<Inner>, session: &Session, agent: Agent) {
+    if agent == Agent::Codex || inner.state().conversations.by_session.get(&session.id).is_some_and(|c| c.history_read) {
+        return;
+    }
     let mut transcript = Transcript::default();
     if agent == Agent::Pi {
         if let (Some(id), Some(dir)) = (&session.agent_session_id, pi_sessions_dir(inner))
@@ -645,21 +672,12 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
             }
         }
     }
-    {
-        let mut state = inner.state();
-        let conversation = entry(&mut state, &session.id, agent);
-        if conversation.loaded {
-            return Ok(());
-        }
+    let mut state = inner.state();
+    let conversation = entry(&mut state, &session.id, agent);
+    if !conversation.history_read {
         conversation.transcript = transcript;
-        conversation.loaded = true;
+        conversation.history_read = true;
     }
-    // claude and pi list their models only over their own protocol, so the process starts with the view: the
-    // composer's model chip works before the first message (Hayden, t-hc0fz5hb). It waits idle until a send.
-    if let Err(e) = ensure_process(inner, session, command, agent) {
-        entry(&mut inner.state(), &session.id, agent).error = Some(e.message);
-    }
-    Ok(())
 }
 
 fn show(inner: &Arc<Inner>, reference: &str) -> Result<ConversationView, RpcError> {
@@ -745,6 +763,7 @@ fn to_conversation(inner: &Arc<Inner>, session: Session, command: &str, agent: A
     let mut state = inner.state();
     let conversation = entry(&mut state, &session.id, agent);
     conversation.loaded = false;
+    conversation.history_read = false;
     conversation.error = None;
     conversation.status = ConversationStatus::Stopped;
     drop(state);
