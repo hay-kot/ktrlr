@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.173] - 2026-12-08
+
 ### Features
 
 - A plugin's Settings page has a What it adds section: its workspaces, workflows, skills, MCP servers, mods, layouts and commands on the picked machine, each with an Open where the app can open it. Problems with those pieces link there. `ktrl plugin pieces <plugin> [--machine box]` lists the same.
