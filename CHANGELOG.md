@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.158] - 2026-12-08
+
 ### Features
 
 - [CLI only] An agent can post an item to an inbox with `ktrl inbox item post <inbox> <title>`, with an optional url, Markdown body and key. Posting again with the same key updates that item instead of adding another. Try it: `ktrl inbox item post <inbox> "Swept old sessions" --key weekly-sweep`
