@@ -19,7 +19,7 @@ const ACTIVE: &str = "active";
 const RETIRED: &str = "retired";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA, APPROVAL, USES, APPROVER_KIND];
+const MIGRATIONS: &[&str] = &[SCHEMA, APPROVAL, USES, APPROVER_KIND, USE_FEEDBACK];
 
 /// One row per memory a call returned, and the counts per op that outlive the rows.
 pub(crate) const USES: &str = "
@@ -34,6 +34,12 @@ CREATE TABLE memory_use_totals (
 ";
 
 /// Every approval before this column was a person's.
+/// Feedback may name the use it answers, so a use shows what came of it.
+const USE_FEEDBACK: &str = "
+ALTER TABLE memory_feedback ADD COLUMN use_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX memory_feedback_use ON memory_feedback(use_id) WHERE use_id != '';
+";
+
 const APPROVER_KIND: &str = "
 ALTER TABLE memories ADD COLUMN approved_kind TEXT NOT NULL DEFAULT '';
 UPDATE memories SET approved_kind = 'person' WHERE approved_at > 0;
@@ -227,9 +233,15 @@ impl MemoryStore {
                 workspace: row.get(5)?,
                 context: serde_json::from_str(&context).unwrap_or(Value::Null),
                 created_at: Timestamp(row.get(7)?),
+                acted: Vec::new(),
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut uses: Vec<MemoryUse> = rows.collect::<Result<_, _>>()?;
+        let mut verdicts = self.conn.prepare_cached("SELECT verdict FROM memory_feedback WHERE use_id = ?1 ORDER BY created_at, id")?;
+        for one in &mut uses {
+            one.acted = verdicts.query_map([&one.id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        }
+        Ok(uses)
     }
 
     /// How often calls returned the memory. A memory no call returned has zero counts.
@@ -263,10 +275,10 @@ impl MemoryStore {
     /// The memory's feedback, oldest first.
     pub fn feedback(&self, id: &str) -> Result<Vec<Feedback>, MemoryError> {
         self.get(id)?;
-        let mut stmt = self.conn.prepare("SELECT id, verdict, note, by_kind, by, created_at FROM memory_feedback WHERE memory_id = ?1 ORDER BY created_at, id")?;
+        let mut stmt = self.conn.prepare("SELECT id, verdict, note, by_kind, by, created_at, use_id FROM memory_feedback WHERE memory_id = ?1 ORDER BY created_at, id")?;
         let rows = stmt.query_map([id], |row| {
             let by_kind: String = row.get(3)?;
-            Ok(Feedback { id: row.get(0)?, verdict: row.get(1)?, note: row.get(2)?, by_kind: AuthorKind::parse(&by_kind).unwrap_or(AuthorKind::Human), by: row.get(4)?, created_at: Timestamp(row.get(5)?) })
+            Ok(Feedback { id: row.get(0)?, verdict: row.get(1)?, note: row.get(2)?, by_kind: AuthorKind::parse(&by_kind).unwrap_or(AuthorKind::Human), by: row.get(4)?, created_at: Timestamp(row.get(5)?), use_id: row.get(6)? })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -497,9 +509,16 @@ impl MemoryStore {
         let feedback_id = (self.ids)(FEEDBACK_PREFIX);
         let tx = self.conn.transaction()?;
         get(&tx, id)?;
+        let use_id = feedback.use_id.trim();
+        if !use_id.is_empty() {
+            let of: Option<String> = tx.query_row("SELECT memory_id FROM memory_uses WHERE id = ?1", [use_id], |row| row.get(0)).optional()?;
+            if of.as_deref() != Some(id) {
+                return Err(MemoryError::Invalid(format!("{use_id} is not a use of memory {id}: give the use id that a recall, search or show of it answered")));
+            }
+        }
         tx.execute(
-            "INSERT INTO memory_feedback (id, memory_id, verdict, note, by_kind, by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![feedback_id, id, feedback.verdict.trim(), feedback.note.trim(), feedback.by_kind.as_str(), feedback.by, now.0],
+            "INSERT INTO memory_feedback (id, memory_id, verdict, note, by_kind, by, created_at, use_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![feedback_id, id, feedback.verdict.trim(), feedback.note.trim(), feedback.by_kind.as_str(), feedback.by, now.0, use_id],
         )?;
         tx.execute("UPDATE memories SET updated_at = ?2 WHERE id = ?1", params![id, now.0])?;
         let memory = get(&tx, id)?;

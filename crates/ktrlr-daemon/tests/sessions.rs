@@ -8821,6 +8821,36 @@ fn memory_uses_page_newest_first_with_the_op_and_the_calling_session() {
     assert_eq!(kind(&conn.call("memory.uses", json!({"id": "mem-none"})).unwrap_err()), "not_found");
 }
 
+/// Each recall, search and show answers the use it recorded, and feedback that names one marks it in memory.uses. A use of
+/// another memory is refused.
+#[test]
+fn reads_answer_their_use_and_feedback_that_names_it_marks_the_use() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let session = reviewed_session(&h, &mut conn);
+    let id = conn.call("memory.add", json!({"title": "keep.txt shouts TWO", "scope": "repo/hay-kot/ktrlr", "paths": ["keep.txt"]})).unwrap()["id"].as_str().unwrap().to_owned();
+    let other = conn.call("memory.add", json!({"title": "Other shouts", "scope": "repo/hay-kot/ktrlr"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let recalled = conn.call("memory.recall", json!({"session": session})).unwrap();
+    let row = |answer: &Value, id: &str| answer["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+    let recall_use = row(&recalled, &id)["use"].as_str().unwrap().to_owned();
+    assert!(recall_use.starts_with("local/mu-"), "a recall row names its use: {recalled}");
+    let searched = conn.call("memory.search", json!({"query": "shouts"})).unwrap();
+    assert!(row(&searched, &id)["use"].as_str().is_some_and(|u| u.starts_with("local/mu-") && u != recall_use), "{searched}");
+    let shown = conn.call("memory.show", json!({"id": id})).unwrap();
+    assert!(shown["use"].as_str().is_some_and(|u| u.starts_with("local/mu-")), "{shown}");
+
+    let rated = conn.call("memory.feedback", json!({"id": id, "verdict": "used", "use": recall_use})).unwrap();
+    assert_eq!((rated["memory"]["score"].as_i64(), rated["feedback"][0]["use"].as_str()), (Some(0), Some(recall_use.as_str())), "used leaves the score: {rated}");
+    let uses = conn.call("memory.uses", json!({"id": id})).unwrap();
+    let marked = uses["uses"].as_array().unwrap().iter().find(|u| u["id"] == recall_use.as_str()).unwrap();
+    assert_eq!(marked["acted"], json!(["used"]), "{uses}");
+    assert!(uses["uses"][0].get("acted").is_none(), "the show led nowhere yet: {uses}");
+
+    let theirs = row(&recalled, &other)["use"].as_str().unwrap().to_owned();
+    assert_eq!(kind(&conn.call("memory.feedback", json!({"id": id, "verdict": "used", "use": theirs})).unwrap_err()), "invalid", "a use of another memory");
+    assert_eq!(kind(&conn.call("memory.feedback", json!({"id": id, "verdict": "used", "use": "box/mu-1a2b3c4d"})).unwrap_err()), "invalid", "a use on another machine");
+}
+
 /// The Memories page shows a memory whose cited quote left its file: list and show check the cites against the
 /// repository's main folder on the memory's machine, as recall checks the session's checkout.
 #[test]

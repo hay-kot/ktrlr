@@ -213,6 +213,12 @@ fn by_id(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
             _ => return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("replaced_by {replacement:?} is on another machine than {reference:?}")).hint("a replacement is a memory of the same machine; memory.copy brings one over"))),
         }
     }
+    if let Some(use_ref) = params["use"].as_str().filter(|r| !r.is_empty()).map(str::to_owned) {
+        match split(inner, &use_ref) {
+            (found, rest) if found == target => params["use"] = json!(rest),
+            _ => return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("use {use_ref:?} is on another machine than {reference:?}")).hint("give the use id that a recall, search or show of this memory answered"))),
+        }
+    }
     if WRITES.contains(&method) {
         let to = match id_of(inner, &target) {
             Ok(id) => id,

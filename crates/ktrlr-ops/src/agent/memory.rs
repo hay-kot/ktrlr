@@ -137,6 +137,7 @@ impl Op for MemoryRecall {
                    Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. \
                    session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. \
                    stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. \
+                   Each row answers the use this recall recorded (use): when a memory helped, send memory.feedback with verdict used and that use. \
                    machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
     type In = MemoryRecallIn;

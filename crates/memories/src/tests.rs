@@ -36,7 +36,7 @@ fn new(title: &str) -> NewMemory {
 }
 
 fn feedback(verdict: &str) -> NewFeedback {
-    NewFeedback { verdict: verdict.into(), note: String::new(), by_kind: AuthorKind::Human, by: "hayden".into() }
+    NewFeedback { verdict: verdict.into(), note: String::new(), by_kind: AuthorKind::Human, by: "hayden".into(), use_id: String::new() }
 }
 
 #[test]
@@ -511,5 +511,25 @@ fn uses_page_newest_first_and_a_page_starts_below_the_last_row() {
     assert_eq!(sessions(&next), ["s-1"]);
     assert!(s.uses(&memory.id, 2, Some((next[0].created_at, &next[0].id))).unwrap().is_empty());
     assert!(matches!(s.uses("mem-none", 2, None), Err(MemoryError::NotFound(_))), "a memory that is not there says so");
+}
+
+#[test]
+fn feedback_that_names_a_use_marks_it_and_a_use_of_another_memory_is_refused() {
+    let mut s = store();
+    let (memory, _) = s.add(new("Relay path"), None).unwrap();
+    let (other, _) = s.add(new("Other"), None).unwrap();
+    let window = std::time::Duration::ZERO;
+    let ids = s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1"), used(&other.id, UseOp::Recall, "s-1")], window).unwrap();
+    let (mine, theirs) = (ids[0].clone().unwrap(), ids[1].clone().unwrap());
+    let score = s.get(&memory.id).unwrap().score;
+    s.add_feedback(&memory.id, NewFeedback { use_id: mine.clone(), ..feedback("used") }).unwrap();
+    assert_eq!(s.get(&memory.id).unwrap().score, score, "used is light: it leaves the score alone");
+    assert_eq!(s.uses(&memory.id, 10, None).unwrap()[0].acted, ["used"]);
+    assert_eq!(s.feedback(&memory.id).unwrap()[0].use_id, mine);
+    for bad in [theirs.as_str(), "mu-none"] {
+        assert!(matches!(s.add_feedback(&memory.id, NewFeedback { use_id: bad.into(), ..feedback("used") }), Err(MemoryError::Invalid(_))), "{bad}");
+    }
+    assert_eq!(s.feedback(&memory.id).unwrap().len(), 1, "a refused feedback adds nothing");
+    assert!(s.uses(&other.id, 10, None).unwrap()[0].acted.is_empty());
 }
 

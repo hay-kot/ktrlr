@@ -2908,7 +2908,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl memory edit <id> --title ...` (`--revert-to <rev>` undoes a change;
   `ktrl memory revisions <id>` lists them), `ktrl memory retire <id> --reason
   "..." [--replaced-by <id>]`, `ktrl memory restore <id>`,
-  `ktrl memory feedback <id> accurate|wrong|outdated [--note "..."]`,
+  `ktrl memory feedback <id> accurate|wrong|outdated|used [--note "..."] [--use
+  <use id>]`,
   `ktrl memory approve <id> [--remove]` (an approval records whether a person
   or an agent approved it, and who; recall ranks an approved memory first),
   `ktrl memory delete <id>`. `--visibility private` on add or edit keeps a
@@ -2935,7 +2936,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (`recall`, `search`, `show`). `ktrl memory uses <id> [--limit 50] [--cursor
   <next>]` lists those calls newest first, each with its op, its session
   (`local/s-1a2b`, `box/s-1a2b`) and what it asked. A read from another machine
-  records on the memory's machine under the hub's session. `ktrl memory graph
+  records on the memory's machine under the hub's session. Each recall, search
+  and show row answers the use it recorded (`use`: `box/mu-1a2b3c4d`). When a
+  memory helped your work, send `ktrl memory feedback <id> used --use <use id>`:
+  `used` leaves the score alone, and the use then lists it under `acted`. `ktrl memory graph
   --from <id> [--depth 2] [--rel see_also]` walks links across machines (tasks,
   PRs and other records come back as leaf nodes), and `ktrl memory copy <id>
   --to <machine>` copies a memory with a `source` link back to it. Each memory

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Memory
+
+#### Features
+
+- [CLI only] Recalls, searches and shows answer the use they recorded. `ktrl memory feedback <id> used --use <use id>` says a memory helped, and `ktrl memory uses` shows that feedback on the use.
+
 ## [0.1.177] - 2026-12-08
 
 ### Memory

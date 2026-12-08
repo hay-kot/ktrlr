@@ -4782,6 +4782,24 @@ fn two_machines_memory_uses() {
     assert!(machines.local.json(&["memory", "uses", &local_id])["uses"].as_array().unwrap().is_empty(), "the hub's memory with the same title has none");
 }
 
+/// A recall from the hub answers box's use ids, and feedback through the hub that names one marks the use on box. A use of
+/// the hub's own memory is on another machine, so feedback on box's memory refuses it.
+#[test]
+fn feedback_through_the_hub_names_a_use_on_the_memorys_machine() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let recalled = machines.local.json(&["memory", "recall", "--machine", "all", "--repo", "acme/app"]);
+    let use_of = |id: &str| recalled["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["use"].as_str().unwrap().to_owned();
+    let (there, here) = (use_of(&remote_id), use_of(&local_id));
+    assert!(there.starts_with("box/mu-") && here.starts_with("local/mu-"), "{recalled}");
+
+    let rated = machines.local.json(&["memory", "feedback", &remote_id, "used", "--use", &there]);
+    assert_eq!(rated["feedback"][0]["use"], there.as_str(), "{rated}");
+    let uses = machines.local.json(&["memory", "uses", &remote_id]);
+    assert_eq!((uses["uses"][0]["id"].as_str(), uses["uses"][0]["acted"].clone()), (Some(there.as_str()), json!(["used"])), "{uses}");
+    let across = machines.local.run(&["memory", "feedback", &remote_id, "used", "--use", &here]);
+    assert_eq!(across.status.code(), Some(2), "{}", stderr(&across));
+}
+
 /// A recall, search or show from the hub of a memory on box records on box, under the hub's calling session: box cannot see
 /// the hub's caller, so the hub names it, and box keeps it by the hub's machine id.
 #[test]

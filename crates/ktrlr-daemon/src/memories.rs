@@ -154,7 +154,7 @@ fn row(store: &MemoryStore, memory: Memory, snippet: String, with_links: bool) -
 fn show(store: &MemoryStore, id: &str) -> Result<MemoryShowOut, RpcError> {
     let memory = store.get(id).map_err(memory_error)?;
     let usage = store.usage(id).map_err(memory_error)?;
-    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory, stale: None, usage })
+    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory, stale: None, usage, use_id: None })
 }
 
 /// A client that shows one memory again and again (a view that redraws, an agent that rereads) counts once in this window.
@@ -206,14 +206,16 @@ pub(crate) fn used_by(state: &State, caller: Option<&Caller>) -> Option<UsedBy> 
     (!by.session.is_empty()).then(|| UsedBy { session: by.session, repo: by.repo, workspace: by.workspace })
 }
 
-/// Records the uses. A failure is logged and never fails the read that returned the memories.
-fn record(state: &mut State, uses: &[NewUse]) {
+/// Records the uses and answers each one's id, in order: None for a use that recorded nothing. A failure is logged and
+/// never fails the read that returned the memories.
+fn record(state: &mut State, uses: &[NewUse]) -> Vec<Option<String>> {
     if uses.is_empty() {
-        return;
+        return Vec::new();
     }
-    if let Err(e) = state.memories.record_uses(uses, SHOW_WINDOW) {
+    state.memories.record_uses(uses, SHOW_WINDOW).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "cannot record which memories a call returned");
-    }
+        vec![None; uses.len()]
+    })
 }
 
 /// The main folders of the repositories a call's memories cite, looked up once per repository: a lookup may scan the
@@ -317,7 +319,7 @@ fn retire(ctx: &mut Ctx, input: MemoryRetireIn) -> Result<Memory, RpcError> {
 
 fn feedback(ctx: &mut Ctx, input: MemoryFeedbackIn) -> Result<MemoryShowOut, RpcError> {
     let author = author(ctx.state, ctx.caller, input.author);
-    let feedback = NewFeedback { verdict: input.verdict, note: input.note.unwrap_or_default(), by_kind: author.kind, by: label(&author) };
+    let feedback = NewFeedback { verdict: input.verdict, note: input.note.unwrap_or_default(), by_kind: author.kind, by: label(&author), use_id: input.use_id.unwrap_or_default() };
     let (_, change) = ctx.state.memories.add_feedback(&input.id, feedback).map_err(memory_error)?;
     publish(&mut ctx.state.hub, change);
     show(&ctx.state.memories, &input.id)
@@ -344,8 +346,8 @@ pub fn memory_handlers(router: &mut Router) {
             let mut state = inner.state();
             state.memories.get(&input.id).map_err(memory_error)?;
             let uses = UseCaller::calling(&state, caller, input.used_by.as_ref()).uses(UseOp::Show, [(input.id.clone(), json!({}))]);
-            record(&mut state, &uses);
-            show(&state.memories, &input.id)?
+            let use_id = record(&mut state, &uses).into_iter().next().flatten();
+            MemoryShowOut { use_id, ..show(&state.memories, &input.id)? }
         };
         let stale = Folders::default().stale(inner, &shown.memory);
         Ok(MemoryShowOut { stale, ..shown })
@@ -360,9 +362,9 @@ pub fn memory_handlers(router: &mut Router) {
         listed(inner, |state| {
             let found = state.memories.search(&input.query, &list_filter(state, &input.filter)).map_err(memory_error)?;
             let uses = UseCaller::calling(state, caller, input.used_by.as_ref()).uses(UseOp::Search, found.iter().map(|(m, _)| (m.id.clone(), json!({ "query": input.query }))));
-            record(state, &uses);
+            let ids = record(state, &uses);
             let store = &state.memories;
-            found.into_iter().map(|(m, snippet)| Ok((m.clone(), row(store, m, snippet, input.filter.links)?))).collect()
+            found.into_iter().zip(ids.into_iter().chain(std::iter::repeat(None))).map(|((m, snippet), use_id)| Ok((m.clone(), MemoryRow { use_id, ..row(store, m, snippet, input.filter.links)? }))).collect()
         })
     });
     router.bind::<MemoryEdit>(edit);
@@ -573,9 +575,10 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
         let mut state = inner.state();
         let asked = |row: &RecallRow| json!({ "query": input.query, "paths": paths, "tags": input.tags, "rank": row.rank, "hits": row.hits });
         let uses = ask.by.uses(UseOp::Recall, memories.iter().map(|row| (row.row.id.clone(), asked(row))));
-        record(&mut state, &uses);
-        for row in &mut memories {
+        let ids = record(&mut state, &uses);
+        for (row, use_id) in memories.iter_mut().zip(ids.into_iter().chain(std::iter::repeat(None))) {
             row.row.usage = state.memories.usage(&row.row.id).unwrap_or_default();
+            row.row.use_id = use_id;
         }
     }
     Ok(MemoryRecallOut { memories, repo: ask.repo, scopes: ask.chain, paths, machines: Vec::new(), truncated })

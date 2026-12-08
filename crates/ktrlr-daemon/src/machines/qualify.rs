@@ -746,6 +746,9 @@ pub(crate) fn memory_row(machine: &str, row: &mut Value) {
     if let Some(Value::String(session)) = row.pointer_mut("/author/session") {
         memory_target(machine, session, false);
     }
+    if let Some(Value::String(use_id)) = row.get_mut("use") {
+        memory_target(machine, use_id, false);
+    }
     memory_links(machine, row);
 }
 
@@ -771,6 +774,14 @@ fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
                 return;
             }
             memory_links(machine, reply);
+            if let Some(Value::String(use_id)) = reply.get_mut("use") {
+                memory_target(machine, use_id, false);
+            }
+            for feedback in reply.get_mut("feedback").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(Value::String(use_id)) = feedback.get_mut("use") {
+                    memory_target(machine, use_id, false);
+                }
+            }
             if let Some(memory) = reply.get_mut("memory") {
                 memory_row(machine, memory);
             }
@@ -779,8 +790,10 @@ fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
         "memory.revisions" | "memory.graph" => {}
         "memory.uses" => {
             for row in reply.get_mut("uses").and_then(Value::as_array_mut).into_iter().flatten() {
-                if let Some(Value::String(id)) = row.get_mut("memory_id") {
-                    memory_target(machine, id, false);
+                for key in ["id", "memory_id"] {
+                    if let Some(Value::String(id)) = row.get_mut(key) {
+                        memory_target(machine, id, false);
+                    }
                 }
                 if let Some(Value::String(session)) = row.get_mut("session") {
                     memory_target(machine, session, false);

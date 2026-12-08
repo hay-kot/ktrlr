@@ -15123,6 +15123,10 @@
               "note": {
                 "type": "string"
               },
+              "use": {
+                "description": "The use it answers: a recall, search or show that returned the memory (`memory.uses`).",
+                "type": "string"
+              },
               "verdict": {
                 "type": "string"
               }
@@ -15428,6 +15432,13 @@
             "description": "Whether a quote it cites is gone from its file in the repository's main folder on its machine. Null when nothing\nwas checked: no cites, not a repository's memory, or no folder of it there.",
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "use": {
+            "description": "The use this show recorded, for memory.feedback. None when the same session showed it a moment ago and this show\ncounted as that one, and on the answer of a write.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -16301,7 +16312,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Record a verdict on the memory and answer with it, its links and all its feedback. accurate adds 1 to the score, wrong takes 2, outdated takes 1; other verdicts are kept and do not count. Recall ranks memories with a low score lower.",
+      "guidance": "Record a verdict on the memory and answer with it, its links and all its feedback. accurate adds 1 to the score, wrong takes 2, outdated takes 1; other verdicts are kept and do not count. Recall ranks memories with a low score lower. When a recalled, searched or shown memory helped your work, send verdict used with the use id that call answered (use): memory.uses then shows which calls led somewhere.",
       "input_schema": {
         "$defs": {
           "AuthorIn": {
@@ -16358,8 +16369,15 @@
               "null"
             ]
           },
+          "use": {
+            "description": "The use the verdict answers: the `use` id a recall, search or show of this memory answered. It must be a use of this memory, on its machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "verdict": {
-            "description": "accurate, wrong or outdated (these count toward the score), or a word of your own.",
+            "description": "accurate, wrong or outdated (these count toward the score), used (the memory helped; it counts as a use, not toward the\nscore), or a word of your own.",
             "type": "string"
           }
         },
@@ -16474,6 +16492,10 @@
                 "type": "string"
               },
               "note": {
+                "type": "string"
+              },
+              "use": {
+                "description": "The use it answers: a recall, search or show that returned the memory (`memory.uses`).",
                 "type": "string"
               },
               "verdict": {
@@ -16781,6 +16803,13 @@
             "description": "Whether a quote it cites is gone from its file in the repository's main folder on its machine. Null when nothing\nwas checked: no cites, not a repository's memory, or no folder of it there.",
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "use": {
+            "description": "The use this show recorded, for memory.feedback. None when the same session showed it a moment ago and this show\ncounted as that one, and on the answer of a write.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -17555,6 +17584,13 @@
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "use": {
+                "description": "The use this call recorded (`box/mu-1a2b3c4d`), for a recall or a search: give it to memory.feedback with\nverdict used when the memory helped.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "user": {
                 "default": "",
                 "description": "The user the memory belongs to: its author's.",
@@ -17660,7 +17696,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. An approved memory (hit approved) ranks well above the others. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+      "guidance": "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. An approved memory (hit approved) ranks well above the others. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. Each row answers the use this recall recorded (use): when a memory helped, send memory.feedback with verdict used and that use. machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$defs": {
           "UsedBy": {
@@ -18045,6 +18081,13 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "use": {
+                "description": "The use this call recorded (`box/mu-1a2b3c4d`), for a recall or a search: give it to memory.feedback with\nverdict used when the memory helped.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "user": {
                 "default": "",
@@ -19269,6 +19312,13 @@
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "use": {
+                "description": "The use this call recorded (`box/mu-1a2b3c4d`), for a recall or a search: give it to memory.feedback with\nverdict used when the memory helped.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "user": {
                 "default": "",
                 "description": "The user the memory belongs to: its author's.",
@@ -19524,6 +19574,10 @@
                 "type": "string"
               },
               "note": {
+                "type": "string"
+              },
+              "use": {
+                "description": "The use it answers: a recall, search or show that returned the memory (`memory.uses`).",
                 "type": "string"
               },
               "verdict": {
@@ -19834,6 +19888,13 @@
               "null"
             ]
           },
+          "use": {
+            "description": "The use this show recorded, for memory.feedback. None when the same session showed it a moment ago and this show\ncounted as that one, and on the answer of a write.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "uses": {
             "$ref": "#/$defs/UseCounts"
           }
@@ -19892,6 +19953,13 @@
           "MemoryUse": {
             "description": "One call that returned a memory, as `memory.uses` lists it.",
             "properties": {
+              "acted": {
+                "description": "The verdicts of the feedback that names this use, oldest first: `used` when the memory helped.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "context": {
                 "description": "What the call asked and how the memory placed: query, paths, tags, rank, hits."
               },

@@ -250,6 +250,9 @@ pub struct Feedback {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
     pub created_at: Timestamp,
+    /// The use it answers: a recall, search or show that returned the memory (`memory.uses`).
+    #[serde(rename = "use", default, skip_serializing_if = "String::is_empty")]
+    pub use_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,6 +261,8 @@ pub struct NewFeedback {
     pub note: String,
     pub by_kind: AuthorKind,
     pub by: String,
+    /// A use of this memory, or empty.
+    pub use_id: String,
 }
 
 /// One change to a memory: the values its fields had before, so the change can be undone.
@@ -534,5 +539,8 @@ pub struct MemoryUse {
     /// What the call asked and how the memory placed: query, paths, tags, rank, hits.
     pub context: Value,
     pub created_at: Timestamp,
+    /// The verdicts of the feedback that names this use, oldest first: `used` when the memory helped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acted: Vec<String>,
 }
 

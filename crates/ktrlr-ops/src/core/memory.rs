@@ -103,6 +103,10 @@ pub struct MemoryRow {
     /// How often a recall, search or show returned it on its machine, and when last. Zero on a row a hub keeps for a machine that is offline.
     #[serde(default, flatten)]
     pub usage: Usage,
+    /// The use this call recorded (`box/mu-1a2b3c4d`), for a recall or a search: give it to memory.feedback with
+    /// verdict used when the memory helped.
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    pub use_id: Option<String>,
 }
 
 impl MemoryRow {
@@ -126,6 +130,7 @@ impl MemoryRow {
             links: None,
             stale: None,
             usage: Usage::default(),
+            use_id: None,
         }
     }
 }
@@ -296,6 +301,10 @@ pub struct MemoryShowOut {
     /// How often a recall, search or show returned it on its machine, and when last.
     #[serde(default, flatten)]
     pub usage: Usage,
+    /// The use this show recorded, for memory.feedback. None when the same session showed it a moment ago and this show
+    /// counted as that one, and on the answer of a write.
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    pub use_id: Option<String>,
 }
 
 pub struct MemoryShow;
@@ -694,9 +703,14 @@ pub struct MemoryFeedbackIn {
     /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
     #[arg(index = 1)]
     pub id: String,
-    /// accurate, wrong or outdated (these count toward the score), or a word of your own.
+    /// accurate, wrong or outdated (these count toward the score), used (the memory helped; it counts as a use, not toward the
+    /// score), or a word of your own.
     #[arg(index = 2)]
     pub verdict: String,
+    /// The use the verdict answers: the `use` id a recall, search or show of this memory answered. It must be a use of this memory, on its machine.
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    #[arg(long = "use", value_name = "USE")]
+    pub use_id: Option<String>,
     /// Why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -726,7 +740,8 @@ impl Op for MemoryFeedback {
         toolset: TOOLSET,
         summary: "Say whether a memory is accurate",
         guidance: "Record a verdict on the memory and answer with it, its links and all its feedback. accurate adds 1 to the score, wrong takes 2, outdated takes 1; \
-                   other verdicts are kept and do not count. Recall ranks memories with a low score lower.",
+                   other verdicts are kept and do not count. Recall ranks memories with a low score lower. \
+                   When a recalled, searched or shown memory helped your work, send verdict used with the use id that call answered (use): memory.uses then shows which calls led somewhere.",
     };
     type In = MemoryFeedbackIn;
     type Out = MemoryShowOut;
