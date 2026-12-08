@@ -783,7 +783,7 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_job.list", {}]);
     const text = [...renderedItems(view.pluginsSection({}, cx))].filter((item): item is string => typeof item === "string");
-    expect(text).toContain("Workflow · Runs on This computer");
+    expect(text).toContain("Workflow · Runs on this computer");
     expect(text).toContain("Schedule · Runs on no linked machine");
     expect(text).toContain("New on box: it arrived by sync and stays off until you turn it on.");
     expect(text).toContain("Jobs of no plugin");

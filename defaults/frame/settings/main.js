@@ -1000,9 +1000,14 @@ export default class Settings extends View {
     return name === "local" ? "This computer" : name;
   }
 
+  // The machine's name inside a sentence.
+  machineInText(name) {
+    return name === "local" ? "this computer" : name;
+  }
+
   // Where a job runs now: on and not stopped by its plugin's switch.
   runsOn(entry, down) {
-    const where = entry.rows.filter((r) => r.on && !r.stopped && !down.has(r.machine)).map((r) => this.machineLabel(r.machine));
+    const where = entry.rows.filter((r) => r.on && !r.stopped && !down.has(r.machine)).map((r) => this.machineInText(r.machine));
     return where.length ? `Runs on ${where.join(", ")}` : "Runs on no linked machine";
   }
 
@@ -1011,7 +1016,7 @@ export default class Settings extends View {
     const key = `${machine}/${entry.job}`;
     const id = `st-job-${key}`;
     const pending = key in this.jobPending;
-    const why = !row ? `Not on ${this.machineLabel(machine)}` : down.has(machine) ? "This machine isn't reachable now" : null;
+    const why = !row ? `Not on ${this.machineInText(machine)}` : down.has(machine) ? "This machine isn't reachable now" : null;
     const on = row ? (pending ? this.jobPending[key] : row.on) : false;
     const off = Boolean(why) || pending;
     const sw = Switch.new(id).checked(on).disabled(off)
@@ -1033,9 +1038,9 @@ export default class Settings extends View {
     const about = v_flex().gap(2)
       .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${entry.kind === "workflow" ? "Workflow" : "Schedule"} · ${this.runsOn(entry, down)}`))
       .children(fresh.map((r) => div().id(`st-job-new-${r.machine}-${entry.job}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
-        .child(`New on ${this.machineLabel(r.machine)}: it arrived by sync and stays off until you turn it on.`)))
+        .child(`New on ${this.machineInText(r.machine)}: it arrived by sync and stays off until you turn it on.`)))
       .children(stopped.map((r) => div().id(`st-job-stop-${r.machine}-${entry.job}`).text_size(TEXT.body).line_height("17px").text_color(t.dim)
-        .child(`Not on ${this.machineLabel(r.machine)}: ${r.stopped}`)));
+        .child(`Not on ${this.machineInText(r.machine)}: ${r.stopped}`)));
     const control = h_flex().flex_none().gap(14).items_center().children(machines.map((m) => this.jobSwitch(t, entry, m, down, named)));
     return div().id(`st-job-row-${entry.job}`).w_full().child(this.row(t, entry.title || entry.job, about, control));
   }
