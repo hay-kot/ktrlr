@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Memory
+
+#### Improvements
+
+- Agents can approve memories. An approval shows who gave it: a person by name or an agent by its session.
+
 ## [0.1.176] - 2026-12-08
 
 ### Sessions

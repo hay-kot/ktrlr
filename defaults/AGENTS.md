@@ -1076,7 +1076,7 @@ The main ones:
   its list. The
   selected memory has a person's controls under its title: Edit (title, kind,
   tags, paths for a repository's memory, and the Markdown body, in place;
-  Cmd+Enter saves, Esc cancels), Approve (marks it Verified in every list, and
+  Cmd+Enter saves, Esc cancels), Approve (marks it Approved in every list, and
   recall ranks it first; Remove approval takes it back), Retire (asks why) or
   Restore, and Delete. Under its body, Feedback shows the score and every
   verdict, newest first, and Accurate (+1) or Wrong (-2) records a person's
@@ -2909,8 +2909,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl memory revisions <id>` lists them), `ktrl memory retire <id> --reason
   "..." [--replaced-by <id>]`, `ktrl memory restore <id>`,
   `ktrl memory feedback <id> accurate|wrong|outdated [--note "..."]`,
-  `ktrl memory approve <id> [--remove]` (only a person can approve: an agent is
-  refused and asks its person; recall ranks an approved memory first),
+  `ktrl memory approve <id> [--remove]` (an approval records whether a person
+  or an agent approved it, and who; recall ranks an approved memory first),
   `ktrl memory delete <id>`. `--visibility private` on add or edit keeps a
   memory out of other users' lists, searches, recalls and graphs (a
   preference of your own, such as how you like agents to work); it is

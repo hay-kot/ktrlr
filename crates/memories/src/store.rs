@@ -6,7 +6,7 @@ use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
-use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval, NewUse, UseOp, Usage};
+use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval, NewUse, UseOp, Usage, ApproverKind};
 use crate::secrets;
 
 
@@ -19,10 +19,10 @@ const ACTIVE: &str = "active";
 const RETIRED: &str = "retired";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA, APPROVAL, USES];
+const MIGRATIONS: &[&str] = &[SCHEMA, APPROVAL, USES, APPROVER_KIND];
 
 /// One row per memory a call returned, and the counts per op that outlive the rows.
-const USES: &str = "
+pub(crate) const USES: &str = "
 CREATE TABLE memory_uses (
   id TEXT PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
   op TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '',
@@ -31,6 +31,12 @@ CREATE INDEX memory_uses_memory ON memory_uses(memory_id, created_at);
 CREATE TABLE memory_use_totals (
   memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, op TEXT NOT NULL,
   count INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (memory_id, op));
+";
+
+/// Every approval before this column was a person's.
+const APPROVER_KIND: &str = "
+ALTER TABLE memories ADD COLUMN approved_kind TEXT NOT NULL DEFAULT '';
+UPDATE memories SET approved_kind = 'person' WHERE approved_at > 0;
 ";
 
 const APPROVAL: &str = "
@@ -78,7 +84,7 @@ CREATE TABLE memory_revisions (
 CREATE VIRTUAL TABLE memory_fts USING fts5(id UNINDEXED, title, body);
 ";
 
-const COLUMNS: &str = "m.id, m.machine, m.scope, m.title, m.body, m.kind, m.status, m.author_kind, m.author_agent, m.author_session, m.author_user, m.props, m.retired_at, m.retired_by, m.retired_reason, m.created_at, m.updated_at, m.visibility, m.approved_at, m.approved_by";
+const COLUMNS: &str = "m.id, m.machine, m.scope, m.title, m.body, m.kind, m.status, m.author_kind, m.author_agent, m.author_session, m.author_user, m.props, m.retired_at, m.retired_by, m.retired_reason, m.created_at, m.updated_at, m.visibility, m.approved_at, m.approved_by, m.approved_kind";
 
 /// accurate +1, wrong -2, outdated -1, anything else 0.
 const SCORE: &str = "(SELECT COALESCE(SUM(CASE f.verdict WHEN 'accurate' THEN 1 WHEN 'wrong' THEN -2 WHEN 'outdated' THEN -1 ELSE 0 END), 0) FROM memory_feedback f WHERE f.memory_id = m.id)";
@@ -335,7 +341,7 @@ impl MemoryStore {
             sql.push_str(&format!(" LIMIT {}", filter.limit));
         }
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| Ok((row_memory(row)?, row.get::<_, String>(21)?)))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| Ok((row_memory(row)?, row.get::<_, String>(22)?)))?;
         let mut out = Vec::new();
         for row in rows {
             let (mut memory, snippet) = row?;
@@ -473,8 +479,8 @@ impl MemoryStore {
         Ok((memory.clone(), Change::Updated(memory)))
     }
 
-    /// Sets or clears a person's approval. It takes no revision and leaves the score alone: an approval is its own signal.
-    pub fn approve(&mut self, id: &str, by: &str, approve: bool) -> Result<(Memory, Change), MemoryError> {
+    /// Sets or clears an approval by a person or an agent. It takes no revision and leaves the score alone: an approval is its own signal.
+    pub fn approve(&mut self, id: &str, by: &str, kind: ApproverKind, approve: bool) -> Result<(Memory, Change), MemoryError> {
         let now = (self.clock)();
         let tx = self.conn.transaction()?;
         let before = get(&tx, id)?;
@@ -484,9 +490,9 @@ impl MemoryStore {
             _ => {}
         }
         if approve {
-            tx.execute("UPDATE memories SET approved_at = ?2, approved_by = ?3, updated_at = ?2 WHERE id = ?1", params![id, now.0, by])?;
+            tx.execute("UPDATE memories SET approved_at = ?2, approved_by = ?3, approved_kind = ?4, updated_at = ?2 WHERE id = ?1", params![id, now.0, by, kind.as_str()])?;
         } else {
-            tx.execute("UPDATE memories SET approved_at = 0, approved_by = '', updated_at = ?2 WHERE id = ?1", params![id, now.0])?;
+            tx.execute("UPDATE memories SET approved_at = 0, approved_by = '', approved_kind = '', updated_at = ?2 WHERE id = ?1", params![id, now.0])?;
         }
         let memory = get(&tx, id)?;
         tx.commit()?;
@@ -682,10 +688,10 @@ fn row_memory(row: &Row) -> rusqlite::Result<Memory> {
         cites: Vec::new(),
         author: Author { kind: AuthorKind::parse(&author_kind).unwrap_or(AuthorKind::Human), agent: row.get(8)?, session: row.get(9)?, user: row.get(10)? },
         visibility: Visibility::parse(&row.get::<_, String>(17)?).unwrap_or_default(),
-        approved: (approved_at != 0).then(|| -> rusqlite::Result<Approval> { Ok(Approval { at: Timestamp(approved_at), by: row.get(19)? }) }).transpose()?,
+        approved: (approved_at != 0).then(|| -> rusqlite::Result<Approval> { Ok(Approval { at: Timestamp(approved_at), by: row.get(19)?, kind: ApproverKind::parse(&row.get::<_, String>(20)?) }) }).transpose()?,
         props,
         retired,
-        score: row.get(20)?,
+        score: row.get(21)?,
         created_at: Timestamp(row.get(15)?),
         updated_at: Timestamp(row.get(16)?),
     })

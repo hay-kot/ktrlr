@@ -8823,7 +8823,7 @@ fn list_and_show_mark_a_memory_stale_when_a_cited_quote_leaves_the_main_folder()
 }
 
 #[test]
-fn only_a_person_approves_a_memory_and_recall_ranks_it_first() {
+fn a_person_or_an_agent_approves_a_memory_and_recall_ranks_it_first() {
     let h = Harness::start();
     let mut conn = h.conn();
     let add = |conn: &mut Conn, title: &str| conn.call("memory.add", json!({"title": title, "scope": "global"})).unwrap()["id"].as_str().unwrap().to_owned();
@@ -8857,11 +8857,14 @@ fn only_a_person_approves_a_memory_and_recall_ranks_it_first() {
     let session = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex"})).unwrap()["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &session);
     let mut agent = conn_as(&h, Some(&h.caller_token(&session)), Some(&token));
-    let refused = agent.call("memory.approve", json!({"id": newer})).unwrap_err();
-    assert_eq!(kind(&refused), "invalid", "{refused}");
-    assert!(message(&refused).contains("only a person can approve"), "{refused}");
-    assert_eq!(kind(&agent.call("memory.approve", json!({"id": older, "remove": true})).unwrap_err()), "invalid", "an agent cannot take an approval back");
-    assert_eq!(listed(&mut conn, true), [older.clone()], "the refused calls changed nothing");
+    let by_agent = agent.call("memory.approve", json!({"id": newer})).unwrap();
+    let approval = &by_agent["memory"]["approved"];
+    assert_eq!(approval["kind"], "agent", "{by_agent}");
+    assert!(!approval["by"].as_str().unwrap().is_empty(), "the agent's session label is recorded: {by_agent}");
+    assert_eq!(shown["memory"]["approved"]["kind"], "person", "the person's approval says so: {shown}");
+    assert_eq!(listed(&mut conn, true).len(), 2);
+    agent.call("memory.approve", json!({"id": newer, "remove": true})).unwrap();
+    assert_eq!(listed(&mut conn, true), [older.clone()]);
 
     let cleared = conn.call("memory.approve", json!({"id": older, "remove": true})).unwrap();
     assert!(cleared["memory"].get("approved").is_none(), "{cleared}");

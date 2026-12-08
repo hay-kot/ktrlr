@@ -86,7 +86,7 @@ pub struct MemoryRow {
     pub user: String,
     pub visibility: Visibility,
     pub score: i64,
-    /// A person approved it: a verified memory.
+    /// A person or an agent approved it.
     #[serde(default)]
     pub approved: bool,
     pub updated_at: Timestamp,
@@ -319,7 +319,7 @@ pub struct MemoryFilterIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, allow_negative_numbers = true)]
     pub score_below: Option<i64>,
-    /// Only memories a person approved (`true`), or only those no one did (`false`).
+    /// Only memories someone approved (`true`), or only those no one did (`false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub approved: Option<bool>,
@@ -725,8 +725,8 @@ impl Op for MemoryApprove {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Approve a memory as verified by a person",
-        guidance: "Mark the memory as verified by a person and answer with it. Only a person can approve: an agent is refused, so ask the person you work for instead. \
+        summary: "Approve a memory: it records who approved it, a person by name or an agent by its session",
+        guidance: "Approve the memory and answer with it. The approval records who gave it: a person by name, or an agent by its session. \
                    An approved memory shows approved, and recall ranks it above unapproved ones. The approval is separate from the feedback score. remove takes the approval back.",
     };
     type In = MemoryApproveIn;

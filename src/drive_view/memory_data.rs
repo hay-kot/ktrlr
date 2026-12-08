@@ -56,7 +56,7 @@ pub struct MemoryRow {
     pub stale: bool,
     /// active, retired, or a word a workflow uses.
     pub status: String,
-    /// A person verified it (`memory.approve`).
+    /// A person or an agent approved it (`memory.approve`).
     pub approved: bool,
     /// `agent` or `person`: what the filter's `author:` reads.
     pub author_kind: String,
@@ -124,8 +124,10 @@ pub struct MemoryDetail {
     pub paths: Vec<String>,
     /// Markdown.
     pub body: String,
-    /// Who approved it as verified, when a person did: their name, or empty for an approval with no name.
+    /// Who approved it: a person's name or an agent's session, or empty for an approval with no name.
     pub approved_by: Option<String>,
+    /// An agent gave the approval. Approvals from before the daemon recorded the kind are a person's.
+    pub approved_by_agent: bool,
     /// Why it retired, while it is.
     pub retired_reason: Option<String>,
     /// Oldest first.
@@ -209,6 +211,16 @@ impl MemoryDetail {
         self.approved_by.is_some()
     }
 
+    /// "approved by sam" for a person, "approved by agent s-1" for an agent, "approved" with no name.
+    pub fn approval_text(&self) -> Option<String> {
+        let by = self.approved_by.as_deref()?;
+        Some(match (by.is_empty(), self.approved_by_agent) {
+            (true, _) => "approved".to_owned(),
+            (false, true) => format!("approved by agent {by}"),
+            (false, false) => format!("approved by {by}"),
+        })
+    }
+
     /// Path globs only fit a repository's memories: they are relative to its root.
     pub fn takes_paths(&self) -> bool {
         self.scope.starts_with("repo/")
@@ -234,6 +246,7 @@ impl MemoryDetail {
             paths: list("paths"),
             body: text(m, "body"),
             approved_by: m["approved"].is_object().then(|| text(&m["approved"], "by")),
+            approved_by_agent: m["approved"]["kind"] == "agent",
             retired_reason: m["retired"]["reason"].as_str().map(str::to_owned),
             feedback: reply["feedback"]
                 .as_array()
@@ -552,6 +565,10 @@ mod tests {
     fn an_edit_sends_only_what_changed_and_tags_as_adds_and_removes() {
         let was = detail("repo/o/r");
         assert_eq!(was.approved_by.as_deref(), Some("sam"), "the approval comes with the memory");
+        assert_eq!(was.approval_text().as_deref(), Some("approved by sam"));
+        let by_agent = MemoryDetail { approved_by: Some("s-1".into()), approved_by_agent: true, ..was.clone() };
+        assert_eq!(by_agent.approval_text().as_deref(), Some("approved by agent s-1"));
+        assert_eq!(MemoryDetail { approved_by: Some(String::new()), ..was.clone() }.approval_text().as_deref(), Some("approved"));
         assert_eq!(edit_params(&was, &MemoryDraft::of(&was)), Ok(None), "an untouched form writes nothing");
         let draft = MemoryDraft { title: " New ".into(), tags: vec!["Build".into(), "docs".into()], paths: "src/** , docs/*.md src/**".into(), ..MemoryDraft::of(&was) };
         assert_eq!(edit_params(&was, &draft), Ok(Some(json!({ "id": "box/mem-a", "title": "New", "paths": ["src/**", "docs/*.md"], "add_tag": ["docs"], "remove_tag": ["ci"] }))));

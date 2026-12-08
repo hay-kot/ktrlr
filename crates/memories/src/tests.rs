@@ -368,19 +368,54 @@ fn an_approval_is_set_once_taken_back_and_filters_lists() {
     let mut store = store();
     let (memory, _) = store.add(new("approved"), None).unwrap();
     store.add(new("plain"), None).unwrap();
-    let (approved, change) = store.approve(&memory.id, "hayden", true).unwrap();
+    let (approved, change) = store.approve(&memory.id, "hayden", ApproverKind::Person, true).unwrap();
     assert!(matches!(change, Change::Updated(_)));
     let approval = approved.approved.clone().expect("approved");
-    assert_eq!(approval.by, "hayden");
+    assert_eq!((approval.by.as_str(), approval.kind), ("hayden", ApproverKind::Person));
     assert_eq!(approved.score, memory.score, "an approval is not feedback");
     assert!(store.revisions(&memory.id).unwrap().is_empty(), "nor a revision");
-    assert!(matches!(store.approve(&memory.id, "hayden", true), Err(MemoryError::Invalid(_))), "approving twice is refused");
+    assert!(matches!(store.approve(&memory.id, "hayden", ApproverKind::Person, true), Err(MemoryError::Invalid(_))), "approving twice is refused");
     let titles = |store: &MemoryStore, approved: Option<bool>| store.list(&ListFilter { approved, ..ListFilter::default() }).unwrap().into_iter().map(|m| m.title).collect::<Vec<_>>();
     assert_eq!(titles(&store, Some(true)), ["approved"]);
     assert_eq!(titles(&store, Some(false)), ["plain"]);
-    let (taken_back, _) = store.approve(&memory.id, "hayden", false).unwrap();
+    let (taken_back, _) = store.approve(&memory.id, "hayden", ApproverKind::Person, false).unwrap();
     assert_eq!(taken_back.approved, None);
-    assert!(matches!(store.approve(&memory.id, "hayden", false), Err(MemoryError::Invalid(_))), "nothing to take back");
+    assert!(matches!(store.approve(&memory.id, "hayden", ApproverKind::Person, false), Err(MemoryError::Invalid(_))), "nothing to take back");
+}
+
+#[test]
+fn an_agent_approval_records_its_kind_and_taking_it_back_clears_it() {
+    let mut store = store();
+    let (memory, _) = store.add(new("checked"), None).unwrap();
+    let approval = store.approve(&memory.id, "s-1", ApproverKind::Agent, true).unwrap().0.approved.expect("approved");
+    assert_eq!((approval.by.as_str(), approval.kind), ("s-1", ApproverKind::Agent));
+    assert_eq!(store.get(&memory.id).unwrap().approved.unwrap().kind, ApproverKind::Agent, "the kind is stored");
+    store.approve(&memory.id, "s-1", ApproverKind::Agent, false).unwrap();
+    let again = store.approve(&memory.id, "hayden", ApproverKind::Person, true).unwrap().0.approved.expect("approved");
+    assert_eq!(again.kind, ApproverKind::Person);
+}
+
+#[test]
+fn an_approval_from_before_approver_kinds_reads_back_as_a_person() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-memories-v2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("memories.db");
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(crate::store::SCHEMA).unwrap();
+        conn.execute_batch("ALTER TABLE memories ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0; ALTER TABLE memories ADD COLUMN approved_by TEXT NOT NULL DEFAULT '';").unwrap();
+        conn.execute_batch(crate::store::USES).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute("INSERT INTO memories (id, scope, title, kind, author_kind, created_at, updated_at, approved_at, approved_by) VALUES ('mem-old', 'global', 'Old', 'fact', 'human', 1, 1, 5, 'sam')", []).unwrap();
+        conn.execute("INSERT INTO memories (id, scope, title, kind, author_kind, created_at, updated_at) VALUES ('mem-plain', 'global', 'Plain', 'fact', 'human', 1, 1)", []).unwrap();
+    }
+    let store = MemoryStore::open(&path).unwrap();
+    let approval = store.get("mem-old").unwrap().approved.expect("still approved");
+    assert_eq!((approval.by.as_str(), approval.kind), ("sam", ApproverKind::Person));
+    assert_eq!(store.get("mem-plain").unwrap().approved, None);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -397,7 +432,7 @@ fn a_first_version_database_gains_approvals_and_keeps_its_memories() {
     }
     let mut store = MemoryStore::open(&path).unwrap();
     assert_eq!(store.get("mem-old").unwrap().approved, None);
-    assert!(store.approve("mem-old", "hayden", true).unwrap().0.approved.is_some());
+    assert!(store.approve("mem-old", "hayden", ApproverKind::Person, true).unwrap().0.approved.is_some());
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }

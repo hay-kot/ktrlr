@@ -1,13 +1,13 @@
 //! The `memory.*` ops on this daemon's own memories (`memories.db`). The hub has already sent an op on another machine's
 //! memory there, made every id this machine's own and put link targets in the stored form (`machines::memory_route`).
-//! Only `memory.approve` checks who the caller is: a person's approval means a person read the memory, so an agent
-//! cannot give it. Every other op is a primitive any caller may use, and a workflow builds review rules on top.
+//! Every op is a primitive any caller may use, and a workflow builds review rules on top. An approval records whether a
+//! person or an agent gave it.
 
 use ktrlr_ops::agent::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow};
 use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryApprove, MemoryApproveIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ::memories::{Author, AuthorKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, UseOp};
+use ::memories::{Author, AuthorKind, ApproverKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, UseOp};
 use serde_json::{Value, json};
 
 use crate::agent_sessions::{agent_name, resolve};
@@ -307,12 +307,13 @@ fn feedback(ctx: &mut Ctx, input: MemoryFeedbackIn) -> Result<MemoryShowOut, Rpc
 fn approve(ctx: &mut Ctx, input: MemoryApproveIn) -> Result<MemoryShowOut, RpcError> {
     let author = author(ctx.state, ctx.caller, input.author);
     let relayed_session = ctx.caller.is_some_and(|caller| caller.foreign_machine.is_some());
-    if author.kind != AuthorKind::Human || relayed_session {
-        return Err(RpcError::new(ErrorKind::Invalid, "only a person can approve a memory").hint("ask the person you work for to approve it in the Memories page or with ktrl memory approve"));
-    }
-    // The person's name, not the session label a revision records: the page says who verified it.
-    let by = if author.user.is_empty() { label(&author) } else { author.user.clone() };
-    let (_, change) = ctx.state.memories.approve(&input.id, &by, !input.remove).map_err(memory_error)?;
+    let (kind, by) = if author.kind == AuthorKind::Human && !relayed_session {
+        // The person's name, not the session label a revision records: the page says who approved it.
+        (ApproverKind::Person, if author.user.is_empty() { label(&author) } else { author.user.clone() })
+    } else {
+        (ApproverKind::Agent, label(&author))
+    };
+    let (_, change) = ctx.state.memories.approve(&input.id, &by, kind, !input.remove).map_err(memory_error)?;
     publish(&mut ctx.state.hub, change);
     show(&ctx.state.memories, &input.id)
 }

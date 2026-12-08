@@ -153,11 +153,37 @@ pub struct Retired {
     pub reason: String,
 }
 
-/// A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.
+/// Who gave an approval.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ApproverKind {
+    /// Also what a machine that predates the field sends: every earlier approval was a person's.
+    #[default]
+    Person,
+    Agent,
+}
+
+impl ApproverKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApproverKind::Person => "person",
+            ApproverKind::Agent => "agent",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Self {
+        if text == "agent" { ApproverKind::Agent } else { ApproverKind::Person }
+    }
+}
+
+/// An approval of a memory by a person or an agent. It counts apart from the feedback score.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Approval {
     pub at: Timestamp,
+    /// The person's name, or the agent's session.
     pub by: String,
+    #[serde(default)]
+    pub kind: ApproverKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

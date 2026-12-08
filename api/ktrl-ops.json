@@ -14720,13 +14720,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -14734,6 +14739,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -14935,7 +14956,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Mark the memory as verified by a person and answer with it. Only a person can approve: an agent is refused, so ask the person you work for instead. An approved memory shows approved, and recall ranks it above unapproved ones. The approval is separate from the feedback score. remove takes the approval back.",
+      "guidance": "Approve the memory and answer with it. The approval records who gave it: a person by name, or an agent by its session. An approved memory shows approved, and recall ranks it above unapproved ones. The approval is separate from the feedback score. remove takes the approval back.",
       "input_schema": {
         "$defs": {
           "AuthorIn": {
@@ -15001,13 +15022,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -15015,6 +15041,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -15404,7 +15446,7 @@
         "title": "MemoryShowOut",
         "type": "object"
       },
-      "summary": "Approve a memory as verified by a person",
+      "summary": "Approve a memory: it records who approved it, a person by name or an agent by its session",
       "toolset": "memories"
     },
     {
@@ -15475,13 +15517,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -15489,6 +15536,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -16002,13 +16065,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -16016,6 +16084,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -16291,13 +16375,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -16305,6 +16394,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -16713,7 +16818,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "approved": {
-            "description": "Only memories a person approved (`true`), or only those no one did (`false`).",
+            "description": "Only memories someone approved (`true`), or only those no one did (`false`).",
             "type": [
               "boolean",
               "null"
@@ -17087,7 +17192,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "approved": {
-            "description": "Only memories a person approved (`true`), or only those no one did (`false`).",
+            "description": "Only memories someone approved (`true`), or only those no one did (`false`).",
             "type": [
               "boolean",
               "null"
@@ -17368,7 +17473,7 @@
             "properties": {
               "approved": {
                 "default": false,
-                "description": "A person approved it: a verified memory.",
+                "description": "A person or an agent approved it.",
                 "type": "boolean"
               },
               "author_kind": {
@@ -17555,7 +17660,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. A memory a person approved (hit approved) ranks well above the others. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+      "guidance": "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. An approved memory (hit approved) ranks well above the others. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -17816,14 +17921,14 @@
             "properties": {
               "approved": {
                 "default": false,
-                "description": "A person approved it: a verified memory.",
+                "description": "A person or an agent approved it.",
                 "type": "boolean"
               },
               "author_kind": {
                 "$ref": "#/$defs/AuthorKind"
               },
               "hits": {
-                "description": "Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text, approved (a person approved it).\nThe row's stale is checked against the session's checkout.",
+                "description": "Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text, approved (someone approved it).\nThe row's stale is checked against the session's checkout.",
                 "items": {
                   "type": "string"
                 },
@@ -18102,13 +18207,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -18116,6 +18226,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -18391,13 +18517,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -18405,6 +18536,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {
@@ -18692,7 +18839,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "approved": {
-            "description": "Only memories a person approved (`true`), or only those no one did (`false`).",
+            "description": "Only memories someone approved (`true`), or only those no one did (`false`).",
             "type": [
               "boolean",
               "null"
@@ -18980,7 +19127,7 @@
             "properties": {
               "approved": {
                 "default": false,
-                "description": "A person approved it: a verified memory.",
+                "description": "A person or an agent approved it.",
                 "type": "boolean"
               },
               "author_kind": {
@@ -19187,13 +19334,18 @@
       "output_schema": {
         "$defs": {
           "Approval": {
-            "description": "A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.",
+            "description": "An approval of a memory by a person or an agent. It counts apart from the feedback score.",
             "properties": {
               "at": {
                 "$ref": "#/$defs/Timestamp"
               },
               "by": {
+                "description": "The person's name, or the agent's session.",
                 "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ApproverKind",
+                "default": "person"
               }
             },
             "required": [
@@ -19201,6 +19353,22 @@
               "by"
             ],
             "type": "object"
+          },
+          "ApproverKind": {
+            "description": "Who gave an approval.",
+            "oneOf": [
+              {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "person",
+                "description": "Also what a machine that predates the field sends: every earlier approval was a person's.",
+                "type": "string"
+              }
+            ]
           },
           "Author": {
             "properties": {

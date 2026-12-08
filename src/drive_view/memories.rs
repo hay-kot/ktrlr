@@ -1,7 +1,7 @@
 //! A Drive project's Memories page: the Memories row at the top of the tree opens it in the
 //! reader's place, with the memories of the project's scope in a list on the left and the one
 //! selected on the right, its body rendered as Markdown. A person has the controls agents have
-//! through `ktrl memory`: add one where it applies, edit in place, approve as verified (only a person can), say
+//! through `ktrl memory`: add one where it applies, edit in place, approve (it records whether a person or an agent did), say
 //! whether it is accurate or wrong, read its history and restore it to before a change, move it to another scope or
 //! copy it to another machine, retire or restore, and delete after the window's confirm. Every write is a daemon op on the memory's own
 //! machine, and a `memory.*` event from any machine reads the list again.
@@ -463,14 +463,14 @@ fn seen() -> (u64, u64, u64) {
     (crate::daemon::memory_changes(), crate::daemon::connects(), crate::daemon::daemon_config_changes())
 }
 
-/// A person approved the memory as verified: a check and "Verified" in the success tone, beside its title everywhere it is listed.
+/// Someone approved the memory: a check and "Approved" in the success tone, beside its title everywhere it is listed.
 fn verified_mark(id: SharedString) -> Stateful<Div> {
     let selector = id.to_string();
     div()
         .id(id)
         .debug_selector(move || selector.clone())
         .flex_none()
-        .child(ui::chip("Verified", Some(Icon::Check), ui::Tone::Success))
+        .child(ui::chip("Approved", Some(Icon::Check), ui::Tone::Success))
         .tooltip(|_, cx| cx.new(|_| ui::Tip("A person approved it: recall ranks it above unapproved memories".into())).into())
 }
 
@@ -811,7 +811,7 @@ impl DriveView {
 
     /// The selected memory: its title, who wrote it and where it applies, its actions, its tags and paths, then its body.
     fn memory_detail(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> AnyElement {
-        let approved = memory.approved_by.as_ref().map(|by| if by.is_empty() { "verified".to_owned() } else { format!("verified by {by}") });
+        let approved = memory.approval_text();
         let facts = [Some(memory.kind.clone()), Some(memory.author.clone()), approved, Some(format!("updated {}", ui::time::ago(&memory.updated_at))), Some(memory.machine.clone())]
             .into_iter()
             .flatten()
