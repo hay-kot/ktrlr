@@ -28,7 +28,7 @@ pub(super) struct Memories {
     /// The page is shown in the reader's place.
     pub(super) open: bool,
     /// The scope the list was read for, and the list: None until the project's record is known.
-    list: Option<(MemoryQuery, Load<MemoryList>)>,
+    pub(super) list: Option<(MemoryQuery, Load<MemoryList>)>,
     selected: Option<String>,
     detail: Option<Load<MemoryDetail>>,
     pub(super) width: SideWidth,
@@ -407,8 +407,10 @@ impl DriveView {
             None => "No memories yet.".to_owned(),
         };
         let note = match &self.memories.list {
+            None if let Some(id) = self.missing_project() => Some(ui::empty_hint(super::missing_project_text(id)).into_any_element()),
             None => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
-            Some((_, Load::Failed(e))) => Some(ui::failed_note("drive-memories-failed", e.clone(), ui::Place::List, Some(retry_button("drive-memories-retry", cx)))),
+            Some((_, load @ Load::Failed(e))) if self.shown_failure(load).is_some() => Some(ui::failed_note("drive-memories-failed", e.clone(), ui::Place::List, Some(retry_button("drive-memories-retry", cx)))),
+            Some((_, Load::Failed(_))) => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
             Some((_, Load::Ready(list))) if !list.rows.is_empty() && self.memories.shown_rows().next().is_none() => Some(ui::empty_hint("No memory matches the filter.").into_any_element()),
             Some((_, load)) => ui::load_note("drive-memories-note", load, |list| list.rows.is_empty(), &empty_text, ui::Place::List),
         };

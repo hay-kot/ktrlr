@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- Drive opened before its daemon answers shows Loading, not an error with Retry, and loads once the daemon connects. A project that no machine has says so in the tree and the memory list, instead of an error and a list that never loads.
+
 ## [0.1.179] - 2026-12-08
 
 ### Plugins

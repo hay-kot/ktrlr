@@ -143,6 +143,9 @@ pub struct DriveView {
     moves_cursor: u64,
     /// `daemon::connects()` when this view last read everything: a reconnect reads it all again.
     connects: u64,
+    /// Whether the app's daemon is still starting: a read that failed then is shown as loading, since the connect reads it
+    /// again. The daemon's state is one per process, so a test sets its own.
+    daemon_starting: fn() -> bool,
     /// The reader pane's width on the last frame, which centers the text column.
     pane_width: Rc<Cell<Pixels>>,
     /// An image's boxes being drawn and its scroll.
@@ -331,6 +334,7 @@ impl DriveView {
             seen: (0, 0),
             moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
+            daemon_starting: || crate::daemon::status().state == "starting",
             pane_width: Rc::new(Cell::new(px(0.0))),
             marking: picture::Marking::default(),
             column_width: mermaid::card::ColumnWidth::default(),
@@ -599,6 +603,24 @@ impl DriveView {
             Load::Ready(entries) => entries.iter().any(|e| e.path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))),
             _ => false,
         }
+    }
+
+    /// The shown project when the project list has loaded and no machine that answered has it: a stale or mistyped
+    /// id, which no Retry and no reconnect can load. A project of a machine that did not answer is not missing.
+    /// A failed read to show: none while the daemon is still starting, whose connect reads it again.
+    fn shown_failure<'a, T>(&self, load: &'a Load<T>) -> Option<&'a SharedString> {
+        match load {
+            Load::Failed(e) if !(self.daemon_starting)() => Some(e),
+            _ => None,
+        }
+    }
+
+    fn missing_project(&self) -> Option<&str> {
+        let id = self.project.as_deref()?;
+        let Load::Ready(projects) = &self.projects else { return None };
+        let machine = id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(m, _)| m);
+        let known = projects.projects.iter().any(|p| p.id == id) || projects.unreachable.iter().any(|(m, _)| m == machine);
+        (!known).then_some(id)
     }
 
     fn project_record(&self, id: &str) -> Option<&Project> {
@@ -1523,22 +1545,26 @@ impl DriveView {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.project.is_none() {
-            if let Load::Failed(e) = &self.projects {
+            if let Some(e) = self.shown_failure(&self.projects) {
                 return ui::failed_note("drive-projects-failed", e.clone(), ui::Place::List, Some(retry_button("drive-projects-retry", cx)));
             }
-            return ui::empty_hint(no_project(&self.projects)).into_any_element();
+            let text = if matches!(self.projects, Load::Failed(_)) { ui::load::LOADING.to_owned() } else { no_project(&self.projects) };
+            return ui::empty_hint(text).into_any_element();
         }
         if self.searching() {
             return self.render_results(cx);
         }
+        if let Some(id) = self.missing_project() {
+            return ui::empty_hint(missing_project_text(id)).into_any_element();
+        }
         // Memories is the tree's first row, not a row pinned above it: rows scrolling up under a fixed row read as its children.
         let entries = match &self.entries {
             Load::Ready(entries) => entries,
-            Load::Loading => return self.memories_head(cx).child(ui::empty_hint(ui::load::LOADING)).into_any_element(),
-            Load::Failed(e) => {
+            Load::Failed(e) if self.shown_failure(&self.entries).is_some() => {
                 let note = ui::failed_note("drive-tree-failed", e.clone(), ui::Place::List, Some(retry_button("drive-tree-retry", cx)));
                 return self.memories_head(cx).child(note).into_any_element();
             }
+            Load::Loading | Load::Failed(_) => return self.memories_head(cx).child(ui::empty_hint(ui::load::LOADING)).into_any_element(),
         };
         let files = self.files_heading(cx);
         // An empty project keeps its Files heading: it is where New folder here lives.
@@ -1752,8 +1778,8 @@ impl DriveView {
             Some(Load::Ready(doc)) => doc,
             other => {
                 let body = match other {
-                    Some(Load::Loading) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
-                    Some(Load::Failed(e)) => ui::failed_note("drive-reader-failed", e.clone(), ui::Place::Pane, Some(retry_button("drive-reader-retry", cx))),
+                    Some(load @ Load::Failed(e)) if self.shown_failure(load).is_some() => ui::failed_note("drive-reader-failed", e.clone(), ui::Place::Pane, Some(retry_button("drive-reader-retry", cx))),
+                    Some(Load::Loading | Load::Failed(_)) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
                 return (top_bar(self.tree_toggle(toggle), None, None, None, None), body);
@@ -1952,6 +1978,10 @@ fn rewritten(path: &str, mv: &Move) -> Option<String> {
 }
 
 /// What the tree says before a project shows: an empty Drive says so instead of loading forever.
+fn missing_project_text(id: &str) -> String {
+    format!("No Drive project {id}. Pick one above.")
+}
+
 fn no_project(projects: &Load<Projects>) -> String {
     match projects {
         Load::Loading => ui::load::LOADING.to_owned(),
@@ -2375,6 +2405,9 @@ mod tests {
 
     impl Backend for Flaky {
         fn projects(&self) -> Result<Projects, String> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("no ktrl daemon answers".into());
+            }
             Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
         }
 
@@ -2407,14 +2440,30 @@ mod tests {
         fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
             unreachable!("no test writes through Flaky")
         }
+
+        fn memories(&self, _: &super::memory_data::MemoryQuery) -> Result<super::memory_data::MemoryList, String> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("no ktrl daemon answers".into());
+            }
+            Ok(super::memory_data::MemoryList::from_json(&json!({ "memories": [{ "id": "mem-a", "machine": "local", "scope": "repo/hay-kot/ktrlr", "title": "Build through just", "kind": "lesson", "status": "active", "updated_at": "2026-12-05T12:00:00Z" }], "machines": [{ "name": "local", "state": "connected" }] })))
+        }
     }
 
     fn restored(cx: &mut gpui::TestAppContext, fail: bool) -> (Arc<Flaky>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
+        restored_while(cx, fail, || false)
+    }
+
+    /// `restored`, with the daemon's starting state this view sees.
+    fn restored_while(cx: &mut gpui::TestAppContext, fail: bool, starting: fn() -> bool) -> (Arc<Flaky>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
         cx.update(ktrlr_shell::init);
         let flaky = Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(fail), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]) });
         let backend: Arc<dyn Backend> = flaky.clone();
         let props = json!({ "project": "local/drive/hay-kot/ktrlr", "path": "plans/plan.md" });
-        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &props, window, cx);
+            view.daemon_starting = starting;
+            view
+        });
         cx.run_until_parked();
         (flaky, view, cx)
     }
@@ -2499,6 +2548,52 @@ mod tests {
         view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 2), "a reconnect reads the tree again with no drive.changed"));
     }
 
+    /// t-ppvmjhj1: a Drive page that opens before its daemon answers shows Loading, not an error with Retry, and
+    /// loads the project list, the tree, the document and the memory list once the daemon connects, with no click.
+    #[gpui::test]
+    fn drive_opened_before_the_daemon_answers_loads_when_it_connects(cx: &mut gpui::TestAppContext) {
+        let (flaky, view, cx) = restored_while(cx, true, || true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |v, _| assert!(matches!(v.projects, super::Load::Failed(_)) && matches!(v.entries, super::Load::Failed(_)), "no daemon yet"));
+        for retry in ["drive-tree-retry", "drive-reader-retry", "drive-projects-retry"] {
+            assert!(cx.debug_bounds(retry).is_none(), "{retry}: Loading while the daemon starts, not an error");
+        }
+        view.update_in(cx, |v, window, cx| v.open_memories(None, window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert!(v.memories.list.is_none(), "the memory list waits for the project's scope");
+            assert!(v.missing_project().is_none(), "a project list that failed says nothing about the project");
+        });
+        flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        view.update(cx, |v, _| v.daemon_starting = || false);
+        crate::daemon::count_connect_for_test();
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert!(matches!(v.projects, super::Load::Ready(_)), "the projects load on the connect");
+            assert!(matches!(v.entries, super::Load::Ready(_)), "the tree loads");
+            assert!(matches!(&v.memories.list, Some((_, super::Load::Ready(list))) if list.rows.len() == 1), "the memory list loads");
+        });
+    }
+
+    /// t-ppvmjhj1: a project no machine has says so, in the tree and the memory list, instead of a Retry that cannot
+    /// help and a Loading that never ends.
+    #[gpui::test]
+    fn a_project_no_machine_has_says_so_instead_of_loading(cx: &mut gpui::TestAppContext) {
+        let (_, view, cx) = restored(cx, false);
+        view.update_in(cx, |v, window, cx| {
+            v.open(Some("local/drive/acme/app".into()), None, window, cx);
+            v.open_memories(None, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |v, _| assert_eq!(v.missing_project(), Some("local/drive/acme/app")));
+        assert!(cx.debug_bounds("drive-tree-retry").is_none(), "no Retry: reading again cannot find it");
+        view.update_in(cx, |v, window, cx| v.open(Some("box/drive/acme/app".into()), None, window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.missing_project(), Some("box/drive/acme/app"), "a machine that answered without it"));
+    }
+
     /// t-vs8xubmq: a machine that can't be reached shows in a strip under the tree, and nothing above it moves.
     #[gpui::test]
     fn an_unreachable_machine_shows_in_a_strip_under_the_tree_without_moving_it(cx: &mut gpui::TestAppContext) {
@@ -2510,7 +2605,8 @@ mod tests {
         assert!(picker.top() < recent.top(), "one header row above the tree");
 
         view.update(cx, |v, cx| {
-            v.projects = super::Load::Ready(Projects { projects: vec![], unreachable: vec![("lab-strip-test".into(), "the transport ended".into())] });
+            let shown = match &v.projects { super::Load::Ready(p) => p.projects.clone(), _ => vec![] };
+            v.projects = super::Load::Ready(Projects { projects: shown, unreachable: vec![("lab-strip-test".into(), "the transport ended".into())] });
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
