@@ -1967,6 +1967,12 @@ fn drive_machines() -> Machines {
 }
 
 /// `drive_machines` with `seed` run on the daemons before they link.
+/// Lists the built-in Ktrlr workspace as removed in the machine's `plugins.json`, as a delete of it does.
+fn remove_built_in_workspace(scratch: &Scratch) {
+    std::fs::create_dir_all(scratch.path("config")).unwrap();
+    std::fs::write(scratch.path("config/plugins.json"), r#"{"built_in": {"removed": ["workspace:ktrlr"]}}"#).unwrap();
+}
+
 fn drive_machines_with(seed: impl FnOnce(&Machines)) -> Machines {
     let machines = Machines::new();
     seed(&machines);
@@ -1974,9 +1980,8 @@ fn drive_machines_with(seed: impl FnOnce(&Machines)) -> Machines {
     drive_doc(&machines.remote, "shared/notes.md", "# There\n");
     drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "---\ntitle: Drive plan\n---\nOn the box.\n");
     for scratch in [&machines.local, &machines.remote] {
-        // Seeded already, so the built-in Ktrlr workspace has no project in the lists these tests compare.
-        std::fs::create_dir_all(scratch.path("config/workspaces")).unwrap();
-        std::fs::write(scratch.path("config/workspaces/.ktrlr-seeded"), "workspace ktrlr\n").unwrap();
+        // Removed here, so the built-in Ktrlr workspace has no project in the lists these tests compare.
+        remove_built_in_workspace(scratch);
     }
     let plan = machines.remote.path("config/workspaces/plan");
     std::fs::create_dir_all(&plan).unwrap();
@@ -2509,8 +2514,8 @@ impl Workspaces {
             let dir = scratch.path("config/workspaces/same");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: {command}\ncontext: from {name}\nmcps: [only-box]\n")).unwrap();
-            // Seeded already, so the built-in Ktrlr workspace stays out of the rows this test compares.
-            std::fs::write(scratch.path("config/workspaces/.ktrlr-seeded"), "workspace ktrlr\n").unwrap();
+            // Removed here, so the built-in Ktrlr workspace stays out of the rows this test compares.
+            remove_built_in_workspace(scratch);
         }
         std::fs::write(machines.remote.path("config/workspaces/mcps.yaml"), "version: 1\nservers:\n  only-box:\n    command: echo\n").unwrap();
         machines.link(json!({}));
@@ -2632,6 +2637,26 @@ fn two_machines_workspace_delete() {
     let ids: Vec<String> = local.json(&["workspace", "list"])["workspaces"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
     assert!(!ids.iter().any(|id| id == box_id) && ids.iter().any(|id| id == local_id), "only the box entry went: {ids:?}");
     assert!(!std::fs::read_to_string(remote.path("config/plugins/personal/ktrlr-plugins.yaml")).unwrap().contains("ext"));
+}
+
+#[test]
+fn two_machines_built_in_ktrlr_workspace_loads_on_each_machine_and_a_delete_sticks_where_it_ran() {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let (local, remote) = (&machines.local, &machines.remote);
+    let ids = || -> Vec<String> { local.json(&["workspace", "list"])["workspaces"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect() };
+    let (here, there) = ("local/workspace/ktrlr:ktrlr".to_owned(), "box/workspace/ktrlr:ktrlr".to_owned());
+    let listed = ids();
+    assert!(listed.contains(&here) && listed.contains(&there), "{listed:?}");
+    let shown = local.json(&["workspace", "show", &there]);
+    assert_eq!((shown["machine"].as_str(), shown["plugin"].as_str()), (Some(REMOTE), Some("ktrlr")), "{shown}");
+
+    let out = local.json(&["workspace", "delete", &there, "--confirmed"]);
+    assert_eq!((out["id"].as_str(), out["trashed"].as_bool()), (Some(there.as_str()), Some(false)), "{out}");
+    let listed = ids();
+    assert!(listed.contains(&here) && !listed.contains(&there), "only box's went: {listed:?}");
+    assert!(std::fs::read_to_string(remote.path("config/plugins.json")).unwrap().contains("workspace:ktrlr"));
+    assert!(!local.path("config/plugins.json").is_file() || !std::fs::read_to_string(local.path("config/plugins.json")).unwrap().contains("workspace:ktrlr"));
 }
 
 #[test]

@@ -217,7 +217,7 @@ struct Harness {
     changes: Sender<Vec<Change>>,
     /// The time the daemon's scheduler reads. It rests at `at("2026-12-05T08:59:30")`; tests that tick pass their own times.
     clock: Arc<Mutex<ZonedDateTime>>,
-    seed_builtins: bool,
+    built_in_plugin: bool,
     catalog: Option<Arc<dyn MachineCatalog>>,
 }
 
@@ -259,11 +259,11 @@ impl Harness {
     }
 
     /// Starts a daemon that seeds the Ktrlr workspace, as a real one does.
-    fn start_seeding_builtins() -> Self {
+    fn start_with_built_in_plugin() -> Self {
         Self::start_full(|_, _| {}, Vec::new(), true, None)
     }
 
-    fn start_full(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>, seed_builtins: bool, catalog: Option<Arc<dyn MachineCatalog>>) -> Self {
+    fn start_full(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>, built_in_plugin: bool, catalog: Option<Arc<dyn MachineCatalog>>) -> Self {
         let dir = tempfile::Builder::new().prefix("ks").tempdir_in("/tmp").unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
@@ -274,13 +274,13 @@ impl Harness {
         let (fake, changes) = Fake::new();
         fake.core.lock().unwrap().terminals.extend(terminals.into_iter().map(|t| (t.address.clone(), t)));
         let clock = Arc::new(Mutex::new(at("2026-12-05T08:59:30")));
-        let daemon = Self::serve(&paths, &fake, &clock, seed_builtins, &catalog);
-        Harness { dir, paths, daemon, fake, changes, clock, seed_builtins, catalog }
+        let daemon = Self::serve(&paths, &fake, &clock, built_in_plugin, &catalog);
+        Harness { dir, paths, daemon, fake, changes, clock, built_in_plugin, catalog }
     }
 
-    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>, seed_builtins: bool, catalog: &Option<Arc<dyn MachineCatalog>>) -> Daemon {
+    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>, built_in_plugin: bool, catalog: &Option<Arc<dyn MachineCatalog>>) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
-        options.seed_builtins = seed_builtins;
+        options.built_in_plugin = built_in_plugin;
         let clock = Arc::clone(clock);
         options.clock = Arc::new(move || clock.lock().unwrap().clone());
         options.terminals = Some(fake.clone());
@@ -325,7 +325,7 @@ impl Harness {
         self.daemon.stop();
         std::fs::remove_file(&self.paths.socket).ok();
         change(&self.paths);
-        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.seed_builtins, &self.catalog);
+        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.built_in_plugin, &self.catalog);
     }
 
     /// What a session's terminals get as `KTRLR_SESSION`: `<machine_id>/<session id>`.
@@ -2431,16 +2431,21 @@ fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
 }
 
 #[test]
-fn a_fresh_config_home_gets_the_ktrlr_workspace_with_the_ktrl_mcp_and_its_skills() {
-    let mut h = Harness::start_seeding_builtins();
+fn a_fresh_home_gets_the_ktrlr_workspace_from_the_built_in_plugin_and_deleting_it_sticks() {
+    let mut h = Harness::start_with_built_in_plugin();
     let mut conn = h.conn();
     let root = h.paths.config_home.join("workspaces");
-    let folder = root.join("ktrlr");
-    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr"})).unwrap();
-    assert_eq!((shown["name"].as_str(), shown["mcps"].clone(), shown["skills"].clone()), (Some("Ktrlr"), json!(["ktrl"]), json!(["ktrlr"])), "{shown}");
+    let folder = h.paths.data_home.join("built-in/ktrlr/workspaces/ktrlr");
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr:ktrlr"})).unwrap();
+    assert_eq!((shown["name"].as_str(), shown["plugin"].as_str(), shown["path"].as_str()), (Some("Ktrlr"), Some("ktrlr"), folder.to_str()), "{shown}");
+    assert_eq!((shown["mcps"].clone(), shown["skills"].clone()), (json!(["ktrl"]), json!(["ktrlr"])), "{shown}");
     assert_eq!((shown["missing_mcps"].clone(), shown["missing_packages"].clone(), shown["problems"].clone()), (json!([]), json!([]), json!([])), "{shown}");
     assert!(!shown["command"].as_str().unwrap().contains("dangerously"), "autonomy is ask: {shown}");
     assert!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap().contains("Autonomy is \"ask\""));
+    assert!(!root.join("ktrlr").exists() && !root.join(".ktrlr-seeded").exists(), "nothing is seeded into the root");
+    assert!(!std::fs::read_to_string(root.join("skills.yml")).unwrap_or_default().contains("ktrlr"), "the packages are the built-in plugin's");
+    let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
+    assert!(library["packages"].as_array().unwrap().iter().any(|p| p["name"] == "ktrlr:ktrlr-mcp-only" && p["skills"] == json!(["ktrlr-mcp"])), "{library}");
 
     let mcp = std::fs::read_to_string(folder.join(".mcp.json")).unwrap();
     assert!(mcp.contains("\"ktrl\"") && mcp.contains("\"mcp\""), "the agent files exist before the first chat: {mcp}");
@@ -2449,20 +2454,48 @@ fn a_fresh_config_home_gets_the_ktrlr_workspace_with_the_ktrl_mcp_and_its_skills
         assert!(skills.join(slug).join("SKILL.md").is_file(), "{slug} is installed");
     }
     assert!(!skills.join("ktrl-tasks").exists(), "the ktrlr package selects ktrlr-* only");
-    let packages = std::fs::read_to_string(root.join("skills.yml")).unwrap();
-    assert!(packages.contains("ktrlr-mcp-only:"), "{packages}");
 
-    // A person who deletes it keeps that choice across restarts; deleting its line in .ktrlr-seeded brings it back.
-    std::fs::remove_dir_all(&folder).unwrap();
+    let refused = conn.call("workspace.update", json!({"workspace": "local/workspace/ktrlr:ktrlr", "name": "Mine"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("built in") && refused["data"]["hint"].as_str().unwrap().contains("plugin copy"), "{refused}");
+    let unconfirmed = conn.call("workspace.delete", json!({"workspace": "local/workspace/ktrlr:ktrlr"})).unwrap_err();
+    assert!(unconfirmed["message"].as_str().unwrap().contains("built_in.removed"), "{unconfirmed}");
+    let deleted = conn.call("workspace.delete", json!({"workspace": "local/workspace/ktrlr:ktrlr", "confirmed": true})).unwrap();
+    assert_eq!(deleted["trashed"], false, "{deleted}");
+    assert!(!workspace_ids(&mut conn).contains(&"local/workspace/ktrlr:ktrlr".to_owned()));
+
+    // The delete sticks across restarts, and taking its entry out of plugins.json brings it back without one.
     h.restart();
-    assert!(!folder.exists());
-    let marks = std::fs::read_to_string(root.join(".ktrlr-seeded")).unwrap();
-    std::fs::write(root.join(".ktrlr-seeded"), marks.replace("workspace ktrlr\n", "")).unwrap();
+    let mut conn = h.conn();
+    assert!(!workspace_ids(&mut conn).contains(&"local/workspace/ktrlr:ktrlr".to_owned()), "a restart keeps it deleted");
+    let state = h.paths.config_home.join("plugins.json");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+    assert_eq!(written["built_in"]["removed"], json!(["workspace:ktrlr"]), "{written}");
+    std::fs::write(&state, r#"{"built_in": {"removed": []}}"#).unwrap();
     let deadline = Instant::now() + TIMEOUT;
-    while !folder.join(".claude/skills/ktrlr-mcp/SKILL.md").is_file() {
-        assert!(Instant::now() < deadline, "removing the mark brings the workspace back without a restart");
+    while !workspace_ids(&mut conn).contains(&"local/workspace/ktrlr:ktrlr".to_owned()) {
+        assert!(Instant::now() < deadline, "taking the entry out brings the workspace back without a restart");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_root_the_old_daemon_seeded_keeps_its_ktrlr_workspace_and_the_built_in_one_starts_removed() {
+    let h = Harness::start_full(
+        |paths, _| {
+            let root = paths.config_home.join("workspaces");
+            workspace_folder(&root, "ktrlr", "My Ktrlr");
+            std::fs::write(root.join(".ktrlr-seeded"), "package ktrlr\nworkspace ktrlr\n").unwrap();
+        },
+        Vec::new(),
+        true,
+        None,
+    );
+    let mut conn = h.conn();
+    let ids = workspace_ids(&mut conn);
+    assert!(ids.contains(&"local/workspace/ktrlr".to_owned()) && !ids.contains(&"local/workspace/ktrlr:ktrlr".to_owned()), "{ids:?}");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
+    assert_eq!(written["built_in"]["removed"], json!(["workspace:ktrlr"]), "{written}");
+    assert!(h.paths.config_home.join("workspaces/.ktrlr-seeded").is_file(), "the marker stays for the other machines that share the root");
 }
 
 const CHAT_COMMAND: &str = "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";

@@ -4,7 +4,7 @@
 
 This workspace is for setting up and changing ktrlr itself: the app's settings, layouts and pages, keys, themes, mods, the ktrl daemon's `daemon.json` (repo roots, per-repo rules, agent profiles, agent workspaces), machines, and the tasks, sessions and chats the daemon keeps.
 
-The `ktrlr-*` skills here are the guide, one part per skill, and the `ktrl` MCP server gives you the daemon's tools. Ktrlr keeps the skills up to date with each version; this file is yours to edit.
+The `ktrlr-*` skills here are the guide, one part per skill, and the `ktrl` MCP server gives you the daemon's tools. Ktrlr keeps this workspace and its skills up to date with each version, so an edit here does not last: copy the workspace into a plugin of yours (`ktrl plugin copy workspace ktrlr:ktrlr --to <plugin>`) to make it your own.
 
 Autonomy is "ask": nothing here runs unprompted, and the agent asks before it changes a file or runs a write tool.
 

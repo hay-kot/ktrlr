@@ -193,7 +193,7 @@ mod tests {
         std::fs::create_dir_all(&paths.config_home).unwrap();
         std::fs::write(paths.config_home.join(crate::config::FILE), json!({"plugins": {"collections": [collection]}}).to_string()).unwrap();
         let mut options = crate::DaemonOptions::new(paths);
-        options.seed_builtins = false;
+        options.built_in_plugin = false;
         let daemon = crate::Daemon::open(options).unwrap();
         let inner = &daemon.inner;
         let outside = dir.path().join("outside");

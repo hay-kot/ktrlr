@@ -26,7 +26,7 @@ pub fn is_watched_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
     matches!(
         name,
-        Some(LIBRARY_FILE | crate::skills::SKILLS_LIBRARY_FILE | MANIFEST_FILE | crate::seed::SEED_MARKER)
+        Some(LIBRARY_FILE | crate::skills::SKILLS_LIBRARY_FILE | MANIFEST_FILE)
     )
 }
 
@@ -177,7 +177,13 @@ pub struct PluginFolder {
     pub outside: bool,
     /// The `mcps:` value of its `plugin.yaml`, as read.
     pub mcps: Option<serde_json::Value>,
+    /// Names under its `workspaces/` that this machine removed: they do not load. Only the built-in plugin has any, since its
+    /// folder is rewritten from the binary and a delete there would not stick.
+    pub removed: Vec<String>,
 }
+
+/// The built-in plugin's name. `<this>:<name>` and a bare name nothing else holds select its skill packages, then a shipped skill.
+pub const BUILT_IN_PLUGIN: &str = "ktrlr";
 
 /// The prefix of a plugin's MCP server as a piece of the plugin, which its problems name.
 pub const MCP_PIECE: &str = "mcp:";
@@ -254,7 +260,7 @@ impl Store {
                 if !path.join(MANIFEST_FILE).exists() {
                     continue;
                 }
-                if !valid_dir_name(&name) || name.contains(':') {
+                if !valid_dir_name(&name) || name.contains(':') || plugin.removed.contains(&name) {
                     continue;
                 }
                 self.add_plugin_status(plugin, plugin_key(&plugin.plugin, &name, plugin.default), path, false);
@@ -627,7 +633,7 @@ impl Store {
         let mut refused: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for id in &workspace.skills {
             let found: Result<Option<(Vec<RenderedSkill>, SkillSource)>, String> = match id.split_once(':') {
-                Some(("ktrlr", name)) => Ok(shipped.iter().find(|skill| skill.slug == name).map(|skill| (vec![skill.clone()], SkillSource::Shipped))),
+                Some((BUILT_IN_PLUGIN, name)) => self.built_in_pick(name, shipped).map(|found| found.map(|skills| (skills, SkillSource::Shipped))),
                 Some((plugin, name)) => match self.plugin_skill_pick(plugin, name, shipped) {
                     Err(why) => Err(why),
                     Ok(Some(skills)) => Ok(Some((skills, SkillSource::Plugin(plugin.to_owned())))),
@@ -655,7 +661,10 @@ impl Store {
                         found = pick(library, shared, id, shipped).map(|skills| (skills, SkillSource::Root));
                     }
                     if found.is_none() {
-                        found = shipped.iter().find(|skill| &skill.slug == id).map(|skill| (vec![skill.clone()], SkillSource::Shipped));
+                        match self.built_in_pick(id, shipped) {
+                            Ok(skills) => found = skills.map(|skills| (skills, SkillSource::Shipped)),
+                            Err(why) => own_error = own_error.or(Some(why)),
+                        }
                     }
                     match (found, own_error) {
                         (Some(found), _) => Ok(Some(found)),
@@ -707,6 +716,14 @@ impl Store {
             resolution.problems.extend(self.skills_error().map(str::to_owned));
         }
         Ok(resolution)
+    }
+
+    /// `name` in the built-in plugin: one of its packages, else the shipped skill of that name.
+    fn built_in_pick(&self, name: &str, shipped: &[RenderedSkill]) -> Result<Option<Vec<RenderedSkill>>, String> {
+        if let Some(skills) = self.plugin_skill_pick(BUILT_IN_PLUGIN, name, shipped)? {
+            return Ok(Some(skills));
+        }
+        Ok(shipped.iter().find(|skill| skill.slug == name).map(|skill| vec![skill.clone()]))
     }
 
     /// `name` in a plugin: one of its `skills.yml` packages, else its skill of that name. None when the plugin has neither or
@@ -948,7 +965,7 @@ mod tests {
         write_workspace(&root, "a", "Alpha");
         let elsewhere = tempfile::tempdir().unwrap();
         write_workspace(elsewhere.path(), "outside", "Outside");
-        let plugins = [PluginFolder { plugin: "out".into(), folder: elsewhere.path().join("outside"), default: false, outside: true, mcps: None }];
+        let plugins = [PluginFolder { plugin: "out".into(), folder: elsewhere.path().join("outside"), default: false, outside: true, mcps: None, removed: Vec::new() }];
         let good = Store::load(&root).with_plugins(&plugins);
         assert!(good.root_error().is_none());
 
@@ -1153,11 +1170,11 @@ mod tests {
         let folder_plugin_with_top = plugins.path().join("top");
         write_workspace(plugins.path(), "top", "Not a workspace");
         let folders = [
-            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false, mcps: None },
-            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false, mcps: None },
-            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true, mcps: None },
-            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false, mcps: None },
-            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true, mcps: None },
+            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false, mcps: None, removed: Vec::new() },
+            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false, mcps: None, removed: Vec::new() },
+            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true, mcps: None, removed: Vec::new() },
+            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false, mcps: None, removed: Vec::new() },
+            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true, mcps: None, removed: Vec::new() },
         ];
         let store = Store::load(root.path()).with_plugins(&folders);
 
@@ -1198,7 +1215,7 @@ mod tests {
 
     fn plugin_folder(plugin: &str, folder: &Path, mcps: &str) -> PluginFolder {
         let mcps: Option<serde_json::Value> = serde_yaml::from_str(mcps).unwrap();
-        PluginFolder { plugin: plugin.into(), folder: folder.to_owned(), default: false, outside: false, mcps }
+        PluginFolder { plugin: plugin.into(), folder: folder.to_owned(), default: false, outside: false, mcps, removed: Vec::new() }
     }
 
     #[test]
@@ -1349,6 +1366,41 @@ mod tests {
         assert_eq!(fs::read_to_string(other.join("workspaces/b/.claude/skills/clash/SKILL.md")).unwrap(), "other clash");
         assert_eq!(store.skill_problems("other:b", &shipped), Vec::<String>::new());
         assert!(store.packages(&shipped).iter().any(|(name, slugs)| name == "printing:solidcraft" && slugs == &["solidcraft-editing", "solidcraft-modeling"]));
+    }
+
+    #[test]
+    fn the_built_in_plugins_packages_serve_its_own_workspace_ktrlr_names_and_bare_names_nothing_else_holds() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = tempfile::tempdir().unwrap();
+        let built_in = plugins.path().join("ktrlr");
+        let lab = plugins.path().join("lab");
+        write(&built_in.join("skills.yml"), "version: 1\npackages:\n  ktrlr:\n    include: [\"ktrlr-*\"]\n");
+        write(&built_in.join("workspaces/ktrlr").join(MANIFEST_FILE), "version: 6\nname: Ktrlr\ncommand: claude\nskills: [ktrlr]\n");
+        write(&built_in.join("workspaces/old").join(MANIFEST_FILE), "version: 6\nname: Old\ncommand: claude\n");
+        write(&lab.join("workspaces/a").join(MANIFEST_FILE), "version: 6\nname: A\ncommand: claude\nskills: [ktrlr:ktrlr, ktrlr:ktrl-only]\n");
+        write_workspace(root.path(), "loose", "Loose");
+        write(&root.path().join("loose").join(MANIFEST_FILE), "version: 6\nname: Loose\ncommand: claude\nskills: [ktrlr]\n");
+        let mut built = plugin_folder(BUILT_IN_PLUGIN, &built_in, "null");
+        built.removed = vec!["old".into()];
+        let store = Store::load(root.path()).with_plugins(&[plugin_folder("lab", &lab, "null"), built]);
+        let shipped = [RenderedSkill::new("ktrlr-setup", "setup"), RenderedSkill::new("ktrlr-mcp", "mcp"), RenderedSkill::new("ktrl-only", "only")];
+
+        assert!(store.status("ktrlr:old").is_none(), "a removed workspace does not load");
+        let installed = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(dir.join(".claude/skills")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        for (key, dir, want) in [
+            ("ktrlr:ktrlr", built_in.join("workspaces/ktrlr"), vec!["ktrlr-mcp", "ktrlr-setup"]),
+            ("lab:a", lab.join("workspaces/a"), vec!["ktrl-only", "ktrlr-mcp", "ktrlr-setup"]),
+            ("loose", root.path().join("loose"), vec!["ktrlr-mcp", "ktrlr-setup"]),
+        ] {
+            let outcome = store.open(key, &shipped).unwrap();
+            assert!(outcome.missing_packages.is_empty() && outcome.problems.is_empty(), "{key}: {outcome:?}");
+            assert_eq!(installed(&dir), want, "{key}");
+        }
+        assert!(store.packages(&shipped).iter().any(|(name, slugs)| name == "ktrlr:ktrlr" && slugs == &["ktrlr-mcp", "ktrlr-setup"]));
     }
 
     #[test]

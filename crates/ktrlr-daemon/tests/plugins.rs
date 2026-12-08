@@ -29,7 +29,7 @@ impl Harness {
             std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
         }
         let mut options = DaemonOptions::new(paths.clone());
-        options.seed_builtins = false;
+        options.built_in_plugin = false;
         let daemon = Daemon::open(options).unwrap();
         let listener = Listener::bind(&paths.socket).unwrap();
         let serving = daemon.clone();
@@ -406,7 +406,7 @@ fn an_index_the_person_already_made_in_the_default_place_is_never_overwritten() 
     let paths = Paths::under(dir.path());
     std::fs::create_dir_all(&paths.run_dir).unwrap();
     let mut options = DaemonOptions::new(paths.clone());
-    options.seed_builtins = false;
+    options.built_in_plugin = false;
     let daemon = Daemon::open(options).unwrap();
     assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: mine\n");
     assert!(!personal.join("scratch").exists());

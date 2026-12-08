@@ -47,6 +47,17 @@ struct StateFile {
     /// This machine's changes to a workspace, keyed by its key (`orchestration:orchestration`).
     #[serde(default)]
     overrides: BTreeMap<String, Override>,
+    /// What this machine did to the built-in plugin. None: never written, so the old root's seed marker is still read once.
+    #[serde(default)]
+    built_in: Option<BuiltIn>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuiltIn {
+    /// The built-in pieces removed here, as `<kind>:<name>` (`workspace:ktrlr`). They stop loading until their entry goes.
+    #[serde(default)]
+    removed: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -136,6 +147,11 @@ pub(crate) fn command_overrides(inner: &Inner) -> BTreeMap<String, String> {
     lock(&inner.plugins.view).switches.overrides.iter().filter_map(|(key, o)| Some((key.clone(), o.command.clone()?))).collect()
 }
 
+/// The built-in pieces this machine removed (`built_in.removed` of `plugins.json`); None when the file has no `built_in` yet.
+pub(crate) fn built_in_removed(inner: &Inner) -> Option<BTreeSet<String>> {
+    lock(&inner.plugins.view).switches.built_in.as_ref().map(|built_in| built_in.removed.clone())
+}
+
 /// Whether `plugins.json` switches the plugin on or off here, rather than leaving it to the default.
 pub(crate) fn has_switch(inner: &Inner, name: &str) -> bool {
     explicit(&lock(&inner.plugins.view), name).is_some()
@@ -190,6 +206,7 @@ pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::Plugi
             default: plugin.origin == ::plugins::Origin::Mine && default.as_deref() == Some(plugin.name.as_str()),
             outside: plugin.entry.get("path").is_some(),
             mcps: plugin.manifest.as_ref().and_then(|manifest| manifest.get("mcps")).cloned(),
+            removed: Vec::new(),
         })
         .collect()
 }
@@ -690,9 +707,10 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
 
 /// Remembers what the view shows now. True when a client that read it before would read something else.
 fn note_view(view: &mut View) -> bool {
-    // The overrides change workspace rows, which a reload after `plugin.changed` reads again.
+    // The overrides and the removed built-in pieces change workspace rows, which a reload after `plugin.changed` reads again.
     let overrides: BTreeMap<&String, &Option<String>> = view.switches.overrides.iter().map(|(key, o)| (key, &o.command)).collect();
-    let shown = json!({ "plugins": plugin_rows(view), "collections": collection_rows(view), "switches_error": view.switches_error, "overrides": overrides }).to_string();
+    let removed = view.switches.built_in.as_ref().map(|built_in| &built_in.removed);
+    let shown = json!({ "plugins": plugin_rows(view), "collections": collection_rows(view), "switches_error": view.switches_error, "overrides": overrides, "built_in_removed": removed }).to_string();
     let first = view.published.is_none();
     let changed = view.published.as_deref() != Some(&shown);
     view.published = Some(shown);
@@ -865,6 +883,30 @@ pub(crate) fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Res
 /// Writes `overrides.<key>.command` in `plugins.json`, keeping every other entry of the file.
 pub(crate) fn write_command_override(config_home: &Path, key: &str, command: &str) -> Result<(), RpcError> {
     edit_state_file(config_home, |document| document["overrides"][key]["command"] = json!(command))
+}
+
+/// Adds `piece` to `built_in.removed` in `plugins.json`, or with `removed` false takes it out, keeping every other entry of the file.
+pub(crate) fn write_built_in_removed(config_home: &Path, piece: &str, removed: bool) -> Result<(), RpcError> {
+    edit_state_file(config_home, |document| {
+        let list = document["built_in"]["removed"].as_array().cloned().unwrap_or_default();
+        let mut pieces: BTreeSet<String> = list.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        if removed {
+            pieces.insert(piece.to_owned());
+        } else {
+            pieces.remove(piece);
+        }
+        document["built_in"]["removed"] = json!(pieces);
+    })
+}
+
+/// Writes `built_in.removed` as `pieces` only when the file has no `built_in` yet: a one-time adoption, which a later edit by the
+/// person (an entry taken out) always wins over.
+pub(crate) fn adopt_built_in_removed(config_home: &Path, pieces: &BTreeSet<String>) -> Result<(), RpcError> {
+    edit_state_file(config_home, |document| {
+        if document.get("built_in").is_none() {
+            document["built_in"]["removed"] = json!(pieces);
+        }
+    })
 }
 
 /// One change to a job's switch: `Some` sets it, `None` removes it.
@@ -1211,7 +1253,7 @@ mod tests {
         config["plugins"] = json!({"collections": [collection]});
         std::fs::write(paths.config_home.join(config::FILE), config.to_string()).unwrap();
         let mut options = crate::DaemonOptions::new(paths);
-        options.seed_builtins = false;
+        options.built_in_plugin = false;
         (dir, crate::Daemon::open(options).unwrap())
     }
 

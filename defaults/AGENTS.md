@@ -3313,7 +3313,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   computer's enabled plugins, which the app loads (local only). The switches live in
   `plugins.json` in the config folder
   (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
-  `overrides` gives a workspace this machine's agent command; a hand edit applies live, a
+  `overrides` gives a workspace this machine's agent command, `built_in.removed` lists
+  the built-in pieces deleted here; a hand edit applies live, a
   bad one keeps the last good and writes `plugins.error`). A plugin that shows up in
   a collection the machine already knew (a sync, a pull) starts disabled with
   `new: true`; the plugins of a collection added by the person start enabled. A
@@ -3530,19 +3531,26 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   comments by other people post an item to the inbox in `cloud.inbox`. `ktrl
   cloud logout` removes the token. Signing in and out is the person's call: an
   agent's session is refused. Never put a token in a command line or a file.
-- Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a
-  chat there is for setting up ktrlr itself. It runs claude in ask mode with the
-  `ktrl` MCP server and the `ktrlr` skill package. The daemon also adds two
-  packages to the root's `skills.yml`: `ktrlr` (every `ktrlr-*` skill: setup,
-  layouts, keys, mods, daemon, remote-access, mcp; the first six are this guide's sections)
-  and `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). The
-  packages go in as text, so the file keeps its comments, and a package you
-  already have under either name is never changed. Each is seeded once per
-  root and noted in the root's `.ktrlr-seeded` (`workspace ktrlr`,
-  `package ktrlr`, `package ktrlr-mcp-only`): deleting or renaming one sticks.
-  Delete its line there to get it back at once. On every daemon
-  start, workspaces that enable either package get this version's skills;
-  generation replaces only the skills it installed, listed in
+- The built-in `ktrlr` plugin gives each machine the **Ktrlr** workspace
+  (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs claude in
+  ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
+  also has two packages: `ktrlr` (every `ktrlr-*` skill: setup, layouts, keys,
+  mods, daemon, remote-access, mcp; the first six are this guide's sections) and
+  `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). Any workspace
+  enables them as `ktrlr:ktrlr` or `ktrlr:ktrlr-mcp-only`; a bare `ktrlr` works
+  too when its own plugin and the root's `skills.yml` have no package of that
+  name. The daemon writes the plugin into `built-in/ktrlr` in its data folder at
+  each start, so an edit there does not last: `ktrl plugin copy workspace
+  ktrlr:ktrlr --to <plugin>` makes a copy of your own, and `overrides` in
+  `plugins.json` changes its command on one machine. `ktrl workspace update`
+  refuses it. A confirmed `ktrl workspace delete local/workspace/ktrlr:ktrlr`
+  deletes its chats and lists it in that machine's `plugins.json`
+  (`{ "built_in": { "removed": ["workspace:ktrlr"] } }`), so it stays gone across
+  restarts; take the entry out to get it back at once. A root that an older
+  daemon seeded (its `.ktrlr-seeded` lists `workspace ktrlr`) keeps its own
+  bare `ktrlr` workspace, and the built-in one starts removed there. On every
+  daemon start, workspaces that enable a built-in package get this version's
+  skills; generation replaces only the skills it installed, listed in
   `.claude/skills/.ktrlr-installed`.
 - Schedules are the `schedules:` of a workspace manifest (`id`, `name`, `cron`,
   `prompt`, `disabled`, `on_missed: run|skip`). Each machine's daemon fires the

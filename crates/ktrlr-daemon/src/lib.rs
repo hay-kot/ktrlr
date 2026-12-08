@@ -7,6 +7,7 @@ mod agent_alerts;
 mod agent_sessions;
 mod agent_wiring;
 mod agents;
+mod built_in;
 mod agent_workspaces;
 mod chats;
 mod conversation;
@@ -177,9 +178,8 @@ pub struct DaemonOptions {
     pub trash: TrashFn,
     /// The time schedules are read by. Production: now, in the machine's time zone. Tests fix it and call `Daemon::tick_schedules` with the time they want.
     pub clock: Clock,
-    /// Whether the daemon seeds the Ktrlr workspace and its skill packages into the workspace root. Tests that count a
-    /// root's workspaces turn it off.
-    pub seed_builtins: bool,
+    /// Whether the built-in `ktrlr` plugin's workspace and skill packages load. Tests that count a machine's workspaces turn it off.
+    pub built_in_plugin: bool,
     /// The `gh` program that reads pull requests. Tests put a fake here.
     pub gh_program: PathBuf,
     /// The `curl` program that calls the Gitea API. Tests put a fake here.
@@ -213,7 +213,7 @@ impl DaemonOptions {
             pi_sessions_dir: None,
             trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)),
             clock: scheduler::system_clock(),
-            seed_builtins: true,
+            built_in_plugin: true,
             gh_program: PathBuf::from("gh"),
             curl_program: PathBuf::from("curl"),
             tea_config: std::env::home_dir()

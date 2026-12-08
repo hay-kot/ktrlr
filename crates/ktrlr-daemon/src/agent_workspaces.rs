@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace};
 use ::workspaces::seed;
-use ::workspaces::skills::{RenderedSkill, SkillPackage};
-use ::workspaces::store::{MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder, Store, WorkspaceStatus, is_watched_file};
+use ::workspaces::skills::RenderedSkill;
+use ::workspaces::store::{BUILT_IN_PLUGIN, MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
 use ::workspaces::write::{create_workspace, write_workspace};
 use ktrlr_ops::Catalog;
@@ -88,39 +88,11 @@ pub(crate) struct Workspaces {
     /// The other plugins whose skills each workspace takes (`<plugin>:<name>`), by key. Its own lock, held for no other: chats
     /// read it at spawn to put those plugins' `bin` on PATH.
     skill_plugins: Mutex<BTreeMap<String, Vec<String>>>,
-    /// Set at start (a new daemon is often a new version) and when the Ktrlr workspace was just seeded: the next read
-    /// regenerates every workspace that enables a shipped package, so their installed skills match this build.
+    /// Set at start (a new daemon is often a new version): the next read regenerates every workspace that enables a shipped
+    /// package, so their installed skills match this build.
     refresh_shipped: AtomicBool,
-}
-
-/// The built-in config workspace's folder name. See `seed_builtins` for when it is created.
-const KTRLR_WORKSPACE: &str = "ktrlr";
-const KTRLR_AGENTS_MD: &str = include_str!("ktrlr_workspace.md");
-
-/// The skill packages ktrlr seeds into `skills.yml`: every `ktrlr-*` skill, and the MCP skill alone.
-fn shipped_packages() -> Vec<(&'static str, SkillPackage)> {
-    let package = |title: &str, description: &str, include: &str| SkillPackage { title: title.into(), description: description.into(), include: vec![include.into()], exclude: Vec::new() };
-    vec![
-        ("ktrlr", package("Ktrlr", "Configure ktrlr itself: settings, layouts, keys, themes, mods, machines, the daemon and its MCP server.", "ktrlr-*")),
-        ("ktrlr-mcp-only", package("Ktrlr MCP", "Drive ktrlr through its ktrl MCP server, without the config skills.", "ktrlr-mcp")),
-    ]
-}
-
-fn ktrlr_workspace() -> Workspace {
-    let ask = template::presets().iter().find(|p| p.id == "claude-ask").expect("the claude-ask preset ships");
-    Workspace { version: WORKSPACE_VERSION, name: "Ktrlr".into(), command: ask.command.into(), mcps: vec!["ktrl".into()], skills: vec!["ktrlr".into()], ..Workspace::default() }
-}
-
-/// Seeds the Ktrlr workspace and the shipped packages into `root`, each once per root (`.ktrlr-seeded` records it), so a
-/// person who deletes or renames one keeps that choice. Reports whether the workspace folder was created.
-fn seed_builtins(root: &Path) -> bool {
-    if let Err(e) = seed::seed_skill_packages(root, &shipped_packages()) {
-        tracing::warn!(root = %root.display(), error = %e, "cannot seed the ktrlr skill packages");
-    }
-    seed::seed_workspace_once(root, KTRLR_WORKSPACE, &ktrlr_workspace(), KTRLR_AGENTS_MD).unwrap_or_else(|e| {
-        tracing::warn!(root = %root.display(), error = %e, "cannot seed the Ktrlr workspace");
-        false
-    })
+    /// The built-in plugin's folder, once this daemon wrote it.
+    pub(crate) built_in: Mutex<Option<PathBuf>>,
 }
 
 impl Workspaces {
@@ -134,6 +106,7 @@ impl Workspaces {
             ktrl: std::env::current_exe().ok(),
             refresh_shipped: AtomicBool::new(true),
             skill_plugins: Mutex::new(BTreeMap::new()),
+            built_in: Mutex::new(None),
         }
     }
 }
@@ -181,17 +154,11 @@ fn changed_ids(before: &[WorkspaceRow], after: &[WorkspaceRow]) -> Vec<String> {
     ids
 }
 
-/// Makes the root when its parent is there and seeds the built-in pieces. A root whose parent is missing (an unmounted volume) is
-/// reported and read as empty, never replaced.
-fn prepare_root(inner: &Inner, settings: &Settings) {
-    match seed::ensure_root(&settings.root) {
-        Ok(_) if !inner.options.seed_builtins => {}
-        Ok(_) => {
-            if seed_builtins(&settings.root) {
-                inner.workspaces.refresh_shipped.store(true, Ordering::SeqCst);
-            }
-        }
-        Err(e) => tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable"),
+/// Makes the root when its parent is there. A root whose parent is missing (an unmounted volume) is reported and read as empty,
+/// never replaced.
+fn prepare_root(settings: &Settings) {
+    if let Err(e) = seed::ensure_root(&settings.root) {
+        tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable");
     }
 }
 
@@ -249,8 +216,11 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
 
 fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>) {
     let (plugins, commands) = (crate::plugins::workspace_folders(inner), crate::plugins::command_overrides(inner));
-    let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home, plugins, commands);
-    prepare_root(inner, &settings);
+    let mut settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home, plugins, commands);
+    if inner.options.built_in_plugin {
+        settings.plugins.extend(crate::built_in::folder(inner, &settings.root));
+    }
+    prepare_root(&settings);
     let wanted = watch_set(&settings);
     (settings, wanted)
 }
@@ -367,11 +337,11 @@ pub(crate) fn skill_plugins(inner: &Inner, key: &str) -> Vec<String> {
     lock(&inner.workspaces.skill_plugins).get(key).cloned().unwrap_or_default()
 }
 
-/// Regenerates each workspace that enables a shipped package, so its installed `ktrlr-*` skills are this build's.
+/// Regenerates each workspace that enables a built-in package or skill, so its installed `ktrlr-*` skills are this build's.
 /// Generation rewrites only what changed and only what it installed (`.claude/skills/.ktrlr-installed`).
 fn refresh_shipped(store: &Store, shipped: &[RenderedSkill]) {
-    let packages: Vec<&str> = shipped_packages().iter().map(|(name, _)| *name).collect();
-    let keys: Vec<String> = store.statuses().filter(|s| s.workspace.as_ref().is_some_and(|w| w.skills.iter().any(|p| packages.contains(&p.as_str())))).map(|s| s.dir.clone()).collect();
+    let built_in = |name: &str| crate::built_in::PACKAGES.contains(&name) || name.strip_prefix(BUILT_IN_PLUGIN).is_some_and(|rest| rest.starts_with(':'));
+    let keys: Vec<String> = store.statuses().filter(|s| s.workspace.as_ref().is_some_and(|w| w.skills.iter().any(|p| built_in(p)))).map(|s| s.dir.clone()).collect();
     for key in keys {
         if let Err(e) = store.open(&key, shipped) {
             tracing::warn!(workspace = %key, error = %e, "cannot refresh the shipped skills");
@@ -741,11 +711,15 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
 fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow, RpcError> {
     let id = canonical(inner, local_id(&input.workspace)?);
     let _write = lock(&inner.workspaces.write_guard);
-    let (external, path, current) = {
+    let (external, path, current, plugin) = {
         let service = lock(&inner.workspaces.service);
         let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
-        (status.external, status.path.clone(), status.workspace.clone().ok_or_else(|| status.error.clone()))
+        (status.external, status.path.clone(), status.workspace.clone().ok_or_else(|| status.error.clone()), status.plugin.clone())
     };
+    if plugin.as_deref() == Some(BUILT_IN_PLUGIN) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is built in: ktrlr writes it again at each start; nothing changed"))
+            .hint(format!("copy it into a plugin of yours with ktrl plugin copy workspace {0} --to <plugin>, or set this machine's command in plugins.json at overrides.{0:?}.command", id.key)));
+    }
     if external {
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external, so ktrlr reads it and never writes it")).hint("edit its agent-workspace.yaml in place"));
     }
@@ -806,8 +780,10 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
         (status.external, status.path.clone(), status.plugin.clone())
     };
     let chats = workspace_chats(inner, &id.key);
+    let built_in = (plugin.as_deref() == Some(BUILT_IN_PLUGIN)).then(|| id.key.rsplit_once(':').map_or(id.key.as_str(), |(_, name)| name).to_owned());
     if !input.confirmed {
         let folder = match (external, &plugin) {
+            _ if built_in.is_some() => "it is built in, so it stops loading on this machine (built_in.removed in plugins.json)".to_owned(),
             (true, Some(plugin)) => format!("its folder stays and its plugin {plugin} is removed from ktrlr-plugins.yaml"),
             _ => "its folder goes to the Trash on the machine that holds it".to_owned(),
         };
@@ -816,7 +792,11 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
     for chat in &chats {
         crate::chats::delete(inner, chat)?;
     }
-    let trashed = if let (true, Some(plugin)) = (external, &plugin) {
+    let trashed = if let Some(name) = &built_in {
+        crate::plugins::write_built_in_removed(&inner.options.paths.config_home, &crate::built_in::workspace_piece(name), true)?;
+        crate::plugins::reload(inner);
+        false
+    } else if let (true, Some(plugin)) = (external, &plugin) {
         crate::plugin_index::remove_outside(inner, plugin)?;
         false
     } else if path.exists() {
@@ -1063,7 +1043,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
         write_workspace(outside.path(), "gtm", "");
-        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true, mcps: None }];
+        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true, mcps: None, removed: Vec::new() }];
         let store = Store::load(root.path()).with_plugins(&plugins);
         let config = AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..Default::default() };
         let settings = Settings::from_config(&config, Path::new("/unused"), plugins, BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]));

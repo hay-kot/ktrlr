@@ -76,7 +76,7 @@ impl Harness {
         std::fs::create_dir_all(&paths.config_home).unwrap();
         seed(&paths);
         let mut options = DaemonOptions::new(paths.clone());
-        options.seed_builtins = false;
+        options.built_in_plugin = false;
         let daemon = Daemon::open(options).unwrap();
         let listener = Listener::bind(&paths.socket).unwrap();
         let serving = daemon.clone();
