@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.175] - 2026-12-08
+
 ### Features
 
 - What it adds on a plugin's Settings page lists the skill packages of its `skills.yml`, each with the skills it selects. `ktrl plugin pieces` lists them as `package` pieces.
