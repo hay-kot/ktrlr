@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.152] - 2026-12-08
+
 ### Features
 
 - The Memories page shows a memory's score and feedback under its body, and a person can mark it Accurate or Wrong with an optional note.
