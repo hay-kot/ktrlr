@@ -2,39 +2,66 @@
 // release, grouped by day, newest first. sync.mts writes the result; the
 // filter on the page is assets/javascripts/releases.js.
 
+/** `area` is "" for entries in the old shape, where kinds sit directly under the version. */
+export type Section = { area: string; kind: string; items: string[] };
+
 export type Release = {
   version: string;
   date: string;
-  sections: { kind: string; items: string[] }[];
+  sections: Section[];
 };
+
+const kindHeadings = new Set(["features", "improvements", "fixes", "fixed"]);
 
 const releaseHeading = /^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$/;
 
 /**
  * Every released version in the changelog, newest first. "[Unreleased]" and
- * any heading without a version and date are left out. Early releases have
- * bare bullets with no "### Kind" heading: they land in a "Changes" section.
+ * any heading without a version and date are left out. Two shapes coexist:
+ * old entries have "### Kind" under the version, newer ones have "### Area"
+ * with "#### Kind" below it. Bare bullets (early releases, or directly under
+ * an area) land in a "Changes" section.
  */
 export function parseChangelog(text: string): Release[] {
   const releases: Release[] = [];
   let current: Release | null = null;
+  let area = "";
+  let section: Section | null = null;
   for (const line of text.split("\n")) {
     if (line.startsWith("## ")) {
       const match = releaseHeading.exec(line);
       current = match ? { version: match[1], date: match[2], sections: [] } : null;
       if (current) releases.push(current);
+      area = "";
+      section = null;
       continue;
     }
     if (!current) continue;
+    if (line.startsWith("#### ")) {
+      section = { area, kind: line.slice(5).trim(), items: [] };
+      current.sections.push(section);
+      continue;
+    }
     if (line.startsWith("### ")) {
-      current.sections.push({ kind: line.slice(4).trim(), items: [] });
+      const title = line.slice(4).trim();
+      if (kindHeadings.has(title.toLowerCase())) {
+        area = "";
+        section = { area, kind: title, items: [] };
+        current.sections.push(section);
+      } else {
+        area = title;
+        section = null;
+      }
       continue;
     }
     if (/^[-*] /.test(line)) {
-      if (current.sections.length === 0) current.sections.push({ kind: "Changes", items: [] });
-      current.sections[current.sections.length - 1].items.push(line.slice(2).trim());
+      if (!section) {
+        section = { area, kind: "Changes", items: [] };
+        current.sections.push(section);
+      }
+      section.items.push(line.slice(2).trim());
     } else if (/^\s+\S/.test(line)) {
-      const items = current.sections.at(-1)?.items;
+      const items = section?.items;
       if (items?.length) items[items.length - 1] += " " + line.trim();
     }
   }
@@ -93,11 +120,20 @@ export function renderReleases(releases: Release[], repoUrl: string): string {
       out.push(`<div class="rn-release" data-day="${date}" markdown>`, "");
       out.push(`### v${release.version} { #v${release.version} }`, "");
       out.push(`<p class="rn-meta"><time datetime="${date}">${date}</time> · <a href="${repoUrl}/releases/tag/v${release.version}">GitHub release</a></p>`, "");
-      for (const section of release.sections) {
-        out.push(`<div class="rn-section" data-kind="${slug(section.kind)}" markdown>`, "");
-        out.push(`<p class="rn-section-title">${section.kind}</p>`, "");
-        out.push(...section.items.map(item => `- ${item}`), "");
-        out.push("</div>", "");
+      // Map.groupBy keeps the changelog's area order; old-style sections all
+      // share area "" and render without a wrapper.
+      for (const [area, sections] of Map.groupBy(release.sections, section => section.area)) {
+        if (area) {
+          out.push(`<div class="rn-area" data-area="${slug(area)}" markdown>`, "");
+          out.push(`<p class="rn-area-title">${area}</p>`, "");
+        }
+        for (const section of sections) {
+          out.push(`<div class="rn-section" data-kind="${slug(section.kind)}" markdown>`, "");
+          out.push(`<p class="rn-section-title">${section.kind}</p>`, "");
+          out.push(...section.items.map(item => `- ${item}`), "");
+          out.push("</div>", "");
+        }
+        if (area) out.push("</div>", "");
       }
       out.push("</div>", "");
     }

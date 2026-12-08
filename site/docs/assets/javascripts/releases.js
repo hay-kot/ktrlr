@@ -38,6 +38,9 @@
         section.hidden = !sectionAny;
         any ||= sectionAny;
       }
+      for (const area of release.querySelectorAll(".rn-area")) {
+        area.hidden = ![...area.querySelectorAll(".rn-section")].some(section => !section.hidden);
+      }
       release.hidden = !any;
       hideTocEntry(release.querySelector("h3").id, !any);
       if (any) {

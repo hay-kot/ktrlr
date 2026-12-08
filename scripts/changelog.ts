@@ -4,7 +4,9 @@
 // added after a release belongs under "## [Unreleased]".
 //
 //   bun scripts/changelog.ts merge <base> <ours> <theirs>   git merge driver (merge.changelog.driver)
-//   bun scripts/changelog.ts check [rev]                   exit 1 when a released entry drifted at rev
+//   bun scripts/changelog.ts check [rev]                   exit 1 when a released entry drifted at rev,
+//                                                          or [Unreleased] breaks the area and kind shape
+//   bun scripts/changelog.ts shape <version>               exit 1 when that entry breaks it (scripts/release)
 
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -12,7 +14,54 @@ import { readFileSync, writeFileSync } from "node:fs";
 // shipped in later releases, so moving them now would announce them twice.
 export const CHECKED_FROM = "0.1.115";
 
-const SUBSECTIONS = ["Features", "Fixes", "Improvements"];
+/**
+ * An entry groups its lines by the area they touch (`### Plugins`), then by kind (`#### Fixes`), so a reader sees
+ * what a release changed where at a glance (AGENTS.md, "Releases"). Entries released before v0.1.176 have the kinds
+ * as `###` with no area; they stay as they shipped.
+ */
+export const AREAS = [
+  "Sessions", "Chats", "Drive", "Cloud", "Plugins", "Workflows", "Inbox", "Tasks", "Memory", "Settings",
+  "Notifications", "Machines", "CLI", "Platforms", "Docs",
+];
+export const KINDS = ["Features", "Improvements", "Fixes"];
+
+// The order a heading the merge driver adds takes among its siblings; the kinds rank after the areas so that an
+// older flat `### Features` section still sorts the way it did.
+const RANK = [...AREAS, "Features", "Fixes", "Improvements"];
+
+/** What is wrong with the shape of an entry, [Unreleased] by default: a heading that is not a known area or kind, or a line outside one. */
+export function shapeProblems(text: string, version = "Unreleased"): string[] {
+  const body = blocks(text).find(block => block.version === version)?.lines ?? [];
+  const problems: string[] = [];
+  let area: string | null = null;
+  let kind: string | null = null;
+  for (const line of body) {
+    if (line.startsWith("### ")) {
+      area = line.slice(4).trim();
+      kind = null;
+      if (!AREAS.includes(area)) problems.push(`"${line}" is not an area`);
+    } else if (line.startsWith("#### ")) {
+      kind = line.slice(5).trim();
+      if (!KINDS.includes(kind)) problems.push(`"${line}" is not a kind`);
+      else if (area === null) problems.push(`"${line}" has no ### area above it`);
+    } else if (line.startsWith("#")) {
+      problems.push(`"${line}": only ### areas and #### kinds go under [Unreleased]`);
+    } else if (line.startsWith("- ") && (area === null || kind === null)) {
+      problems.push(`"${line.length > 80 ? `${line.slice(0, 80)}...` : line}" is not under a ### area and a #### kind`);
+    }
+  }
+  return problems;
+}
+
+export const shapeMessage = (problems: string[], version = "Unreleased") =>
+  [
+    `CHANGELOG.md: put each [${version}] line under its area and kind, adding the headings when missing:`,
+    "  ### Plugins",
+    "  #### Fixes",
+    "  - ...",
+    `Areas: ${AREAS.join(", ")}. Kinds: ${KINDS.join(", ")}.`,
+    ...problems.map(problem => `  ${problem}`),
+  ].join("\n");
 
 export function sections(text: string): Map<string, string> {
   return new Map(
@@ -69,40 +118,61 @@ function blocks(text: string): Block[] {
 
 const render = (all: Block[]) => all.flatMap(block => (block.head === null ? block.lines : [block.head, ...block.lines])).join("\n");
 
-type Stray = { subsection: string; line: string };
+/** Where a line sits: its `###` and `####` headings, empty when it has none. */
+type Place = { area: string; kind: string };
+type Stray = Place & { line: string };
+
+type Kind = { name: string; items: string[] };
+type Area = { name: string; items: string[]; kinds: Kind[] };
+
+function insertRanked<T extends { name: string }>(list: T[], item: T, order: string[]): T {
+  const rank = (name: string) => {
+    const at = order.indexOf(name);
+    return at < 0 ? order.length : at;
+  };
+  const at = list.findIndex(other => rank(other.name) > rank(item.name));
+  list.splice(at < 0 ? list.length : at, 0, item);
+  return item;
+}
 
 function withStrays(body: string[], strays: Stray[]): string[] {
   const lead: string[] = [];
-  const subs: { name: string; items: string[] }[] = [];
+  const areas: Area[] = [];
   for (const line of body) {
-    if (line.startsWith("### ")) subs.push({ name: line.slice(4).trim(), items: [] });
-    else if (line.trim()) (subs.length ? subs[subs.length - 1].items : lead).push(line);
+    if (line.startsWith("### ")) areas.push({ name: line.slice(4).trim(), items: [], kinds: [] });
+    else if (line.startsWith("#### ")) {
+      if (!areas.length) areas.push({ name: "", items: [], kinds: [] });
+      areas[areas.length - 1].kinds.push({ name: line.slice(5).trim(), items: [] });
+    } else if (line.trim()) {
+      const area = areas.at(-1);
+      (area?.kinds.at(-1)?.items ?? area?.items ?? lead).push(line);
+    }
   }
-  for (const { subsection, line } of strays) {
-    if (!subsection) {
+  for (const { area: areaName, kind: kindName, line } of strays) {
+    if (!areaName && !kindName) {
       lead.push(line);
       continue;
     }
-    let sub = subs.find(s => s.name === subsection);
-    if (!sub) {
-      sub = { name: subsection, items: [] };
-      const rank = (name: string) => {
-        const at = SUBSECTIONS.indexOf(name);
-        return at < 0 ? SUBSECTIONS.length : at;
-      };
-      const at = subs.findIndex(s => rank(s.name) > rank(subsection));
-      subs.splice(at < 0 ? subs.length : at, 0, sub);
+    const area = areas.find(a => a.name === areaName) ?? insertRanked(areas, { name: areaName, items: [], kinds: [] }, RANK);
+    if (!kindName) {
+      area.items.push(line);
+      continue;
     }
-    sub.items.push(line);
+    const kind = area.kinds.find(k => k.name === kindName) ?? insertRanked(area.kinds, { name: kindName, items: [] }, KINDS);
+    kind.items.push(line);
   }
   const out: string[] = [];
   const chunk = (lines: string[]) => {
     if (lines.length) out.push("", ...lines);
   };
   chunk(lead);
-  for (const sub of subs) {
-    chunk([`### ${sub.name}`]);
-    chunk(sub.items);
+  for (const area of areas) {
+    if (area.name) chunk([`### ${area.name}`]);
+    chunk(area.items);
+    for (const kind of area.kinds) {
+      chunk([`#### ${kind.name}`]);
+      chunk(kind.items);
+    }
   }
   out.push("");
   return out;
@@ -113,7 +183,7 @@ function withStrays(body: string[], strays: Stray[]): string[] {
  * git merges by context, so a line the other side added under [Unreleased]
  * lands in the version the release just cut. A version that only one side
  * added gets exactly the entry that side wrote, and every other line in it
- * moves to [Unreleased], under the same ### subsection.
+ * moves to [Unreleased], under the same ### area and #### kind.
  */
 export function keepNewLinesUnreleased(base: string, ours: string, theirs: string, merged: string): string {
   const before = new Set(blocks(base).map(block => block.version));
@@ -126,12 +196,13 @@ export function keepNewLinesUnreleased(base: string, ours: string, theirs: strin
     if (cut.length !== 1) continue;
     const released = cut[0].lines;
     const unclaimed = [...released];
-    let subsection = "";
+    const place: Place = { area: "", kind: "" };
     for (const line of block.lines) {
-      if (line.startsWith("### ")) subsection = line.slice(4).trim();
+      if (line.startsWith("### ")) Object.assign(place, { area: line.slice(4).trim(), kind: "" });
+      else if (line.startsWith("#### ")) place.kind = line.slice(5).trim();
       const at = unclaimed.indexOf(line);
       if (at >= 0) unclaimed.splice(at, 1);
-      else if (line.trim() && !line.startsWith("### ")) strays.push({ subsection, line });
+      else if (line.trim() && !line.startsWith("#")) strays.push({ ...place, line });
     }
     block.lines = [...released];
   }
@@ -160,15 +231,21 @@ function check(rev: string): number {
   const text = git(cwd, "show", `${rev}:CHANGELOG.md`);
   if (text === null) return 0;
   const moved = drifted(sections(text), version => releasedEntry(cwd, version, rev), CHECKED_FROM);
-  if (!moved.length) return 0;
-  console.error(driftMessage(moved));
-  return 1;
+  if (moved.length) console.error(driftMessage(moved));
+  const problems = shapeProblems(text);
+  if (problems.length) console.error(shapeMessage(problems));
+  return moved.length || problems.length ? 1 : 0;
 }
 
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "merge" && args.length === 3) process.exit(merge(args[0], args[1], args[2]));
   if (command === "check" && args.length <= 1) process.exit(check(args[0] ?? "HEAD"));
-  console.error("usage: bun scripts/changelog.ts merge <base> <ours> <theirs> | check [rev]");
+  if (command === "shape" && args.length === 1) {
+    const problems = shapeProblems(readFileSync("CHANGELOG.md", "utf8"), args[0]);
+    if (problems.length) console.error(shapeMessage(problems, args[0]));
+    process.exit(problems.length ? 1 : 0);
+  }
+  console.error("usage: bun scripts/changelog.ts merge <base> <ours> <theirs> | check [rev] | shape <version>");
   process.exit(2);
 }

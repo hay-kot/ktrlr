@@ -33,7 +33,19 @@ Builds share one machine with other sessions. Several checkouts that built at on
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. It is disabled on GitHub (`gh workflow disable ci`): Actions runs only `release-platforms.yml`, which adds the Linux app and static Linux ktrl to each published release and to its `latest.json` (Hayden, #181 and #29), and `site.yml`. It also builds and smoke-tests the Ktrlr Cloud image, and pushes it to ghcr.io only when the repository variable `CLOUD_IMAGE_PUBLISH` is `true` (unset: Hayden has not approved a registry push). Its build-only `workflow_dispatch` builds any ref and publishes nothing, and also builds and tests on Windows: run it (`gh workflow run release-platforms.yml -f ref=main`) to check Windows work, since there is no Windows machine here (#34). Add no workflow that runs on push or pull requests, and do not enable `ci`. Commits are signed.
 
-Releases: `KTRLR_RELEASE_NOTES=<file> just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). The notes are for people: `### Features`, `### Fixes`, `### Improvements`, plain sentences, internal chores left out. Between releases, add your lines under `## [Unreleased]` at the top of `CHANGELOG.md`, never under a released version: the release turns that section into the version's entry. A `git pull --rebase` over a release commit can slide your new line into the version just cut, so the `just` recipes set up a merge driver that keeps it under `[Unreleased]` and a pre-push hook that refuses a push which changed a released entry (`scripts/changelog.ts`). If the hook stops you, move the line back up and push again. The release pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
+Releases: `KTRLR_RELEASE_NOTES=<file> just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). The notes are for people: plain sentences, internal chores left out, grouped by the area they touch and then by kind, so Hayden sees at a glance what each release changed where. An area is a `###` heading, one of Sessions, Chats, Drive, Cloud, Plugins, Workflows, Inbox, Tasks, Memory, Settings, Notifications, Machines, CLI, Platforms, Docs (`AREAS` in `scripts/changelog.ts`). Under it a kind is a `####` heading: Features, Improvements or Fixes, empty ones left out. A `[CLI only]`, `[Backend only]` or `[UI coming]` marker still starts the line. Between releases, add your lines under `## [Unreleased]` at the top of `CHANGELOG.md`, never under a released version, under the right area and kind, and add those headings when they are missing:
+
+```
+## [Unreleased]
+
+### Plugins
+
+#### Fixes
+
+- A plugin that ... no longer ...
+```
+
+The release turns that section into the version's entry. Entries released before v0.1.176 have flat `### Features` kinds with no area; leave them as they shipped. A `git pull --rebase` over a release commit can slide your new line into the version just cut, so the `just` recipes set up a merge driver that keeps it under `[Unreleased]` and a pre-push hook that refuses a push which changed a released entry, or whose `[Unreleased]` has a heading that is not a known area or kind or a line outside one (`scripts/changelog.ts`). If the hook stops you, move the line back up or under its area and kind, and push again. The release pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
 
 Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Add a body that says why when the change is not mechanical.
 

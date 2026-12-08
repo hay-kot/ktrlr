@@ -375,16 +375,19 @@ export function versionHeader(t, note, trailing) {
   return header;
 }
 
-/** The items in their sections, in the order the notes give the sections. */
+/** The items by area, then kind, in the order the notes give them. Releases before v0.1.176 have one area, "". */
 function releaseSections(items) {
-  const order = [];
-  const by = new Map();
+  const areas = [];
   for (const item of items) {
-    const name = item.section || "";
-    if (!by.has(name)) { by.set(name, []); order.push(name); }
-    by.get(name).push(item);
+    const areaName = item.area || "";
+    let area = areas.find(([name]) => name === areaName);
+    if (!area) { area = [areaName, []]; areas.push(area); }
+    const kindName = item.section || "";
+    let kind = area[1].find(([name]) => name === kindName);
+    if (!kind) { kind = [kindName, []]; area[1].push(kind); }
+    kind[1].push(item);
   }
-  return order.map((name) => [name, by.get(name)]);
+  return areas;
 }
 
 function releaseItem(t, note, it, index, mediaWidth) {
@@ -406,11 +409,17 @@ export function releaseItems(t, note, { width = 0, onSizeChange } = {}) {
   if (onSizeChange) body.on_size_change(onSizeChange);
   const mediaWidth = width / settings().zoom;
   let index = 0;
-  for (const [name, items] of releaseSections(note.items)) {
-    const section = v_flex().gap(10);
-    if (name) section.child(SectionLabel.new(`rn-${note.version}-${name}`, { text: name }));
-    for (const it of items) section.child(releaseItem(t, note, it, index++, mediaWidth));
-    body.child(section);
+  const { text } = shell();
+  for (const [area, kinds] of releaseSections(note.items)) {
+    const group = v_flex().gap(area ? 12 : 18);
+    if (area) group.child(div().text_size(text.field).font_semibold().text_color(t.foreground).child(area));
+    for (const [name, items] of kinds) {
+      const section = v_flex().gap(10);
+      if (name) section.child(SectionLabel.new(area ? `rn-${note.version}-${area}-${name}` : `rn-${note.version}-${name}`, { text: name }));
+      for (const it of items) section.child(releaseItem(t, note, it, index++, mediaWidth));
+      group.child(section);
+    }
+    body.child(group);
   }
   return body;
 }

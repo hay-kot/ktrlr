@@ -15,7 +15,12 @@ pub struct Note {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Item {
-    /// The `###` heading the item is under (Features, Fixes, Improvements), empty before any.
+    /// The area the item touches: the `###` heading above its kind (Plugins, Cloud). Empty in releases before
+    /// v0.1.176, whose kinds are `###` with no area.
+    #[serde(default)]
+    pub area: String,
+    /// The item's kind (Features, Fixes, Improvements): its `####` heading, or the `###` one in older releases; empty
+    /// before any.
     pub section: String,
     /// The item as Markdown, with its indented lines (a nested list, a second paragraph).
     pub markdown: String,
@@ -53,6 +58,7 @@ pub fn parse(text: &str) -> Vec<Note> {
 fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = Vec::new();
     let mut fixed = false;
+    let mut area = String::new();
     let mut section = String::new();
     let mut item_visible = true;
     // Indented lines after an item belong to it; a blank line between them is kept once one follows.
@@ -86,14 +92,19 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
             if let Some((version, date)) = heading.split_once("] - ") {
                 notes.push(Note { version: version.into(), date: date.into(), ..Note::default() });
                 fixed = false;
+                area.clear();
                 section.clear();
             }
         } else if let Some(note) = notes.last_mut() {
             if let Some(platforms) = line.strip_prefix("<!-- spotlight ").and_then(|s| s.strip_suffix("-->")) {
                 note.spotlight |= applies(platforms);
-            } else if let Some(heading) = line.strip_prefix("### ") {
-                fixed = matches!(heading, "Fixes" | "Fixed");
+            } else if let Some(heading) = line.strip_prefix("#### ").or_else(|| line.strip_prefix("### ").filter(|_| !opens_area(lines.clone()))) {
+                fixed = matches!(heading.trim(), "Fixes" | "Fixed");
                 section = if fixed { "Fixes".to_owned() } else { heading.trim().to_owned() };
+            } else if let Some(heading) = line.strip_prefix("### ") {
+                area = heading.trim().to_owned();
+                fixed = false;
+                section.clear();
             } else if let Some(url) = line.strip_prefix("![").and_then(|s| s.split_once("](")).and_then(|(_, s)| s.strip_suffix(')')) {
                 if item_visible && url.starts_with("https://") && let Some(item) = note.items.last_mut() {
                     item.media.push(Media { path: url.into(), ..Media::default() });
@@ -107,11 +118,17 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
                     .is_none_or(applies);
                 if !item_visible { continue; }
                 let (marker, text) = marker(text);
-                note.items.push(Item { section: section.clone(), markdown: text.into(), marker, fixed, ..Item::default() });
+                note.items.push(Item { area: area.clone(), section: section.clone(), markdown: text.into(), marker, fixed, ..Item::default() });
             }
         }
     }
     notes
+}
+
+/// Whether the `###` heading just read is an area: the next line with text is a `####` kind under it. Without one it is
+/// a kind itself, as in releases before v0.1.176.
+fn opens_area<'a>(mut rest: impl Iterator<Item = &'a str>) -> bool {
+    rest.map(str::trim).find(|line| !line.is_empty()).is_some_and(|line| line.starts_with("#### "))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -523,6 +540,17 @@ mod tests {
         assert!(!notes[1].items[0].fixed);
         assert_eq!(notes[1].items[0].markdown, "Plain item.");
     }
+    #[test]
+    fn a_release_grouped_by_area_gives_each_item_its_area_and_kind() {
+        let text = "## [0.1.176] - 2026-12-09\n\n### Plugins\n\n#### Features\n\n- [CLI only] A plugin thing.\n\n#### Fixes\n\n- A plugin fix.\n\n### Cloud\n\n#### Improvements\n\n- A cloud thing.\n\n## [0.1.175] - 2026-12-08\n\n### Fixes\n\n- An old fix.\n";
+        let notes = parse(text);
+        let shape = |note: &Note| note.items.iter().map(|i| (i.area.clone(), i.section.clone(), i.fixed)).collect::<Vec<_>>();
+        let own = |a: &str, s: &str, f| (a.to_owned(), s.to_owned(), f);
+        assert_eq!(shape(&notes[0]), [own("Plugins", "Features", false), own("Plugins", "Fixes", true), own("Cloud", "Improvements", false)]);
+        assert_eq!(notes[0].items[0].marker.as_deref(), Some("CLI only"));
+        assert_eq!(shape(&notes[1]), [own("", "Fixes", true)], "an older release has kinds with no area");
+    }
+
     #[test]
     fn a_leading_marker_becomes_a_badge_and_indented_lines_stay_with_their_item() {
         let text = "## [0.1.38] - 2026-12-05\n### Features\n- [Backend only] The daemon announces changes. Try it: `ktrl events`.\n- Plain item with steps:\n  - one\n  - two\n\n  A second paragraph.\n- [Mystery] stays text.\n### Fixes\n- [UI coming] A fix.\n";

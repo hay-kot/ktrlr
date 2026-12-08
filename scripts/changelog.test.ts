@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECKED_FROM, drifted, driftMessage, git, keepNewLinesUnreleased, releasedEntry, sections } from "./changelog.ts";
+import { AREAS, CHECKED_FROM, drifted, driftMessage, git, keepNewLinesUnreleased, releasedEntry, sections, shapeProblems } from "./changelog.ts";
 
 // A rebase over a release commit moves a session's new line into the version
 // that was just cut. The gate moved such lines back to [Unreleased] five times
@@ -35,11 +35,15 @@ test("an entry counts as drifted only when it differs from its release, from the
   expect(drifted(now, v => then[v] ?? null, "0.1.10")).toEqual(["0.2.0"]);
 });
 
+// [Unreleased] and new releases group lines by area and kind; 0.1.200 has the flat shape that releases before
+// v0.1.176 shipped with, which stays as it is.
 const BASE = `# changelog
 
 ## [Unreleased]
 
-### Features
+### Plugins
+
+#### Features
 
 - A
 
@@ -56,7 +60,9 @@ const RELEASED = `# changelog
 
 ## [0.1.201] - 2026-12-02
 
-### Features
+### Plugins
+
+#### Features
 
 - A
 
@@ -67,24 +73,34 @@ const RELEASED = `# changelog
 - old
 `;
 
-// What sessions write: a line under an existing subsection and a new subsection.
-const SESSION = BASE.replace("- A\n", "- A\n- B\n\n### Fixes\n\n- F\n");
+// What sessions write: a line under an existing kind, a new kind in that area, and a new area.
+const SESSION = BASE.replace("- A\n", "- A\n- B\n\n#### Fixes\n\n- F\n\n### Cloud\n\n#### Improvements\n\n- G\n");
 
 const KEPT = `# changelog
 
 ## [Unreleased]
 
-### Features
+### Cloud
+
+#### Improvements
+
+- G
+
+### Plugins
+
+#### Features
 
 - B
 
-### Fixes
+#### Fixes
 
 - F
 
 ## [0.1.201] - 2026-12-02
 
-### Features
+### Plugins
+
+#### Features
 
 - A
 
@@ -145,7 +161,23 @@ test("with the merge driver a rebase over a release keeps new lines under [Unrel
 });
 
 test("the driver puts strays after lines already under [Unreleased] and leaves a merge with no new version alone", () => {
-  const merged = RELEASED.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixes\n\n- C\n").replace("- A\n", "- A\n- B\n");
-  expect(keepNewLinesUnreleased(BASE, RELEASED, SESSION, merged)).toContain("## [Unreleased]\n\n### Features\n\n- B\n\n### Fixes\n\n- C\n\n## [0.1.201]");
+  const merged = RELEASED.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Plugins\n\n#### Fixes\n\n- C\n").replace("- A\n", "- A\n- B\n");
+  expect(keepNewLinesUnreleased(BASE, RELEASED, SESSION, merged)).toContain("## [Unreleased]\n\n### Plugins\n\n#### Features\n\n- B\n\n#### Fixes\n\n- C\n\n## [0.1.201]");
   expect(keepNewLinesUnreleased(BASE, SESSION, SESSION, SESSION)).toBe(SESSION);
+});
+
+test("[Unreleased] takes only known ### areas and #### kinds, with every line under both", () => {
+  const unreleased = (body: string) => `# changelog\n\n## [Unreleased]\n\n${body}\n## [0.1.9] - x\n\n### Features\n\n- old flat line\n`;
+  expect(shapeProblems(unreleased("### Plugins\n\n#### Features\n\n- a\n\n#### Fixes\n\n- b\n\n### Cloud\n\n#### Improvements\n\n- c\n"))).toEqual([]);
+  expect(shapeProblems(unreleased(""))).toEqual([]);
+  expect(shapeProblems(unreleased("### Features\n\n- a\n"))).toEqual(['"### Features" is not an area', '"- a" is not under a ### area and a #### kind']);
+  expect(shapeProblems(unreleased("### Plugins\n\n- a\n"))).toEqual(['"- a" is not under a ### area and a #### kind']);
+  expect(shapeProblems(unreleased("#### Fixes\n\n- a\n"))).toEqual(['"#### Fixes" has no ### area above it', '"- a" is not under a ### area and a #### kind']);
+  expect(shapeProblems(unreleased("### Plugins\n\n#### Changes\n\n- a\n"))).toEqual(['"#### Changes" is not a kind']);
+  expect(shapeProblems(unreleased("- a\n"))).toEqual(['"- a" is not under a ### area and a #### kind']);
+});
+
+test("the [Unreleased] lines in CHANGELOG.md sit under a known area and kind", () => {
+  const problems = shapeProblems(readFileSync(`${root}CHANGELOG.md`, "utf8"));
+  expect(problems, `areas: ${AREAS.join(", ")}`).toEqual([]);
 });

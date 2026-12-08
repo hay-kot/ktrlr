@@ -44,11 +44,11 @@ test("unreleased lines stay off the page, and bare bullets become a Changes sect
       version: "0.1.10",
       date: "2026-12-06",
       sections: [
-        { kind: "Features", items: ["New thing with `code`. Continued on the next line."] },
-        { kind: "Fixes", items: ["A fix."] },
+        { area: "", kind: "Features", items: ["New thing with `code`. Continued on the next line."] },
+        { area: "", kind: "Fixes", items: ["A fix."] },
       ],
     },
-    { version: "0.1.9", date: "2026-12-05", sections: [{ kind: "Changes", items: ["fix: an early commit-style line"] }] },
+    { version: "0.1.9", date: "2026-12-05", sections: [{ area: "", kind: "Changes", items: ["fix: an early commit-style line"] }] },
   ]);
 
   const page = renderReleases(releases, "https://github.com/hay-kot/ktrlr");
@@ -63,4 +63,44 @@ test("unreleased lines stay off the page, and bare bullets become a Changes sect
 test("versions sort by number, not as text", () => {
   const releases = parseChangelog("## [0.1.9] - 2026-12-05\n\n- a\n\n## [0.1.10] - 2026-12-06\n\n- b\n");
   expect(releases.map(r => r.version)).toEqual(["0.1.10", "0.1.9"]);
+});
+
+test("area sections parse in order, and old-style entries in the same changelog render without an area", () => {
+  const releases = parseChangelog(`## [0.1.20] - 2026-12-09
+
+### Plugins
+
+#### Features
+
+- Plugin thing.
+  More text.
+
+#### Fixes
+
+- Plugin fix.
+
+### Cloud
+
+- Loose cloud line.
+
+## [0.1.19] - 2026-12-08
+
+### Fixes
+
+- Old fix.
+`);
+  expect(releases[0].sections).toEqual([
+    { area: "Plugins", kind: "Features", items: ["Plugin thing. More text."] },
+    { area: "Plugins", kind: "Fixes", items: ["Plugin fix."] },
+    { area: "Cloud", kind: "Changes", items: ["Loose cloud line."] },
+  ]);
+  expect(releases[1].sections).toEqual([{ area: "", kind: "Fixes", items: ["Old fix."] }]);
+
+  const page = renderReleases(releases, "https://github.com/hay-kot/ktrlr");
+  const [newer, older] = page.split("### v0.1.19");
+  expect(newer).toContain('<div class="rn-area" data-area="plugins" markdown>');
+  expect(newer.indexOf('<p class="rn-area-title">Plugins</p>')).toBeLessThan(newer.indexOf('<div class="rn-section" data-kind="features"'));
+  expect(newer.indexOf('<p class="rn-area-title">Cloud</p>')).toBeGreaterThan(newer.indexOf('<div class="rn-section" data-kind="fixes"'));
+  expect(older).not.toContain("rn-area");
+  expect(older).toContain('<div class="rn-section" data-kind="fixes" markdown>');
 });

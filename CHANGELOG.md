@@ -2,13 +2,21 @@
 
 ## [Unreleased]
 
-### Features
+### Plugins
+
+#### Features
 
 - Settings > All plugins > Sources has Add collection. Pick the machine, then type or choose the folder that holds the collection's `ktrlr-plugins.yaml`.
 
-### Improvements
+#### Improvements
 
 - Agents can now add and remove plugin collections, install, update, pin and remove plugins, trust sources and sign in to Ktrlr Cloud. These ops no longer refuse an agent's session.
+
+### Settings
+
+#### Improvements
+
+- Release notes group each release's changes by the area they touch, such as Plugins or Cloud, then by Features, Improvements and Fixes: in Settings > Updates, What's new and on the website. Releases from before this one keep their old layout.
 
 ## [0.1.175] - 2026-12-08
 

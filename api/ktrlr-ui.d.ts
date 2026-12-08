@@ -80,4 +80,4 @@ export function releaseDate(date: string): string;
 export function versionHeader(theme: Record<string, string>, note: { version: string; date: string }, trailing?: Element): Element;
 /** A release's items under their `###` sections, as Markdown; a marker is a chip. `width` is the
  *  element's last size, from `onSizeChange`, so media keeps its aspect ratio. */
-export function releaseItems(theme: Record<string, string>, note: { version: string; items: { section: string; markdown: string; marker: string | null; media: { path: string; width: number; height: number }[] }[] }, options?: { width?: number; onSizeChange?: (size: { width: number; height: number }, cx: Context) => void }): Element;
+export function releaseItems(theme: Record<string, string>, note: { version: string; items: { area?: string; section: string; markdown: string; marker: string | null; media: { path: string; width: number; height: number }[] }[] }, options?: { width?: number; onSizeChange?: (size: { width: number; height: number }, cx: Context) => void }): Element;

@@ -39,9 +39,10 @@
 # sessions add their lines under "## [Unreleased]". The entry's body is those
 # lines, or, when KTRLR_RELEASE_NOTES names a file, that file: then the file
 # replaces the [Unreleased] lines (the release prints them), so it must carry
-# what they say. Either way the body is "### Features", "### Fixes" and
-# "### Improvements" sections (only those that apply) of plain "- " sentences,
-# with no feat:/fix: prefixes and no internal chores. Backend work is listed
+# what they say. Either way the body groups plain "- " sentences by area,
+# then kind: "### Plugins", then "#### Features", "#### Improvements" or
+# "#### Fixes" (only those that apply), with the areas that
+# scripts/changelog.ts lists, no feat:/fix: prefixes and no internal chores. Backend work is listed
 # too, marked: an item with no UI yet starts with "[CLI only]",
 # "[Backend only]" or "[UI coming]" and ends with "Try it: `ktrl ...`".
 # Items with UI need no marker. The release stops when
@@ -116,9 +117,7 @@ check_notes() {
   if grep -Eq '^- (feat|fix|chore|refactor|docs|test|perf|build|ci)(\(.*\))?!?: ' <<<"$body"; then
     fail "CHANGELOG.md's $version entry reads like commit subjects: write notes for people (see the top of scripts/release)"
   fi
-  if grep -E '^###' <<<"$body" | grep -Evq '^### (Features|Fixes|Improvements)$'; then
-    fail "CHANGELOG.md's $version entry may only use ### Features, ### Fixes and ### Improvements"
-  fi
+  bun scripts/changelog.ts shape "$version" || fail "CHANGELOG.md's $version entry must group its lines by ### area and #### kind"
 }
 
 cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1; }
