@@ -272,7 +272,8 @@ impl DriveView {
         true
     }
 
-    /// The Memories row at the top of the tree: it opens the page, and shows how many memories the project has.
+    /// The Memories row, the tree's first: it opens the page, and shows how many memories the project has. Its icon is not a
+    /// bookmark, which read as a pin (Hayden, t-k73ybt64).
     pub(super) fn memories_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let count = match &self.memories.list {
             Some((_, Load::Ready(list))) => list.rows.len().to_string(),
@@ -293,7 +294,7 @@ impl DriveView {
             .text_color(c("foreground"))
             .cursor_pointer()
             .when(!self.memories.open, |d| d.hover(|s| s.bg(c("row_step"))))
-            .child(ui::icon(Icon::Bookmark, sidebar_icons::ROW_ICON, c("dim")))
+            .child(ui::icon(Icon::Lightbulb, sidebar_icons::ROW_ICON, c("dim")))
             .child(div().flex_1().min_w_0().truncate().child("Memories"))
             // The count keeps its place while the list loads, so the label never moves.
             .child(div().flex_none().min_w(z(sidebar_icons::ROW_BUTTON)).flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(count))
@@ -301,11 +302,18 @@ impl DriveView {
         if self.memories.open { ui::quiet_selection(row) } else { row }.into_any_element()
     }
 
+    pub(super) fn shows_name_hint(&self) -> bool {
+        self.memories.user.as_ref().is_some_and(|u| !u.configured)
+    }
+
     /// Under the personal project's Memories row while this machine's daemon.json names no user: its memories are
     /// filed under the OS login name, which two people sharing machines may both have. A click opens the welcome,
     /// whose first step sets the name.
     pub(super) fn name_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let user = self.memories.user.as_ref().filter(|u| !u.configured)?;
+        if !self.shows_name_hint() {
+            return None;
+        }
+        let user = self.memories.user.as_ref()?;
         let why = format!("Your memories are filed as {}, this computer's login name, until you set a name", user.name);
         Some(
             div()

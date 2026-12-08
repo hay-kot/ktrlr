@@ -1444,7 +1444,8 @@ impl DriveView {
     /// The index of tree row `at` among the children of the scrolling tree: the Recent heading and
     /// its rows, the Files heading and a spacer come first (see `render_tree`).
     fn tree_row_child(&self, at: usize) -> usize {
-        let before = 1 + usize::from(!self.recent_folded) + 1 + 1;
+        let memories = 1 + usize::from(self.shows_name_hint());
+        let before = memories + 1 + usize::from(!self.recent_folded) + 1 + 1;
         before + at
     }
 
@@ -1482,15 +1483,19 @@ impl DriveView {
         if self.searching() {
             return self.render_results(cx);
         }
+        // Memories is the tree's first row, not a row pinned above it: rows scrolling up under a fixed row read as its children.
         let entries = match &self.entries {
             Load::Ready(entries) => entries,
-            Load::Loading => return ui::empty_hint(ui::load::LOADING).into_any_element(),
-            Load::Failed(e) => return ui::failed_note("drive-tree-failed", e.clone(), ui::Place::List, Some(retry_button("drive-tree-retry", cx))),
+            Load::Loading => return self.memories_head(cx).child(ui::empty_hint(ui::load::LOADING)).into_any_element(),
+            Load::Failed(e) => {
+                let note = ui::failed_note("drive-tree-failed", e.clone(), ui::Place::List, Some(retry_button("drive-tree-retry", cx)));
+                return self.memories_head(cx).child(note).into_any_element();
+            }
         };
         let files = self.files_heading(cx);
         // An empty project keeps its Files heading: it is where New folder here lives.
         if entries.is_empty() {
-            return div().id("drive-tree").flex().flex_col().child(files).child(ui::empty_hint(words::empty_tree())).into_any_element();
+            return self.memories_head(cx).id("drive-tree").child(files).child(ui::empty_hint(words::empty_tree())).into_any_element();
         }
         let recent = data::recent(entries, RECENT);
         let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
@@ -1505,6 +1510,8 @@ impl DriveView {
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .child(self.memories_row(cx))
+            .children(self.name_hint(cx))
             .child(section_heading("drive-recent", "Recent", self.recent_folded, None, cx.listener(|this, _, _, cx| {
                 this.recent_folded = !this.recent_folded;
                 cx.notify();
@@ -1514,6 +1521,11 @@ impl DriveView {
             // The rows are children of the scrolling div itself, so the cursor can scroll to one.
             .when(!self.files_folded, |d| d.child(div().h(z(4.0))).children(rows.into_iter().map(|entry| self.render_row(entry, cx))).child(div().h(z(4.0))))
             .into_any_element()
+    }
+
+    /// The Memories row and the hint under it, as a column the rest of the tree goes under.
+    fn memories_head(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_col().child(self.memories_row(cx)).children(self.name_hint(cx))
     }
 
     /// The Files heading is the project's root: its menu makes a folder at the top.
@@ -1943,7 +1955,7 @@ impl Render for DriveView {
             .flex_col()
             .child(self.picker_row())
             .child(self.render_search_field(cx))
-            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).when(self.project.is_some() && !self.searching(), |d| d.child(self.memories_row(cx)).children(self.name_hint(cx))).child(self.render_tree(cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).child(self.render_tree(cx)))
             .children(ui::connection_strip::strip("drive-machine-errors", banners(&self.projects, crate::daemon::machine_connected)));
         let (top, reader) = self.render_reader(cx);
         let menu = self.render_menu(cx);
@@ -3230,6 +3242,26 @@ mod tests {
 
     fn center_of(cx: &mut gpui::VisualTestContext, selector: &'static str) -> gpui::Point<gpui::Pixels> {
         cx.debug_bounds(selector).unwrap_or_else(|| panic!("nothing drawn as {selector}")).center()
+    }
+
+    /// Hayden (t-k73ybt64): a Memories row fixed above the tree read as a pin with the scrolled rows as its children.
+    #[gpui::test]
+    fn the_memories_row_scrolls_with_the_tree_and_the_cursor_row_still_scrolls_into_view(cx: &mut gpui::TestAppContext) {
+        let mut paths: Vec<String> = (0..80).map(|n| format!("d{n:02}.md")).collect();
+        paths.push("zz.md".into());
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let (_, _, _, cx) = shelved(cx, "d00.md", &paths);
+        draw(cx);
+        let before = cx.debug_bounds("drive-memories").expect("the Memories row").top();
+        let row = center_of(cx, "drive-row-d00.md");
+        cx.simulate_click(row, gpui::Modifiers::none());
+        cx.simulate_keystrokes("end");
+        draw(cx);
+        let height = cx.update(|window, _| window.viewport_size().height);
+        let last = cx.debug_bounds("drive-row-zz.md").expect("the last row");
+        assert!(last.top() >= gpui::px(0.0) && last.bottom() <= height, "End scrolls the cursor's row into view: {last:?} in {height:?}");
+        let after = cx.debug_bounds("drive-memories").map(|b| b.top());
+        assert!(after.is_none_or(|top| top < before), "the Memories row went up with the rows: {before:?} -> {after:?}");
     }
 
     #[gpui::test]
