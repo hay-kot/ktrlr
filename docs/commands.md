@@ -1566,7 +1566,7 @@ Toggle the command palette: every command and place by name, with its key; calli
 
 ## `app.settings`
 
-Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, machines, alerts, updates, privacy and config (every file, folder, binary and database each machine's daemon uses, from daemon.paths).
+Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (installed plugins, sources that wait for trust, and each plugin's jobs per machine), machines, alerts, updates, privacy and config (every file, folder, binary and database each machine's daemon uses, from daemon.paths).
 
 | Argument | Required |
 |---|---|

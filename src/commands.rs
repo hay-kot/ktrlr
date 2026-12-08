@@ -213,7 +213,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.welcome", &[], "Show the welcome again."),
     cmd("app.whats_new", &[], "Show what this release brought (it opens once by itself after an update)."),
     cmd("app.palette", &[opt("scope")], "Toggle the command palette: every command and place by name, with its key; calling again closes it. scope opens it on one: all, goto, actions, mods or keys."),
-    cmd("app.settings", &[opt("section")], "Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, machines, alerts, updates, privacy and config (every file, folder, binary and database each machine's daemon uses, from daemon.paths)."),
+    cmd("app.settings", &[opt("section")], "Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (installed plugins, sources that wait for trust, and each plugin's jobs per machine), machines, alerts, updates, privacy and config (every file, folder, binary and database each machine's daemon uses, from daemon.paths)."),
     cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once."),
     cmd("page.open", &[req("kind"), opt("new")], "Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the + menu)."),
     cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
