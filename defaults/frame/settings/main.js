@@ -25,6 +25,9 @@ const SECRET_SAVED = "settings.plugin-secret-saved";
 
 // A job table's machine column: wide enough for a machine's name over its switch.
 const JOB_COLUMN = 92;
+// One machine's dot in an Installed row, and its name in the band above.
+const DOT_COLUMN = 52;
+const LEVEL = shell().status.level;
 
 const I = (name) => name.includes("/") ? name : `frame/settings/${name}.svg`;
 
@@ -973,7 +976,7 @@ export default class Settings extends View {
         for (const m of [...collections.result.machines, ...(jobs.result.machines ?? [])]) if (!machines.some((x) => x.name === m.name)) machines.push(m);
         // A daemon without installs answers no sources; the rest of the page still reads.
         next = {
-          collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs, sources: sources.ok ? sources.result.sources ?? [] : [],
+          collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs ?? [], sources: sources.ok ? sources.result.sources ?? [] : [],
           inputs: inputs.ok ? inputs.result.inputs ?? [] : this.pluginData?.inputs ?? [], bindings: bindings.ok ? bindings.result.bindings ?? [] : this.pluginData?.bindings ?? [],
           machines, error: null,
         };
@@ -1055,10 +1058,11 @@ export default class Settings extends View {
     return where.length ? `Runs on ${where.join(", ")}` : "Runs on no linked machine";
   }
 
-  jobSwitch(t, entry, machine, down) {
+  // `prefix` keeps the ids apart when a job's switch shows twice on one page (Needs you and the jobs table).
+  jobSwitch(t, entry, machine, down, prefix = "st-job") {
     const row = entry.rows.find((r) => r.machine === machine);
     const key = `${machine}/${entry.job}`;
-    const id = `st-job-${key}`;
+    const id = `${prefix}-${key}`;
     const pending = key in this.jobPending;
     const why = !row ? `Not on ${this.machineInText(machine)}` : down.has(machine) ? "This machine isn't reachable now" : null;
     const on = row ? (pending ? this.jobPending[key] : row.on) : false;
@@ -1542,13 +1546,11 @@ export default class Settings extends View {
     });
   }
 
-  waitingRow(t, s, named, down) {
+  waitingRow(t, s, down) {
     const key = `${s.machine}/${s.key}`;
     const busy = this.installBusy[key];
     const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
-    const title = h_flex().gap(8).items_center().flex_wrap()
-      .child(s.name || s.source)
-      .when(named, (el) => el.child(Chip.new(`st-src-m-${key}`, { label: this.machineLabel(s.machine) })));
+    const title = this.needTitle(t, t[LEVEL.needs.token], s.name || s.source, `st-src-m-${key}`, s.machine);
     const about = v_flex().gap(2)
       .child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(s.source))
       .children(waiting.flatMap((w, i) => [
@@ -1575,35 +1577,182 @@ export default class Settings extends View {
     ].filter(Boolean).join(" ");
   }
 
-  // One row per plugin on the overview; its page holds the switch, inputs, bindings and jobs.
-  pluginLink(t, entry, down) {
-    const first = entry.rows.find((r) => r.machine === "local") ?? entry.rows[0];
-    const problems = entry.rows.reduce((n, r) => n + r.problems.length, 0);
-    const title = h_flex().gap(8).items_center().flex_wrap()
-      .child(entry.id === "scratch" ? "Scratch" : entry.id)
-      .when(Boolean(first.version), (el) => el.child(div().text_size(TEXT.body).text_color(t.dim).child(first.version)));
-    const about = v_flex().gap(2)
-      .when(Boolean(first.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(first.description)))
-      .child(div().id(`st-plugin-where-${entry.id}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).child(this.pluginWhere(entry.rows, down)))
-      .when(problems > 0, (el) => el.child(div().id(`st-plugin-problems-${entry.id}`).text_size(TEXT.body).line_height("17px").text_color(t.danger)
-        .child(problems === 1 ? "1 problem" : `${problems} problems`)))
-      .when(entry.rows.some((r) => r.new), (el) => el.child(div().id(`st-plugin-new-${entry.id}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
-        .child("New: it arrived by sync and stays off until you turn it on.")));
-    return div().id(`st-plugin-open-${entry.id}`).w_full().cursor_pointer().hover((st) => st.bg(t.row_step))
-      .on_click((_e, cx) => this.open(`plugin:${entry.id}`, cx))
-      .child(this.row(t, title, about, svg("icons/ui/chevron-right.svg").size(14).text_color(t.dim)));
+  pluginLabel(id) {
+    return id === "scratch" ? "Scratch" : id;
   }
 
-  pluginHeading(t, g, named) {
-    const local = g.collections.find((c) => c.machine === "local") ?? g.collections[0];
-    const own = g.collections.some((c) => c.own);
-    const problems = g.collections.flatMap((c, i) => c.problems.map((p, j) => ({ key: `${i}-${j}`, text: named ? `${c.machine === "local" ? "This computer" : c.machine}: ${p.message}` : p.message })));
-    return v_flex().w_full().gap(2).pb(8).px(2)
-      .child(h_flex().items_center().gap(8).text_size(TEXT.field).font_semibold().text_color(t.foreground)
-        .child(g.name || "Other")
-        .when(own, (el) => el.child(Chip.new(`st-pcol-own-${g.name}`, { label: "Yours" }))))
-      .when(Boolean(local), (el) => el.child(div().text_size(TEXT.body).text_color(t.dim).font_family(mono()).child(local.path)))
-      .children(problems.map((p) => div().id(`st-pcol-p-${g.name}-${p.key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(p.text)));
+  dot(t, color, hollow = false) {
+    return div().size(8).flex_none().rounded_full().when(hollow, (el) => el.border_1().border_color(color)).when(!hollow, (el) => el.bg(color));
+  }
+
+  // A Needs-you row's title: its dot, its name and the machine it is about.
+  needTitle(t, color, name, chipId, machine) {
+    return h_flex().gap(8).items_center().flex_wrap()
+      .child(this.dot(t, color))
+      .child(name)
+      .child(Chip.new(chipId, { label: this.machineLabel(machine) }));
+  }
+
+  // What waits for the person on any machine, most urgent first: problems, sources to trust, then plugins and jobs that
+  // arrived by sync and stay off until someone says yes.
+  needs(data) {
+    return [
+      ...data.plugins.filter((r) => r.problems.length).map((row) => ({ kind: "problem", row })),
+      ...data.collections.filter((c) => c.problems.length).map((collection) => ({ kind: "collection", collection })),
+      ...this.waitingSources(data).map((source) => ({ kind: "source", source })),
+      ...data.plugins.filter((r) => r.new && !r.enabled && !r.problems.length).map((row) => ({ kind: "plugin", row })),
+      ...data.jobs.filter((j) => j.new && !j.on).map((job) => ({ kind: "job", job })),
+    ];
+  }
+
+  openPluginOn(id, machine, cx) {
+    this.pluginMachine[id] = machine;
+    this.open(`plugin:${id}`, cx);
+  }
+
+  needRow(t, need, down) {
+    const line = (id, text, color = t.muted) => div().id(id).text_size(TEXT.body).line_height("17px").text_color(color).child(text);
+    if (need.kind === "source") return this.waitingRow(t, need.source, down.has(need.source.machine));
+    if (need.kind === "collection") {
+      const c = need.collection;
+      const key = `${c.machine}/${c.name}`;
+      return div().id(`st-need-c-${key}`).w_full().child(this.row(t,
+        this.needTitle(t, t[LEVEL.error.token], `Collection ${c.name || "Other"}`, `st-need-c-m-${key}`, c.machine),
+        v_flex().gap(2).children(c.problems.map((p, i) => line(`st-need-c-p-${key}-${i}`, p.message))), div()));
+    }
+    if (need.kind === "job") {
+      const j = need.job;
+      const key = `${j.machine}/${j.job}`;
+      const kind = j.kind === "workflow" ? "workflow" : "schedule";
+      const about = j.plugin ? `New ${kind} of ${this.pluginLabel(j.plugin)}: it arrived by sync and stays off until you turn it on.` : `New ${kind}: it arrived by sync and stays off until you turn it on.`;
+      return div().id(`st-need-j-${key}`).w_full().when(down.has(j.machine), (el) => el.opacity(FADE.inactive)).child(this.row(t,
+        this.needTitle(t, t[LEVEL.needs.token], j.title || j.job, `st-need-j-m-${key}`, j.machine),
+        line(`st-need-j-about-${key}`, about),
+        this.jobSwitch(t, { job: j.job, rows: [j] }, j.machine, down, "st-need-job")));
+    }
+    const r = need.row;
+    const key = `${r.machine}/${r.name}`;
+    if (need.kind === "plugin") {
+      return div().id(`st-need-n-${key}`).w_full().when(down.has(r.machine), (el) => el.opacity(FADE.inactive)).child(this.row(t,
+        this.needTitle(t, t[LEVEL.needs.token], this.pluginLabel(r.name), `st-need-n-m-${key}`, r.machine),
+        line(`st-need-n-about-${key}`, "New plugin: it arrived by sync and stays off until you turn it on."),
+        this.pluginSwitch(t, r, down.has(r.machine))));
+    }
+    const first = r.problems[0];
+    const more = r.problems.length - 1;
+    return div().id(`st-need-p-${key}`).w_full().child(this.row(t,
+      this.needTitle(t, t[LEVEL.error.token], this.pluginLabel(r.name), `st-need-p-m-${key}`, r.machine),
+      v_flex().gap(2)
+        .child(line(`st-need-p-about-${key}`, first.piece ? `${first.piece}: ${first.message}` : first.message))
+        .when(more > 0, (el) => el.child(line(`st-need-p-more-${key}`, more === 1 ? "1 more problem" : `${more} more problems`, t.dim))),
+      this.button(t, `st-need-open-${key}`, "Open", (_e, cx) => this.openPluginOn(r.name, r.machine, cx))));
+  }
+
+  needsBlock(t, data, down) {
+    const needs = this.needs(data);
+    return v_flex().id("st-pblock-needs").w_full()
+      .child(this.heading(t, "Needs you", needs.length || undefined))
+      .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Problems and things that wait for a yes, on every machine."))
+      // It stays when empty, so the sections under it don't move when the last one goes.
+      .child(needs.length ? this.card(t, needs.map((n) => this.needRow(t, n, down)))
+        : this.card(t, [div().id("st-needs-none").w_full().px(SETTING.padX).py(SETTING.padY).text_size(TEXT.body).text_color(t.dim).child("Nothing needs you.")]));
+  }
+
+  // One dot per machine, in the band's columns: on, off (a ring), a problem; a machine without the plugin keeps its column empty.
+  machineDots(t, entry, machines, down) {
+    return h_flex().id(`st-plugin-dots-${entry.id}`).flex_none().items_center().tooltip(this.pluginWhere(entry.rows, down))
+      .children(machines.map((m) => {
+        const row = entry.rows.find((r) => r.machine === m);
+        const cell = h_flex().id(`st-plugin-dot-${m}-${entry.id}`).w(DOT_COLUMN).flex_none().justify_center();
+        if (!row) return cell;
+        const color = row.problems.length ? t[LEVEL.error.token] : row.enabled ? t[LEVEL.success.token] : t.dim;
+        return cell.when(down.has(m), (el) => el.opacity(FADE.inactive)).child(this.dot(t, color, !row.problems.length && !row.enabled));
+      }));
+  }
+
+  // One row per plugin, not per machine; its page holds the switch, inputs, bindings and jobs.
+  pluginLink(t, entry, machines, down) {
+    const first = entry.rows.find((r) => r.machine === "local") ?? entry.rows[0];
+    const about = [first.description, first.version].filter(Boolean).join(" · ");
+    return div().id(`st-plugin-open-${entry.id}`).w_full().cursor_pointer().hover((st) => st.bg(t.row_step))
+      .on_click((_e, cx) => this.open(`plugin:${entry.id}`, cx))
+      .child(this.row(t, this.pluginLabel(entry.id), about || null, h_flex().items_center().gap(4)
+        .child(this.machineDots(t, entry, machines, down))
+        .child(svg("icons/ui/chevron-right.svg").size(14).text_color(t.dim))));
+  }
+
+  // A group's band in the Installed card; the first one names the machines over the dot columns.
+  installedBand(t, id, label, machines) {
+    return h_flex().id(id).w_full().px(SETTING.padX).py(8).gap(SETTING.gap).items_center().bg(t.row_step)
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_semibold().text_color(t.muted).child(label))
+      .when(machines.length > 0, (el) => el.child(h_flex().flex_none().pr(18)
+        .children(machines.map((m) => h_flex().w(DOT_COLUMN).flex_none().justify_center()
+          .child(div().truncate().text_size(TEXT.caption).text_color(t.dim).child(m === "local" ? "local" : m))))));
+  }
+
+  installedBlock(t, data, down) {
+    const { named, builtIn, installed } = this.pluginGroups(data);
+    const machines = data.machines.map((m) => m.name);
+    const groups = [
+      ...named.map((g) => ({ id: `st-pband-${g.name}`, label: g.collections.some((c) => c.own) ? `Yours · ${g.name || "Other"}` : `Collection · ${g.name || "Other"}`, plugins: g.plugins })),
+      ...(installed.length ? [{ id: "st-pband-installed", label: "Installed", plugins: installed }] : []),
+      ...(builtIn.length ? [{ id: "st-pband-built-in", label: "Built-in", plugins: builtIn }] : []),
+    ];
+    const rows = groups.flatMap((g, i) => [
+      this.installedBand(t, g.id, g.label, i === 0 && machines.length > 1 ? machines : []),
+      ...(g.plugins.length ? g.plugins.map((e) => this.pluginLink(t, e, machines, down))
+        : [div().id(`${g.id}-empty`).w_full().px(SETTING.padX).py(SETTING.padY).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection.")]),
+    ]);
+    return v_flex().id("st-pblock-installed").w_full()
+      .child(this.heading(t, "Installed"))
+      .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted)
+        .child(machines.length > 1 ? "One row per plugin. The dots are machines: on, off (a ring) and a problem." : "One row per plugin; each opens its page."))
+      .child(rows.length ? this.card(t, rows) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins yet."));
+  }
+
+  // Every job, a plugin's under its name and the ones of no plugin last, with a switch per machine.
+  jobsBlock(t, data, down) {
+    const jobs = this.jobGroups(data.jobs);
+    const machines = data.machines.map((m) => m.name);
+    const ids = [...jobs.keys()].filter((id) => id !== null).sort((a, b) => (a === "scratch" ? -1 : b === "scratch" ? 1 : a.localeCompare(b)));
+    const tables = [...ids, ...(jobs.has(null) ? [null] : [])].map((id) => v_flex().id(`st-pjobs-group-${id ?? "none"}`).w_full().gap(6)
+      .child(div().px(2).text_size(TEXT.body).font_semibold().text_color(t.muted).child(id === null ? "No plugin" : this.pluginLabel(id)))
+      .child(this.jobsTable(t, `st-pjobs-${id ?? "none"}`, jobs.get(id), machines, down)));
+    return v_flex().id("st-pblock-jobs").w_full()
+      .child(this.heading(t, "Jobs by machine"))
+      .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("What runs where. A job runs on each machine whose switch is on."))
+      .child(tables.length ? v_flex().w_full().gap(14).children(tables) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No jobs."));
+  }
+
+  // Collections and install sources, one row per name across machines.
+  sourcesBlock(t, data) {
+    const named = data.machines.length > 1;
+    const where = (rows) => named ? `On ${rows.map((r) => this.machineInText(r.machine)).join(", ")}.` : null;
+    const collections = new Map();
+    for (const c of data.collections) collections.set(c.name, [...(collections.get(c.name) ?? []), c]);
+    const sources = new Map();
+    for (const s of data.sources ?? []) if (s.trusted || !(s.waiting?.length || s.pending?.length)) sources.set(s.key, [...(sources.get(s.key) ?? []), s]);
+    const line = (text, mono_ = false) => div().text_size(TEXT.body).line_height("17px").text_color(mono_ ? t.dim : t.muted).when(mono_, (el) => el.font_family(mono())).child(text);
+    const rows = [
+      ...[...collections].map(([name, list]) => {
+        const local = list.find((c) => c.machine === "local") ?? list[0];
+        const title = h_flex().gap(8).items_center().flex_wrap().child(`Collection ${name || "Other"}`)
+          .when(list.some((c) => c.own), (el) => el.child(Chip.new(`st-psrc-own-${name}`, { label: "Yours" })));
+        return div().id(`st-psrc-c-${name}`).w_full().child(this.row(t, title, v_flex().gap(2).child(line(local.path, true)).when(named, (el) => el.child(line(where(list)))), div()));
+      }),
+      ...[...sources].map(([key, list]) => {
+        const trusted = list.filter((s) => s.trusted).map((s) => this.machineInText(s.machine));
+        const installedFrom = [...new Set(list.flatMap((s) => s.installed ?? []))];
+        const about = v_flex().gap(2).child(line(list[0].source, true))
+          .child(line(trusted.length ? `Trusted on ${trusted.join(", ")}.` : "Not trusted on any machine."))
+          .when(installedFrom.length > 0, (el) => el.child(line(`Installed from it: ${installedFrom.join(", ")}.`)));
+        return div().id(`st-psrc-s-${key}`).w_full().child(this.row(t, list[0].name || list[0].source, about, div()));
+      }),
+    ];
+    return v_flex().id("st-pblock-sources").w_full()
+      .child(this.heading(t, "Sources"))
+      .child(rows.length ? this.card(t, rows) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No collections yet. The daemon makes a default one when it starts."))
+      .child(this.caption(t, "Add a collection with `ktrl plugin collection add <folder>`, and install from a source with `ktrl plugin install <source>`."));
   }
 
   // One line under the page for the machines that didn't answer, the errors on hover (the Drive strip's rule).
@@ -1620,36 +1769,13 @@ export default class Settings extends View {
     const data = this.pluginData;
     if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
     const down = this.downMachines(data);
-    const named = data.machines.length > 1;
-    const { named: groups, builtIn, installed } = this.pluginGroups(data);
-    const waiting = this.waitingSources(data);
-    const linksOf = (entries) => entries.map((e) => this.pluginLink(t, e, down));
-    const jobs = this.jobGroups(data.jobs);
-    const blocks = [
-      ...(waiting.length ? [v_flex().id("st-pgroup-waiting").w_full()
-        .child(this.heading(t, "Waiting for trust"))
-        .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted)
-          .child("An install from a source a machine doesn't trust yet waits here. Trusting it there installs what waits and lets later installs from it go through."))
-        .child(this.card(t, waiting.map((s) => this.waitingRow(t, s, named || s.machine !== "local", down.has(s.machine)))))] : []),
-      ...groups.map((g) => v_flex().id(`st-pgroup-${g.name}`).w_full()
-        .child(this.pluginHeading(t, g, named))
-        .child(g.plugins.length ? this.card(t, linksOf(g.plugins)) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection."))),
-      ...(installed.length ? [v_flex().id("st-pgroup-installed").w_full()
-        .child(this.heading(t, "Installed"))
-        .child(this.card(t, linksOf(installed)))] : []),
-      ...(builtIn.length ? [v_flex().id("st-pgroup-built-in").w_full()
-        .child(this.heading(t, "Built-in"))
-        .child(this.card(t, linksOf(builtIn)))] : []),
-      ...(jobs.get(null)?.length ? [v_flex().id("st-pgroup-other-jobs").w_full()
-        .child(this.heading(t, "Jobs of no plugin"))
-        .child(this.jobsTable(t, "st-pjobs-none", jobs.get(null), data.machines.map((m) => m.name), down))] : []),
-    ];
-    return v_flex().w_full().gap(20)
+    return v_flex().w_full().gap(24)
       .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted)
-        .child("Plugins add workflows, schedules and more from folders called collections. Each plugin has its own page: its switch on each machine, its inputs, inboxes and jobs."))
-      .when(!data.collections.length, (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.dim)
-        .child("No collections yet. The daemon makes a default one when it starts. Add another with `ktrl plugin collection add <folder>`.")))
-      .children(blocks)
+        .child("What each machine loads, what needs you, and what runs where. Each plugin has its own page with its switch, inputs, inboxes and jobs."))
+      .child(this.needsBlock(t, data, down))
+      .child(this.installedBlock(t, data, down))
+      .child(this.jobsBlock(t, data, down))
+      .child(this.sourcesBlock(t, data))
       .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)))
       .children([this.unreachableStrip(t, "st-plugins-down", data)].filter(Boolean));
   }

@@ -3389,7 +3389,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
   Settings lists its jobs in a table with a switch per machine, "Runs on ..." or
   "Runs on no linked machine", and a "New on <machine>" line for a job no one
-  switched yet; jobs of no plugin are on All plugins. A job added with `plugin add` (an outside folder) starts off too.
+  switched yet; All plugins lists every job by plugin, and the ones of no plugin last. A job added with `plugin add` (an outside folder) starts off too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
@@ -3398,9 +3398,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Settings has a Plugins group: All plugins, then a page per plugin that is on for a
   reachable machine or has a problem or a new arrival (Scratch first; the set stays
   fixed while Settings is open, and an entry that no longer qualifies fades).
-  All plugins shows Waiting for trust (each source with installs waiting, what they
-  add, Trust and install or Dismiss), then each collection, Installed and Built-in
-  with one row per plugin: where it is on, its problem count, and a click to its page.
+  All plugins shows four sections. Needs you, on every machine, each row with its
+  machine: plugin problems (Open goes to the plugin's page on that machine),
+  collection problems, sources that wait for trust (what each install adds, Trust and
+  install or Dismiss), and plugins and jobs that arrived by sync and stay off (their
+  switch); "Nothing needs you." when empty. Installed: one row per plugin under its
+  group (Yours or Collection, Installed, Built-in), with a dot per machine (on, off as
+  a ring, a problem) and a click to its page. Jobs by machine: every job with a switch
+  per machine. Sources: collections and install sources, and where each is trusted.
   It reads and opens, and does not add collections yet. A plugin's page shows one
   machine at a time (a picker of the machines that have it; it opens on the first one
   with a problem, else this computer): its problems, its switch there and where it is

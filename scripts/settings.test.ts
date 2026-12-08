@@ -754,15 +754,17 @@ test("the Plugins page lists each plugin once with where it is on, and its page 
     await drain();
     const tree = view.pluginsSection({}, cx);
     const text = [...renderedItems(tree)].filter((item): item is string => typeof item === "string");
+    const installed = texts(control(tree, "st-pblock-installed")!);
     expect(control(tree, "st-plugin-open-standup")).toBeDefined();
-    expect(text.filter((x) => x === "standup"), "one row per plugin, not per machine").toHaveLength(1);
-    expect(text).toContain("Off everywhere. Can't reach box.");
-    expect(text).toContain("1 problem");
-    expect(text).toContain("New: it arrived by sync and stays off until you turn it on.");
-    expect(text).toContain("This computer: bad index");
-    expect(text).toContain("Yours");
+    expect(installed.filter((x) => x === "standup"), "one row per plugin, not per machine").toHaveLength(1);
+    expect(control(tree, "st-plugin-dot-local-standup"), "a dot per machine that has it").toBeDefined();
+    expect(control(tree, "st-plugin-dot-box-standup")).toBeDefined();
+    expect(installed).toContain("Yours · team");
+    const needs = texts(control(tree, "st-pblock-needs")!);
+    expect(needs).toContain("workflow:sweep: it panicked");
+    expect(needs).toContain("bad index");
+    expect(needs, "a plugin with a problem is not also listed as new").not.toContain("New plugin: it arrived by sync and stays off until you turn it on.");
     expect(text).toContain("Couldn't connect to box");
-    expect(text).not.toContain("workflow:sweep: it panicked");
 
     Object.assign(view, { handle: { focus: () => {} }, picking: null, installConfirm: null, inputEdit: null });
     control(tree, "st-plugin-open-standup")!.click!(null, cx);
@@ -808,9 +810,12 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_job.list", {}]);
     const overview = [...renderedItems(view.pluginsSection({}, cx))].filter((item): item is string => typeof item === "string");
-    expect(overview).toContain("Jobs of no plugin");
+    expect(overview).toContain("Jobs by machine");
+    expect(overview).toContain("No plugin");
     expect(overview).toContain("Daily in GTM");
-    expect(overview, "a plugin's jobs are on its page").not.toContain("Workflow · Runs on this computer");
+    expect(overview, "every plugin's jobs show on the overview too").toContain("Workflow · Runs on this computer");
+    expect(overview).toContain("New workflow of standup: it arrived by sync and stays off until you turn it on.");
+    expect(overview).toContain("New schedule: it arrived by sync and stays off until you turn it on.");
     const pageTree = view.pluginPage({}, "standup", cx);
     const text = [...renderedItems(pageTree)].filter((item): item is string => typeof item === "string");
     expect(text).toContain("Workflow · Runs on this computer");
@@ -852,6 +857,39 @@ function fakeField() {
 }
 const plainCx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
 
+test("a problem on one of two machines is one Needs-you row with that machine's chip, and Open shows its page there", async () => {
+  pluginLists(
+    [pluginRow({ enabled: true }), pluginRow({ machine: "box", enabled: true, problems: [{ kind: "plugin_yaml", message: "plugin.yaml: bad input" }, { kind: "job", message: "it panicked", piece: "workflow:sweep" }] })],
+    undefined,
+    [{ name: "local", state: "connected" }, { name: "box", state: "connected" }],
+  );
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const tree = view.pluginsSection({}, plainCx);
+    const needs = control(tree, "st-pblock-needs")!;
+    const rows = [...renderedItems(needs)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && /^st-need-p-[^/]+\/[^/]+$/.test(item.id) && !/-(m|about|more)-/.test(item.id));
+    expect(rows.map((r) => r.id)).toEqual(["st-need-p-box/standup"]);
+    expect(texts(rows[0])).toEqual(expect.arrayContaining(["standup", "box", "plugin.yaml: bad input", "1 more problem"]));
+    expect(texts(rows[0])).not.toContain("This computer");
+    expect(texts(needs)).not.toContain("Nothing needs you.");
+
+    control(tree, "st-need-open-box/standup")!.click!(null, plainCx);
+    expect(view.section).toBe("plugin:standup");
+    expect(view.pluginMachine.standup).toBe("box");
+
+    pluginLists([pluginRow({ enabled: true })]);
+    view.loadPlugins(plainCx);
+    await drain();
+    expect(texts(view.pluginsSection({}, plainCx)), "the section stays, saying so, when nothing waits").toContain("Nothing needs you.");
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 test("a source that waits for trust says what each install adds, and Trust goes to its machine", async () => {
   daemonCalls.length = 0;
   resetDisk(null);
@@ -869,10 +907,13 @@ test("a source that waits for trust says what each install adds, and Trust goes 
     await drain();
     const tree = view.pluginsSection({}, plainCx);
     const text = texts(tree);
-    expect(text).toContain("Waiting for trust");
-    expect(text).toContain("graveyard: Adds workspace graveyard (runs claude); workflow sweep (chat, cron); command on PATH bin/reap.");
-    expect(text).toContain("graveyard needs plugin feed@hay-kot.");
-    expect(text).not.toContain("mine");
+    const needs = texts(control(tree, "st-pblock-needs")!);
+    expect(needs).toContain("graveyard: Adds workspace graveyard (runs claude); workflow sweep (chat, cron); command on PATH bin/reap.");
+    expect(needs).toContain("graveyard needs plugin feed@hay-kot.");
+    expect(needs, "a trusted source waits for nothing").not.toContain("mine");
+    const sources = texts(control(tree, "st-pblock-sources")!);
+    expect(sources).toContain("mine");
+    expect(sources).toContain("Trusted on this computer.");
 
     daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: [], failed: [{ plugin: "graveyard", error: "id taken by mine/graveyard" }] } };
     control(tree, "st-src-trust-box/github.com/hay-kot/plugins")!.click!(null, plainCx);

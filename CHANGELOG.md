@@ -13,6 +13,7 @@
 ### Improvements
 
 - Each plugin has its own page in Settings, listed under All plugins: its switch, inputs, inboxes and Drive, jobs, and version and source, for one machine at a time with a picker of the machines that have it. All plugins lists each plugin once with where it is on and its problems, and opens its page.
+- All plugins in Settings starts with Needs you: plugin and collection problems, sources that wait for trust and plugins and jobs that arrived by sync, each with its machine and one action. Below it, Installed has one row per plugin with a dot per machine, then Jobs by machine and Sources.
 - Settings' page list is regrouped: App (Setup, Look, Keyboard, Alerts), Machines (Machines, and Config, now called Paths), Core features (Features, Drive), System (Updates, Privacy) and Plugins last.
 
 ## [0.1.166] - 2026-12-08
