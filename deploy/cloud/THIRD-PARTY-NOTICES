@@ -2,8 +2,8 @@ Ktrlr Cloud image third-party notices
 =====================================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 90bde5a94e0ae45bdad4f0440c1adf6470c8e54f8181212102512f24370c689f Cargo.lock
-Input-SHA256: b1311219664da4df08cd53430dc28907a3ead6f6ceb8024028338784961e32e6 Cargo.toml
+Input-SHA256: b016030f0a259f0511b17cbc53af24c93571e1f359dc60fd244fa61c7c46d3dc Cargo.lock
+Input-SHA256: 9a067a3487eefbe316a74241ea2e89778dea1f11ddfff76419f0929053e26c7f Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: e084d0f9f28a946e19852828c5983fb67034311c11759468e4ecd709ac340324 crates/cloud-proto/Cargo.toml
@@ -739,6 +739,7 @@ Apache License 2.0 (Apache-2.0)
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
   email-encoding 0.4.3 — https://github.com/lettre/email-encoding
+  email_address 0.2.10 — https://github.com/johnstonskj/rust-email_address.git
 
                                  Apache License
                            Version 2.0, January 2004
@@ -4105,7 +4106,7 @@ limitations under the License.
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
   ktrlr-cloud-proto 0.1.0
-  ktrlr-cloud-server 0.1.162
+  ktrlr-cloud-server 0.1.163
   anyhow 1.0.104 — https://github.com/dtolnay/anyhow
   async-trait 0.1.92 — https://github.com/dtolnay/async-trait
   itoa 1.0.18 — https://github.com/dtolnay/itoa
@@ -5666,33 +5667,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-----------------------------------------------------------------------
-MIT License (MIT)
-  email_address 0.2.9 — https://github.com/johnstonskj/rust-email_address.git
-
-MIT License
-
-Copyright (c) 2019 Simon Johnston
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 
 ----------------------------------------------------------------------
