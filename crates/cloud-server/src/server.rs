@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use crate::auth::{Auth, system_clock};
 use crate::config::{self, Applied, Config, Reloader};
 use crate::http::{AppState, Limits, router};
+use crate::live::Hub;
 use crate::mailer::Outbox;
 use crate::store::Store;
 
@@ -27,6 +28,7 @@ pub struct Server {
     task: JoinHandle<()>,
     /// The outbox and the sweeper: stopped with the server.
     workers: Vec<JoinHandle<()>>,
+    live: Hub,
     _watcher: notify::RecommendedWatcher,
 }
 
@@ -51,12 +53,14 @@ impl Server {
         let (stop_tx, stop_rx) = oneshot::channel();
         let clock = system_clock();
         let auth = Auth::new(store.clone(), config_rx.clone(), clock.clone());
+        let live = Hub::default();
         let app = router(AppState {
             store: store.clone(),
             config: config_rx.clone(),
             auth: auth.clone(),
             limits: Arc::new(Limits::default()),
             clock: clock.clone(),
+            live: live.clone(),
         });
         let workers = vec![
             tokio::spawn(
@@ -81,6 +85,7 @@ impl Server {
             store,
             auth,
             stop: Some(stop_tx),
+            live,
             task,
             workers,
             _watcher: watcher,
@@ -110,6 +115,7 @@ impl Server {
 
     /// Stops taking connections and waits for the open requests to finish.
     pub async fn stop(mut self) {
+        self.live.close();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }

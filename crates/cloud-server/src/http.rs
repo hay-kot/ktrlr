@@ -23,6 +23,7 @@ use crate::auth::{Auth, AuthError, Clock, Principal, SESSION_TTL_MS, Scope, Via}
 use crate::config::{Config, normalize_email};
 use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
+use crate::live::{Change, Hub};
 use crate::shares;
 use crate::store::{self, Store};
 use crate::threads::{Actor, Doc};
@@ -74,6 +75,7 @@ pub struct AppState {
     pub auth: Auth,
     pub limits: Arc<Limits>,
     pub clock: Clock,
+    pub live: Hub,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -100,7 +102,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/shares", get(list_shares))
         .route("/api/v1/public/{slug}", get(public_document))
-        // Threads answer the same way for the owner (by document id) and for a link's readers (by slug).
+        // Threads and their events answer the same way for the owner (by document id) and for a link's readers
+        // (by slug).
+        .route("/api/v1/documents/{doc}/events", get(document_events))
+        .route("/api/v1/public/{doc}/events", get(document_events))
         .route(
             "/api/v1/documents/{doc}/threads",
             get(list_threads).post(create_thread),
@@ -568,6 +573,12 @@ async fn push_document(
     let store = state.store.clone();
     let account = principal.account.id.clone();
     let pushed = blocking(move || Ok(store.push_document(&principal.account.id, &push)?)).await?;
+    if pushed.changed {
+        state.live.send(&pushed.document.id, Change::Document);
+    }
+    if pushed.threads_moved {
+        state.live.send(&pushed.document.id, Change::Threads);
+    }
     let status = if pushed.created {
         StatusCode::CREATED
     } else {
@@ -647,10 +658,12 @@ async fn unshare_document(
     principal.require(Scope::Push)?;
     state.limit(&state.limits.writes_per_account, &principal.account.id)?;
     let store = state.store.clone();
+    let document_id = id.clone();
     let owned = blocking(move || Ok(store.unshare_document(&principal.account.id, &id)?)).await?;
     if !owned {
         return Err(AuthError::NotFound("no such document".into()).into());
     }
+    state.live.send(&document_id, Change::Unshared);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -735,6 +748,81 @@ async fn thread_writer(
     Ok((doc, actor))
 }
 
+/// How often a stream checks that its caller still reaches the document: a link that expires or an owner who is
+/// locked out ends it within this long.
+const STREAM_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A stream of signals for one document: `hello` first, then `threads` or `document` when one changed, and `closed`
+/// when the link went, access ended or the server stops. Each names what to read again; none carries data.
+async fn document_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    route: MatchedPath,
+    Path(doc): Path<String>,
+) -> ApiResult<Response> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+
+    let principal = state.principal(&headers).await.ok();
+    let reached = thread_doc(&state, &route, doc.clone(), principal.as_ref()).await?;
+    let key = match &principal {
+        Some(p) => p.account.id.clone(),
+        None => state.client(peer, &headers),
+    };
+    let mut feed = state
+        .live
+        .subscribe(&key, &reached.document_id)
+        .ok_or_else(|| ApiFail::limited(30))?;
+    let link = route.as_str().starts_with("/api/v1/public/");
+    let signal = |name: &str| Event::default().event(name).data("{}");
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(8);
+    tokio::spawn(async move {
+        if tx.send(signal("hello")).await.is_err() {
+            return;
+        }
+        let start = tokio::time::Instant::now() + STREAM_RECHECK;
+        let mut recheck = tokio::time::interval_at(start, STREAM_RECHECK);
+        loop {
+            let changes = tokio::select! {
+                _ = tx.closed() => return,
+                changes = feed.next() => changes,
+                _ = recheck.tick() => {
+                    let principal = state.principal(&headers).await.ok();
+                    let still = thread_doc(&state, &route, doc.clone(), principal.as_ref()).await;
+                    if still.is_ok() { continue } else { None }
+                }
+            };
+            let Some(changes) = changes else {
+                let _ = tx.send(signal("closed")).await;
+                return;
+            };
+            for change in changes {
+                let name = match change {
+                    Change::Threads => "threads",
+                    Change::Document => "document",
+                    Change::Unshared if link => "closed",
+                    Change::Unshared => continue,
+                };
+                if tx.send(signal(name)).await.is_err() || name == "closed" {
+                    return;
+                }
+            }
+        }
+    });
+    let events = futures_util::stream::poll_fn(move |cx| {
+        rx.poll_recv(cx)
+            .map(|e| e.map(Ok::<_, std::convert::Infallible>))
+    });
+    let mut response = Sse::new(events)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)))
+        .into_response();
+    // A buffering proxy would hold the signals back until the stream ends.
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    Ok(response)
+}
+
 /// A link's readers need not sign in; the owner path needs a caller. A signed-in reader whose session went stale
 /// still reads a link, as anyone would.
 async fn list_threads(
@@ -775,7 +863,9 @@ async fn create_thread(
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
     let store = state.store.clone();
     let now = state.now();
+    let document_id = doc.document_id.clone();
     let thread = blocking(move || store.create_thread(&doc, &actor, &body, now)).await?;
+    state.live.send(&document_id, Change::Threads);
     Ok((StatusCode::CREATED, Json(thread)))
 }
 
@@ -790,7 +880,9 @@ async fn reply_thread(
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
     let store = state.store.clone();
     let now = state.now();
+    let document_id = doc.document_id.clone();
     let comment = blocking(move || store.reply(&doc, &thread, &actor, &body.body, now)).await?;
+    state.live.send(&document_id, Change::Threads);
     Ok((StatusCode::CREATED, Json(comment)))
 }
 
@@ -805,8 +897,10 @@ async fn resolve_thread(
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
     let store = state.store.clone();
     let now = state.now();
+    let document_id = doc.document_id.clone();
     let thread =
         blocking(move || store.set_resolved(&doc, &thread, &actor, body.resolved, now)).await?;
+    state.live.send(&document_id, Change::Threads);
     Ok(Json(thread))
 }
 
@@ -821,8 +915,10 @@ async fn edit_comment(
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
     let store = state.store.clone();
     let now = state.now();
+    let document_id = doc.document_id.clone();
     let comment =
         blocking(move || store.edit_comment(&doc, &comment, &actor, &body.body, now)).await?;
+    state.live.send(&document_id, Change::Threads);
     Ok(Json(comment))
 }
 
@@ -835,7 +931,9 @@ async fn delete_comment(
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
     let store = state.store.clone();
     let now = state.now();
+    let document_id = doc.document_id.clone();
     blocking(move || store.delete_comment(&doc, &comment, &actor, now)).await?;
+    state.live.send(&document_id, Change::Threads);
     Ok(StatusCode::NO_CONTENT)
 }
 

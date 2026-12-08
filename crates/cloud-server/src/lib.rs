@@ -10,6 +10,7 @@ mod dev_web;
 pub mod documents;
 pub mod guard;
 pub mod http;
+pub mod live;
 pub mod mailer;
 pub mod server;
 pub mod shares;

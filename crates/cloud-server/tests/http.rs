@@ -1170,3 +1170,182 @@ async fn signed_in_readers_comment_through_a_link_and_the_owner_reads_them() {
     assert_eq!(gone.status, 404);
     assert!(gone.body.contains("no such document"));
 }
+
+/// An open event stream: the names of the events it has sent so far.
+struct Events {
+    stream: TcpStream,
+    seen: String,
+}
+
+impl Events {
+    fn open(addr: SocketAddr, path: &str, auth: Option<&str>) -> Events {
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+        let auth = auth
+            .map(|a| format!("Authorization: {a}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\n{auth}\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut events = Events {
+            stream,
+            seen: String::new(),
+        };
+        events.expect("hello");
+        events
+    }
+
+    /// Waits for the next event called `name`, and forgets everything before it.
+    fn expect(&mut self, name: &str) {
+        let line = format!("event: {name}\n");
+        let deadline = Instant::now() + PATIENCE;
+        let mut buf = [0u8; 1024];
+        while !self.seen.contains(&line) {
+            assert!(
+                Instant::now() < deadline,
+                "no {name} event; saw {:?}",
+                self.seen
+            );
+            match self.stream.read(&mut buf) {
+                Ok(0) => panic!("the stream ended before {name}; saw {:?}", self.seen),
+                Ok(n) => self
+                    .seen
+                    .push_str(&String::from_utf8_lossy(&buf[..n]).replace("\r\n", "\n")),
+                Err(_) => {}
+            }
+        }
+        let at = self.seen.find(&line).unwrap() + line.len();
+        self.seen.drain(..at);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_hears_a_link_comment_live_and_a_revoked_link_closes_its_streams() {
+    use ktrlr_cloud_proto::{DocumentKind, DocumentPush, DocumentPushed, Share};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let addr = server.local_addr();
+    let client = Client { addr };
+    let token = |email: &str| {
+        let account = server.store().create_account(email).unwrap();
+        let secret = server
+            .auth()
+            .mint_token(&account.id, "hub", Scope::Push, "")
+            .unwrap()
+            .0;
+        format!("Bearer {secret}")
+    };
+    let ada = token("ada@example.com");
+    let bo = token("bo@example.com");
+    let push = |content: &str| {
+        serde_json::to_string(&DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: "plan.md".into(),
+            kind: DocumentKind::Markdown,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        })
+        .unwrap()
+    };
+    let v1 = "# Plan\n\nShip it.\n";
+    let pushed: DocumentPushed = client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push(v1),
+        )
+        .await
+        .json();
+    let id = pushed.document.id;
+    let share: Share = client
+        .call(
+            "PUT",
+            &format!("/api/v1/documents/{id}/share"),
+            &[("Authorization", &ada)],
+            "{}",
+        )
+        .await
+        .json();
+
+    let owner_path = format!("/api/v1/documents/{id}/events");
+    let link_path = format!("/api/v1/public/{}/events", share.slug);
+    let owner_auth = ada.clone();
+    let (mut owner, mut anonymous) = tokio::task::spawn_blocking(move || {
+        (
+            Events::open(addr, &owner_path, Some(&owner_auth)),
+            Events::open(addr, &link_path, None),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        client
+            .get(&format!("/api/v1/documents/{id}/events"), &[])
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        client.get("/api/v1/public/nope/events", &[]).await.status,
+        404
+    );
+
+    let body = format!(
+        r#"{{"document_sha256": "{}", "body": "Looks good."}}"#,
+        sha256_hex(v1.as_bytes())
+    );
+    let made = client
+        .call(
+            "POST",
+            &format!("/api/v1/public/{}/threads", share.slug),
+            &[("Authorization", &bo)],
+            &body,
+        )
+        .await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let (mut owner, mut anonymous) = tokio::task::spawn_blocking(move || {
+        owner.expect("threads");
+        anonymous.expect("threads");
+        (owner, anonymous)
+    })
+    .await
+    .unwrap();
+
+    client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push("# Plan\n\nShip it soon.\n"),
+        )
+        .await;
+    let (owner, mut anonymous) = tokio::task::spawn_blocking(move || {
+        owner.expect("document");
+        anonymous.expect("document");
+        (owner, anonymous)
+    })
+    .await
+    .unwrap();
+
+    client
+        .call(
+            "DELETE",
+            &format!("/api/v1/documents/{id}/share"),
+            &[("Authorization", &ada)],
+            "",
+        )
+        .await;
+    tokio::task::spawn_blocking(move || anonymous.expect("closed"))
+        .await
+        .unwrap();
+    drop(owner);
+}
