@@ -1142,6 +1142,11 @@ fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError
     })
 }
 
+/// The ids of the workflows read from `plugin`'s own `workflows/` folder (not the machine's folder, which also names the default plugin).
+pub(crate) fn plugin_workflow_ids(state: &State, plugin: &str) -> Vec<String> {
+    state.inbox.files.iter().filter(|(_, file)| file.in_plugin && file.plugin.as_deref() == Some(plugin)).map(|(id, _)| id.clone()).collect()
+}
+
 fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
     let tags: BTreeMap<String, Vec<String>> = state
         .sessions

@@ -205,6 +205,27 @@ pub(crate) fn plugin_row(machine: &str, row: &mut Value) {
     }
 }
 
+/// A `plugin.pieces` row: its open target names the machine's workspace or workflow. The app loads mods and layouts only from its
+/// own computer, so another machine's cannot open here.
+fn plugin_piece(machine: &str, piece: &mut Value) {
+    if machine == LOCAL {
+        return;
+    }
+    let app_only = piece.pointer("/open/name").and_then(Value::as_str).is_some_and(|name| matches!(name, "mod.open" | "layout.switch"));
+    if app_only {
+        if let Some(object) = piece.as_object_mut() {
+            object.remove("open");
+            object.insert("note".into(), Value::String("Mods and layouts load only from this computer".into()));
+        }
+        return;
+    }
+    for key in ["id", "workflow"] {
+        if let Some(Value::String(id)) = piece.pointer_mut(&format!("/open/args/{key}")) {
+            *id = requalify(machine, id);
+        }
+    }
+}
+
 /// What a plugin op answered: a row, a list of rows, or a removal, each naming its machine.
 fn plugin_reply(machine: &str, reply: &mut Value) {
     plugin_row(machine, reply);
@@ -215,6 +236,9 @@ fn plugin_reply(machine: &str, reply: &mut Value) {
     }
     // plugin.update and plugin.remove name the chats they stopped.
     qualify_ids(machine, reply, "stopped");
+    if let Some(Value::Array(pieces)) = reply.get_mut("pieces") {
+        pieces.iter_mut().for_each(|piece| plugin_piece(machine, piece));
+    }
     // plugin.install answers the row under `row`, plugin.update under `plugin`, plugin_source.trust the source's row under `source`.
     for key in ["row", "plugin", "source"] {
         if let Some(row) = reply.get_mut(key).filter(|row| row.is_object()) {
@@ -497,6 +521,8 @@ pub(crate) fn own_event(line: &mut Value) {
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 #[cfg(test)]
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    // A piece's `id` is a name its plugin gives it, not a record; `plugin_piece` names the machine in its open target.
+    "plugin.pieces",
     // Its group `id` names a section (`data`), not a record; `reply` sets the machine.
     "daemon.paths",
     "conversation.show",

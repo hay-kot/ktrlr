@@ -286,6 +286,7 @@ impl Catalog {
                 info::<agent::pieces::PieceRename>(),
                 info::<agent::plugins::PluginList>(),
                 info::<agent::plugins::PluginShow>(),
+                info::<agent::plugins::PluginPieces>(),
                 info::<agent::plugins::PluginEnable>(),
                 info::<agent::plugins::PluginDisable>(),
                 info::<agent::plugins::PluginAdd>(),

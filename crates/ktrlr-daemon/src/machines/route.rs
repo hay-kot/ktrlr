@@ -61,6 +61,7 @@ const READS: &[&str] = &[
     "workspace.library",
     "plugin.list",
     "plugin.show",
+    "plugin.pieces",
     "plugin_collection.list",
     "plugin_job.list",
     "plugin_binding.list",

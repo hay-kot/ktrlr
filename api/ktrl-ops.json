@@ -22519,6 +22519,110 @@
       "toolset": "plugins"
     },
     {
+      "effect": "read",
+      "guidance": "Reads the plugin's folder on its machine and answers each piece with its kind, its id and, where the app can open it, `open` (a command and args for `ktrlr do`). A switched-off plugin still lists its pieces; its workspaces, mods and layouts have no `open` until it is on. Mods and layouts open only on the app's own computer. A plugin that does not load (a missing folder, a bad entry) adds nothing. Nothing is written.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "PluginRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.pieces",
+      "output_schema": {
+        "$defs": {
+          "PieceOpen": {
+            "properties": {
+              "args": true,
+              "name": {
+                "description": "An app command: workspace.open, workflow.open, mod.open or layout.switch.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "args"
+            ],
+            "type": "object"
+          },
+          "PluginPiece": {
+            "properties": {
+              "id": {
+                "description": "The name the piece goes by elsewhere: a workspace key, a workflow id, a skill, mod or layout name, an MCP server, a bin path.\nNames of the default plugin's pieces have no `<plugin>:` in front.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "workspace, workflow, skill, mcp, mod, layout or bin.",
+                "type": "string"
+              },
+              "note": {
+                "description": "Why a piece that could open does not: the plugin is switched off here, or mods and layouts load only on the app's own computer.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "open": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PieceOpen"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What opens it in the app, as `ktrlr do <name> <args>` takes it. Null when nothing opens this kind, or not here and now (see `note`)."
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a plugin adds to its machine, each piece with the name the rest of ktrlr knows it by.",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "pieces": {
+            "description": "Workspaces, then workflows, skills, MCP servers, mods, layouts and bin commands, each kind sorted by id.",
+            "items": {
+              "$ref": "#/$defs/PluginPiece"
+            },
+            "type": "array"
+          },
+          "plugin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "plugin",
+          "pieces"
+        ],
+        "title": "PluginPiecesOut",
+        "type": "object"
+      },
+      "summary": "List what one plugin adds: workspaces, workflows, skills, MCP servers, mods, layouts and bin commands",
+      "toolset": "plugins"
+    },
+    {
       "effect": "write",
       "guidance": "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
       "input_schema": {

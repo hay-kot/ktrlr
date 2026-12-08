@@ -430,10 +430,14 @@ fn path_text(path: &Path) -> String {
 
 /// Where on the plugin's Settings page a problem gets fixed. The page shows every problem at its top, so a kind with no section of
 /// its own points there.
+/// Piece problems of what a plugin adds, which its page shows under What it adds: mods, layouts, MCP servers, skills and workflows.
+const ADDED_PIECES: &[&str] = &["mod:", "layout:", "mcp:", "skills:", "workflow:"];
+
 fn problem_section(problem: &Problem) -> &'static str {
     match problem.kind.as_str() {
         kind::JOB => section::JOBS,
         kind::PIECE if problem.piece.as_deref().is_some_and(|piece| piece.starts_with(crate::plugin_bindings::PIECE_PREFIX)) => section::BINDINGS,
+        kind::PIECE if problem.piece.as_deref().is_some_and(|piece| ADDED_PIECES.iter().any(|prefix| piece.starts_with(prefix))) => section::ADDS,
         kind::PIECE | kind::REQUIRES_PLUGIN => section::PROBLEMS,
         _ => section::SOURCE,
     }
@@ -919,6 +923,33 @@ pub(crate) fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Where one plugin's pieces are, for `plugin.pieces`.
+pub(crate) struct PieceSource {
+    pub folder: PathBuf,
+    /// The default plugin: its pieces have bare names.
+    pub bare: bool,
+    pub enabled: bool,
+    pub manifest: Value,
+}
+
+/// The plugin `name` names on this machine: None when it does not load (it adds nothing), an error when no collection lists it.
+pub(crate) fn piece_source(inner: &Inner, name: &str) -> Result<Option<PieceSource>, RpcError> {
+    let view = lock(&inner.plugins.view);
+    if name == BUILT_IN {
+        return Ok(None);
+    }
+    let plugin = view.registry.plugin(name).ok_or_else(|| not_found(name))?;
+    if !plugin.loadable {
+        return Ok(None);
+    }
+    let bare = plugin.origin == ::plugins::Origin::Mine && default_in(&view).as_deref() == Some(plugin.name.as_str());
+    Ok(Some(PieceSource { folder: plugin.folder.clone(), bare, enabled: is_enabled(&view, plugin), manifest: plugin.manifest.clone().unwrap_or(Value::Null) }))
+}
+
+pub(crate) fn check_this_machine(machine: &str) -> Result<(), RpcError> {
+    this_machine(machine)
+}
+
 fn show(inner: &Inner, input: &PluginRef) -> Result<PluginDetail, RpcError> {
     this_machine(&input.machine)?;
     let (row, index_entry, manifest) = find(&lock(&inner.plugins.view), input.plugin.trim()).ok_or_else(|| not_found(input.plugin.trim()))?;
@@ -1184,6 +1215,7 @@ pub fn plugin_handlers(router: &mut Router) {
         Ok(CollectionListOut { collections: collection_rows(&lock(&inner.plugins.view)), machines: Vec::new() })
     });
     router.bind_free::<PluginShow>(|inner, _, input| show(inner, &input));
+    router.bind_free::<ktrlr_ops::agent::plugins::PluginPieces>(|inner, _, input| crate::plugin_pieces::pieces(inner, &input));
     router.bind_free::<PluginEnable>(|inner, _, input| switch(inner, &input, true));
     router.bind_free::<PluginDisable>(|inner, _, input| switch(inner, &input, false));
     router.bind_free::<PluginCollectionAdd>(|inner, caller, input| collection_add(inner, caller, &input));
@@ -1401,8 +1433,8 @@ mod tests {
         }
         let section_of = |kind: &str, piece: Option<&str>| to_row_problem(&Problem { kind: kind.to_owned(), message: String::new(), piece: piece.map(str::to_owned) }, Some("lab")).section;
         assert_eq!(
-            [section_of(kind::JOB, Some("workflow:sweep")), section_of(kind::PIECE, Some(&binding)), section_of(kind::PIECE, Some("mod:panel")), section_of(kind::FOLDER_MISSING, None), section_of(kind::PLUGIN_YAML, None)],
-            ["jobs", "bindings", "problems", "source", "source"],
+            [section_of(kind::JOB, Some("workflow:sweep")), section_of(kind::PIECE, Some(&binding)), section_of(kind::PIECE, Some("mod:panel")), section_of(kind::PIECE, Some("skills:skills.yml")), section_of(kind::REQUIRES_PLUGIN, None), section_of(kind::FOLDER_MISSING, None), section_of(kind::PLUGIN_YAML, None)],
+            ["jobs", "bindings", "adds", "adds", "problems", "source", "source"],
         );
         let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None);
         assert_eq!((collection.section.as_str(), collection.settings), ("source", None), "a collection has no plugin page to open");

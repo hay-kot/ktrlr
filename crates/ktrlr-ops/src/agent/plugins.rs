@@ -63,10 +63,12 @@ pub mod section {
     pub const PROBLEMS: &str = "problems";
     pub const BINDINGS: &str = "bindings";
     pub const JOBS: &str = "jobs";
+    /// What it adds: workspaces, workflows, skills, MCP servers, mods, layouts and bin commands.
+    pub const ADDS: &str = "adds";
     /// Version and source: the folder, the collection entry and the installed copy.
     pub const SOURCE: &str = "source";
 
-    pub const ALL: &[&str] = &[PROBLEMS, BINDINGS, JOBS, SOURCE];
+    pub const ALL: &[&str] = &[PROBLEMS, BINDINGS, JOBS, ADDS, SOURCE];
 }
 
 /// What `ktrlr do` runs to open `plugin`'s Settings page at `section` for `machine`: `app.settings:plugin:<id>#<section>@<machine>`.
@@ -276,6 +278,54 @@ impl Op for PluginShow {
     };
     type In = PluginRef;
     type Out = PluginDetail;
+}
+
+/// What a plugin adds to its machine, each piece with the name the rest of ktrlr knows it by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginPiecesOut {
+    pub machine: String,
+    pub plugin: String,
+    /// Workspaces, then workflows, skills, MCP servers, mods, layouts and bin commands, each kind sorted by id.
+    pub pieces: Vec<PluginPiece>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginPiece {
+    /// workspace, workflow, skill, mcp, mod, layout or bin.
+    pub kind: String,
+    /// The name the piece goes by elsewhere: a workspace key, a workflow id, a skill, mod or layout name, an MCP server, a bin path.
+    /// Names of the default plugin's pieces have no `<plugin>:` in front.
+    pub id: String,
+    /// What opens it in the app, as `ktrlr do <name> <args>` takes it. Null when nothing opens this kind, or not here and now (see `note`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<PieceOpen>,
+    /// Why a piece that could open does not: the plugin is switched off here, or mods and layouts load only on the app's own computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PieceOpen {
+    /// An app command: workspace.open, workflow.open, mod.open or layout.switch.
+    pub name: String,
+    pub args: Value,
+}
+
+pub struct PluginPieces;
+
+impl Op for PluginPieces {
+    const SPEC: Spec = Spec {
+        name: "plugin.pieces",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List what one plugin adds: workspaces, workflows, skills, MCP servers, mods, layouts and bin commands",
+        guidance: "Reads the plugin's folder on its machine and answers each piece with its kind, its id and, where the app can open it, `open` (a command and args for `ktrlr do`). \
+                   A switched-off plugin still lists its pieces; its workspaces, mods and layouts have no `open` until it is on. Mods and layouts open only on the app's own computer. \
+                   A plugin that does not load (a missing folder, a bad entry) adds nothing. Nothing is written.",
+    };
+    type In = PluginRef;
+    type Out = PluginPiecesOut;
 }
 
 pub struct PluginEnable;

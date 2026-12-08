@@ -37,8 +37,11 @@ const RELEASES_MORE = 20;
 
 // A plugin page's sections in page order, each drawn as `st-ppage-<anchor>`: what `app.settings` takes as `anchor`. Every section the
 // daemon names on a problem must be here (a ktrlr-daemon test reads this line).
-const PLUGIN_ANCHORS = ["problems", "machine", "inputs", "bindings", "jobs", "source"];
-const PLUGIN_SECTION_TITLES = { machine: "On this machine", inputs: "Inputs", bindings: "Inboxes and Drive", jobs: "Jobs", source: "Version and source" };
+const PLUGIN_ANCHORS = ["problems", "machine", "inputs", "bindings", "jobs", "adds", "source"];
+const PLUGIN_SECTION_TITLES = { machine: "On this machine", inputs: "Inputs", bindings: "Inboxes and Drive", jobs: "Jobs", adds: "What it adds", source: "Version and source" };
+// plugin.pieces kinds, in the daemon's order, as a row's chip reads them.
+const PIECE_KIND_COLUMN = 96;
+const PIECE_KINDS = { workspace: "Workspace", workflow: "Workflow", skill: "Skill", mcp: "MCP server", mod: "Mod", layout: "Layout", bin: "Command" };
 // One machine's dot in an Installed row, and its name in the band above.
 const DOT_COLUMN = 52;
 const LEVEL = shell().status.level;
@@ -253,6 +256,7 @@ export default class Settings extends View {
       if (machine) this.pluginMachine[linked] = machine;
       this.reveal = { id: linked, anchor: anchor ?? null };
     }
+    this.pieces = {}; // "machine/plugin" -> { pieces } or { error } once read, { loading } while reading; cleared when the plugins change
     this.navPlugins = null; // the plugin ids with a nav entry, fixed at the first good read after Settings opens
     this.jobPending = {}; // "machine/job" -> the state a job switch is going to
     this.installBusy = {}; // "machine/plugin" or "machine/source key" -> the action running on it
@@ -1022,6 +1026,7 @@ export default class Settings extends View {
       }
       if (token !== this.pluginToken) return;
       this.pluginData = next;
+      if (!next.error) this.pieces = {};
       this.landLink();
       cx.notify();
     });
@@ -1978,6 +1983,52 @@ export default class Settings extends View {
         .child(this.row(t, `On ${this.machineInText(row.machine)}`, about, this.pluginSwitch(t, row, isDown)))]));
   }
 
+  // Read once per machine and plugin while Settings is open, and again after the plugins change.
+  loadPieces(id, machine, cx) {
+    const key = `${machine}/${id}`;
+    if (this.pieces[key]) return;
+    this.pieces[key] = { loading: true };
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin.pieces", { machine, plugin: id });
+      if (!this.pieces[key]?.loading) return;
+      this.pieces[key] = answer.ok ? { pieces: answer.result.pieces ?? [] } : { error: answer.error?.message || "The daemon didn't answer." };
+      cx.notify();
+    });
+  }
+
+  // What it adds: one row per piece, its kind as a chip. A piece that could open but can't here keeps its Open, faded, and says why.
+  addsBlock(t, id, machine, down, cx) {
+    if (!down) this.loadPieces(id, machine, cx);
+    const read = this.pieces[`${machine}/${id}`];
+    if (read?.error) {
+      return v_flex().id("st-ppage-adds").w_full()
+        .child(this.heading(t, "What it adds"))
+        .child(div().id("st-padds-error").px(2).text_size(TEXT.body).text_color(t.danger).child(`Couldn't read what it adds: ${read.error}`));
+    }
+    const pieces = read?.pieces ?? [];
+    if (!pieces.length) return null;
+    const rows = pieces.map((p, i) => {
+      const rowId = `st-piece-${p.kind}-${i}`;
+      const opens = p.kind in { workspace: 1, workflow: 1, mod: 1, layout: 1 };
+      const go = (_e, cx) => {
+        closeOverlay(props()?.overlay);
+        run(p.open.name, p.open.args);
+      };
+      const control = !opens ? div()
+        : p.open ? this.button(t, `${rowId}-open`, "Open", go)
+        : div().id(`${rowId}-slot`).flex_none().when(Boolean(p.note), (el) => el.tooltip(p.note)).child(this.button(t, `${rowId}-open`, "Open", () => {}, true));
+      return h_flex().id(rowId).w_full().min_w(0).px(SETTING.padX).py(SETTING.padY).gap(10).items_center()
+        // One column for the chips, so the ids start at one x.
+        .child(h_flex().flex_none().w(PIECE_KIND_COLUMN).child(Chip.new(`${rowId}-kind`, { label: PIECE_KINDS[p.kind] ?? p.kind })))
+        .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(TEXT.body).text_color(t.foreground).child(p.id))
+        .child(control);
+    });
+    return v_flex().id("st-ppage-adds").w_full()
+      .child(this.heading(t, "What it adds", pieces.length))
+      .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("What the plugin brings to this machine. Workspaces, workflows, mods and layouts open from here."))
+      .child(this.card(t, rows));
+  }
+
   pluginSourceBlock(t, id, row, down) {
     const isDown = down.has(row.machine);
     const rows = [
@@ -2038,12 +2089,14 @@ export default class Settings extends View {
         .child(this.heading(t, "Jobs"))
         .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Each job's switch on every machine, so you see where it runs."))
         .child(this.jobsTable(t, "st-pjobs", jobs, data.machines.map((m) => m.name), down)) : null,
+      adds: () => this.addsBlock(t, id, machine, down.has(machine), cx),
       source: () => this.pluginSourceBlock(t, id, row, down),
     };
     const blocks = Object.fromEntries(Object.entries(sections).map(([anchor, build]) => [anchor, build()]));
     blocks.problems = this.pluginProblems(t, id, row, rows, PLUGIN_ANCHORS.filter((anchor) => blocks[anchor]), cx);
     const shown = PLUGIN_ANCHORS.filter((anchor) => blocks[anchor]);
-    this.revealAnchor(id, shown, cx);
+    // A link to What it adds waits for the pieces: until they come, the section is not on the page.
+    if (!(this.reveal?.anchor === "adds" && this.pieces[`${machine}/${id}`]?.loading)) this.revealAnchor(id, shown, cx);
     // The body's direct children, one per section, so a link can scroll one to the top.
     return [
       this.pluginPageHeader(t, id, row, rows, machine, down),

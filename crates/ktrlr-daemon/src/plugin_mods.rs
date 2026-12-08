@@ -34,7 +34,7 @@ fn roots(inner: &Inner) -> Vec<ModRoot> {
 }
 
 /// Same rule as the app's mod and layout names.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 

@@ -3962,6 +3962,56 @@ fn two_machines_plugin_workflows_keep_their_plugin_in_the_id() {
     assert_eq!(local.json(&["plugin", "job", "list", "--machine", REMOTE, "--plugin", "lab"])["jobs"][0]["on"], true, "made through box's op, it runs on box");
 }
 
+/// `plugin.pieces` reads the plugin's folder on its own machine; the hub names that machine in each open target, and a remote mod or
+/// layout has none, because the app loads them only from its own computer.
+#[test]
+fn two_machines_plugin_pieces() {
+    let machines = inbox_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    local.json(&["plugin", "new", "lab", "--machine", REMOTE]);
+    local.json(&["workflow", "put", "box/lab:sweep", "--text", WORKFLOW]);
+    let workflow = std::path::PathBuf::from(local.json(&["workflow", "get", "box/lab:sweep"])["path"].as_str().unwrap().to_owned());
+    let lab = workflow.parent().and_then(std::path::Path::parent).unwrap().to_owned();
+    let write = |path: &str, text: &str| {
+        let file = lab.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("plugin.yaml", "schema: 1\nbin: [bin/orc]\nmcps:\n  grafana:\n    command: uvx\n");
+    write("bin/orc", "#!/bin/sh\n");
+    write("workspaces/ops/agent-workspace.yaml", "version: 6\nname: Ops\ncommand: claude\n");
+    write("skills/deploy/SKILL.md", "---\nname: deploy\ndescription: Ship it\n---\n# Deploy\n");
+    write("mods/panel/main.js", "export default class Panel {}\n");
+    write("layouts/wide.json", "{}\n");
+
+    let pieces = |listed: &Value| -> Vec<(String, String, Value)> {
+        listed["pieces"].as_array().unwrap().iter().map(|p| (p["kind"].as_str().unwrap().to_owned(), p["id"].as_str().unwrap().to_owned(), p["open"].clone())).collect()
+    };
+    let ask = || local.json(&["plugin", "pieces", "lab", "--machine", REMOTE]);
+    wait_for("box to load the lab workspace", || pieces(&ask()).iter().any(|(kind, _, open)| kind == "workspace" && !open.is_null()));
+    let there = ask();
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    let kinds: Vec<(String, String)> = pieces(&there).into_iter().map(|(kind, id, _)| (kind, id)).collect();
+    let want: Vec<(String, String)> = [("workspace", "lab:ops"), ("workflow", "lab:sweep"), ("skill", "lab:deploy"), ("mcp", "grafana"), ("mod", "lab:panel"), ("layout", "lab:wide"), ("bin", "bin/orc")]
+        .into_iter()
+        .map(|(kind, id)| (kind.to_owned(), id.to_owned()))
+        .collect();
+    assert_eq!(kinds, want, "{there}");
+    let open = |kind: &str| there["pieces"].as_array().unwrap().iter().find(|p| p["kind"] == kind).unwrap().clone();
+    assert_eq!(open("workspace")["open"], json!({"name": "workspace.open", "args": {"id": format!("{REMOTE}/workspace/lab:ops")}}));
+    assert_eq!(open("workflow")["open"], json!({"name": "workflow.open", "args": {"workflow": format!("{REMOTE}/lab:sweep")}}));
+    for kind in ["mod", "layout"] {
+        assert!(open(kind)["open"].is_null() && open(kind)["note"].as_str().is_some_and(|note| note.contains("this computer")), "{kind}: {there}");
+    }
+    assert!(open("skill")["open"].is_null() && open("mcp")["open"].is_null() && open("bin")["open"].is_null());
+
+    let own = remote.json(&["plugin", "pieces", "lab"]);
+    let own_mod = own["pieces"].as_array().unwrap().iter().find(|p| p["kind"] == "mod").unwrap().clone();
+    assert_eq!((own["machine"].as_str(), own_mod["open"].clone()), (Some("local"), json!({"name": "mod.open", "args": {"name": "lab:panel"}})), "on its own machine a mod opens: {own}");
+    assert_eq!(local.run(&["plugin", "pieces", "lab"]).status.code(), Some(3), "lab is not a plugin of the local machine");
+    assert_eq!(local.run(&["plugin", "pieces", "lab", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
 #[test]
 fn two_machines_workflow_get() {
     let machines = inbox_machines();

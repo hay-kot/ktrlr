@@ -52,6 +52,7 @@ mod plugin_db;
 mod plugin_index;
 mod plugin_migrate;
 mod plugin_mods;
+mod plugin_pieces;
 mod plugins;
 mod plugin_installs;
 mod plugin_move;

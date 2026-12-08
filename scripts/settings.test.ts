@@ -861,7 +861,7 @@ const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, installConfirm: null,
-    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(),
+    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
   });
   return view;
 };
@@ -1383,10 +1383,13 @@ test("every section a problem can point at draws under its anchor on a page that
   daemonAnswers["plugin_input.list"] = { ok: true, result: { machines, inputs: [inputRow()] } };
   daemonAnswers["plugin_binding.list"] = { ok: true, result: { machines, bindings: [bindingRow()] } };
   daemonAnswers["plugin_job.list"] = { ok: true, result: { machines, jobs: [jobRow()] } };
+  daemonAnswers["plugin.pieces"] = { ok: true, result: { machine: "local", plugin: "standup", pieces: [{ kind: "skill", id: "standup:deploy" }] } };
   record = true;
   try {
     const view = pluginsView();
     view.readShownSection(plainCx);
+    await drain();
+    pageOf(view.pluginPage({}, "standup", plainCx));
     await drain();
     const tree = pageOf(view.pluginPage({}, "standup", plainCx));
     for (const anchor of anchors) expect(control(tree, `st-ppage-${anchor}`), anchor).toBeDefined();
@@ -1556,4 +1559,53 @@ test("app.whats_new's link opens Updates scrolled to the release notes", () => {
   view.releaseNotesBlock({}, plainCx);
   view.releaseNotesBlock({}, plainCx);
   expect(scrolled, "the notes are the page's second piece, scrolled to once").toEqual([[1, "top"]]);
+});
+
+test("What it adds lists each piece of the picked machine with its kind, opens what opens and fades Open where it can't", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true, state: "ok" }), pluginRow({ machine: "box", enabled: true, state: "ok" })], undefined, machines);
+  const asked: any[] = [];
+  daemonAnswers["plugin.pieces"] = { ok: true, result: { machine: "box", plugin: "standup", pieces: [
+    { kind: "workspace", id: "standup:ops", open: { name: "workspace.open", args: { id: "box/workspace/standup:ops" } } },
+    { kind: "skill", id: "standup:deploy" },
+    { kind: "mod", id: "standup:panel", note: "Mods and layouts load only from this computer" },
+  ] } };
+  record = true;
+  commands.length = 0;
+  const cx = { ...plainCx, timer: { after: () => {} } };
+  try {
+    const view = pluginsView();
+    view.section = "plugin:standup";
+    view.readShownSection(cx);
+    await drain();
+    view.pluginMachine.standup = "box";
+    view.reveal = { id: "standup", anchor: "adds" };
+    const scrolls: [number, string][] = [];
+    view.bodyScroll = { scroll_to_item: (index: number, strategy: string) => scrolls.push([index, strategy]) };
+    const calls = daemonCalls.length;
+    let tree = pageOf(view.pluginPage({}, "standup", cx));
+    expect(control(tree, "st-ppage-adds"), "nothing shows until the pieces come").toBeUndefined();
+    expect(view.reveal, "a link to What it adds waits for them").not.toBeNull();
+    await drain();
+    expect(daemonCalls.slice(calls).filter(([m]) => m === "plugin.pieces")).toEqual([["plugin.pieces", { machine: "box", plugin: "standup" }]]);
+
+    tree = pageOf(view.pluginPage({}, "standup", cx));
+    expect(scrolls, "then the link scrolls to it").toHaveLength(1);
+    const adds = control(tree, "st-ppage-adds")!;
+    expect(texts(adds)).toContain("What it adds");
+    expect(texts(control(adds, "st-piece-workspace-0")!)).toEqual(["Workspace", "standup:ops", "Open"]);
+    expect(texts(control(adds, "st-piece-skill-1")!), "a skill opens nowhere, so it has no Open").toEqual(["Skill", "standup:deploy"]);
+    expect(control(adds, "st-piece-mod-2-slot"), "a mod that can't open here keeps a faded Open with the reason").toBeDefined();
+    control(adds, "st-piece-workspace-0-open")!.click!(null, cx);
+    expect(commands.at(-1)).toBe("workspace.open");
+    control(adds, "st-piece-mod-2-open")!.click?.(null, cx);
+    expect(commands.at(-1), "the faded Open does nothing").toBe("workspace.open");
+
+    pageOf(view.pluginPage({}, "standup", cx));
+    await drain();
+    expect(daemonCalls.slice(calls).filter(([m]) => m === "plugin.pieces"), "read once per machine and plugin").toHaveLength(1);
+  } finally {
+    record = false;
+    delete daemonAnswers["plugin.pieces"];
+  }
 });
