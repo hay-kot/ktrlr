@@ -401,3 +401,24 @@ fn a_first_version_database_gains_approvals_and_keeps_its_memories() {
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn renaming_a_scope_moves_its_memories_with_a_revision_each_and_leaves_other_scopes() {
+    let mut store = store();
+    let in_scope = |scope: &str| NewMemory { scope: scope.into(), paths: Vec::new(), cites: Vec::new(), ..new(scope) };
+    let (home, _) = store.add(in_scope("workspace/home"), None).unwrap();
+    let (homes, _) = store.add(in_scope("workspace/homes"), None).unwrap();
+    let (lab, _) = store.add(in_scope("workspace/lab"), None).unwrap();
+
+    let changes = store.rename_scope("workspace/home", "workspace/lab", "ktrl").unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(store.get(&home.id).unwrap().scope, "workspace/lab");
+    assert_eq!(store.get(&homes.id).unwrap().scope, "workspace/homes", "a scope that only starts the same stays");
+    assert_eq!(store.get(&lab.id).unwrap().scope, "workspace/lab", "a memory already in the target stays");
+    let revisions = store.revisions(&home.id).unwrap();
+    assert_eq!((revisions.len(), revisions[0].by.as_str(), revisions[0].before["scope"].as_str()), (1, "ktrl", Some("workspace/home")));
+
+    assert!(store.rename_scope("workspace/lab", "workspace/lab", "ktrl").unwrap().is_empty());
+    assert!(matches!(store.rename_scope("workspace/lab", "workspace/", "ktrl"), Err(MemoryError::Invalid(_))));
+    assert_eq!(store.get(&lab.id).unwrap().scope, "workspace/lab", "a refused rename changes nothing");
+}

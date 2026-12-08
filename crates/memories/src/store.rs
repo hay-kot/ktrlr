@@ -298,6 +298,30 @@ impl MemoryStore {
         Ok((memory.clone(), Change::Updated(memory)))
     }
 
+    /// Moves every memory in scope `from` to scope `to`, in one transaction, each with a revision so its history shows the move.
+    /// Used when the piece a scope names is renamed (`workspace/<key>`). Memories already in `to` stay: a memory is its own record,
+    /// so the two sets join without duplicates.
+    pub fn rename_scope(&mut self, from: &str, to: &str, by: &str) -> Result<Vec<Change>, MemoryError> {
+        let to = parse_scope(to)?;
+        if from == to {
+            return Ok(Vec::new());
+        }
+        let now = (self.clock)();
+        let tx = self.conn.transaction()?;
+        let ids: Vec<String> = tx.prepare("SELECT id FROM memories WHERE scope = ?1 ORDER BY id")?.query_map([from], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let update = MemoryUpdate { scope: Some(to), ..MemoryUpdate::default() };
+        let mut changes = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let before = get(&tx, id)?;
+            let mut old = Map::new();
+            apply(&tx, &mut self.ids, &before, by, &update, now, &mut old)?;
+            finish(&tx, id, by, now, old)?;
+            changes.push(Change::Updated(get(&tx, id)?));
+        }
+        tx.commit()?;
+        Ok(changes)
+    }
+
     /// Undoes every revision from `rev` on, newest first, as one new revision.
     pub fn revert(&mut self, id: &str, by: &str, rev: u32) -> Result<(Memory, Change), MemoryError> {
         let now = (self.clock)();
