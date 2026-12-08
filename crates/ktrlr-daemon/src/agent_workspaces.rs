@@ -761,6 +761,92 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
     Ok(WorkspaceDeleteOut { id: id.to_string(), machine: LOCAL.to_owned(), chats_deleted: u32::try_from(chats.len()).unwrap_or(u32::MAX), trashed })
 }
 
+/// Changes a workspace's key from `from` to `to` (`piece.rename`): renames its folder in the root and its Drive project, and moves its
+/// chats, schedule states, tags and memories. Refused for an external workspace, which is keyed by its path, and while any chat of the
+/// workspace could be resumed: the agent keeps a chat's conversation by its folder, so a resume after the move would not find it.
+///
+/// The write guard, the scheduler's turn and the reload guard are held throughout, so no edit, fire or reload sees the folder moved
+/// while its rows are not. Each step is undone when a later one fails.
+pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
+    ::workspaces::write::validate_dir_name(to).map_err(write_error)?;
+    {
+        let _write = lock(&inner.workspaces.write_guard);
+        let _turn = crate::scheduler::hold_turn(inner);
+        let _no_reload = lock(&inner.workspaces.reload_guard);
+        let id = WorkspaceId::new(LOCAL, from);
+        let (external, from_dir) = {
+            let service = lock(&inner.workspaces.service);
+            let status = service.store.as_ref().and_then(|store| store.status(from)).ok_or_else(|| not_found(&id))?;
+            (status.external, status.path.clone())
+        };
+        if external {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external: it is keyed by its folder's path, which ktrlr does not rename")));
+        }
+        let to_dir = writable_root(inner)?.join(to);
+        if to_dir.exists() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} already exists", to_dir.display())).hint("pick another name"));
+        }
+        let resumable: Vec<String> = workspace_chats(inner, from)
+            .into_iter()
+            .filter(|chat| matches!(chat.state, sessions::State::Active | sessions::State::Stopped | sessions::State::Creating))
+            .map(|chat| format!("{} ({})", chat.name, chat.id))
+            .collect();
+        if !resumable.is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} has chats that could be resumed: {}", resumable.join(", ")))
+                .hint("the agent finds a chat's conversation by its folder, so a rename would cut them off: delete them first with ktrl session delete <id>"));
+        }
+        move_workspace(inner, (from, &from_dir), (to, &to_dir))?;
+    }
+    written(inner, to).map(drop)
+}
+
+fn move_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_dir): (&str, &Path)) -> Result<(), RpcError> {
+    let drive = crate::drive::root(inner);
+    let (from_project, to_project) = (format!("workspaces/{from}"), format!("workspaces/{to}"));
+    let (from_scope, to_scope) = (format!("workspace/{from}"), format!("workspace/{to}"));
+    let unavailable = |what: &str, e: &dyn std::fmt::Display| RpcError::new(ErrorKind::Unavailable, format!("cannot {what}: {e}")).hint("nothing changed");
+    let mut state = inner.state();
+    std::fs::rename(from_dir, to_dir).map_err(|e| unavailable(&format!("rename {}", from_dir.display()), &e))?;
+    let undo_folder = || {
+        if let Err(e) = std::fs::rename(to_dir, from_dir) {
+            tracing::error!(error = %e, from = %to_dir.display(), "cannot move a workspace folder back after its rename failed");
+        }
+    };
+    let moved_project = match drive.rename_project(&from_project, &to_project) {
+        Ok(moved) => moved,
+        Err(e) => {
+            undo_folder();
+            return Err(unavailable("rename the Drive project", &e));
+        }
+    };
+    let undo_project = || {
+        if moved_project && let Err(e) = drive.rename_project(&to_project, &from_project) {
+            tracing::error!(error = %e, project = to_project, "cannot move a Drive project back after a workspace rename failed");
+        }
+    };
+    let dirs = (from_dir.to_string_lossy().into_owned(), to_dir.to_string_lossy().into_owned());
+    if let Err(e) = state.sessions.rename_workspace(sessions::LOCAL_MACHINE, (from, &dirs.0), (to, &dirs.1)) {
+        undo_project();
+        undo_folder();
+        return Err(crate::errors::session_error(e));
+    }
+    let changes = match state.memories.rename_scope(&from_scope, &to_scope, "piece.rename") {
+        Ok(changes) => changes,
+        Err(e) => {
+            if let Err(undo) = state.sessions.rename_workspace(sessions::LOCAL_MACHINE, (to, &dirs.1), (from, &dirs.0)) {
+                tracing::error!(error = %undo, from = to, to = from, "cannot move a workspace's session rows back after its rename failed");
+            }
+            undo_project();
+            undo_folder();
+            return Err(unavailable("move the workspace's memories", &e));
+        }
+    };
+    for change in changes {
+        crate::memories::publish(&mut state.hub, change);
+    }
+    Ok(())
+}
+
 /// A deleted workspace's tags go with it, and its schedules' too, as an inbox's go with inbox.delete. A folder that someone
 /// removes outside the daemon keeps them, so it finds them again when it comes back.
 fn forget_tags(inner: &Arc<Inner>, key: &str) -> Result<(), RpcError> {

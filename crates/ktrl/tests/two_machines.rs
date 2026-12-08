@@ -5217,3 +5217,18 @@ fn two_machines_conversation_attach() {
     c.ktrl("send", &[&Fixture::qualified(), "look", "--attach", &path]);
     wait_for("the remote claude to read the path", || c.remote_stdin().contains(&path));
 }
+
+#[test]
+fn two_machines_piece_rename() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let out = local.json(&["piece", "rename", "workspace", "same", "moved", "--machine", REMOTE]);
+    assert_eq!((out["machine"].as_str(), out["from"].as_str(), out["to"].as_str()), (Some(REMOTE), Some("same"), Some("moved")), "{out}");
+    assert!(out["backup"].as_str().unwrap().starts_with(remote.path("").to_str().unwrap()), "the backup is in box's data home: {out}");
+    assert!(remote.path("config/workspaces/moved/agent-workspace.yaml").is_file() && !remote.path("config/workspaces/same").exists());
+    assert!(local.path("config/workspaces/same").is_dir() && !local.path("config/workspaces/moved").exists(), "the local workspace of the same key stays");
+
+    let nowhere = local.run(&["piece", "rename", "workspace", "same", "moved", "--machine", "nowhere"]);
+    assert_ne!(nowhere.status.code(), Some(0), "{}", stderr(&nowhere));
+    assert!(local.path("config/workspaces/same").is_dir(), "nothing changed");
+}

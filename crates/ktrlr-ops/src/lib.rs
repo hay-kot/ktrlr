@@ -284,6 +284,7 @@ impl Catalog {
                 info::<agent::workspaces::WorkspaceUpdate>(),
                 info::<agent::workspaces::WorkspaceDelete>(),
                 info::<agent::workspaces::WorkspaceAdd>(),
+                info::<agent::pieces::PieceRename>(),
                 info::<agent::schedules::ScheduleList>(),
                 info::<agent::schedules::SchedulePause>(),
                 info::<agent::schedules::ScheduleResume>(),

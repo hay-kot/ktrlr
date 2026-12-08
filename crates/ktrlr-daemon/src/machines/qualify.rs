@@ -596,7 +596,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if matches!(method, "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.list" | "file.watch") {
+    } else if matches!(method, "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.list" | "file.watch" | "piece.rename") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

@@ -7,7 +7,7 @@
 //! holds two. `gh` runs with the lock released.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -924,6 +924,14 @@ fn refuse(inner: &Arc<Inner>, stem: &str, error: &str, text: Option<String>) {
 fn remove(inner: &Arc<Inner>, stem: &str) {
     let _ = std::fs::remove_file(error_file(inner, stem));
     let mut state = inner.state();
+    if let Err(e) = state.inbox.store.kv_retain_nodes(stem, &[]) {
+        tracing::warn!(error = %e, workflow = stem, "cannot drop the kv rows of a removed workflow");
+    }
+    forget(&mut state, stem);
+}
+
+/// Takes a workflow out of memory, so it has no sources to poll, and tells subscribers. Its rows stay.
+fn forget(state: &mut State, stem: &str) {
     state.inbox.workflows.remove(stem);
     state.inbox.errors.remove(stem);
     state.inbox.read_text.remove(stem);
@@ -931,9 +939,6 @@ fn remove(inner: &Arc<Inner>, stem: &str) {
     state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     state.inbox.notify_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     state.inbox.start_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
-    if let Err(e) = state.inbox.store.kv_retain_nodes(stem, &[]) {
-        tracing::warn!(error = %e, workflow = stem, "cannot drop the kv rows of a removed workflow");
-    }
     sync_sources(&mut state.inbox);
     state.hub.publish(
         Topic::Inbox,
@@ -1170,6 +1175,60 @@ fn workflow_rename(
         machine: LOCAL.to_owned(),
         title: title.to_owned(),
     })
+}
+
+/// The machines a workflow's start nodes start sessions on, this one included: where its live sessions can be.
+pub(crate) fn start_machines(inner: &Inner, id: &str) -> BTreeSet<String> {
+    let state = inner.state();
+    let starts = state.inbox.workflows.get(id).into_iter().flat_map(|workflow| workflow.nodes.iter());
+    let mut machines: BTreeSet<String> = starts.filter_map(|node| match &node.kind { NodeKind::Start(start) => start.machine().map(str::to_owned), _ => None }).collect();
+    machines.insert(LOCAL.to_owned());
+    machines
+}
+
+/// Changes a workflow's id from `from` to `to` (`piece.rename`): moves its rows in `inbox.db` and `sessions.db`, then its file.
+/// The caller has checked the ids and that no session of the workflow is live.
+///
+/// The reload guard is held throughout: a reload that saw the old file gone before the rows moved would delete its `kv` rows.
+/// The old id leaves memory under the same state lock as the row move, so a poll of the old id still in flight finds no source
+/// when it settles and writes nothing under the old id.
+pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
+    {
+        let _no_reload = lock(&inner.inbox.reloading);
+        let (from_file, to_file) = (workflow_file(inner, from), workflow_file(inner, to));
+        if !from_file.is_file() {
+            return Err(no_workflow(from));
+        }
+        if to_file.exists() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {to:?} already exists")).hint("pick another id"));
+        }
+        let mut state = inner.state();
+        state.inbox.store.rename_workflow(from, to).map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
+        if let Err(e) = state.sessions.rename_workflow(LOCAL_MACHINE, from, to, crate::workflow_starts::NODE_PROP) {
+            undo_inbox_rename(&mut state, to, from);
+            return Err(session_error(e));
+        }
+        if let Err(e) = std::fs::rename(&from_file, &to_file) {
+            undo_inbox_rename(&mut state, to, from);
+            if let Err(undo) = state.sessions.rename_workflow(LOCAL_MACHINE, to, from, crate::workflow_starts::NODE_PROP) {
+                tracing::error!(error = %undo, from, to, "cannot move a workflow's session rows back after its file did not move");
+            }
+            return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot rename the workflow file: {e}")).hint("nothing changed"));
+        }
+        let _ = std::fs::remove_file(error_file(inner, from));
+        forget(&mut state, from);
+        for (id, tags) in [(from, Vec::new()), (to, state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, to)).unwrap_or_default())] {
+            state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "workflow", "id": id, "tags": tags }));
+        }
+    }
+    reload(inner);
+    Ok(())
+}
+
+fn undo_inbox_rename(state: &mut State, from: &str, to: &str) {
+    if let Err(e) = state.inbox.store.rename_workflow(from, to) {
+        tracing::error!(error = %e, from, to, "cannot move a workflow's inbox rows back after its rename failed");
+    }
 }
 
 fn absolute_path(path: &std::path::Path) -> String {

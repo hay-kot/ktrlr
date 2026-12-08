@@ -18147,6 +18147,105 @@
     },
     {
       "effect": "write",
+      "guidance": "Renames the workflow file or the workspace folder and moves everything its id keys: inbox items, unread marks, memberships, script kv and node state, tags, schedule state, chats, `workspace/<key>` memories and the `workspaces/<key>` Drive project. Copies inbox.db, sessions.db and memories.db to a backup folder first and answers it. Refused while a workflow has active sessions on any machine its start nodes use, and while a workspace has chats that could be resumed (active or stopped): the error names them. External workspaces are keyed by their path and cannot be renamed. To change only the title people see, use workflow.rename or workspace.update.",
+      "input_schema": {
+        "$defs": {
+          "PieceKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A workflow file, `workflows/<id>.yaml`.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "An agent workspace folder in the workspace root, `<root>/<key>`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "from": {
+            "description": "The piece's id now: a workflow id or a workspace key, on that machine.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/PieceKind",
+            "description": "What the piece is."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the piece. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The new id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "from",
+          "to"
+        ],
+        "title": "PieceRenameIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "piece.rename",
+      "output_schema": {
+        "$defs": {
+          "PieceKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A workflow file, `workflows/<id>.yaml`.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "An agent workspace folder in the workspace root, `<root>/<key>`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "backup": {
+            "description": "The folder on that machine that holds the copies of its databases taken before the rename.",
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/PieceKind"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "kind",
+          "from",
+          "to",
+          "backup"
+        ],
+        "title": "PieceRenameOut",
+        "type": "object"
+      },
+      "summary": "Change the id of a workflow or an agent workspace and move all of its state",
+      "toolset": "pieces"
+    },
+    {
+      "effect": "write",
       "guidance": "Answer with every pin after the change. Pinning a pinned target changes nothing and does not move it; use pin.move for that. A pin of a terminal on this machine ends when core removes the terminal, because core reuses addresses; a terminal that exits and stays (kept) keeps its pin, and one labeled `ktrlr.keep=0` loses it when it exits. A pin of a terminal on another machine stays until it is unpinned. A session pin stays until the session is deleted or recycled; a stopped session keeps it. A machine that is offline loses no pin.",
       "input_schema": {
         "$defs": {

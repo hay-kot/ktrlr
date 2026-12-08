@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- `ktrl piece rename workflow|workspace <from> <to>` changes a workflow's id or a workspace's folder name and takes everything with it: inbox items and read marks, tags, schedule state, chats, memories and the workspace's Drive documents. It backs up the databases first. It refuses while the workflow has live sessions, or while the workspace has chats you could still resume, and names them.
+
 ### Improvements
 
 - Sessions and Chats read more calmly. A repo or workspace is a quiet muted label, without a letter tile or count, and each group keeps its space above it. Sessions sit a little in from their group's label, and a session's colour square moves to the end of its row. Group colours and the group Color row are gone.

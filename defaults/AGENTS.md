@@ -3253,7 +3253,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   it (an external workspace is only unregistered, its folder stays).
   `ktrl workspace add <path> [--machine box]` registers an existing folder with a
   valid manifest, outside the root, as an external workspace; the path is on that
-  machine. The root, and this
+  machine. `ktrl piece rename workflow|workspace <from> <to> [--machine box]`
+  changes a workflow's id or a workspace's folder name and moves everything the
+  id keys: inbox items and read marks, tags, schedule state, chats, memories and
+  the Drive project. It backs up the databases first and answers the backup
+  folder. It refuses while the workflow has live sessions, or while the workspace
+  has chats that could be resumed (the error names them), and refuses external
+  workspaces. The root, and this
   machine's overrides for external workspaces, are `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.

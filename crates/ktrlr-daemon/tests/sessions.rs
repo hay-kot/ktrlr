@@ -9046,3 +9046,97 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
     assert!(agents[0].argv.last().unwrap().contains("--settings claude-hooks.json"), "{:?}", agents[0].argv);
     assert_eq!(argv_flag(&agents[0], "--resume"), conversation);
 }
+
+fn inbox_counts(conn: &mut Conn) -> (u64, u64) {
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let row = &listed["inboxes"][0];
+    (row["unread"].as_u64().unwrap(), row["open"].as_u64().unwrap())
+}
+
+#[test]
+fn piece_rename_moves_a_workflows_items_marks_tags_and_start_history_and_refuses_while_a_session_is_live() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}"}}"#);
+    set_listing(&h, &format!("[{}]", build(1)));
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: home\n    prompt: \"Look at {{title}}\"\nwires:\n  - { from: builds, to: triage }\n");
+    write_workflow(&h, "ci", &text);
+    wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
+    set_listing(&h, &format!("[{}, {}]", build(1), build(2)));
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("a chat for the new build", || workflow_chats(&mut conn).len() == 1);
+    conn.call("inbox.seen", json!({"inbox": ci})).unwrap();
+    conn.call("tag.set", json!({"kind": "workflow", "id": "ci", "tags": ["builds"]})).unwrap();
+    let chat = workflow_chats(&mut conn)[0]["id"].as_str().unwrap().to_owned();
+
+    let rename = json!({"kind": "workflow", "from": "ci", "to": "builds"});
+    let refused = conn.call("piece.rename", rename.clone()).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    assert!(message(&refused).contains(&chat), "the error names the live session: {refused}");
+    assert!(h.paths.config_home.join("workflows/ci.yaml").is_file(), "a refused rename changes nothing");
+
+    conn.call("session.stop", json!({"session": chat})).unwrap();
+    let out = conn.call("piece.rename", rename).unwrap();
+    assert_eq!((out["kind"].as_str(), out["from"].as_str(), out["to"].as_str()), (Some("workflow"), Some("ci"), Some("builds")), "{out}");
+    let backup = PathBuf::from(out["backup"].as_str().unwrap());
+    assert!(["inbox.db", "sessions.db", "memories.db"].iter().all(|db| backup.join(db).is_file()), "{out}");
+    assert!(!h.paths.config_home.join("workflows/ci.yaml").exists() && h.paths.config_home.join("workflows/builds.yaml").is_file());
+    let rows = conn.call("workflow.list", json!({})).unwrap()["workflows"].clone();
+    let rows: Vec<(String, Value)> = rows.as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap().to_owned(), w["tags"].clone())).collect();
+    assert_eq!(rows, [("local/builds".to_owned(), json!(["builds"]))], "the tag follows the id");
+
+    let stopped = conn.call("session.show", json!({"session": chat})).unwrap();
+    assert_eq!(stopped["props"]["ktrlr.workflow"], "builds/triage", "{stopped}");
+
+    refresh_exec(&h, &mut conn, &ci);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(item_titles(&mut conn, &ci).len(), 2, "the poll under the new id finds its items, not new ones");
+    assert_eq!(inbox_counts(&mut conn), (0, 2), "the read marks stay");
+    assert_eq!(scheduled_chats(&mut conn).len(), 1, "no build starts a second chat");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workflow", "from": "ci", "to": "other"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workflow", "from": "builds", "to": "a/b"})).unwrap_err()), "invalid");
+}
+
+#[test]
+fn piece_rename_moves_a_workspaces_folder_schedule_state_memories_drive_and_tags_and_refuses_while_a_chat_could_resume() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    wait_until("the workspace to list", || workspace_ids(&mut conn) == [HOME]);
+    settle(&h);
+    conn.call("schedule.pause", schedule_ref("daily")).unwrap();
+    conn.call("tag.set", json!({"kind": "workspace", "id": HOME, "tags": ["ops"]})).unwrap();
+    conn.call("memory.add", json!({"title": "the homelab runs on box", "scope": "workspace/home"})).unwrap();
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/home", "local/drive/personal"]);
+    std::fs::write(h.paths.data_home.join("drive/workspaces/home/note.md"), "# note\n").unwrap();
+    conn.call("tag.set", json!({"kind": "drive", "id": "local/drive/workspaces/home/note.md", "tags": ["ops"]})).unwrap();
+    let chat = conn.call("session.create", json!({"name": "one", "workspace": HOME})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": chat})).unwrap();
+
+    let rename = json!({"kind": "workspace", "from": "home", "to": "lab"});
+    let refused = conn.call("piece.rename", rename.clone()).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    assert!(message(&refused).contains(bare(&chat)), "a stopped chat can still resume, and the error names it: {refused}");
+    assert!(root_of(&h).join("home").is_dir(), "a refused rename changes nothing");
+
+    conn.call("session.delete", json!({"session": chat})).unwrap();
+    let out = conn.call("piece.rename", rename).unwrap();
+    assert_eq!(out["to"], "lab", "{out}");
+    assert!(!root_of(&h).join("home").exists() && root_of(&h).join("lab/agent-workspace.yaml").is_file());
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/lab"]);
+
+    let row = conn.call("schedule.list", json!({})).unwrap()["schedules"][0].clone();
+    assert_eq!((row["workspace"].as_str(), row["paused"].as_bool()), (Some("local/workspace/lab"), Some(true)), "the schedule keeps its state: {row}");
+    assert_eq!(conn.call("workspace.list", json!({})).unwrap()["workspaces"][0]["tags"], json!(["ops"]));
+    assert_eq!(conn.call("memory.list", json!({"scope": "workspace/lab"})).unwrap()["memories"].as_array().unwrap().len(), 1);
+    assert!(conn.call("memory.list", json!({"scope": "workspace/home"})).unwrap()["memories"].as_array().unwrap().is_empty());
+    assert!(h.paths.data_home.join("drive/workspaces/lab/note.md").is_file() && !h.paths.data_home.join("drive/workspaces/home").exists());
+    let snapshot = h.conn().call("events.subscribe", json!({"topics": ["tags"]})).unwrap()["snapshot"]["tags"].clone();
+    let drive: Vec<&str> = snapshot.as_array().unwrap().iter().filter(|row| row["kind"] == "drive").map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(drive, ["local/drive/workspaces/lab/note.md"], "the Drive tag follows the document");
+
+    std::fs::create_dir_all(root_of(&h).join("taken")).unwrap();
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "lab", "to": "taken"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "lab", "to": ".hidden"})).unwrap_err()), "invalid");
+    assert!(root_of(&h).join("lab").is_dir());
+}

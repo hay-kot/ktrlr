@@ -277,6 +277,11 @@ pub(crate) fn wake(inner: &Arc<Inner>) {
 }
 
 /// Forgets the schedule states of a workspace that was deleted, so a workspace made again under the same name starts clean.
+/// Holds the scheduler's turn, so no tick, pause, resume or run now reads or writes a schedule state until the guard drops.
+pub(crate) fn hold_turn(inner: &Inner) -> std::sync::MutexGuard<'_, ()> {
+    lock(&inner.scheduler.turn)
+}
+
 pub(crate) fn forget_workspace(inner: &Arc<Inner>, key: &str) {
     if let Err(e) = inner.state().sessions.retain_schedule_states(LOCAL, key, &[]) {
         tracing::warn!(workspace = key, error = %e, "cannot forget schedule states");

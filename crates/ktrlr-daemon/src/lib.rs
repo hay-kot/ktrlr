@@ -40,6 +40,7 @@ mod repo_changes;
 mod repo_folders;
 mod repo_info;
 mod memories;
+mod pieces;
 mod user;
 mod workflow_starts;
 mod reviews;
@@ -108,6 +109,7 @@ pub fn all_handlers(router: &mut Router) {
     notification_handlers(router);
     item_tags::tag_handlers(router);
     workspace_handlers(router);
+    pieces::piece_handlers(router);
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
