@@ -4612,7 +4612,14 @@ use as a release.
   the app runs raises one toast whose Open goes there; what was wrong at start, or when
   a machine connects, shows only in Settings. A plugin no machine has opens All plugins, an
   anchor the page lacks opens its top, and a machine without the plugin gets the usual
-  pick. Each problem on the page links to its section, and Needs you's Open goes
+  pick. Sources' Browse sources (and Browse on a source row) opens
+  `app.settings {"section": "plugins:browse"}` (`machine` picks where installs go,
+  `source` reads that source at once; short form `app.settings:plugins:browse@box`): type a git URL,
+  `github.com/<owner>/<repo>` or folder, or pick a source the machine knows, and it
+  lists what the source's index offers (`plugin.catalog`) with Install, Open for one
+  already installed, or why one can't install. An install from a source the machine
+  doesn't trust waits on the page under Waiting for trust, with what it adds, until
+  Trust and install. Each problem on the page links to its section, and Needs you's Open goes
   there. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.

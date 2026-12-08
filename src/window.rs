@@ -8694,7 +8694,8 @@ impl AppWindow {
                     // A share of the window, so a big window gives the pages room, held between a
                     // size the two columns fit and one past which lines get too long to read. A
                     // fixed height: the dialog keeps its size from section to section.
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 0.8, "height": 0.85, "minWidth": 760, "maxWidth": 1180, "minHeight": 520, "maxHeight": 860, "props": { "section": section, "anchor": anchor, "machine": machine } });
+                    let source = Self::owned(a, "source");
+                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 0.8, "height": 0.85, "minWidth": 760, "maxWidth": 1180, "minHeight": 520, "maxHeight": 860, "props": { "section": section, "anchor": anchor, "machine": machine, "source": source } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;

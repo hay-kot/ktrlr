@@ -862,6 +862,7 @@ const pluginsView = () => {
   Object.assign(view, {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, installConfirm: null,
     inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
+    browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(),
   });
   return view;
 };
@@ -935,6 +936,92 @@ test("a source that waits for trust says what each install adds, and Trust goes 
     expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
     expect(disk.toasts).toEqual([{ title: "Couldn't install graveyard", body: "id taken by mine/graveyard. It still waits; trust the source again to retry.", level: "needs" }]);
     expect(view.installBusy).toEqual({});
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("Browse sources reads a source on the picked machine, installs from it, and an untrusted source waits there for Trust", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([pluginRow({ machine: "box", name: "graveyard", origin: "installed", enabled: true })], [], machines);
+  const known = { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: [], waiting: [], installed: [], removed: [] };
+  daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [known], machines } };
+  daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "box", source: "https://github.com/hay-kot/plugins", name: "hay-kot", commit: "0123456789abcdef", trusted: false, plugins: [
+    { name: "graveyard", title: "Graveyard", description: "Sweeps old branches.", version: "0.2.0", installed: "graveyard" },
+    { name: "feed", description: "Reads feeds.", version: "1.0.0", installed: null },
+    { name: "elsewhere", description: "", version: null, installed: null, problem: "its path is outside the repository" },
+  ] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    control(view.pluginsSection({}, plainCx), "st-psrc-browse-github.com/hay-kot/plugins")!.click!(null, plainCx);
+    await drain();
+    expect(view.section).toBe("plugins:browse");
+    expect(view.browseMachine, "a source row browses on its own machine").toBe("box");
+    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "box", source: "https://github.com/hay-kot/plugins" }]);
+
+    let tree = pageOf(view.pagePieces({}, plainCx));
+    const text = texts(tree);
+    expect(text).toContain("Install on box");
+    expect(text).toContain("https://github.com/hay-kot/plugins @ 0123456789ab");
+    expect(text).toContain("Not trusted on box yet: an install waits for you to trust the source.");
+    expect(text).toContain("its path is outside the repository");
+    expect(control(tree, "st-cat-open-box/https://github.com/hay-kot/plugins/graveyard"), "an installed plugin opens its page").toBeDefined();
+    expect(control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/elsewhere"), "one that can't install has no Install").toBeUndefined();
+
+    daemonAnswers["plugin.install"] = { ok: true, result: { machine: "box", plugin: "feed", row: null, needs_trust: { source: known.source, source_key: known.key, collection: "hay-kot", adds: {} } } };
+    daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [{ ...known, pending: ["feed"], waiting: [{ plugin: "feed", spec: `feed@${known.source}`, adds: { bin: ["bin/feed"] } }] }], machines } };
+    control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/feed")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.install", { machine: "box", spec: "feed@https://github.com/hay-kot/plugins" }]);
+    tree = pageOf(view.pagePieces({}, plainCx));
+    expect(texts(control(tree, "st-browse-waiting")!)).toContain("feed: Adds command on PATH bin/feed.");
+    expect(texts(tree)).toContain("Waiting for trust");
+
+    daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: ["feed"], failed: [] } };
+    control(tree, "st-src-trust-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
+
+    control(tree, "st-cat-open-box/https://github.com/hay-kot/plugins/graveyard")!.click!(null, plainCx);
+    expect([view.section, view.pluginMachine.graveyard]).toEqual(["plugin:graveyard", "box"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("Browse sources installs on this computer by default, refuses quietly on an empty source, and says when a read fails", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  pluginLists([], []);
+  daemonAnswers["plugin.catalog"] = { ok: false, error: { kind: "invalid", message: "no ktrlr-plugins.yaml at /srv/none" } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    view.openBrowse(null, null, plainCx);
+    view.readCatalog("   ", plainCx);
+    expect(daemonCalls.filter(([m]) => m === "plugin.catalog")).toEqual([]);
+    view.browseField.set_value("/srv/none");
+    control(pageOf(view.pagePieces({}, plainCx)), "st-browse-read")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "local", source: "/srv/none" }]);
+    expect(texts(pageOf(view.pagePieces({}, plainCx)))).toContain("Couldn't read the source: no ktrlr-plugins.yaml at /srv/none");
+
+    daemonCalls.length = 0;
+    const linked = pluginsView();
+    Object.assign(linked, { section: "plugins:browse", browseMachine: "local", browseAsk: "/srv/linked" });
+    linked.readShownSection(plainCx);
+    await drain();
+    expect(daemonCalls, "app.settings' source is read as the page opens").toContainEqual(["plugin.catalog", { machine: "local", source: "/srv/linked" }]);
+    expect(linked.browseField.value()).toBe("/srv/linked");
   } finally {
     record = false;
     daemonAnswers = {};

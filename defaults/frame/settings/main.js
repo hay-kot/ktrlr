@@ -89,6 +89,10 @@ const shownGroups = () => {
 };
 
 // A plugin's page is the section `plugin:<id>`; the id is the collection index's name.
+// The page under All plugins that reads a source's index and installs from it.
+const BROWSE = "plugins:browse";
+// Every page that shows plugin data: All plugins, Browse sources and each plugin's page.
+const pluginsShown = (section) => section === "plugins" || section === BROWSE || pluginPageId(section) !== null;
 const pluginPageId = (section) => (typeof section === "string" && /^plugin:[a-z0-9-]+$/.test(section) ? section.slice("plugin:".length) : null);
 
 // settings.json drive.reader: the defaults and ranges match `Reader` in src/settings.rs.
@@ -197,7 +201,7 @@ const DEFAULT_UI_FONT = "Inter";
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = shownSections().some((s) => s.id === asked) || pluginPageId(asked) ? asked : "setup";
+    this.section = shownSections().some((s) => s.id === asked) || pluginPageId(asked) || asked === BROWSE ? asked : "setup";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -252,6 +256,14 @@ export default class Settings extends View {
     this.releasesWidth = 0;
     // app.whats_new opens Updates at its release notes.
     this.revealNotes = this.section === "updates" && props()?.anchor === "notes";
+    this.browseMachine = this.section === BROWSE ? props()?.machine ?? null : null; // the machine installs go to; null: this computer
+    this.catalogs = {}; // "machine\nsource" -> { loading } | { catalog } | { error }, for the source Browse shows on that machine
+    this.browseSource = null; // the source Browse shows, as typed or picked
+    this.browseAsk = this.section === BROWSE ? props()?.source ?? null : null; // app.settings' source, read once the page opens
+    this.browseField = InputState.new({ placeholder: "Git URL, github.com/owner/repo or folder" });
+    this.browseField.on("focus", (_e, cx) => { this.browseFocused = true; cx.notify(); });
+    this.browseField.on("blur", (_e, cx) => { this.browseFocused = false; cx.notify(); });
+    this.browseField.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
     const linked = pluginPageId(this.section);
     if (linked) {
       const { anchor, machine } = props() ?? {};
@@ -929,6 +941,10 @@ export default class Settings extends View {
     if (this.section === "updates") this.loadReleaseNotes(cx);
     // The nav lists plugins on every page, so they are read whatever page Settings opened on.
     this.loadPlugins(cx);
+    if (this.browseAsk) {
+      this.readCatalog(this.browseAsk, cx);
+      this.browseAsk = null;
+    }
   }
 
   runSetupChecks(cx) {
@@ -1908,13 +1924,16 @@ export default class Settings extends View {
         const about = v_flex().gap(2).child(line(list[0].source, true))
           .child(line(trusted.length ? `Trusted on ${trusted.join(", ")}.` : "Not trusted on any machine."))
           .when(installedFrom.length > 0, (el) => el.child(line(`Installed from it: ${installedFrom.join(", ")}.`)));
-        return div().id(`st-psrc-s-${key}`).w_full().child(this.row(t, list[0].name || list[0].source, about, div()));
+        const browse = this.button(t, `st-psrc-browse-${key}`, "Browse", (_e, cx) => this.openBrowse(list[0].machine, list[0].source, cx));
+        return div().id(`st-psrc-s-${key}`).w_full().child(this.row(t, list[0].name || list[0].source, about, browse));
       }),
     ];
     return v_flex().id("st-pblock-sources").w_full()
-      .child(this.heading(t, "Sources"))
+      .child(h_flex().w_full().items_center().justify_between()
+        .child(this.heading(t, "Sources"))
+        .child(div().pb(8).child(this.button(t, "st-psrc-browse", "Browse sources", (_e, cx) => this.openBrowse(null, null, cx)))))
       .child(rows.length ? this.card(t, rows) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No collections yet. The daemon makes a default one when it starts."))
-      .child(this.caption(t, "Add a collection with `ktrl plugin collection add <folder>`, and install from a source with `ktrl plugin install <source>`."));
+      .child(this.caption(t, "Add a collection with `ktrl plugin collection add <folder>`. Browse sources reads what a source offers and installs from it."));
   }
 
   // One line under the page for the machines that didn't answer, the errors on hover (the Drive strip's rule).
@@ -1940,6 +1959,164 @@ export default class Settings extends View {
       .child(this.sourcesBlock(t, data))
       .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)))
       .children([this.unreachableStrip(t, "st-plugins-down", data)].filter(Boolean));
+  }
+
+  // Browse sources -------------------------------------------------------------
+
+  openBrowse(machine, source, cx) {
+    this.browseMachine = machine;
+    this.open(BROWSE, cx);
+    if (source) this.readCatalog(source, cx);
+  }
+
+  // The machine Browse installs on: the one picked while it answers, else this computer, else the first that answers.
+  browseOn(data) {
+    const up = data.machines.filter((m) => m.state === "connected").map((m) => m.name);
+    if (this.browseMachine && data.machines.some((m) => m.name === this.browseMachine)) return this.browseMachine;
+    return up.includes("local") || !up.length ? "local" : up[0];
+  }
+
+  catalogKey(machine, source) {
+    return `${machine}\n${source}`;
+  }
+
+  // Reads a source's index on the machine Browse installs on; the last good list stays while a new read runs.
+  readCatalog(source, cx) {
+    const text = String(source ?? "").trim();
+    if (!text) return;
+    const machine = this.browseOn(this.pluginData ?? { machines: [] });
+    this.browseSource = text;
+    if (this.browseField.value() !== text) this.browseField.set_value(text);
+    const key = this.catalogKey(machine, text);
+    this.catalogs[key] = { ...this.catalogs[key], loading: true, error: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin.catalog", { machine, source: text });
+      this.catalogs[key] = answer.ok
+        ? { catalog: answer.result, loading: false, error: null }
+        : { ...this.catalogs[key], loading: false, error: answer.error?.message || "The daemon didn't answer." };
+      cx.notify();
+    });
+  }
+
+  pickBrowseMachine(machine, cx) {
+    this.browseMachine = machine;
+    this.picking = null;
+    this.handle.focus();
+    if (this.browseSource) this.readCatalog(this.browseSource, cx);
+    cx.notify();
+  }
+
+  // Installs one plugin of the catalog. A source the machine doesn't trust installs nothing yet: the request waits on this page
+  // under "Waiting for trust", where Trust and install finishes it.
+  installFromCatalog(machine, catalog, entry, cx) {
+    const key = `install:${machine}/${catalog.source}/${entry.name}`;
+    if (key in this.installBusy) return;
+    this.installBusy[key] = "install";
+    cx.notify();
+    cx.spawn(async () => {
+      const answer = await daemonCall("plugin.install", { machine, spec: `${entry.name}@${catalog.source}` });
+      delete this.installBusy[key];
+      if (!answer.ok) {
+        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
+        notify({ title: `Couldn't install ${entry.title || entry.name}`, body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+      }
+      this.loadPlugins(cx);
+      this.readCatalog(catalog.source, cx);
+    });
+  }
+
+  browseMachinePicker(t, data, machine, down) {
+    const label = `Install on ${this.machineInText(machine)}`;
+    if (data.machines.length < 2) return div().id("st-browse-machine").flex_none().text_size(TEXT.body).text_color(t.dim).child(label);
+    const pick = "st-browse-machine";
+    const { open, trigger } = this.pickerButton(t, pick, label, false);
+    const choices = data.machines.map((m) => [m.name, down.has(m.name) ? `${this.machineLabel(m.name)} · unreachable` : this.machineLabel(m.name), (cx) => this.pickBrowseMachine(m.name, cx), m.name === machine]);
+    return Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
+  }
+
+  // The source field, with the sources the machine knows as one-click picks.
+  browseSourceBlock(t, data, machine, down) {
+    const known = (data.sources ?? []).filter((s) => s.machine === machine);
+    const field = h_flex().w_full().gap(6).items_center()
+      .child(Input.new(this.browseField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.browseFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+      .child(this.button(t, "st-browse-read", "Read", (_e, cx) => this.readCatalog(this.browseField.value(), cx), down.has(machine), true));
+    return v_flex().id("st-browse-source").w_full().gap(8)
+      .child(this.heading(t, "Source"))
+      .child(div().w_full().px(2).child(field))
+      .when(known.length > 0, (el) => el.child(h_flex().w_full().px(2).gap(6).flex_wrap()
+        .children(known.map((s) => this.button(t, `st-browse-known-${s.key}`, s.name || s.source, (_e, cx) => this.readCatalog(s.source, cx), down.has(machine))))));
+  }
+
+  // One plugin the source offers: installed (open its page), waiting for trust, not installable (why), or Install.
+  catalogRow(t, machine, catalog, entry, waiting, down) {
+    const key = `${machine}/${catalog.source}/${entry.name}`;
+    const busy = `install:${key}` in this.installBusy;
+    const title = h_flex().gap(8).items_center().flex_wrap()
+      .child(entry.title || entry.name)
+      .when(Boolean(entry.title) && entry.title !== entry.name, (el) => el.child(div().font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(entry.name)))
+      .when(Boolean(entry.version), (el) => el.child(Chip.new(`st-cat-ver-${key}`, { label: entry.version })));
+    const about = v_flex().gap(2)
+      .when(Boolean(entry.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(entry.description)))
+      .when(Boolean(entry.problem), (el) => el.child(div().id(`st-cat-p-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(entry.problem)));
+    const control = entry.installed
+      ? this.button(t, `st-cat-open-${key}`, "Open", (_e, cx) => this.openPluginOn(entry.installed, machine, cx))
+      : waiting ? div().id(`st-cat-wait-${key}`).flex_none().text_size(TEXT.body).text_color(t[LEVEL.needs.token]).child("Waiting for trust")
+      : entry.problem ? div()
+      : this.button(t, `st-cat-install-${key}`, busy ? "Installing..." : "Install", (_e, cx) => this.installFromCatalog(machine, catalog, entry, cx), busy || down.has(machine), true);
+    return div().id(`st-cat-row-${key}`).w_full().child(this.row(t, title, about, control));
+  }
+
+  catalogBlock(t, data, machine, down) {
+    if (!this.browseSource) return null;
+    const read = this.catalogs[this.catalogKey(machine, this.browseSource)] ?? { loading: true };
+    const catalog = read.catalog;
+    const block = v_flex().id("st-browse-catalog").w_full();
+    if (!catalog) {
+      return block.child(this.heading(t, "Plugins"))
+        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(read.error ? t.danger : t.dim).child(read.error ? `Couldn't read the source: ${read.error}` : "Reading..."));
+    }
+    const pending = new Set((data.sources ?? []).filter((s) => s.machine === machine && !s.trusted).flatMap((s) => s.pending ?? []));
+    const trust = catalog.trusted ? `Trusted on ${this.machineInText(machine)}.` : `Not trusted on ${this.machineInText(machine)} yet: an install waits for you to trust the source.`;
+    return block
+      .child(h_flex().w_full().gap(8).items_center()
+        .child(this.heading(t, catalog.name || catalog.source, catalog.plugins.length))
+        .child(div().pb(8).child(Chip.new("st-browse-trust", { label: catalog.trusted ? "Trusted" : "Not trusted", tone: catalog.trusted ? "success" : "neutral" }))))
+      .child(div().px(2).pb(2).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(catalog.commit ? `${catalog.source} @ ${catalog.commit.slice(0, 12)}` : catalog.source))
+      .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(trust))
+      .child(catalog.plugins.length
+        ? this.card(t, catalog.plugins.map((entry) => this.catalogRow(t, machine, catalog, entry, pending.has(entry.name), down)))
+        : div().px(2).text_size(TEXT.body).text_color(t.dim).child("The source's index lists no plugins."))
+      .when(Boolean(read.error), (el) => el.child(this.caption(t, `Couldn't read it again: ${read.error}`)))
+      .when(Boolean(read.loading), (el) => el.child(this.caption(t, "Reading...")));
+  }
+
+  browsePage(t, cx) {
+    this.keepPluginsFresh(cx);
+    const data = this.pluginData;
+    if (!data) return [div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...")];
+    const down = this.downMachines(data);
+    const machine = this.browseOn(data);
+    const waiting = this.waitingSources(data).filter((s) => s.machine === machine);
+    const crumb = h_flex().gap(6).items_center().text_size(TEXT.body).text_color(t.dim)
+      .child(div().id("st-browse-back").cursor_pointer().text_color(t.muted).hover((st) => st.text_color(t.foreground))
+        .on_click((_e, cx) => this.open("plugins", cx)).child("All plugins"))
+      .child("/")
+      .child("Browse sources");
+    const header = v_flex().id("st-browse-header").w_full().gap(8)
+      .child(crumb)
+      .child(h_flex().w_full().gap(12).items_center().justify_between()
+        .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Browse sources"))
+        .child(this.browseMachinePicker(t, data, machine, down)))
+      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted)
+        .child("Read what a source offers and install a plugin on a machine. A source the machine doesn't trust yet installs nothing until you trust it below."));
+    return [
+      header,
+      this.browseSourceBlock(t, data, machine, down),
+      waiting.length ? v_flex().id("st-browse-waiting").w_full().child(this.heading(t, "Waiting for trust")).child(this.card(t, waiting.map((s) => this.waitingRow(t, s, down.has(machine))))) : null,
+      this.catalogBlock(t, data, machine, down),
+      this.unreachableStrip(t, "st-browse-down", data),
+    ].filter(Boolean);
   }
 
   // A plugin's page ------------------------------------------------------------
@@ -2160,6 +2337,7 @@ export default class Settings extends View {
   pagePieces(t, cx) {
     const id = pluginPageId(this.section);
     if (id) return this.pluginPage(t, id, cx);
+    if (this.section === BROWSE) return this.browsePage(t, cx);
     return [
       this.section === "setup" ? this.setupSection(t, cx)
       : this.section === "look" ? this.look(t, cx)
@@ -2946,7 +3124,7 @@ export default class Settings extends View {
     if (id === "setup") this.runSetupChecks(cx);
     if (id === "config") this.loadConfig(this.configMachine, cx);
     if (id === "updates") this.loadReleaseNotes(cx);
-    if (id === "plugins" || pluginPageId(id)) {
+    if (pluginsShown(id)) {
       this.installConfirm = null;
       this.inputEdit = null;
       this.loadPlugins(cx);
@@ -3088,8 +3266,8 @@ export default class Settings extends View {
               .when(e.faded, (el) => el.opacity(FADE.inactive).tooltip("Off on every machine now. It leaves this list the next time Settings opens."));
           }
           const s = item.section;
-          // A plugin page with no entry of its own (off everywhere) keeps All plugins selected.
-          const on = s.id === this.section || (s.id === "plugins" && Boolean(page) && !listed);
+          // Browse sources, and a plugin page with no entry of its own (off everywhere), keep All plugins selected.
+          const on = s.id === this.section || (s.id === "plugins" && ((Boolean(page) && !listed) || this.section === BROWSE));
           return this.navRow(t, s.id, on, s.title, s.icon)
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(RADIUS.sm).bg(t.accent)));
         }))));
@@ -3145,6 +3323,7 @@ export default class Settings extends View {
         if (k === "escape") {
           if (this.picking) this.picking = null;
           else if (this.navText() || this.navFilterFocused) this.clearNavFilter(cx);
+          else if (this.browseFocused) this.browseFocused = false;
           else return this.close();
           this.handle.focus();
         } else if ((k === "up" || k === "down") && navKeys) {

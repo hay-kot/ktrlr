@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Settings has a Browse sources page under All plugins. Type a git URL, `github.com/owner/repo` or folder, or pick a source a machine already knows, and it lists what the source offers with Install, Open for a plugin already installed, or why one can't install. Pick the machine to install on. An install from a source that machine doesn't trust yet waits on the page with what it adds until you choose Trust and install. Sources on All plugins has a Browse button for each source.
+
 ## [0.1.174] - 2026-12-08
 
 ### Features
