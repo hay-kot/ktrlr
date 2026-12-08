@@ -150,6 +150,9 @@ pub struct SourceRow {
     pub trusted: bool,
     /// Ids waiting for the person to trust the source on the machine.
     pub pending: Vec<String>,
+    /// The same installs with what each adds, for the person to read before they trust the source.
+    #[serde(default)]
+    pub waiting: Vec<WaitingInstall>,
     /// Ids installed from it.
     pub installed: Vec<String>,
     /// Ids removed from the machine on purpose with plugin.remove and not installed since.
@@ -166,6 +169,16 @@ pub struct SourceListIn {
 }
 
 impl Validate for SourceListIn {}
+
+/// An install that waits for the person to trust its source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingInstall {
+    /// The id it installs as.
+    pub plugin: String,
+    /// What was asked for: `<plugin>@<source>[:<version>|#<ref>]`.
+    pub spec: String,
+    pub adds: PluginAdds,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SourceListOut {

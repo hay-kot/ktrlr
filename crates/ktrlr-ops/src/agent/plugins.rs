@@ -108,6 +108,9 @@ pub struct InstalledFrom {
     pub commit: Option<String>,
     /// An update keeps this version or ref; an unpinned install follows the default branch.
     pub pinned: bool,
+    /// Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.
+    #[serde(default)]
+    pub live_chats: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

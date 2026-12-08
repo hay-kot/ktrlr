@@ -20292,6 +20292,14 @@
                   "null"
                 ]
               },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
                 "type": "boolean"
@@ -20756,6 +20764,14 @@
                   "null"
                 ]
               },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
                 "type": "boolean"
@@ -20972,6 +20988,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
@@ -21231,6 +21255,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
@@ -21577,6 +21609,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
@@ -22129,6 +22169,14 @@
                   "null"
                 ]
               },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
                 "type": "boolean"
@@ -22350,6 +22398,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
@@ -22636,6 +22692,14 @@
                   "null"
                 ]
               },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
                 "type": "boolean"
@@ -22877,6 +22941,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
@@ -24686,6 +24758,41 @@
       "name": "plugin_source.list",
       "output_schema": {
         "$defs": {
+          "AddedWorkflow": {
+            "description": "A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nodes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "AddedWorkspace": {
+            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "command"
+            ],
+            "type": "object"
+          },
           "LinkState": {
             "description": "The state of the daemon's link to a machine.",
             "oneOf": [
@@ -24770,6 +24877,74 @@
             ],
             "type": "object"
           },
+          "PluginAdds": {
+            "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
+            "properties": {
+              "bin": {
+                "description": "Executables its plugin.yaml puts on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mcps": {
+                "description": "MCP servers its plugin.yaml defines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "requires": {
+                "default": [],
+                "description": "The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on\nthe machine is a `requires_plugin` problem on its row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workflows": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkflow"
+                },
+                "type": "array"
+              },
+              "workspaces": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkspace"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workspaces",
+              "workflows",
+              "schedules",
+              "mcps",
+              "mods",
+              "skills",
+              "bin"
+            ],
+            "type": "object"
+          },
           "SourceRow": {
             "description": "One source a machine knows: one it trusts, or one an install named.",
             "properties": {
@@ -24816,6 +24991,14 @@
               },
               "trusted": {
                 "type": "boolean"
+              },
+              "waiting": {
+                "default": [],
+                "description": "The same installs with what each adds, for the person to read before they trust the source.",
+                "items": {
+                  "$ref": "#/$defs/WaitingInstall"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -24831,6 +25014,28 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WaitingInstall": {
+            "description": "An install that waits for the person to trust its source.",
+            "properties": {
+              "adds": {
+                "$ref": "#/$defs/PluginAdds"
+              },
+              "plugin": {
+                "description": "The id it installs as.",
+                "type": "string"
+              },
+              "spec": {
+                "description": "What was asked for: `<plugin>@<source>[:<version>|#<ref>]`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin",
+              "spec",
+              "adds"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -24884,6 +25089,41 @@
       "name": "plugin_source.trust",
       "output_schema": {
         "$defs": {
+          "AddedWorkflow": {
+            "description": "A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nodes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "AddedWorkspace": {
+            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "command"
+            ],
+            "type": "object"
+          },
           "FailedInstall": {
             "description": "An install a trust released that did not go through.",
             "properties": {
@@ -24919,6 +25159,14 @@
                   "null"
                 ]
               },
+              "live_chats": {
+                "default": [],
+                "description": "Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "pinned": {
                 "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
                 "type": "boolean"
@@ -24936,6 +25184,74 @@
               "source",
               "plugin",
               "pinned"
+            ],
+            "type": "object"
+          },
+          "PluginAdds": {
+            "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
+            "properties": {
+              "bin": {
+                "description": "Executables its plugin.yaml puts on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mcps": {
+                "description": "MCP servers its plugin.yaml defines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "requires": {
+                "default": [],
+                "description": "The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on\nthe machine is a `requires_plugin` problem on its row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workflows": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkflow"
+                },
+                "type": "array"
+              },
+              "workspaces": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkspace"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workspaces",
+              "workflows",
+              "schedules",
+              "mcps",
+              "mods",
+              "skills",
+              "bin"
             ],
             "type": "object"
           },
@@ -25133,6 +25449,14 @@
               },
               "trusted": {
                 "type": "boolean"
+              },
+              "waiting": {
+                "default": [],
+                "description": "The same installs with what each adds, for the person to read before they trust the source.",
+                "items": {
+                  "$ref": "#/$defs/WaitingInstall"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -25142,6 +25466,28 @@
               "trusted",
               "pending",
               "installed"
+            ],
+            "type": "object"
+          },
+          "WaitingInstall": {
+            "description": "An install that waits for the person to trust its source.",
+            "properties": {
+              "adds": {
+                "$ref": "#/$defs/PluginAdds"
+              },
+              "plugin": {
+                "description": "The id it installs as.",
+                "type": "string"
+              },
+              "spec": {
+                "description": "What was asked for: `<plugin>@<source>[:<version>|#<ref>]`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin",
+              "spec",
+              "adds"
             ],
             "type": "object"
           }
@@ -25202,6 +25548,133 @@
       "layer": "agent",
       "name": "plugin_source.untrust",
       "output_schema": {
+        "$defs": {
+          "AddedWorkflow": {
+            "description": "A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nodes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "AddedWorkspace": {
+            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "command"
+            ],
+            "type": "object"
+          },
+          "PluginAdds": {
+            "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
+            "properties": {
+              "bin": {
+                "description": "Executables its plugin.yaml puts on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mcps": {
+                "description": "MCP servers its plugin.yaml defines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "requires": {
+                "default": [],
+                "description": "The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on\nthe machine is a `requires_plugin` problem on its row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workflows": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkflow"
+                },
+                "type": "array"
+              },
+              "workspaces": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkspace"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workspaces",
+              "workflows",
+              "schedules",
+              "mcps",
+              "mods",
+              "skills",
+              "bin"
+            ],
+            "type": "object"
+          },
+          "WaitingInstall": {
+            "description": "An install that waits for the person to trust its source.",
+            "properties": {
+              "adds": {
+                "$ref": "#/$defs/PluginAdds"
+              },
+              "plugin": {
+                "description": "The id it installs as.",
+                "type": "string"
+              },
+              "spec": {
+                "description": "What was asked for: `<plugin>@<source>[:<version>|#<ref>]`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin",
+              "spec",
+              "adds"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "One source a machine knows: one it trusts, or one an install named.",
         "properties": {
@@ -25248,6 +25721,14 @@
           },
           "trusted": {
             "type": "boolean"
+          },
+          "waiting": {
+            "default": [],
+            "description": "The same installs with what each adds, for the person to read before they trust the source.",
+            "items": {
+              "$ref": "#/$defs/WaitingInstall"
+            },
+            "type": "array"
           }
         },
         "required": [

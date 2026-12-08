@@ -10308,6 +10308,8 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert!(!installed_root.join("hay-kot").exists(), "nothing is installed before trust");
     let sources = conn.call("plugin_source.list", json!({})).unwrap();
     assert_eq!((sources["sources"][0]["trusted"].as_bool(), sources["sources"][0]["pending"].clone()), (Some(false), json!(["graveyard"])), "{sources}");
+    let waiting = &sources["sources"][0]["waiting"][0];
+    assert_eq!((waiting["plugin"].as_str(), waiting["adds"]["workflows"].clone(), sources["sources"][0]["name"].as_str()), (Some("graveyard"), request["adds"]["workflows"].clone(), Some("hay-kot")), "the pending row keeps the trust prompt: {sources}");
 
     let trusted = conn.call("plugin_source.trust", json!({"source": url})).unwrap();
     assert_eq!((trusted["installed"][0]["name"].as_str(), trusted["failed"].clone(), trusted["source"]["trusted"].as_bool()), (Some("graveyard"), json!([]), Some(true)), "{trusted}");
@@ -10340,6 +10342,7 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     let offered: Vec<(Value, Value, bool)> = catalog["plugins"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["installed"].clone(), p["problem"].is_string())).collect();
     assert_eq!(offered, [(json!("graveyard"), json!("graveyard"), false), (json!("elsewhere"), Value::Null, true)], "{catalog}");
 
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["live_chats"], json!([chat]));
     let live = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap_err();
     assert!(live["message"].as_str().unwrap().contains("live chats") && live["message"].as_str().unwrap().contains(&chat), "{live}");
     std::fs::write(copy.join("workflows/sweep.yaml"), "# mine\n").unwrap();
@@ -10350,6 +10353,7 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert_eq!(std::fs::read_to_string(copy.join("workflows/sweep.yaml")).unwrap(), SWEEP);
     assert!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"));
     assert!(run.join("CLAUDE.md").is_file(), "the run folder stays across an update");
+    assert_eq!(updated["plugin"]["installed"]["live_chats"], json!([]), "{updated}");
 
     let back = conn.call("plugin.update", json!({"plugin": "graveyard", "version": "0.1.0"})).unwrap();
     assert_eq!((back["to"].as_str(), back["plugin"]["installed"]["pinned"].as_bool()), (Some("0.1.0"), Some(true)), "{back}");

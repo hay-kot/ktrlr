@@ -14,7 +14,7 @@ use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
     AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PERSON_ONLY, PERSON_ONLY_HINT, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList, PluginSourceTrust,
-    PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut, VersionsIn, VersionsOut,
+    PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut, VersionsIn, VersionsOut, WaitingInstall,
 };
 use ktrlr_ops::agent::plugins::PluginRow;
 use ktrlr_ops::core::machines::LOCAL;
@@ -164,7 +164,7 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
         if let Some(at) = rows.iter().position(|row| row.key == key) {
             return at;
         }
-        rows.push(SourceRow { machine: LOCAL.to_owned(), source: source.to_owned(), key: key.to_owned(), name: None, trusted: false, pending: Vec::new(), installed: Vec::new(), removed: Vec::new() });
+        rows.push(SourceRow { machine: LOCAL.to_owned(), source: source.to_owned(), key: key.to_owned(), name: None, trusted: false, pending: Vec::new(), waiting: Vec::new(), installed: Vec::new(), removed: Vec::new() });
         rows.len() - 1
     }
     for t in &trusted {
@@ -182,6 +182,11 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
     for p in &pending {
         let at = row_for(&mut rows, &p.source_key, &p.source);
         rows[at].pending.push(p.id.clone());
+        if !p.collection.is_empty() {
+            rows[at].name.get_or_insert_with(|| p.collection.clone());
+        }
+        let adds = serde_json::from_str(&p.adds).unwrap_or_default();
+        rows[at].waiting.push(WaitingInstall { plugin: p.id.clone(), spec: p.spec.clone(), adds });
     }
     for (key, id) in tombstones {
         if let Some(row) = rows.iter_mut().find(|row| row.key == key) {
@@ -194,7 +199,7 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
 
 fn source_row(inner: &Inner, resolved: &Resolved) -> Result<SourceRow, RpcError> {
     let found = source_rows(inner)?.into_iter().find(|row| row.key == resolved.key);
-    Ok(found.unwrap_or_else(|| SourceRow { machine: LOCAL.to_owned(), source: resolved.source.clone(), key: resolved.key.clone(), name: None, trusted: false, pending: Vec::new(), installed: Vec::new(), removed: Vec::new() }))
+    Ok(found.unwrap_or_else(|| SourceRow { machine: LOCAL.to_owned(), source: resolved.source.clone(), key: resolved.key.clone(), name: None, trusted: false, pending: Vec::new(), waiting: Vec::new(), installed: Vec::new(), removed: Vec::new() }))
 }
 
 fn source_list(inner: &Arc<Inner>, input: &SourceListIn) -> Result<SourceListOut, RpcError> {
@@ -337,7 +342,15 @@ fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Re
     let _ = std::fs::remove_dir_all(&probe);
     let fetched = fetched?;
     refused?;
-    let pending = Pending { id: id.clone(), spec: format!("{}@{}{}", spec.plugin, resolved.source, spec_suffix(&spec.want)), source: resolved.source.clone(), source_key: resolved.key.clone(), requested_at: now() };
+    let pending = Pending {
+        id: id.clone(),
+        spec: format!("{}@{}{}", spec.plugin, resolved.source, spec_suffix(&spec.want)),
+        source: resolved.source.clone(),
+        source_key: resolved.key.clone(),
+        collection: fetched.collection.clone(),
+        adds: serde_json::to_string(&adds).unwrap_or_default(),
+        requested_at: now(),
+    };
     with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
     let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds };
     Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: None, needs_trust: Some(request) })
@@ -477,6 +490,15 @@ fn live_chats(inner: &Inner, id: &str) -> Vec<sessions::Session> {
         .filter(|s| matches!(s.state, sessions::State::Active | sessions::State::Creating))
         .filter(|s| mine(s.workspace.as_deref()) || mine(s.props.get(crate::workflow_starts::NODE_PROP).and_then(Value::as_str)))
         .collect()
+}
+
+/// The row with its installed plugin's live chats. Kept out of the reload's row, whose changes send `plugin.changed`: a chat that starts
+/// or ends is not a plugin change.
+pub(crate) fn with_live_chats(inner: &Inner, mut row: PluginRow) -> PluginRow {
+    if let Some(installed) = &mut row.installed {
+        installed.live_chats = live_chats(inner, &row.name).into_iter().map(|s| format!("{LOCAL}/{}", s.id)).collect();
+    }
+    row
 }
 
 /// Refuses while chats of the plugin are live, or with `stop` ends them. Answers the ids it stopped.

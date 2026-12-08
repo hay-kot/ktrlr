@@ -41,6 +41,9 @@ CREATE TABLE pending_installs (
 CREATE TABLE tombstones (
   machine TEXT NOT NULL, source_key TEXT NOT NULL, id TEXT NOT NULL, removed_at INTEGER NOT NULL,
   PRIMARY KEY (machine, source_key, id));
+", "
+ALTER TABLE pending_installs ADD COLUMN collection TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_installs ADD COLUMN adds TEXT NOT NULL DEFAULT '{}';
 "];
 
 /// One plugin this machine installed from a source.
@@ -92,6 +95,10 @@ pub struct Pending {
     pub spec: String,
     pub source: String,
     pub source_key: String,
+    /// The source's collection name, as the fetch for the trust prompt read it.
+    pub collection: String,
+    /// What the plugin adds, as JSON: the trust prompt's `adds`.
+    pub adds: String,
     pub requested_at: i64,
 }
 
@@ -312,8 +319,10 @@ impl PluginDb {
     }
 
     pub fn pending(&self) -> rusqlite::Result<Vec<Pending>> {
-        let mut statement = self.conn.prepare("SELECT id, spec, source, source_key, requested_at FROM pending_installs WHERE machine = ? ORDER BY requested_at, id")?;
-        let rows = statement.query_map(params![LOCAL], |row| Ok(Pending { id: row.get(0)?, spec: row.get(1)?, source: row.get(2)?, source_key: row.get(3)?, requested_at: row.get(4)? }))?;
+        let mut statement = self.conn.prepare("SELECT id, spec, source, source_key, collection, adds, requested_at FROM pending_installs WHERE machine = ? ORDER BY requested_at, id")?;
+        let rows = statement.query_map(params![LOCAL], |row| {
+            Ok(Pending { id: row.get(0)?, spec: row.get(1)?, source: row.get(2)?, source_key: row.get(3)?, collection: row.get(4)?, adds: row.get(5)?, requested_at: row.get(6)? })
+        })?;
         rows.collect()
     }
 
@@ -321,9 +330,10 @@ impl PluginDb {
     pub fn put_pending(&self, pending: &Pending) -> rusqlite::Result<()> {
         self.conn
             .execute(
-                "INSERT INTO pending_installs (machine, id, spec, source, source_key, requested_at) VALUES (?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT (machine, id) DO UPDATE SET spec = excluded.spec, source = excluded.source, source_key = excluded.source_key, requested_at = excluded.requested_at",
-                params![LOCAL, pending.id, pending.spec, pending.source, pending.source_key, pending.requested_at],
+                "INSERT INTO pending_installs (machine, id, spec, source, source_key, collection, adds, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (machine, id) DO UPDATE SET spec = excluded.spec, source = excluded.source, source_key = excluded.source_key, \
+                 collection = excluded.collection, adds = excluded.adds, requested_at = excluded.requested_at",
+                params![LOCAL, pending.id, pending.spec, pending.source, pending.source_key, pending.collection, pending.adds, pending.requested_at],
             )
             .map(drop)
     }
@@ -408,7 +418,7 @@ mod tests {
     #[test]
     fn an_install_is_replaced_by_its_update_and_a_removal_leaves_a_tombstone_until_it_comes_back() {
         let mut db = PluginDb::open_in_memory().unwrap();
-        db.put_pending(&Pending { id: "graveyard".into(), spec: "graveyard@o".into(), source: "https://github.com/o/r".into(), source_key: "github.com/o/r".into(), requested_at: 1 }).unwrap();
+        db.put_pending(&Pending { id: "graveyard".into(), spec: "graveyard@o".into(), source: "https://github.com/o/r".into(), source_key: "github.com/o/r".into(), collection: "o".into(), adds: "{}".into(), requested_at: 1 }).unwrap();
         db.put_install(&install("graveyard")).unwrap();
         assert!(db.pending().unwrap().is_empty(), "the install released its pending row");
         db.put_install(&Install { version: Some("0.2.0".into()), updated_at: 5, installed_at: 5, ..install("graveyard") }).unwrap();

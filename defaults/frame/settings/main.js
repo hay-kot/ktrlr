@@ -198,6 +198,8 @@ export default class Settings extends View {
     this.pluginToken = 0;
     this.pluginPending = {}; // "machine/plugin" -> the state a switch is going to
     this.jobPending = {}; // "machine/job" -> the state a job switch is going to
+    this.installBusy = {}; // "machine/plugin" or "machine/source key" -> the action running on it
+    this.installConfirm = null; // { key, action } of the installed plugin whose row asks before it acts
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -364,7 +366,8 @@ export default class Settings extends View {
 
   // `ui::Button`'s Secondary at the shell's button height (shell::BUTTON, 28): an outline in `ring`, no fill.
   // `disabled` dims the label and ignores clicks; it keeps its place.
-  button(t, id, label, onClick, disabled = false) {
+  // `primary` is the filled one of a row's buttons (`ui::Button`'s Primary).
+  button(t, id, label, onClick, disabled = false, primary = false) {
     return h_flex()
       .id(id)
       .flex_none()
@@ -373,10 +376,12 @@ export default class Settings extends View {
       .items_center()
       .rounded(RADIUS.control)
       .border_1()
-      .border_color(t.ring)
+      .border_color(primary ? t.solid : t.ring)
+      .when(primary, (el) => el.bg(t.solid))
       .text_size(TEXT.field)
-      .text_color(disabled ? t.dim : t.foreground)
-      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+      .text_color(primary ? t.solid_foreground : disabled ? t.dim : t.foreground)
+      .when(disabled && primary, (el) => el.opacity(FADE.disabled))
+      .when(!disabled, (el) => el.cursor_pointer().when(!primary, (b) => b.hover((s) => s.bg(t.hover))).on_click(onClick))
       .child(label);
   }
 
@@ -929,13 +934,15 @@ export default class Settings extends View {
     cx.spawn(async (cx) => {
       let next;
       try {
-        const [collections, list, jobs] = await Promise.all([daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {}), daemonCall("plugin_job.list", {})]);
+        const [collections, list, jobs, sources] = await Promise.all([daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {}), daemonCall("plugin_job.list", {}), daemonCall("plugin_source.list", {})]);
         for (const answer of [collections, list, jobs]) if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
         const machines = [...list.result.machines];
         for (const m of [...collections.result.machines, ...(jobs.result.machines ?? [])]) if (!machines.some((x) => x.name === m.name)) machines.push(m);
-        next = { collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs, machines, error: null };
+        // A daemon without installs answers no sources; the rest of the page still reads.
+        next = { collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs, sources: sources.ok ? sources.result.sources ?? [] : [], machines, error: null };
       } catch (e) {
-        next = { ...this.pluginData, error: String(e?.message ?? e) };
+        // A first read that fails has no last good one to keep: draw empty lists under the error.
+        next = { collections: [], plugins: [], jobs: [], sources: [], machines: [], ...this.pluginData, error: String(e?.message ?? e) };
       }
       if (token !== this.pluginToken) return;
       this.pluginData = next;
@@ -1061,7 +1068,7 @@ export default class Settings extends View {
       return groups.get(name);
     };
     for (const c of data.collections) group(c.name).collections.push(c);
-    for (const p of data.plugins) if (p.origin !== "built-in") group(p.collection ?? "").rows.push(p);
+    for (const p of data.plugins) if (p.origin !== "built-in" && p.origin !== "installed") group(p.collection ?? "").rows.push(p);
     const named = [...groups.values()];
     for (const g of named) {
       const order = [];
@@ -1069,7 +1076,8 @@ export default class Settings extends View {
       g.rows.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
     }
     const builtIn = data.plugins.filter((p) => p.origin === "built-in");
-    return { named, builtIn };
+    const installed = data.plugins.filter((p) => p.origin === "installed");
+    return { named, builtIn, installed };
   }
 
   pluginSwitch(t, row, down) {
@@ -1108,13 +1116,155 @@ export default class Settings extends View {
       ...(row.description ? [div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(row.description)] : []),
       ...(row.new ? [div().id(`st-plugin-new-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
         .child("New here: it arrived by sync and stays off until you turn it on.")] : []),
+      ...(row.installed ? [div().id(`st-plugin-from-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).child(this.installedFrom(row.installed))] : []),
       ...row.problems.map((p, i) => this.pluginProblemLine(t, `st-plugin-p-${row.machine}-${row.name}-${i}`, p)),
+      ...(this.confirming(row) ? [div().id(`st-plugin-ask-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground).child(this.confirmText(row))] : []),
     ];
     return lines.length ? v_flex().gap(2).children(lines) : null;
   }
 
+  // Installed plugins ------------------------------------------------------
+
+  installedFrom(from) {
+    const at = from.git_ref ?? (from.commit ? from.commit.slice(0, 7) : null);
+    const follows = from.pinned ? `pinned at ${at ?? "its version"}` : "follows the default branch";
+    return `From ${from.source} · ${follows}`;
+  }
+
+  chatCount(n) {
+    return n === 1 ? "1 live chat" : `${n} live chats`;
+  }
+
+  confirming(row) {
+    return this.installConfirm?.key === `${row.machine}/${row.name}` ? this.installConfirm.action : null;
+  }
+
+  confirmText(row) {
+    const live = row.installed?.live_chats?.length ?? 0;
+    if (this.confirming(row) === "update") return `Updating stops its ${this.chatCount(live)} on ${this.machineInText(row.machine)}.`;
+    const stops = live ? ` Its ${this.chatCount(live)} stop.` : "";
+    return `Remove ${row.name} from ${this.machineInText(row.machine)}?${stops} Its inboxes, items and Drive folders stay.`;
+  }
+
+  // Update and Remove ask first when they would stop live chats or delete the copy; a refusal is one toast with the daemon's words.
+  askInstalled(row, action, cx) {
+    const live = row.installed?.live_chats?.length ?? 0;
+    if (action === "remove" || live) {
+      this.installConfirm = { key: `${row.machine}/${row.name}`, action };
+      cx.notify();
+      return;
+    }
+    this.runInstalled(row, action, cx);
+  }
+
+  runInstalled(row, action, cx) {
+    const key = `${row.machine}/${row.name}`;
+    if (key in this.installBusy) return;
+    this.installBusy[key] = action;
+    this.installConfirm = null;
+    cx.notify();
+    const stop = (row.installed?.live_chats?.length ?? 0) > 0;
+    cx.spawn(async () => {
+      const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop });
+      delete this.installBusy[key];
+      if (!answer.ok) {
+        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
+        notify({ title: action === "update" ? "Couldn't update the plugin" : "Couldn't remove the plugin", body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+      } else if (action === "update") {
+        const r = answer.result;
+        const where = row.machine === "local" ? "" : ` on ${row.machine}`;
+        notify(r.changed
+          ? { title: `Updated ${row.name}${where}`, body: r.from && r.to && r.from !== r.to ? `${r.from} to ${r.to}.` : "It has the source's newest files.", level: "success" }
+          : { title: `${row.name} is up to date${where}`, body: r.to ? `It stays at ${r.to}.` : "Nothing changed.", level: "info" });
+      }
+      this.loadPlugins(cx);
+      cx.notify();
+    });
+  }
+
+  installedControls(t, row, down) {
+    const key = `${row.machine}/${row.name}`;
+    const busy = this.installBusy[key];
+    const asking = this.confirming(row);
+    if (asking) {
+      return h_flex().flex_none().gap(8).items_center()
+        .child(this.button(t, `st-plugin-cancel-${key}`, "Cancel", (_e, cx) => { this.installConfirm = null; cx.notify(); }))
+        .child(this.button(t, `st-plugin-go-${key}`, asking === "update" ? "Stop chats and update" : "Remove", (_e, cx) => this.runInstalled(row, asking, cx), false, true));
+    }
+    const off = down || Boolean(busy);
+    return h_flex().flex_none().gap(8).items_center()
+      .child(this.button(t, `st-plugin-update-${key}`, busy === "update" ? "Updating..." : "Update", (_e, cx) => this.askInstalled(row, "update", cx), off))
+      .child(this.button(t, `st-plugin-remove-${key}`, busy === "remove" ? "Removing..." : "Remove", (_e, cx) => this.askInstalled(row, "remove", cx), off))
+      .child(this.pluginSwitch(t, row, down));
+  }
+
+  // Sources that wait for trust ---------------------------------------------
+
+  listOf(one, many, items) {
+    return items.length === 1 ? `${one} ${items[0]}` : `${many} ${items.join(", ")}`;
+  }
+
+  // What a waiting install adds, in the order the trust prompt of `ktrl plugin install` lists it.
+  addsText(adds) {
+    const parts = [];
+    const add = (one, many, items) => { if (items?.length) parts.push(this.listOf(one, many, items)); };
+    add("workspace", "workspaces", (adds.workspaces ?? []).map((w) => `${w.name} (runs ${w.command})`));
+    add("workflow", "workflows", (adds.workflows ?? []).map((w) => (w.nodes?.length ? `${w.name} (${w.nodes.join(", ")})` : w.name)));
+    add("schedule", "schedules", adds.schedules);
+    add("MCP server", "MCP servers", adds.mcps);
+    add("mod", "mods", adds.mods);
+    add("skill", "skills", adds.skills);
+    add("command on PATH", "commands on PATH", adds.bin);
+    return parts.length ? `Adds ${parts.join("; ")}.` : "Adds nothing that runs.";
+  }
+
+  waitingSources(data) {
+    return (data.sources ?? []).filter((s) => !s.trusted && (s.waiting?.length || s.pending?.length));
+  }
+
+  sourceAction(s, op, cx) {
+    const key = `${s.machine}/${s.key}`;
+    if (key in this.installBusy) return;
+    this.installBusy[key] = op;
+    cx.notify();
+    cx.spawn(async () => {
+      const answer = await daemonCall(op === "trust" ? "plugin_source.trust" : "plugin_source.untrust", { machine: s.machine, source: s.key });
+      delete this.installBusy[key];
+      if (!answer.ok) {
+        const message = answer.error?.message || "The daemon refused.";
+        notify({ title: op === "trust" ? "Couldn't trust the source" : "Couldn't dismiss the request", body: `${/[.!?]$/.test(message) ? message : `${message}.`} Nothing changed.`, level: "needs" });
+      } else {
+        for (const f of answer.result?.failed ?? []) notify({ title: `Couldn't install ${f.plugin}`, body: `${f.error}. It still waits; trust the source again to retry.`, level: "needs" });
+      }
+      this.loadPlugins(cx);
+      cx.notify();
+    });
+  }
+
+  waitingRow(t, s, named, down) {
+    const key = `${s.machine}/${s.key}`;
+    const busy = this.installBusy[key];
+    const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
+    const title = h_flex().gap(8).items_center().flex_wrap()
+      .child(s.name || s.source)
+      .when(named, (el) => el.child(Chip.new(`st-src-m-${key}`, { label: this.machineLabel(s.machine) })));
+    const about = v_flex().gap(2)
+      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(s.source))
+      .children(waiting.flatMap((w, i) => [
+        div().id(`st-src-adds-${key}-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${w.plugin}: ${this.addsText(w.adds ?? {})}`),
+        ...(w.adds?.requires?.length ? [div().id(`st-src-needs-${key}-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${w.plugin} needs ${this.listOf("plugin", "plugins", w.adds.requires)}.`)] : []),
+      ]));
+    const off = down || Boolean(busy);
+    const control = h_flex().flex_none().gap(8).items_center()
+      .when(down, (el) => el.tooltip("This machine isn't reachable now"))
+      .child(this.button(t, `st-src-dismiss-${key}`, "Dismiss", (_e, cx) => this.sourceAction(s, "untrust", cx), off))
+      .child(this.button(t, `st-src-trust-${key}`, busy === "trust" ? "Installing..." : "Trust and install", (_e, cx) => this.sourceAction(s, "trust", cx), off, true));
+    return div().id(`st-src-row-${key}`).w_full().when(down, (el) => el.opacity(FADE.inactive)).child(this.row(t, title, about, control));
+  }
+
   pluginRow(t, row, named, down) {
-    const element = this.row(t, this.pluginTitle(t, row, named), this.pluginAbout(t, row), this.pluginSwitch(t, row, down));
+    const control = row.installed ? this.installedControls(t, row, down) : this.pluginSwitch(t, row, down);
+    const element = this.row(t, this.pluginTitle(t, row, named), this.pluginAbout(t, row), control);
     return div().id(`st-plugin-row-${row.machine}-${row.name}`).w_full().when(down, (el) => el.opacity(FADE.inactive)).child(element);
   }
 
@@ -1137,16 +1287,26 @@ export default class Settings extends View {
     if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
     const down = new Set(data.machines.filter((m) => m.state !== "connected").map((m) => m.name));
     const named = data.machines.length > 1;
-    const { named: groups, builtIn } = this.pluginGroups(data);
+    const { named: groups, builtIn, installed } = this.pluginGroups(data);
+    const waiting = this.waitingSources(data);
     const rowsOf = (rows) => rows.map((r) => this.pluginRow(t, r, named || r.machine !== "local", down.has(r.machine)));
     const machineNames = data.machines.map((m) => m.name);
     const jobs = this.jobGroups(data.jobs);
     const jobsOf = (id, rows) => this.jobsBlock(t, id, [...new Set(rows.map((r) => r.name))].flatMap((name) => jobs.get(name) ?? []), machineNames, down);
     const blocks = [
+      ...(waiting.length ? [v_flex().id("st-pgroup-waiting").w_full()
+        .child(this.heading(t, "Waiting for trust"))
+        .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted)
+          .child("An install from a source a machine doesn't trust yet waits here. Trusting it there installs what waits and lets later installs from it go through."))
+        .child(this.card(t, waiting.map((s) => this.waitingRow(t, s, named || s.machine !== "local", down.has(s.machine)))))] : []),
       ...groups.map((g) => v_flex().id(`st-pgroup-${g.name}`).w_full()
         .child(this.pluginHeading(t, g, named))
         .child(g.rows.length ? this.card(t, rowsOf(g.rows)) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection."))
         .children([jobsOf(`st-pjobs-${g.name}`, g.rows)].filter(Boolean))),
+      ...(installed.length ? [v_flex().id("st-pgroup-installed").w_full()
+        .child(this.heading(t, "Installed"))
+        .child(this.card(t, rowsOf(installed)))
+        .children([jobsOf("st-pjobs-installed", installed)].filter(Boolean))] : []),
       ...(builtIn.length ? [v_flex().id("st-pgroup-built-in").w_full()
         .child(this.heading(t, "Built-in"))
         .child(this.card(t, rowsOf(builtIn)))

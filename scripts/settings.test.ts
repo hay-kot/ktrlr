@@ -805,3 +805,109 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
     daemonAnswers = {};
   }
 });
+
+const installedRow = (over: any = {}) => pluginRow({ name: "graveyard", collection: "hay-kot", origin: "installed", version: "0.1.0", enabled: true, state: "ok", installed: { source: "https://github.com/hay-kot/plugins", plugin: "graveyard", git_ref: "graveyard-v0.1.0", commit: "abcdef123", pinned: true, live_chats: [] }, ...over });
+const texts = (tree: Rendered) => [...renderedItems(tree)].filter((item): item is string => typeof item === "string");
+const pluginsView = () => {
+  const view = new Settings();
+  Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, jobPending: {}, installBusy: {}, installConfirm: null });
+  return view;
+};
+const plainCx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+
+test("a source that waits for trust says what each install adds, and Trust goes to its machine", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([], [], machines);
+  const adds = { workspaces: [{ name: "graveyard", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/reap"], requires: ["feed@hay-kot"] };
+  daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [
+    { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@https://github.com/hay-kot/plugins", adds }], installed: [], removed: [] },
+    { machine: "local", source: "/srv/mine", key: "/srv/mine", name: "mine", trusted: true, pending: [], waiting: [], installed: ["x"], removed: [] },
+  ], machines } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const tree = view.pluginsSection({}, plainCx);
+    const text = texts(tree);
+    expect(text).toContain("Waiting for trust");
+    expect(text).toContain("graveyard: Adds workspace graveyard (runs claude); workflow sweep (chat, cron); command on PATH bin/reap.");
+    expect(text).toContain("graveyard needs plugin feed@hay-kot.");
+    expect(text).not.toContain("mine");
+
+    daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: [], failed: [{ plugin: "graveyard", error: "id taken by mine/graveyard" }] } };
+    control(tree, "st-src-trust-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
+    expect(disk.toasts).toEqual([{ title: "Couldn't install graveyard", body: "id taken by mine/graveyard. It still waits; trust the source again to retry.", level: "needs" }]);
+    expect(view.installBusy).toEqual({});
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("an installed plugin shows its source, updates at once without live chats, and asks before it stops chats or removes", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const quiet = installedRow();
+  const busy = installedRow({ machine: "box", installed: { ...installedRow().installed, live_chats: ["box/s-1"] } });
+  pluginLists([quiet, busy], [], [{ name: "local", state: "connected" }, { name: "box", state: "connected" }]);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let text = texts(view.pluginsSection({}, plainCx));
+    expect(text).toContain("Installed");
+    expect(text).toContain("From https://github.com/hay-kot/plugins · pinned at graveyard-v0.1.0");
+
+    daemonAnswers["plugin.update"] = { ok: true, result: { changed: true, from: "0.1.0", to: "0.2.0", stopped: [] } };
+    view.askInstalled(quiet, "update", plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.update", { machine: "local", plugin: "graveyard", stop: false }]);
+    expect(disk.toasts).toEqual([{ title: "Updated graveyard", body: "0.1.0 to 0.2.0.", level: "success" }]);
+
+    daemonCalls.length = 0;
+    view.askInstalled(busy, "update", plainCx);
+    expect(daemonCalls.filter(([m]) => m === "plugin.update")).toEqual([]);
+    let tree = view.pluginsSection({}, plainCx);
+    expect(texts(tree)).toContain("Updating stops its 1 live chat on box.");
+    control(tree, "st-plugin-go-box/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.update", { machine: "box", plugin: "graveyard", stop: true }]);
+    expect(view.installConfirm).toBe(null);
+
+    disk.toasts.length = 0;
+    view.askInstalled(quiet, "remove", plainCx);
+    tree = view.pluginsSection({}, plainCx);
+    expect(texts(tree)).toContain("Remove graveyard from this computer? Its inboxes, items and Drive folders stay.");
+    control(tree, "st-plugin-cancel-local/graveyard")!.click!(null, plainCx);
+    expect(view.installConfirm).toBe(null);
+    daemonAnswers["plugin.remove"] = { ok: false, error: { kind: "invalid", message: "plugin graveyard has live chats: Sweep (local/s-2); nothing changed", hint: "let them finish, or remove with --stop to end them first" } };
+    view.askInstalled(quiet, "remove", plainCx);
+    control(view.pluginsSection({}, plainCx), "st-plugin-go-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.remove", { machine: "local", plugin: "graveyard", stop: false }]);
+    expect(disk.toasts).toEqual([{ title: "Couldn't remove the plugin", body: "plugin graveyard has live chats: Sweep (local/s-2); nothing changed. let them finish, or remove with --stop to end them first.", level: "needs" }]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a first Plugins read that fails draws the error instead of breaking the page", async () => {
+  daemonAnswers["plugin.list"] = { ok: false, error: { kind: "unavailable", message: "no ktrl daemon answers" } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    expect(texts(view.pluginsSection({}, plainCx))).toContain("no ktrl daemon answers");
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});

@@ -190,7 +190,8 @@ pub(crate) fn input_values(inner: &Inner, plugin: &str) -> BTreeMap<String, Valu
 
 /// The plugin's row as `plugin.list` shows it now.
 pub(crate) fn row_of(inner: &Inner, name: &str) -> Result<PluginRow, RpcError> {
-    find(&lock(&inner.plugins.view), name).map(|(row, _, _)| row).ok_or_else(|| not_found(name))
+    let row = find(&lock(&inner.plugins.view), name).map(|(row, _, _)| row).ok_or_else(|| not_found(name))?;
+    Ok(crate::plugin_installs::with_live_chats(inner, row))
 }
 
 /// The folders of this machine's enabled plugins, for the workspace loader. A plugin that is switched off, or has a blocking
@@ -480,6 +481,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
             git_ref: install.git_ref.clone(),
             commit: install.commit.clone(),
             pinned: install.pinned,
+            live_chats: Vec::new(),
         }),
     }
 }
@@ -1070,7 +1072,7 @@ fn switch(inner: &Arc<Inner>, input: &PluginRef, enabled: bool) -> Result<Plugin
     }
     write_switch(&inner.options.paths.config_home, name, enabled)?;
     reload(inner);
-    find(&lock(&inner.plugins.view), name).map(|(row, _, _)| row).ok_or_else(|| not_found(name))
+    row_of(inner, name)
 }
 
 /// The list as `plugins.collections` would hold it now.
@@ -1136,7 +1138,8 @@ fn collection_remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &Collec
 pub fn plugin_handlers(router: &mut Router) {
     router.bind_free::<PluginList>(|inner, _, input: PluginListIn| {
         only_local(input.machine.as_deref())?;
-        Ok(PluginListOut { plugins: plugin_rows(&lock(&inner.plugins.view)), machines: Vec::new() })
+        let rows = plugin_rows(&lock(&inner.plugins.view));
+        Ok(PluginListOut { plugins: rows.into_iter().map(|row| crate::plugin_installs::with_live_chats(inner, row)).collect(), machines: Vec::new() })
     });
     router.bind_free::<PluginCollectionList>(|inner, _, input: CollectionListIn| {
         only_local(input.machine.as_deref())?;

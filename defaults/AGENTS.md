@@ -3377,7 +3377,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is the person's call: an agent's session is refused, and asks the person to run it.
   Settings > Plugins shows each collection with its plugins on every machine, their
   problems, and a switch per plugin and machine; it reads and switches, and does not
-  add collections yet. `plugin.changed {machine}` on the `plugins` topic says a list
+  add collections yet. Its Installed group lists installed plugins with their source and
+  Update and Remove (Remove always asks; Update asks when it would stop live chats), and
+  Waiting for trust lists each source with installs waiting, what they add, and Trust
+  and install or Dismiss. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
 - **Installed plugins** are read-only copies of one plugin folder from a git
@@ -3423,7 +3426,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   pending installs (`failed` lists any that did not go through, and they stay pending).
   `ktrl plugin source untrust <source>` drops the trust and the pending installs;
   installed plugins stay. `ktrl plugin source list [--machine box]` shows each source
-  with `trusted`, `pending`, `installed` and `removed` ids.
+  with `trusted`, `pending`, `installed` and `removed` ids, and `waiting`: each pending
+  install with its `spec` and the `adds` of its trust prompt. An installed row's
+  `installed.live_chats` lists its chats that are live on the machine.
   `ktrl plugin update <id> [--version X] [--force] [--stop] [--machine box]` fetches
   again: a pinned plugin moves to the newest tag, an unpinned one to the default branch.
   `--version` moves to any version, older too (that is how to roll back), and pins it.
