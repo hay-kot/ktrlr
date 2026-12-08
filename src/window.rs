@@ -577,6 +577,8 @@ struct Overlay {
     /// How long an expiring toast stays up once the person can see it: its
     /// clock starts over when the window comes back to the front.
     lasts: Option<Duration>,
+    /// A toast under the pointer: what was left of its time when the pointer came. Its clock stops until the pointer leaves.
+    paused: Option<Duration>,
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
@@ -687,6 +689,8 @@ pub struct AppWindow {
     /// The machine-update dialog while it may be open.
     machine_prompt_overlay: Option<String>,
     toast_scroll: ScrollHandle,
+    /// Toasts a newer one pushed off the stack since it was last empty: the "+N more" row.
+    toasts_hidden: usize,
     /// The sessions and chats trees' scroll positions: they build only the rows in view (`row_window`).
     sessions_scroll: ScrollHandle,
     chats_scroll: ScrollHandle,
@@ -988,6 +992,7 @@ impl AppWindow {
             machine_prompt: Default::default(),
             machine_prompt_overlay: None,
             toast_scroll: ScrollHandle::new(),
+            toasts_hidden: 0,
             sessions_scroll: ScrollHandle::new(),
             chats_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
@@ -3973,7 +3978,13 @@ impl AppWindow {
         notify::delivery(
             &settings.notifications,
             &notify::Row { event: notify::Event::from_row(row["event"].as_str().unwrap_or_default()), needs: row["level"] == "needs", kind, mode, tags: &tags },
-            &notify::Moment { minutes: crate::ui::time::local_minutes(), window_active: self.window_active, looking, sounds: settings.sounds.enabled },
+            &notify::Moment {
+                minutes: crate::ui::time::local_minutes(),
+                window_active: self.window_active,
+                looking,
+                sounds: settings.sounds.enabled,
+                stale: settings.notifications.toasts.stale(row["at"].as_str().and_then(crate::ui::time::unix_millis), unix_now_ms()),
+            },
         )
     }
 
@@ -6252,10 +6263,47 @@ impl AppWindow {
     /// one that arrived while the person was away is still there to read.
     fn restart_toast_clocks(&mut self, now: Instant) {
         for o in &mut self.overlays {
+            if o.paused.is_some() {
+                continue;
+            }
             if let Some(lasts) = o.lasts {
                 o.expires = Some(now + lasts);
             }
         }
+    }
+
+    /// Keeps at most `notifications.toasts.limit` toasts up: the oldest go first, still unread in the list, and the
+    /// "+N more" row counts them. Sticky ones and ones that need an answer count too.
+    fn cap_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let limit = settings::get().notifications.toasts.limit();
+        let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone()).collect();
+        for id in toasts.iter().take(toasts.len().saturating_sub(limit)) {
+            self.remove_overlay(id, window, cx);
+            self.toasts_hidden += 1;
+        }
+    }
+
+    /// The pointer came onto a toast or left it: its clock stops while the person reads, and goes on from where it was.
+    fn hover_toast(&mut self, id: &str, over: bool, now: Instant) {
+        let Some(o) = self.overlays.iter_mut().find(|o| o.id == id && o.kind == OverlayKind::Toast) else { return };
+        match (over, o.expires, o.paused) {
+            (true, Some(expires), None) => {
+                o.paused = Some(expires.saturating_duration_since(now));
+                o.expires = None;
+            }
+            (false, None, Some(left)) => {
+                o.expires = Some(now + left);
+                o.paused = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// The "+N more" row: the list holds every notification, read or not.
+    fn open_hidden_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toasts_hidden = 0;
+        let spec = json!({ "mod": "notifications", "kind": "popup", "at": "top", "offset": POPUP_FROM_TOAST_TOP, "width": 360, "height": 0.7 });
+        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
     /// The same error again (a key held down or pressed over and over) keeps one toast up for longer instead of stacking another.
@@ -8986,10 +9034,7 @@ impl AppWindow {
         if kind == OverlayKind::Window && place.is_none() && spec.get("at").is_some_and(|v| v.get("x").is_some()) {
             place = Some(at);
         }
-        let timeout = props.get("timeout").and_then(Value::as_f64).unwrap_or(match props.get("level").and_then(Value::as_str) {
-            Some("needs" | "error" | "warning") => 8000.0,
-            _ => 5000.0,
-        });
+        let timeout = props.get("timeout").and_then(Value::as_f64).unwrap_or_else(|| settings::get().notifications.toasts.millis(props.get("level").and_then(Value::as_str)) as f64);
         let sticky = props.get("sticky").and_then(Value::as_bool) == Some(true);
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
@@ -9020,6 +9065,7 @@ impl AppWindow {
             // A sticky toast (a failed create) stays until it is dismissed.
             expires: (kind == OverlayKind::Toast && !sticky).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             lasts: (kind == OverlayKind::Toast && !sticky).then(|| Duration::from_millis(timeout as u64)),
+            paused: None,
             focus,
             layout,
             top,
@@ -9040,6 +9086,7 @@ impl AppWindow {
         }
         if kind == OverlayKind::Toast {
             self.toast_scroll.set_offset(Point::default());
+            self.cap_toasts(window, cx);
         }
         if has_layout {
             self.sync(window, cx);
@@ -9282,6 +9329,9 @@ impl AppWindow {
     fn remove_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
             let o = self.overlays.remove(i);
+            if o.kind == OverlayKind::Toast && !self.overlays.iter().any(|o| o.kind == OverlayKind::Toast) {
+                self.toasts_hidden = 0;
+            }
             // A launcher lives only in its popup, unless its key hid it.
             let mut opener = None;
             if let Some(address) = o.id.strip_prefix(LAUNCHER_OVERLAY) {
@@ -10756,6 +10806,13 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .when(o.kind == OverlayKind::Toast, |d| {
+                    let id = o.id.clone();
+                    d.on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        this.hover_toast(&id, *over, Instant::now());
+                        cx.notify();
+                    }))
+                })
                 // A popup a toast's click opens asks where the toast was (`in_toast`).
                 .when(o.kind == OverlayKind::Toast, |d| {
                     let (shown, slot) = (self.bounds.clone(), o.slot.clone());
@@ -10823,6 +10880,7 @@ impl AppWindow {
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
+        let (more_slot, more) = (!toasts.is_empty() && self.toasts_hidden > 0).then(|| OverlaySlot::new(self.render_toasts_hidden(cx), Some(TOAST_STACK_ID))).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
         windows.push(
@@ -10835,12 +10893,14 @@ impl AppWindow {
                         .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
                         .on_scroll(|_, _, cx| cx.stop_propagation())
                         .flex().flex_col().items_end().gap(gap)
-                        .children(toasts.into_iter().rev()),
+                        .children(toasts.into_iter().rev())
+                        .children(more_slot),
                 ))
                 .children(update_pill_slot)
                 .into_any_element(),
         );
         windows.extend(overlays);
+        windows.extend(more);
         windows.extend(update_error);
         windows.extend(update_pill);
         windows
@@ -10949,6 +11009,36 @@ impl AppWindow {
             (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
             (None, None) => None,
         }
+    }
+
+    /// Under the oldest toast: how many the cap pushed off, and a click opens the list that keeps them.
+    fn render_toasts_hidden(&self, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.toasts_hidden;
+        div()
+            .id("toast-more")
+            .debug_selector(|| "toast-more".into())
+            .flex_none()
+            .w(settings::z(340.0))
+            .px(settings::z(18.0))
+            .py(settings::z(8.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(c("popover"))
+            .border_1()
+            .border_color(c("panel_border"))
+            .rounded(settings::z(tokens::radius::LG))
+            .shadow_lg()
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(c("hover")))
+            .text_size(settings::z(tokens::text::BODY))
+            .tooltip(crate::ui::tip(format!("{count} older {} in the notifications list", if count == 1 { "notification" } else { "notifications" })))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.open_hidden_toasts(window, cx)))
+            .child(div().text_color(c("foreground")).child(format!("+{count} more")))
+            .child(div().text_color(c("muted")).child("Show all"))
+            .into_any_element()
     }
 
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -20105,7 +20195,7 @@ export default class Probe extends View {
             "stopped" => "An agent stopped",
             _ => "Raised",
         };
-        json!({ "id": id, "machine": machine, "at": "2026-12-05T12:00:00Z", "kind": "agent", "level": if event == "needs_you" { "needs" } else { "info" },
+        json!({ "id": id, "machine": machine, "at": crate::ui::time::stamp(super::unix_now_ms()), "kind": "agent", "level": if event == "needs_you" { "needs" } else { "info" },
             "event": event, "title": title, "terminal": terminal, "read_at": null })
     }
 
@@ -20200,6 +20290,89 @@ export default class Probe extends View {
             assert_eq!(toasts(this), shown, "back in front, each gets its full time again");
             this.close_expired_toasts(later + std::time::Duration::from_secs(3600), window, cx);
             assert!(this.overlays.iter().all(|o| o.lasts.is_none()), "and then runs out");
+        });
+    }
+
+    #[test]
+    fn a_burst_of_toasts_shows_three_and_counts_the_rest() {
+        in_own_process_with("toast_cap_window", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// t-6p61pzhr: thirty notifications at once show the three newest and a "+27 more" row; each toast leaves on its
+    /// own, a pointer on one stops its clock, and a row that reached the app late toasts nothing but stays unread.
+    #[gpui::test]
+    fn toast_cap_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        if !running_alone("toast_cap_window") {
+            return;
+        }
+        let layout = json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).map(|o| o.id.clone()).collect::<Vec<_>>();
+        let raised = |id: i64, age_ms: i64| {
+            let mut row = notification_row(id, "raised", "", "local");
+            row["kind"] = json!("mod");
+            row["terminal"] = json!(null);
+            row["title"] = json!(format!("Note {id}"));
+            row["at"] = json!(crate::ui::time::stamp(super::unix_now_ms() - age_ms));
+            row
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            for id in 1..=30 {
+                crate::daemon::push_notification_for_test(raised(id, 0));
+            }
+            this.deliver_notifications(window, cx);
+            assert_eq!(toasts(this).len(), 3, "three toasts at most");
+            assert_eq!(this.toasts_hidden, 27, "the rest are counted for the +N more row");
+            let titles: Vec<String> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast)
+                .filter_map(|o| this.copies.get(&o.slot)).map(|c| c.inst.props["title"].as_str().unwrap_or_default().to_owned()).collect();
+            assert_eq!(titles, ["Note 28", "Note 29", "Note 30"], "the newest stay");
+        });
+        assert!(read_calls().is_empty(), "pushed off is not read: every row stays unread in the list");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("toast-more").is_some(), "the +N more row shows under the stack");
+
+        // A pointer on a toast stops its clock; the others run out.
+        view.update_in(cx, |this, window, cx| {
+            let now = Instant::now();
+            let held = toasts(this)[0].clone();
+            this.hover_toast(&held, true, now);
+            let later = now + Duration::from_secs(60);
+            this.restart_toast_clocks(now);
+            this.close_expired_toasts(later, window, cx);
+            assert_eq!(toasts(this), [held.clone()], "only the one under the pointer stays");
+            assert_eq!(this.toasts_hidden, 27, "the stack is not empty yet");
+            this.hover_toast(&held, false, later);
+            this.close_expired_toasts(later + Duration::from_secs(1), window, cx);
+            assert_eq!(toasts(this).len(), 1, "it goes on from the time it had left");
+            this.close_expired_toasts(later + Duration::from_secs(9), window, cx);
+            assert!(toasts(this).is_empty(), "and then leaves on its own");
+            assert_eq!(this.toasts_hidden, 0, "an empty stack has nothing more");
+        });
+
+        // A row that reached the app late (a reconnect, another machine's sync) only goes to the list.
+        view.update_in(cx, |this, window, cx| {
+            crate::daemon::push_notification_for_test(raised(31, 5 * 60 * 1000));
+            this.deliver_notifications(window, cx);
+            assert!(toasts(this).is_empty(), "a late row does not toast");
+            crate::daemon::push_notification_for_test(raised(32, 10 * 1000));
+            this.deliver_notifications(window, cx);
+            assert_eq!(toasts(this).len(), 1, "a fresh one does");
+        });
+        assert!(read_calls().is_empty(), "the late row stays unread");
+
+        // "+N more" opens the notifications list.
+        view.update_in(cx, |this, window, cx| {
+            for id in 40..44 {
+                crate::daemon::push_notification_for_test(raised(id, 0));
+            }
+            this.deliver_notifications(window, cx);
+            assert_eq!((toasts(this).len(), this.toasts_hidden), (3, 2));
+            this.open_hidden_toasts(window, cx);
+            assert_eq!(this.toasts_hidden, 0);
+            assert!(this.overlays.iter().any(|o| o.kind == super::OverlayKind::Popup && this.copies.get(&o.slot).is_some_and(|c| c.inst.name == "notifications")), "the list opens");
         });
     }
 
@@ -20336,7 +20509,8 @@ export default class Fixture extends View {
 
         view.update_in(cx, |this, window, cx| {
             this.open_overlay("dialog".into(), dialog, window, cx);
-            let note = json!({ "kind": "toast", "height": 94, "notification": { "title": "Saved" } });
+            // Three tall cards (the cap) still overflow the stack.
+            let note = json!({ "kind": "toast", "height": 0.6, "notification": { "title": "Saved" } });
             for index in 0..16 {
                 this.open_overlay(format!("toast-{index}"), note.clone(), window, cx);
             }

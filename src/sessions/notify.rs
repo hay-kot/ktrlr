@@ -166,6 +166,49 @@ pub struct Notifications {
     pub do_not_disturb: bool,
     pub quiet_hours: Option<QuietHours>,
     pub mute_tags: Vec<String>,
+    pub toasts: Toasts,
+}
+
+/// settings.json `notifications.toasts`: how many toasts show at once, how long they stay, and how old a row may be
+/// and still toast. Hayden (t-6p61pzhr): thirty toasts at once covered the screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Toasts {
+    /// The most toasts on screen. A new one pushes the oldest out, and a "+N more" row counts what went.
+    pub limit: u32,
+    /// How long an info toast stays. One that needs the person, a warning or an error stays twice as long.
+    pub seconds: u32,
+    /// A row older than this when it reaches the app (after a reconnect, or a sync from another machine) only goes
+    /// to the notifications list.
+    pub stale_seconds: u32,
+}
+
+impl Default for Toasts {
+    fn default() -> Self {
+        Toasts { limit: 3, seconds: 8, stale_seconds: 60 }
+    }
+}
+
+impl Toasts {
+    /// At least one toast shows, or none would ever say "+N more".
+    pub fn limit(&self) -> usize {
+        self.limit.max(1) as usize
+    }
+
+    /// How long a toast of `level` stays, in milliseconds.
+    pub fn millis(&self, level: Option<&str>) -> u64 {
+        let base = u64::from(self.seconds.max(1)) * 1000;
+        match level {
+            Some("needs" | "error" | "warning") => base * 2,
+            _ => base,
+        }
+    }
+
+    /// Whether a row made at `at_ms` is too old to toast at `now_ms` (both Unix milliseconds). A row with no time, or
+    /// one from a clock ahead of this one, is not.
+    pub fn stale(&self, at_ms: Option<i64>, now_ms: i64) -> bool {
+        at_ms.is_some_and(|at| now_ms - at > i64::from(self.stale_seconds) * 1000)
+    }
 }
 
 impl Default for Notifications {
@@ -179,6 +222,7 @@ impl Default for Notifications {
             do_not_disturb: false,
             quiet_hours: None,
             mute_tags: Vec::new(),
+            toasts: Toasts::default(),
         }
     }
 }
@@ -215,6 +259,8 @@ pub struct Moment {
     pub looking: bool,
     /// settings.json `sounds.enabled`.
     pub sounds: bool,
+    /// The row is older than `toasts.stale_seconds`: it reached the app late.
+    pub stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,7 +294,8 @@ pub fn wanted(n: &Notifications, row: &Row) -> bool {
 }
 
 pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
-    if !wanted(n, row) {
+    // A late row is history, not news: it waits in the notifications list, unread, with nothing to tell.
+    if !wanted(n, row) || at.stale {
         return Delivery::default();
     }
     let toast = !at.looking;
@@ -284,7 +331,7 @@ mod tests {
     }
 
     fn away() -> Moment {
-        Moment { minutes: NOON, window_active: false, looking: false, sounds: true }
+        Moment { minutes: NOON, window_active: false, looking: false, sounds: true, stale: false }
     }
 
     fn front() -> Moment {
@@ -483,5 +530,37 @@ mod tests {
         assert_eq!(events_from_notify_on(&names(&["blocked"])), vec![Event::NeedsYou]);
         assert_eq!(events_from_notify_on(&names(&["done"])), vec![Event::Finished, Event::Stopped]);
         assert!(events_from_notify_on(&names(&["bogus"])).is_empty());
+    }
+
+    /// t-6p61pzhr: a row that reached the app late tells nobody, but it still counts on the bell (`wanted`), because it
+    /// is unread in the list.
+    #[test]
+    fn a_late_row_is_silent_and_still_counts() {
+        let n = Notifications::default();
+        let late = Moment { stale: true, ..away() };
+        assert!(delivery(&n, &row(Event::NeedsYou), &late).is_silent());
+        assert!(wanted(&n, &row(Event::NeedsYou)));
+        let always = Row { mode: Mode::Always, ..row(Event::NeedsYou) };
+        assert!(delivery(&n, &always, &late).is_silent(), "an item set to Always doesn't toast a late row either");
+    }
+
+    #[test]
+    fn toasts_default_to_three_eight_seconds_and_a_minute() {
+        let toasts = Toasts::default();
+        assert_eq!((toasts.limit(), toasts.millis(Some("info")), toasts.millis(None)), (3, 8000, 8000));
+        assert_eq!((toasts.millis(Some("needs")), toasts.millis(Some("error")), toasts.millis(Some("warning"))), (16000, 16000, 16000), "an answer waits longer");
+        let now = 1_800_000_000_000;
+        assert!(!toasts.stale(Some(now - 60_000), now), "a minute old still toasts");
+        assert!(toasts.stale(Some(now - 61_000), now));
+        assert!(!toasts.stale(None, now) && !toasts.stale(Some(now + 5_000), now), "no time, or a clock ahead: not late");
+        assert_eq!(Toasts { limit: 0, seconds: 0, stale_seconds: 0 }.limit(), 1, "one toast at least");
+        assert_eq!(Toasts { limit: 0, seconds: 0, stale_seconds: 0 }.millis(None), 1000);
+    }
+
+    #[test]
+    fn toast_settings_read_from_settings_json_and_refuse_unknown_keys() {
+        let n: Notifications = serde_json::from_value(json!({ "toasts": { "limit": 5 } })).unwrap();
+        assert_eq!(n.toasts, Toasts { limit: 5, ..Toasts::default() }, "unset keys keep their defaults");
+        assert!(serde_json::from_value::<Notifications>(json!({ "toasts": { "max": 5 } })).is_err());
     }
 }

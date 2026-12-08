@@ -1490,6 +1490,13 @@ What's about the user, never a look:
   notifies nobody. A session or agent set to `mute` delivers nothing whatever these say,
   and one set to `always` alerts whatever `events`, `kinds` and `mute_tags` say
   (`do_not_disturb`, `quiet_hours` and `desktop` still apply).
+  `toasts`: `{"limit": 3, "seconds": 8, "stale_seconds": 60}` (the defaults). At most
+  `limit` toasts show; a new one pushes the oldest off, and a "+N more" row under the
+  stack opens the notifications list. A toast leaves after `seconds` (twice that for one
+  that needs you, a warning or an error; a `sticky` one stays), and a pointer on it stops
+  its clock. A row older than `stale_seconds` when it reaches the app (after a reconnect,
+  or from another machine) makes no toast, sound or desktop notification. Every row stays
+  in the list, unread until read, whether it toasted or not.
   One notification per agent: a repeat replaces it, and it goes away once the agent is
   seen. Toasts wait while Ktrlr is in the back and get their full time when it comes to
   the front. Linux needs `notify-send` (its notifications are not replaced or taken

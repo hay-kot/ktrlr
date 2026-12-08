@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- At most three toasts show at once, with a "+N more" row that opens the notifications list. Toasts leave on their own after 8 seconds, or 16 for ones that need you, and a pointer on one holds it. Notifications that arrive late, after a reconnect or from another machine, go to the list without a toast. `notifications.toasts` in settings.json sets the numbers.
+
 ## [0.1.164] - 2026-12-08
 
 ### Features
