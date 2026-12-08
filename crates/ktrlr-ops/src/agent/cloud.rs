@@ -165,6 +165,11 @@ pub struct CloudStatusOut {
     pub error: Option<String>,
     /// What this hub pushed, newest first.
     pub uploads: Vec<CloudUpload>,
+    /// `cloud.pull_minutes`: how often the hub pulls comment threads. 0: only when asked.
+    pub pull_minutes: u32,
+    /// `cloud.inbox`: where new comments by other people post an item. Absent: nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<String>,
 }
 
 pub struct CloudStatus;
@@ -476,7 +481,7 @@ impl Op for CloudPullComments {
         summary: "Copy Ktrlr Cloud comment threads into ktrlr",
         guidance: "Reads the comment threads of documents this hub pushed and stores them on each document's machine, so drive.comments lists them next to the person's own: \
                    each thread is a review with cloud {server, document, thread, url, outdated, resolved_by}, status open, or dismissed once resolved, and each comment has cloud {id, author, agent}. \
-                   Reply with cloud.reply and resolve with cloud.resolve, using cloud.thread. Needs `ktrl cloud login` first.",
+                   Comments by other people that are new post one item to the inbox in cloud.inbox. The hub also pulls on its own every cloud.pull_minutes (default 5). Reply with cloud.reply and resolve with cloud.resolve, using cloud.thread. Needs `ktrl cloud login` first.",
     };
     type In = CloudPullCommentsIn;
     type Out = CloudPullCommentsOut;

@@ -337,10 +337,19 @@ fn cloud_settings_in_daemon_json_apply_live_and_a_bad_edit_keeps_the_last_good_o
     assert!(invalid["error"].as_str().unwrap().contains("cloud.url"), "{invalid}");
     assert_eq!(conn.call("cloud.status", json!({})).unwrap()["url"], "https://cloud.example.com", "the last good config stays");
 
+    std::fs::write(h.daemon_json(), json!({"cloud": {"url": "https://cloud.example.com", "pull_minutes": 0, "inbox": "in-cloudnews"}}).to_string()).unwrap();
+    sub.event_until("config.changed");
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    assert_eq!((status["pull_minutes"].as_u64(), status["inbox"].as_str()), (Some(0), Some("in-cloudnews")), "{status}");
+    std::fs::write(h.daemon_json(), json!({"cloud": {"url": "https://cloud.example.com", "pull_minutes": -1}}).to_string()).unwrap();
+    sub.event_until("config.invalid");
+    assert_eq!(conn.call("cloud.status", json!({})).unwrap()["inbox"], "in-cloudnews", "the last good config stays");
+
     std::fs::write(h.daemon_json(), "{}").unwrap();
     sub.event_until("config.changed");
     let status = conn.call("cloud.status", json!({})).unwrap();
     assert_eq!((status["url"].clone(), status["token_file"].as_str()), (Value::Null, h.token_file().to_str()), "{status}");
+    assert_eq!((status["pull_minutes"].as_u64(), status.get("inbox")), (Some(5), None), "{status}");
 }
 
 /// An active session with a known `KTRLR_TOKEN`, written before the daemon starts: what an agent terminal of a real session proves.
@@ -377,6 +386,16 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: "Why Friday?".into(), agent: None };
     let thread = store.create_thread(&doc, &bea, &create, 1_000).unwrap();
 
+    let inbox = conn.call("inbox.create", json!({"title": "Cloud"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(h.daemon_json()).unwrap()).unwrap();
+    config["cloud"]["inbox"] = json!(inbox);
+    std::fs::write(h.daemon_json(), config.to_string()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while conn.call("cloud.status", json!({})).unwrap()["inbox"] != json!(inbox) {
+        assert!(Instant::now() < deadline, "cloud.inbox never applied");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     // GET /api/v1/documents/{id}/threads
     let mut events = h.conn();
     events.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
@@ -390,6 +409,10 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     assert_eq!((root["text"].as_str(), root["start_line"].as_u64(), root["quote"].as_str()), (Some("Why Friday?"), Some(3), Some("Ship it on Friday.")), "{root}");
     let again = conn.call("cloud.pull_comments", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
     assert_eq!(again["documents"][0]["new"], 0, "nothing new the second time: {again}");
+    let items = conn.call("inbox_item.list", json!({"inbox": inbox})).unwrap();
+    let posted = items["items"].as_array().unwrap();
+    assert_eq!(posted.len(), 1, "one item for the new comment, none for the pull that found nothing: {items}");
+    assert_eq!((posted[0]["title"].as_str(), posted[0]["url"].as_str()), (Some("bea commented on plan.md"), Some(format!("{}/documents/{document}", cloud.url()).as_str())), "{items}");
 
     // POST /api/v1/documents/{id}/threads/{thread}/comments, under the session's name.
     let mut agent = Conn::as_session(&h.paths, "s-fixdates", &agent_token);
@@ -404,6 +427,7 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let person = conn.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "text": "Thanks."})).unwrap();
     assert_eq!(person.get("agent"), None, "a caller that is no session gets the token's name: {person}");
     assert_eq!(conn.call("cloud.pull_comments", json!({})).unwrap()["documents"][0]["new"], 0, "the hub's own replies are not news");
+    assert_eq!(conn.call("inbox_item.list", json!({"inbox": inbox})).unwrap()["items"].as_array().unwrap().len(), 1, "nor do they post");
 
     // PATCH /api/v1/documents/{id}/threads/{thread}
     let resolved = agent.call("cloud.resolve", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id})).unwrap();

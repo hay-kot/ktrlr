@@ -134,9 +134,26 @@ pub struct CloudConfig {
     /// The file that holds the API token. Default: `cloud-token` in the config home. `~` expands. Never the token itself: the
     /// config file is the person's to edit and share, the token file is the daemon's, mode 0600.
     pub token_file: Option<String>,
+    /// How often, in minutes, the hub pulls the comment threads of the documents it pushed. Default 5; 0 pulls only when
+    /// asked (`cloud.pull_comments`).
+    pub pull_minutes: Option<u32>,
+    /// The inbox that gets an item when a pull brings comments by other people: `in-3k9x0abq`, or `box/in-3k9x0abq` for a
+    /// linked machine's. Absent: no item.
+    pub inbox: Option<String>,
 }
 
+/// The pull interval when `cloud.pull_minutes` is absent.
+pub const DEFAULT_CLOUD_PULL_MINUTES: u32 = 5;
+
 impl CloudConfig {
+    pub fn pull_minutes(&self) -> u32 {
+        self.pull_minutes.unwrap_or(DEFAULT_CLOUD_PULL_MINUTES)
+    }
+
+    pub fn inbox(&self) -> Option<&str> {
+        self.inbox.as_deref().map(str::trim).filter(|inbox| !inbox.is_empty())
+    }
+
     /// The server's address without a trailing `/`, when one is set.
     pub fn base_url(&self) -> Option<String> {
         self.url.as_deref().map(|url| url.trim().trim_end_matches('/').to_owned()).filter(|url| !url.is_empty())

@@ -3524,7 +3524,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   reply <project> <path> <thread> <text>` answers a thread and `ktrl cloud resolve
   <project> <path> <thread> [--reopen]` resolves it, both on the server, then pull
   that document again. An agent's reply shows its session name as the badge
-  readers see. `ktrl
+  readers see. The hub pulls on its own every `cloud.pull_minutes`, and new
+  comments by other people post an item to the inbox in `cloud.inbox`. `ktrl
   cloud logout` removes the token. Signing in and out is the person's call: an
   agent's session is refused. Never put a token in a command line or a file.
 - Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a
@@ -3705,10 +3706,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `plugins.json`, and so is a workspace's command override, `overrides`),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
-  `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token" }`:
+  `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token", "pull_minutes": 5, "inbox": "in-3k9x0abq" }`:
   the Ktrlr Cloud server this machine pushes to, `https://` or `http://` to localhost
   only; `ktrl cloud login` writes `url`; the token file defaults to `cloud-token` in
-  this folder and never belongs in daemon.json),
+  this folder and never belongs in daemon.json; `pull_minutes` is how often the hub
+  pulls comment threads, default 5, 0 only on `ktrl cloud pull_comments`; `inbox`
+  gets one item per pull that brings comments by other people, `box/in-...` for a
+  linked machine's inbox, absent for none),
   `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
   the plugin collections this machine loads, in order, `~` expands; absent, the
   daemon makes `plugins/personal` in this folder (or beside the workspace root when it

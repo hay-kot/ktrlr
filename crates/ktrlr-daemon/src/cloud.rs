@@ -146,7 +146,7 @@ fn status(inner: &Arc<Inner>, input: CloudStatusIn) -> Result<CloudStatusOut, Rp
             pushed_at: u.pushed_at.to_string(),
         })
         .collect();
-    Ok(CloudStatusOut { url: cloud.base_url(), token_file: file.display().to_string(), has_token: token.is_some(), account, error, uploads })
+    Ok(CloudStatusOut { url: cloud.base_url(), token_file: file.display().to_string(), has_token: token.is_some(), account, error, uploads, pull_minutes: cloud.pull_minutes(), inbox: cloud.inbox().map(str::to_owned) })
 }
 
 fn decode<T: serde::de::DeserializeOwned>(method: &str, value: serde_json::Value) -> Result<T, RpcError> {
@@ -295,7 +295,7 @@ pub(crate) fn pull_one(inner: &Arc<Inner>, caller: Option<&Caller>, client: &Cli
     Ok((pulled, news))
 }
 
-fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPullCommentsIn) -> Result<CloudPullCommentsOut, RpcError> {
+pub(crate) fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPullCommentsIn) -> Result<CloudPullCommentsOut, RpcError> {
     let (base, token) = ready(inner)?;
     let client = Client::new(&base, &token);
     let uploads = match (input.project.as_deref().map(str::trim), input.path.as_deref().map(|p| p.trim())) {
@@ -310,7 +310,10 @@ fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPullCo
     let mut documents = Vec::new();
     for upload in &uploads {
         match pull_one(inner, caller, &client, upload) {
-            Ok((pulled, _news)) => documents.push(pulled),
+            Ok((pulled, news)) => {
+                crate::cloud_news::post(inner, upload, &news);
+                documents.push(pulled);
+            }
             Err(e) if single => return Err(e),
             Err(e) => documents.push(CloudPulled { machine: upload.machine.clone(), project: project_id(upload), path: upload.path.clone(), document: upload.document.clone(), threads: 0, new: 0, error: Some(e.message) }),
         }
@@ -327,8 +330,9 @@ fn badge(inner: &Inner, caller: Option<&Caller>) -> Option<String> {
 
 /// Pulls the document again after a write, so drive.comments has it at once. A failed pull leaves it for the next one.
 fn pull_after(inner: &Arc<Inner>, caller: Option<&Caller>, client: &Client, upload: &Upload) {
-    if let Err(e) = pull_one(inner, caller, client, upload) {
-        tracing::warn!(error = %e.message, document = %upload.document, "the cloud write went through, but pulling the threads again failed");
+    match pull_one(inner, caller, client, upload) {
+        Ok((_, news)) => crate::cloud_news::post(inner, upload, &news),
+        Err(e) => tracing::warn!(error = %e.message, document = %upload.document, "the cloud write went through, but pulling the threads again failed"),
     }
 }
 

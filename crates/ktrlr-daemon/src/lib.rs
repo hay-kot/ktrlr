@@ -14,6 +14,7 @@ mod diff;
 mod claude_trust;
 mod cloud;
 mod cloud_client;
+mod cloud_news;
 mod cloud_uploads;
 pub mod config;
 mod config_file;
@@ -431,6 +432,7 @@ impl Daemon {
         agent_sessions::ensure_watching(&inner);
         pins::start_migration(&inner);
         agent_alerts::start(&inner);
+        cloud_news::start(&inner);
         Ok(Daemon { inner })
     }
 

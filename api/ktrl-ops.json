@@ -826,7 +826,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Reads the comment threads of documents this hub pushed and stores them on each document's machine, so drive.comments lists them next to the person's own: each thread is a review with cloud {server, document, thread, url, outdated, resolved_by}, status open, or dismissed once resolved, and each comment has cloud {id, author, agent}. Reply with cloud.reply and resolve with cloud.resolve, using cloud.thread. Needs `ktrl cloud login` first.",
+      "guidance": "Reads the comment threads of documents this hub pushed and stores them on each document's machine, so drive.comments lists them next to the person's own: each thread is a review with cloud {server, document, thread, url, outdated, resolved_by}, status open, or dismissed once resolved, and each comment has cloud {id, author, agent}. Comments by other people that are new post one item to the inbox in cloud.inbox. The hub also pulls on its own every cloud.pull_minutes (default 5). Reply with cloud.reply and resolve with cloud.resolve, using cloud.thread. Needs `ktrl cloud login` first.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1446,6 +1446,19 @@
             "description": "Whether the token file holds a token.",
             "type": "boolean"
           },
+          "inbox": {
+            "description": "`cloud.inbox`: where new comments by other people post an item. Absent: nowhere.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pull_minutes": {
+            "description": "`cloud.pull_minutes`: how often the hub pulls comment threads. 0: only when asked.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "token_file": {
             "type": "string"
           },
@@ -1467,7 +1480,8 @@
         "required": [
           "token_file",
           "has_token",
-          "uploads"
+          "uploads",
+          "pull_minutes"
         ],
         "title": "CloudStatusOut",
         "type": "object"
