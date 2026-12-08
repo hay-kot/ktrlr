@@ -1,12 +1,47 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
-import { type Document, type DocumentBody, api } from "../api";
+import { type Document, type DocumentBody, type Share, api } from "../api";
 import type { Siblings } from "../markdown/links";
 import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 import { ShareControl } from "./Share";
 import { follow } from "../router";
 
-export const documentHref = (id: string) => `/documents/${encodeURIComponent(id)}`;
+/** The list beside the reader: every document by source, the latest pushes, or the documents with a live link. */
+export type View = "" | "recent" | "shared";
+
+const VIEWS: [View, string][] = [
+  ["", "All"],
+  ["recent", "Recent"],
+  ["shared", "Shared links"],
+];
+
+/** How many pushes the Recent view lists. */
+const RECENT = 20;
+
+export function viewFrom(text: string | null): View {
+  return text === "recent" || text === "shared" ? text : "";
+}
+
+const viewQuery = (view: string) => (viewFrom(view) ? `?view=${viewFrom(view)}` : "");
+
+export const documentHref = (id: string, view = "") =>
+  `/documents/${encodeURIComponent(id)}${viewQuery(view)}`;
+
+/** "just now", "5 min ago", "3 h ago", "2 d ago", then the date. */
+export function ago(at: string, now = Date.now()) {
+  const minutes = Math.round((now - Date.parse(at)) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days} d ago`;
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function shortDate(at: string) {
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 function fileName(path: string) {
   return path.split("/").pop() ?? path;
@@ -29,7 +64,7 @@ function groups(documents: Document[]) {
   return sorted;
 }
 
-export function DocumentsPage(props: { openId?: string }) {
+export function DocumentsPage(props: { openId?: string; view: View }) {
   const [documents, setDocuments] = createSignal<Document[] | undefined>(undefined);
   const [listError, setListError] = createSignal("");
   const [opened, setOpened] = createSignal<{
@@ -38,9 +73,58 @@ export function DocumentsPage(props: { openId?: string }) {
     error?: string;
   } | null>(null);
 
+  const [shares, setShares] = createSignal<Share[] | undefined>(undefined);
+  const [sharesError, setSharesError] = createSignal("");
+
   void api.documents().then(
     (list) => setDocuments(list),
     (e: unknown) => setListError((e as Error).message),
+  );
+
+  // Links change from the reader's Share panel and from ktrl, so the view reads them each time it opens.
+  createEffect(
+    () => props.view,
+    (view) => {
+      if (view !== "shared") return;
+      let current = true;
+      setSharesError("");
+      api.shares().then(
+        (list) => {
+          if (current) setShares(list);
+        },
+        (e: unknown) => {
+          if (current) setSharesError((e as Error).message);
+        },
+      );
+      return () => {
+        current = false;
+      };
+    },
+  );
+
+  const recent = createMemo(() =>
+    (documents() ?? [])
+      .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, RECENT),
+  );
+
+  const row = (doc: Document, meta?: string) => (
+    <li>
+      <a
+        class="doc-row"
+        href={documentHref(doc.id, props.view)}
+        aria-current={props.openId === doc.id ? "page" : undefined}
+        onClick={(e) => follow(e, documentHref(doc.id, props.view))}
+      >
+        <span class="doc-title">{doc.title || fileName(doc.path)}</span>
+        <span class="doc-path">
+          {meta === undefined ? doc.path : `${doc.machine} / ${doc.project} / ${doc.path}`}
+        </span>
+        <Show when={meta}>
+          <span class="doc-meta">{meta}</span>
+        </Show>
+      </a>
+    </li>
   );
 
   createEffect(
@@ -87,6 +171,24 @@ export function DocumentsPage(props: { openId?: string }) {
       <div class={{ wrap: true, panes: true, "is-reading": !!props.openId }}>
         <nav class="pane list-pane" aria-label="Documents">
           <p class="label">documents</p>
+          <nav class="view-tabs" aria-label="Lists">
+            <For each={VIEWS}>
+              {([view, words]) => {
+                const href = () =>
+                  props.openId ? documentHref(props.openId, view) : `/${viewQuery(view)}`;
+                return (
+                  <a
+                    class="view-tab"
+                    href={href()}
+                    aria-current={props.view === view ? "page" : undefined}
+                    onClick={(e) => follow(e, href())}
+                  >
+                    {words}
+                  </a>
+                );
+              }}
+            </For>
+          </nav>
           <Switch>
             <Match when={listError()}>
               <p class="error" role="alert">
@@ -105,6 +207,42 @@ export function DocumentsPage(props: { openId?: string }) {
                 </p>
               </div>
             </Match>
+            <Match when={props.view === "recent"}>
+              <ul class="doc-list">
+                <For each={recent()}>{(doc) => row(doc, `pushed ${ago(doc.updated_at)}`)}</For>
+              </ul>
+            </Match>
+            <Match when={props.view === "shared" && sharesError()}>
+              <p class="error" role="alert">
+                {sharesError()}
+              </p>
+            </Match>
+            <Match when={props.view === "shared" && shares() === undefined}>
+              <p class="fine">Loading…</p>
+            </Match>
+            <Match when={props.view === "shared" && !shares()?.length}>
+              <div class="empty">
+                <p>No live links.</p>
+                <p class="fine">
+                  Open a document and press Share, or run <code>ktrl cloud share</code>, to make a
+                  link anyone can read.
+                </p>
+              </div>
+            </Match>
+            <Match when={props.view === "shared" && shares()}>
+              {(list) => (
+                <ul class="doc-list">
+                  <For each={list()}>
+                    {(link) =>
+                      row(
+                        link.document,
+                        link.expires_at ? `expires ${shortDate(link.expires_at)}` : "never expires",
+                      )
+                    }
+                  </For>
+                </ul>
+              )}
+            </Match>
             <Match when={documents()}>
               {(list) => (
                 <For each={groups(list())}>
@@ -116,21 +254,7 @@ export function DocumentsPage(props: { openId?: string }) {
                         <span>{group.project}</span>
                       </h2>
                       <ul class="doc-list">
-                        <For each={group.documents}>
-                          {(doc) => (
-                            <li>
-                              <a
-                                class="doc-row"
-                                href={documentHref(doc.id)}
-                                aria-current={props.openId === doc.id ? "page" : undefined}
-                                onClick={(e) => follow(e, documentHref(doc.id))}
-                              >
-                                <span class="doc-title">{doc.title || fileName(doc.path)}</span>
-                                <span class="doc-path">{doc.path}</span>
-                              </a>
-                            </li>
-                          )}
-                        </For>
+                        <For each={group.documents}>{(doc) => row(doc)}</For>
                       </ul>
                     </section>
                   )}
@@ -152,7 +276,11 @@ export function DocumentsPage(props: { openId?: string }) {
           >
             {(open) => (
               <div class="reader-column has-rail">
-                <a class="back-link" href="/" onClick={(e) => follow(e, "/")}>
+                <a
+                  class="back-link"
+                  href={`/${viewQuery(props.view)}`}
+                  onClick={(e) => follow(e, `/${viewQuery(props.view)}`)}
+                >
                   ← documents
                 </a>
                 <Switch>

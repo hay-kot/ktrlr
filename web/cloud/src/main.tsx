@@ -6,6 +6,7 @@ import "./styles/forms.css";
 import "./styles/reader.css";
 import "./comments/comments.css";
 import "./fences/fences.css";
+import "./search/search.css";
 
 const root = document.getElementById("app");
 if (!root) throw new Error("index.html has no #app element");

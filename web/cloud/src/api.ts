@@ -57,6 +57,17 @@ export type SharedDocument = {
   content: string;
 };
 
+/** A run of plain text; `hit` marks the words a search matched. Shown as text, never as markup. */
+export type TextPart = { text: string; hit: boolean };
+
+/** One document a search found, best first. `snippet` is empty when only the title or path matched. */
+export type SearchHit = {
+  document: Document;
+  title: TextPart[];
+  path: TextPart[];
+  snippet: TextPart[];
+};
+
 /** 1-based source lines (front matter included) and the rendered text the reader selected. */
 export type Anchor = { start_line: number; end_line: number; quote: string };
 
@@ -164,6 +175,7 @@ export const api = {
   share: (id: string, expires_in: string) =>
     call<Share>("PUT", `/documents/${encodeURIComponent(id)}/share`, { expires_in }),
   unshare: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}/share`),
+  search: (q: string) => call<SearchHit[]>("GET", `/search?q=${encodeURIComponent(q)}`),
   shared: (slug: string) => call<SharedDocument>("GET", `/public/${encodeURIComponent(slug)}`),
   threads: (at: ThreadsAt) => call<ThreadList>("GET", `${threadsBase(at)}/threads`),
   createThread: (at: ThreadsAt, document_sha256: string, body: string, anchor?: Anchor) =>

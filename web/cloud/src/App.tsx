@@ -2,9 +2,10 @@ import mark from "../../../site/docs/assets/images/ktrlr.svg";
 import { Match, Show, Switch, createEffect } from "solid-js";
 import { api } from "./api";
 import { AccountPage } from "./pages/AccountPage";
-import { DocumentsPage } from "./pages/Documents";
+import { DocumentsPage, viewFrom } from "./pages/Documents";
 import { SharedPage, shareSlug } from "./pages/Share";
 import { CodePage, SignInPage, afterSignIn } from "./pages/SignIn";
+import { SearchButton } from "./search/Search";
 import { follow, location, navigate } from "./router";
 import { account, loadAccount, setAccount } from "./session";
 
@@ -46,7 +47,10 @@ export function App() {
           <AccountPage />
         </Match>
         <Match when={account()}>
-          <DocumentsPage openId={documentId(location().path)} />
+          <DocumentsPage
+            openId={documentId(location().path)}
+            view={viewFrom(location().query.get("view"))}
+          />
         </Match>
       </Switch>
     </div>
@@ -73,6 +77,7 @@ function Bar() {
         <Show when={account()}>
           {(who) => (
             <nav class="bar-nav" aria-label="Account">
+              <SearchButton />
               <a
                 href="/account"
                 class="bar-link"
