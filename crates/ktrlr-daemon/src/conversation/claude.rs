@@ -218,8 +218,8 @@ pub(crate) struct Fold {
     /// an `asyncRewake` hook's comes after the result and only as its hook event.
     turn_open: bool,
     /// Stop hooks claude started and has not answered for. An `asyncRewake` one runs as a child of the claude process
-    /// after the turn ends, so the conversation reads idle while it waits. Counted, not paired by id: claude's
-    /// `hook_response` need not name the hook it answers.
+    /// after the turn ends, so the conversation reads idle while it waits: claude 2.1.339 sends its `hook_started`
+    /// before the turn's `result` and its `hook_response` when the hook exits.
     stop_hooks_running: usize,
 }
 

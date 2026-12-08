@@ -8106,7 +8106,7 @@ while IFS= read -r line; do
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
       (
         until [ -e "$0.rewake" ]; do sleep 0.05; done
-        printf '%s\n' '{"type":"system","subtype":"hook_response","hook_name":"Stop","hook_event":"Stop","output":"New work is waiting.\n","stdout":"","stderr":"New work is waiting.\n","exit_code":2,"outcome":"error","uuid":"h1"}'
+        printf '%s\n' '{"type":"system","subtype":"hook_response","hook_id":"k1","hook_name":"Stop","hook_event":"Stop","output":"New work is waiting.\n","stdout":"","stderr":"New work is waiting.\n","exit_code":2,"outcome":"error","uuid":"h1"}'
         printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
         printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"on it"}]}}'
         until [ -e "$0.finish" ]; do sleep 0.05; done
