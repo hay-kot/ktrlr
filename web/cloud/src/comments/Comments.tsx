@@ -1,0 +1,439 @@
+import type { JSX } from "@solidjs/web";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  type Anchor,
+  ApiFailure,
+  type Thread,
+  type ThreadList,
+  type ThreadsAt,
+  api,
+  eventsUrl,
+} from "../api";
+import { follow } from "../router";
+import { quoteRects, selectionAnchor } from "./anchor";
+import { ThreadCard, composerKeys } from "./ThreadCard";
+
+const CARD_GAP = 8;
+
+type Composer = { anchor?: Anchor; top: number; left: number };
+
+function byPlace(a: Thread, b: Thread) {
+  return (
+    (a.anchor?.start_line ?? 0) - (b.anchor?.start_line ?? 0) ||
+    a.created_at.localeCompare(b.created_at)
+  );
+}
+
+/**
+ * A document with its comment threads: highlights painted over the text, a rail of threads beside it (below it on a
+ * narrow screen), and a composer for a selection. `sha256` is the version on screen: a thread made from it answers
+ * 409 once the document moved on. `onDocumentChanged` reads the document again.
+ */
+export function Commented(props: {
+  at: ThreadsAt;
+  sha256: string;
+  onDocumentChanged: () => void;
+  children: JSX.Element;
+}) {
+  const [list, setList] = createSignal<ThreadList | undefined>(undefined);
+  const [loadError, setLoadError] = createSignal("");
+  const [closed, setClosed] = createSignal(false);
+  const [active, setActive] = createSignal<string | null>(null);
+  const [marks, setMarks] = createSignal<{ id: string; rects: DOMRect[] }[]>([]);
+  const [offer, setOffer] = createSignal<Composer | null>(null);
+  const [composer, setComposer] = createSignal<Composer | null>(null);
+  const [draft, setDraft] = createSignal("");
+  const [sending, setSending] = createSignal(false);
+  const [composeError, setComposeError] = createSignal("");
+  const [showResolved, setShowResolved] = createSignal(false);
+
+  let frame = undefined as unknown as HTMLDivElement;
+  let doc = undefined as unknown as HTMLDivElement;
+  let openBox = undefined as unknown as HTMLDivElement;
+  const cards = new Map<string, HTMLElement>();
+
+  const threads = () => list()?.threads ?? [];
+  const open = createMemo(() =>
+    threads()
+      .filter((t) => t.anchor && !t.outdated && !t.resolved_at)
+      .toSorted(byPlace),
+  );
+  const general = createMemo(() => threads().filter((t) => !t.anchor && !t.resolved_at));
+  const outdated = createMemo(() =>
+    threads().filter((t) => t.anchor && t.outdated && !t.resolved_at),
+  );
+  const resolved = createMemo(() => threads().filter((t) => t.resolved_at));
+  const viewer = () => list()?.viewer ?? { is_owner: false, can_comment: false };
+  const signInHref = () =>
+    "link" in props.at ? `/sign-in?next=${encodeURIComponent(`/s/${props.at.link}`)}` : null;
+
+  let loading = 0;
+  const reload = async () => {
+    const mine = ++loading;
+    try {
+      const next = await api.threads(props.at);
+      if (mine !== loading) return;
+      setList(next);
+      setLoadError("");
+    } catch (e) {
+      if (mine !== loading) return;
+      if (e instanceof ApiFailure && e.status === 404) setClosed(true);
+      else setLoadError((e as Error).message);
+    }
+  };
+
+  // Signals say what to read again; a reconnect may have missed some, so its hello reads everything.
+  createEffect(
+    () => JSON.stringify(props.at),
+    () => {
+      setList(undefined);
+      setClosed(false);
+      void reload();
+      const source = new EventSource(eventsUrl(props.at));
+      let first = true;
+      source.addEventListener("hello", () => {
+        if (!first) {
+          void reload();
+          props.onDocumentChanged();
+        }
+        first = false;
+      });
+      source.addEventListener("threads", () => void reload());
+      source.addEventListener("document", () => props.onDocumentChanged());
+      source.addEventListener("closed", () => {
+        source.close();
+        setClosed(true);
+      });
+      return () => source.close();
+    },
+  );
+
+  const markdown = () => doc?.querySelector<HTMLElement>(".markdown") ?? null;
+
+  /** Paints the highlights and, when the rail stands beside the document, lines each open thread up with its text. */
+  const layout = () => {
+    const root = markdown();
+    const painted = root
+      ? open().map((t) => ({ id: t.id, rects: quoteRects(root, t.anchor!, frame) }))
+      : [];
+    setMarks(painted);
+    const tops = new Map(painted.map((m) => [m.id, m.rects[0]?.top]));
+    const beside = openBox.getBoundingClientRect().left >= doc.getBoundingClientRect().right - 1;
+    openBox.classList.toggle("is-aligned", beside);
+    const offset = openBox.getBoundingClientRect().top - frame.getBoundingClientRect().top;
+    let y = 0;
+    for (const t of open()) {
+      const card = cards.get(t.id);
+      if (!card) continue;
+      if (!beside) {
+        card.style.top = "";
+        continue;
+      }
+      const want = (tops.get(t.id) ?? offset + y) - offset;
+      const top = Math.max(want, y);
+      card.style.top = `${top}px`;
+      y = top + card.offsetHeight + CARD_GAP;
+    }
+    openBox.style.minHeight = beside ? `${y}px` : "";
+  };
+  let pending = 0;
+  const schedule = () => {
+    cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(layout);
+  };
+  createEffect(
+    () => [open(), active()] as const,
+    () => schedule(),
+  );
+
+  onSettled(() => {
+    // The body renders after this (fences and highlighting arrive later), so watch it rather than wait for it.
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(doc, { childList: true, subtree: true, characterData: true });
+    const sizes = new ResizeObserver(schedule);
+    sizes.observe(frame);
+    sizes.observe(openBox);
+    const onSelection = () => {
+      const root = markdown();
+      const anchor = root ? selectionAnchor(root) : null;
+      if (!anchor || "error" in anchor || composer()) {
+        setOffer(null);
+        if (anchor && "error" in anchor) setComposeError(anchor.error);
+        return;
+      }
+      setComposeError("");
+      const rects = window.getSelection()!.getRangeAt(0).getClientRects();
+      const last = rects[rects.length - 1];
+      if (!last) return;
+      const origin = frame.getBoundingClientRect();
+      setOffer({
+        anchor,
+        top: last.bottom - origin.top + 6,
+        left: Math.min(last.right - origin.left, frame.clientWidth - 120),
+      });
+    };
+    let selectionTimer: ReturnType<typeof setTimeout> | undefined;
+    const onSelectionChange = () => {
+      clearTimeout(selectionTimer);
+      selectionTimer = setTimeout(onSelection, 120);
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      mutations.disconnect();
+      sizes.disconnect();
+      cancelAnimationFrame(pending);
+      clearTimeout(selectionTimer);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  });
+
+  const activate = (id: string) => {
+    setActive(id);
+    const card = cards.get(id);
+    const beside = openBox.classList.contains("is-aligned");
+    if (card && !beside) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+
+  /** A click on a highlight opens its thread; the highlights let clicks through, so this hit-tests them. */
+  const onDocClick = (event: MouseEvent) => {
+    if (!window.getSelection()?.isCollapsed) return;
+    const origin = frame.getBoundingClientRect();
+    const x = event.clientX - origin.left;
+    const y = event.clientY - origin.top;
+    const hit = marks().find((m) =>
+      m.rects.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom),
+    );
+    if (hit) activate(hit.id);
+  };
+
+  const startComposer = (at: Composer) => {
+    setOffer(null);
+    setDraft("");
+    setComposeError("");
+    setComposer(at);
+  };
+  const cancelComposer = () => {
+    setComposer(null);
+    setComposeError("");
+  };
+  const send = async () => {
+    const at = composer();
+    const body = draft().trim();
+    if (!at || !body || sending()) return;
+    setSending(true);
+    setComposeError("");
+    try {
+      const thread = await api.createThread(props.at, props.sha256, body, at.anchor);
+      setComposer(null);
+      window.getSelection()?.removeAllRanges();
+      await reload();
+      setActive(thread.id);
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 409) {
+        setComposeError("The document changed while you were reading. Select the text again.");
+        props.onDocumentChanged();
+      } else {
+        setComposeError((e as Error).message);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const card = (thread: () => Thread) => (
+    <ThreadCard
+      thread={thread()}
+      at={props.at}
+      viewer={viewer()}
+      active={active() === thread().id}
+      onActivate={() => activate(thread().id)}
+      onChanged={() => void reload()}
+      ref={(el) => cards.set(thread().id, el)}
+    />
+  );
+
+  const composerForm = (floating: boolean) => (
+    <form
+      class={{ composer: true, "is-floating": floating }}
+      style={
+        floating && composer()
+          ? { top: `${composer()!.top}px`, left: `${Math.max(0, composer()!.left - 280)}px` }
+          : undefined
+      }
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <Show when={composer()?.anchor}>
+        {(anchor) => <blockquote class="thread-quote">{anchor().quote}</blockquote>}
+      </Show>
+      <textarea
+        class="comment-input"
+        aria-label={composer()?.anchor ? "Comment on the selection" : "Comment on the document"}
+        placeholder="Add a comment"
+        rows={3}
+        value={draft()}
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onKeyDown={(e) => composerKeys(e, () => void send(), cancelComposer)}
+        ref={(el) => queueMicrotask(() => el.focus())}
+      />
+      <Show when={composeError()}>
+        <p class="error" role="alert">
+          {composeError()}
+        </p>
+      </Show>
+      <div class="comment-actions">
+        <button type="submit" class="primary small" disabled={sending() || !draft().trim()}>
+          Comment
+        </button>
+        <button type="button" class="quiet small" onClick={cancelComposer}>
+          Cancel
+        </button>
+        <span class="fine">⌘↵ sends</span>
+      </div>
+    </form>
+  );
+
+  return (
+    <div class="commented">
+      <div class="commented-frame" ref={(el) => (frame = el)}>
+        <div class="commented-doc" ref={(el) => (doc = el)} onClick={onDocClick}>
+          {props.children}
+        </div>
+        <div class="thread-marks" aria-hidden="true">
+          <For each={marks()} keyed={(m) => m.id}>
+            {(mark) => (
+              <For each={mark().rects}>
+                {(rect) => (
+                  <span
+                    class={{ "thread-mark": true, "is-active": active() === mark().id }}
+                    style={{
+                      top: `${rect.top}px`,
+                      left: `${rect.left}px`,
+                      width: `${rect.width}px`,
+                      height: `${rect.height}px`,
+                    }}
+                  />
+                )}
+              </For>
+            )}
+          </For>
+        </div>
+        <Show when={offer()}>
+          {(at) => (
+            <button
+              type="button"
+              class="comment-offer"
+              style={{ top: `${at().top}px`, left: `${Math.max(0, at().left - 96)}px` }}
+              // Keeps the selection: a press would collapse it before the click lands.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => startComposer(at())}
+            >
+              Comment
+            </button>
+          )}
+        </Show>
+        <Show when={composer()?.anchor}>{composerForm(true)}</Show>
+      </div>
+
+      <aside class="rail" aria-label="Comments">
+        <div class="rail-head">
+          <p class="label">comments</p>
+          <Show when={list()}>
+            <p class="rail-count">
+              {open().length + general().length} open
+              <Show when={outdated().length}> · {outdated().length} outdated</Show>
+              <Show when={resolved().length}> · {resolved().length} resolved</Show>
+            </p>
+          </Show>
+        </div>
+        <Show when={closed()}>
+          <p class="thread-note" role="status">
+            This link no longer opens, so its comments stopped updating.
+          </p>
+        </Show>
+        <Show when={loadError()}>
+          <p class="error" role="alert">
+            {loadError()}
+          </p>
+        </Show>
+        <Show
+          when={viewer().can_comment}
+          fallback={
+            <Show when={list() && !viewer().account && signInHref()}>
+              {(href) => (
+                <p class="fine rail-sign-in">
+                  <a href={href()} onClick={(e) => follow(e, href())}>
+                    Sign in
+                  </a>{" "}
+                  to comment.
+                </p>
+              )}
+            </Show>
+          }
+        >
+          <Show
+            when={composer() && !composer()!.anchor}
+            fallback={
+              <div class="rail-actions">
+                <button
+                  type="button"
+                  class="quiet small"
+                  onClick={() => startComposer({ top: 0, left: 0 })}
+                >
+                  Comment on the document
+                </button>
+                <span class="fine">or select text to comment on it.</span>
+              </div>
+            }
+          >
+            {composerForm(false)}
+          </Show>
+        </Show>
+
+        <div class="rail-open" ref={(el) => (openBox = el)}>
+          <For each={open()} keyed={(t) => t.id}>
+            {card}
+          </For>
+        </div>
+        <Show when={list() && !threads().length}>
+          <p class="fine rail-empty">No comments yet.</p>
+        </Show>
+        <Show when={general().length}>
+          <section class="rail-section">
+            <h2 class="rail-title">General</h2>
+            <For each={general()} keyed={(t) => t.id}>
+              {card}
+            </For>
+          </section>
+        </Show>
+        <Show when={outdated().length}>
+          <section class="rail-section">
+            <h2 class="rail-title">Outdated</h2>
+            <For each={outdated()} keyed={(t) => t.id}>
+              {card}
+            </For>
+          </section>
+        </Show>
+        <Show when={resolved().length}>
+          <section class="rail-section">
+            <button
+              type="button"
+              class="rail-title rail-toggle"
+              aria-expanded={showResolved() ? "true" : "false"}
+              onClick={() => setShowResolved(!showResolved())}
+            >
+              Resolved ({resolved().length})
+            </button>
+            <Show when={showResolved()}>
+              <For each={resolved()} keyed={(t) => t.id}>
+                {card}
+              </For>
+            </Show>
+          </section>
+        </Show>
+      </aside>
+    </div>
+  );
+}

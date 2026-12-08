@@ -4,7 +4,7 @@ import { api } from "./api";
 import { AccountPage } from "./pages/AccountPage";
 import { DocumentsPage } from "./pages/Documents";
 import { SharedPage, shareSlug } from "./pages/Share";
-import { CodePage, SignInPage } from "./pages/SignIn";
+import { CodePage, SignInPage, afterSignIn } from "./pages/SignIn";
 import { follow, location, navigate } from "./router";
 import { account, loadAccount, setAccount } from "./session";
 
@@ -27,7 +27,7 @@ export function App() {
       if (who === undefined || shareSlug(path)) return;
       const onSignIn = path === SIGN_IN || path.startsWith(`${SIGN_IN}/`);
       if (who === null && !onSignIn) navigate(SIGN_IN, { replace: true });
-      if (who && onSignIn) navigate("/", { replace: true });
+      if (who && onSignIn) navigate(afterSignIn(), { replace: true });
     },
   );
 

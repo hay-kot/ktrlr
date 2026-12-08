@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { type Document, type DocumentBody, api } from "../api";
 import type { Siblings } from "../markdown/links";
+import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 import { ShareControl } from "./Share";
 import { follow } from "../router";
@@ -49,21 +50,26 @@ export function DocumentsPage(props: { openId?: string }) {
         setOpened(null);
         return;
       }
-      let current = true;
       setOpened({ id });
-      api.document(id).then(
-        (body) => {
-          if (current) setOpened({ id, body });
-        },
-        (e: unknown) => {
-          if (current) setOpened({ id, error: (e as Error).message });
-        },
-      );
-      return () => {
-        current = false;
-      };
+      return load(id);
     },
   );
+
+  /** Reads the open document; a push while it is open reads it again, keeping the old text until the new arrives. */
+  function load(id: string) {
+    let current = true;
+    api.document(id).then(
+      (body) => {
+        if (current && opened()?.id === id) setOpened({ id, body });
+      },
+      (e: unknown) => {
+        if (current && opened()?.id === id) setOpened({ id, error: (e as Error).message });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }
 
   const siblings = createMemo<Siblings>(() => {
     const doc = opened()?.body?.document;
@@ -145,7 +151,7 @@ export function DocumentsPage(props: { openId?: string }) {
             }
           >
             {(open) => (
-              <div class="reader-column">
+              <div class="reader-column has-rail">
                 <a class="back-link" href="/" onClick={(e) => follow(e, "/")}>
                   ← documents
                 </a>
@@ -158,13 +164,19 @@ export function DocumentsPage(props: { openId?: string }) {
                   </Match>
                   <Match when={open().body}>
                     {(body) => (
-                      <Reader
-                        kind={body().document.kind}
-                        content={body().content}
-                        path={body().document.path}
-                        siblings={siblings()}
-                        head={<OwnerHead document={body().document} />}
-                      />
+                      <Commented
+                        at={{ owner: body().document.id }}
+                        sha256={body().document.sha256}
+                        onDocumentChanged={() => void load(body().document.id)}
+                      >
+                        <Reader
+                          kind={body().document.kind}
+                          content={body().content}
+                          path={body().document.path}
+                          siblings={siblings()}
+                          head={<OwnerHead document={body().document} />}
+                        />
+                      </Commented>
                     )}
                   </Match>
                   <Match when={true}>

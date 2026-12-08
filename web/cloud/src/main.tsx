@@ -4,6 +4,7 @@ import "./styles/tokens.css";
 import "./styles/shell.css";
 import "./styles/forms.css";
 import "./styles/reader.css";
+import "./comments/comments.css";
 import "./fences/fences.css";
 
 const root = document.getElementById("app");

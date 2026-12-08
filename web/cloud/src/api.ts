@@ -52,8 +52,53 @@ export type SharedDocument = {
   title?: string;
   owner?: string;
   updated_at: string;
+  /** The version the reader sees: a new thread names it, and a stale one answers 409. */
+  sha256: string;
   content: string;
 };
+
+/** 1-based source lines (front matter included) and the rendered text the reader selected. */
+export type Anchor = { start_line: number; end_line: number; quote: string };
+
+/** `agent` is the API token's name when an agent wrote through one. `id` is absent for an anonymous reader. */
+export type Author = { name: string; agent?: string; id?: string };
+
+export type Comment = {
+  id: string;
+  thread_id: string;
+  /** Absent for a deleted first comment, which stays as a tombstone so its replies keep their place. */
+  author?: Author;
+  body: string;
+  deleted: boolean;
+  created_at: string;
+  edited_at?: string;
+};
+
+export type Thread = {
+  id: string;
+  author: Author;
+  /** Absent for a general thread about the whole document. */
+  anchor?: Anchor;
+  /** The quote is no longer in the document. */
+  outdated: boolean;
+  resolved_at?: string;
+  resolved_by?: Author;
+  created_at: string;
+  comments: Comment[];
+};
+
+export type Viewer = { account?: string; is_owner: boolean; can_comment: boolean };
+
+export type ThreadList = { document_sha256: string; viewer: Viewer; threads: Thread[] };
+
+/** Where a document's threads live: its owner reaches them by id, anyone with the link by slug. */
+export type ThreadsAt = { owner: string } | { link: string };
+
+export function threadsBase(at: ThreadsAt): string {
+  return "owner" in at
+    ? `/documents/${encodeURIComponent(at.owner)}`
+    : `/public/${encodeURIComponent(at.link)}`;
+}
 
 export class ApiFailure extends Error {
   constructor(
@@ -120,4 +165,20 @@ export const api = {
     call<Share>("PUT", `/documents/${encodeURIComponent(id)}/share`, { expires_in }),
   unshare: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}/share`),
   shared: (slug: string) => call<SharedDocument>("GET", `/public/${encodeURIComponent(slug)}`),
+  threads: (at: ThreadsAt) => call<ThreadList>("GET", `${threadsBase(at)}/threads`),
+  createThread: (at: ThreadsAt, document_sha256: string, body: string, anchor?: Anchor) =>
+    call<Thread>("POST", `${threadsBase(at)}/threads`, { document_sha256, anchor, body }),
+  reply: (at: ThreadsAt, thread: string, body: string) =>
+    call<Comment>("POST", `${threadsBase(at)}/threads/${encodeURIComponent(thread)}/comments`, {
+      body,
+    }),
+  resolve: (at: ThreadsAt, thread: string, resolved: boolean) =>
+    call<Thread>("PATCH", `${threadsBase(at)}/threads/${encodeURIComponent(thread)}`, { resolved }),
+  editComment: (at: ThreadsAt, comment: string, body: string) =>
+    call<Comment>("PATCH", `${threadsBase(at)}/comments/${encodeURIComponent(comment)}`, { body }),
+  deleteComment: (at: ThreadsAt, comment: string) =>
+    call<void>("DELETE", `${threadsBase(at)}/comments/${encodeURIComponent(comment)}`),
 };
+
+/** The URL of a document's live signals (`hello`, `threads`, `document`, `closed`). */
+export const eventsUrl = (at: ThreadsAt) => `/api/v1${threadsBase(at)}/events`;

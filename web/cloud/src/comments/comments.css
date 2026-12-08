@@ -1,0 +1,304 @@
+/* Comment threads: amber highlights painted over the text, a rail of threads beside the document, and the
+   composer. Square boxes on the chrome colour and mono labels, as the rest of the reader. */
+
+.reader-column.has-rail {
+  max-width: none;
+}
+.reader-pane,
+.shared-page {
+  container-type: inline-size;
+}
+
+.commented {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.commented-frame {
+  position: relative;
+  width: 100%;
+  max-width: 78ch;
+  margin: 0 auto;
+  min-width: 0;
+}
+/* Wide enough for both: the rail stands beside the document and its open threads line up with their text. */
+@container (min-width: 760px) {
+  .commented {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 32px;
+    align-items: start;
+  }
+  .commented-frame {
+    margin: 0;
+  }
+}
+
+/* The highlights let every click and selection through; Commented hit-tests them itself. */
+.thread-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.thread-mark {
+  position: absolute;
+  background: var(--amber-tint);
+  border-bottom: 2px solid color-mix(in srgb, var(--amber) 55%, transparent);
+}
+.thread-mark.is-active {
+  background: color-mix(in srgb, var(--amber) 30%, transparent);
+  border-bottom-color: var(--amber);
+}
+
+.comment-offer {
+  position: absolute;
+  z-index: 3;
+  font: 12px var(--mono);
+  height: 28px;
+  padding: 0 10px;
+  background: var(--amber);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-deep);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--chrome);
+  border: 1px solid var(--line-strong);
+}
+.composer.is-floating {
+  position: absolute;
+  z-index: 4;
+  width: min(340px, 100%);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.3);
+}
+.comment-input {
+  font: 14px/1.5 var(--sans);
+  color: var(--text);
+  background: var(--app);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  padding: 8px 10px;
+  width: 100%;
+  resize: vertical;
+}
+.comment-input::placeholder {
+  color: var(--faint);
+}
+.comment-input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+.comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.comment-actions .fine {
+  margin: 0;
+  font: 11px var(--mono);
+  color: var(--faint);
+}
+.primary.small {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.quiet.small {
+  height: 30px;
+}
+.link-button {
+  font: 12px var(--mono);
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--dim);
+  cursor: pointer;
+}
+.link-button:hover {
+  color: var(--text);
+}
+.link-button.is-armed {
+  color: var(--danger);
+}
+
+/* The rail. */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.rail-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+.rail-head .label {
+  margin: 0;
+}
+.rail-count {
+  margin: 0;
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+.rail-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.rail-actions .quiet {
+  border-color: var(--line-strong);
+}
+.rail-actions .fine,
+.rail-sign-in,
+.rail-empty {
+  margin: 0;
+  font-size: 13px;
+}
+.rail-sign-in a {
+  color: var(--amber-deep);
+}
+@media (prefers-color-scheme: dark) {
+  .rail-sign-in a {
+    color: var(--amber);
+  }
+}
+.rail-open {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rail-open.is-aligned > .thread {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition: top 120ms ease;
+}
+.rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.rail-title {
+  margin: 0;
+  font: 12px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  text-transform: lowercase;
+  font-weight: 400;
+}
+.rail-toggle {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+}
+.rail-toggle:hover {
+  color: var(--text);
+}
+
+/* A thread. */
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+}
+.thread.is-active {
+  border-color: var(--amber-deep);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+.thread.is-resolved {
+  opacity: 0.75;
+}
+.thread-quote {
+  margin: 0;
+  padding: 0 0 0 8px;
+  border-left: 2px solid var(--amber);
+  font-size: 13px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.thread-note {
+  margin: 0;
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+.thread-tools,
+.comment-tools {
+  display: flex;
+  gap: 12px;
+}
+.comment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.comment + .comment {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+.comment-name {
+  font: 600 13px var(--sans);
+  color: var(--text);
+}
+.agent-badge {
+  font: 11px var(--mono);
+  color: var(--amber-deep);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  padding: 0 5px;
+}
+@media (prefers-color-scheme: dark) {
+  .agent-badge {
+    color: var(--amber);
+  }
+}
+.comment-edited {
+  color: var(--faint);
+}
+.comment-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comment-deleted {
+  margin: 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--dim);
+}
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createSignal } from "solid-js";
 import { type Document, type Share, type SharedDocument, api } from "../api";
+import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 
 const EXPIRIES = [
@@ -206,26 +207,31 @@ export function SharedPage(props: { slug: string }) {
   createEffect(
     () => props.slug,
     (slug) => {
-      let current = true;
       setState({});
-      api.shared(slug).then(
-        (doc) => {
-          if (current) setState({ doc });
-        },
-        (e: unknown) => {
-          if (current) setState({ error: (e as Error).message });
-        },
-      );
-      return () => {
-        current = false;
-      };
+      return load(slug);
     },
   );
+
+  /** Reads the document; a push while it is open reads it again, keeping the old text until the new arrives. */
+  function load(slug: string) {
+    let current = true;
+    api.shared(slug).then(
+      (doc) => {
+        if (current) setState({ doc });
+      },
+      (e: unknown) => {
+        if (current) setState({ error: (e as Error).message });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }
 
   return (
     <main class="band body-band">
       <div class="wrap shared-page">
-        <div class="reader-column">
+        <div class="reader-column has-rail">
           <Switch>
             <Match when={state().error}>
               <div class="reader-empty shared-missing">
@@ -238,26 +244,32 @@ export function SharedPage(props: { slug: string }) {
             </Match>
             <Match when={state().doc}>
               {(doc) => (
-                <Reader
-                  kind={doc().kind}
-                  content={doc().content}
-                  path={doc().name}
-                  siblings={new Map()}
-                  head={
-                    <header class="reader-head">
-                      <p class="label">shared{doc().owner ? ` by ${doc().owner}` : ""}</p>
-                      <p class="reader-path" id="reader-path">
-                        {doc().title || doc().name}
-                      </p>
-                      <p class="reader-meta">
-                        <Show when={doc().title}>
-                          <span>{doc().name}</span>
-                        </Show>
-                        <span>updated {when(doc().updated_at)}</span>
-                      </p>
-                    </header>
-                  }
-                />
+                <Commented
+                  at={{ link: props.slug }}
+                  sha256={doc().sha256}
+                  onDocumentChanged={() => void load(props.slug)}
+                >
+                  <Reader
+                    kind={doc().kind}
+                    content={doc().content}
+                    path={doc().name}
+                    siblings={new Map()}
+                    head={
+                      <header class="reader-head">
+                        <p class="label">shared{doc().owner ? ` by ${doc().owner}` : ""}</p>
+                        <p class="reader-path" id="reader-path">
+                          {doc().title || doc().name}
+                        </p>
+                        <p class="reader-meta">
+                          <Show when={doc().title}>
+                            <span>{doc().name}</span>
+                          </Show>
+                          <span>updated {when(doc().updated_at)}</span>
+                        </p>
+                      </header>
+                    }
+                  />
+                </Commented>
               )}
             </Match>
             <Match when={true}>

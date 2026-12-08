@@ -3,8 +3,19 @@ import { api } from "../api";
 import { follow, location, navigate } from "../router";
 import { setAccount } from "../session";
 
+/**
+ * Where to go once signed in: a share link the reader came from to comment, carried as `?next=`. Only `/s/` paths,
+ * so the parameter cannot send anyone off the site.
+ */
+export function afterSignIn(): string {
+  const next = location().query.get("next") ?? "";
+  return next.startsWith("/s/") ? next : "/";
+}
+
 function codePath(email: string) {
-  return `/sign-in/code?email=${encodeURIComponent(email)}`;
+  const next = afterSignIn();
+  const back = next === "/" ? "" : `&next=${encodeURIComponent(next)}`;
+  return `/sign-in/code?email=${encodeURIComponent(email)}${back}`;
 }
 
 /** A centred card in the page column, the shape both sign-in steps share. */
@@ -91,8 +102,9 @@ export function CodePage() {
     setError("");
     setNotice("");
     try {
+      const next = afterSignIn();
       setAccount(await api.verify(codeEmail(), code()));
-      navigate("/", { replace: true });
+      navigate(next, { replace: true });
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
