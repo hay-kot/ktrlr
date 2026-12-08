@@ -5,8 +5,10 @@ import {
   type Row,
   ancestors,
   chooseSource,
+  hitKey,
   pickerGroups,
   recent,
+  searchable,
   shortAge,
   treeKey,
   treeRows,
@@ -193,4 +195,34 @@ test("a Recent row's age is short", () => {
   expect(shortAge("2026-12-08T09:30:00Z", now)).toBe("2h");
   expect(shortAge("2026-12-05T12:00:00Z", now)).toBe("3d");
   expect(shortAge("2026-11-01T12:00:00Z", now)).toMatch(/Nov/);
+});
+
+describe("project search", () => {
+  test("a query goes out only when it has a word the server keeps", () => {
+    expect(searchable("")).toBeUndefined();
+    expect(searchable("  a ")).toBeUndefined();
+    expect(searchable("a b c")).toBeUndefined();
+    expect(searchable("ti")).toBe("ti");
+    expect(searchable("  tide alerts ")).toBe("tide alerts");
+    expect(searchable("a/éé")).toBe("a/éé");
+    expect(searchable("a.1")).toBeUndefined();
+    expect(searchable("v2")).toBe("v2");
+  });
+
+  test("Up and Down move over the hits and stop at the ends", () => {
+    expect(hitKey(3, -1, "ArrowDown")).toEqual({ active: 0 });
+    expect(hitKey(3, 0, "ArrowDown")).toEqual({ active: 1 });
+    expect(hitKey(3, 2, "ArrowDown")).toEqual({ active: 2 });
+    expect(hitKey(3, 0, "ArrowUp")).toEqual({ active: 0 });
+    expect(hitKey(3, -1, "ArrowUp")).toEqual({ active: 0 });
+    expect(hitKey(0, -1, "ArrowDown")).toBeUndefined();
+  });
+
+  test("Enter opens the highlighted hit, else the first; Esc ends the search even without hits", () => {
+    expect(hitKey(3, 2, "Enter")).toEqual({ open: 2 });
+    expect(hitKey(3, -1, "Enter")).toEqual({ open: 0 });
+    expect(hitKey(0, -1, "Enter")).toBeUndefined();
+    expect(hitKey(0, -1, "Escape")).toEqual({ clear: true });
+    expect(hitKey(3, 1, "a")).toBeUndefined();
+  });
 });

@@ -154,7 +154,8 @@ kbd {
   overflow: hidden;
   margin-top: 2px;
 }
-.search-dialog mark {
+.search-dialog mark,
+.tree-hits mark {
   background: var(--amber-tint);
   color: var(--text);
   box-shadow: inset 0 -1px 0 var(--amber);

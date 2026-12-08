@@ -14,6 +14,7 @@ import {
   treeRows,
 } from "./model";
 import { Picker } from "./Picker";
+import { SearchField, SearchHits, createProjectSearch } from "./ProjectSearch";
 
 /** Where depth 0 starts and how far each level steps, as `ui::tree::FILES` in the app. */
 const LEFT = 10;
@@ -61,6 +62,7 @@ export function TreePane(props: TreePaneProps) {
   const [sections, setSections] = createSignal(keptSections());
   const [cursor, setCursor] = createSignal<string | null>(null);
   const [byKeyboard, setByKeyboard] = createSignal(false);
+  const search = createProjectSearch(() => props.source);
 
   // A new source brings its kept folds; opening a document or a folder then unfolds the folders it sits in (and the
   // folder itself), once per opening, so folding them again afterwards sticks. One effect, so the kept folds never
@@ -242,80 +244,100 @@ export function TreePane(props: TreePaneProps) {
   return (
     <div class="tree-pane">
       <Picker projects={props.projects} source={props.source} onPick={props.onPick} />
+      <SearchField
+        search={search}
+        disabled={!props.source}
+        documentHref={props.documentHref}
+        onOpened={props.onOpened}
+      />
       <div class="tree-scroll">
-        <a
-          class="tree-row tree-top"
-          href={props.sharedHref}
-          aria-current={props.sharedOpen ? "page" : undefined}
-          onClick={(e) => {
-            follow(e, props.sharedHref);
-            if (e.defaultPrevented) props.onOpened();
-          }}
+        <Show
+          when={!search.searching()}
+          fallback={
+            <SearchHits
+              search={search}
+              openId={props.openId}
+              documentHref={props.documentHref}
+              onOpened={props.onOpened}
+            />
+          }
         >
-          <LinkIcon />
-          <span class="tree-label">Shared links</span>
-          <Show when={props.sharedCount !== undefined}>
-            <span class="tree-count">{props.sharedCount}</span>
-          </Show>
-        </a>
-        <Switch>
-          <Match when={props.projects?.length === 0}>
-            <p class="tree-hint">No documents yet.</p>
-          </Match>
-          <Match when={props.documents === undefined}>
-            <p class="tree-hint">{props.readError ? "Couldn't load" : "Loading..."}</p>
-          </Match>
-          <Match when={true}>
-            {sectionHead("recent", "Recent")}
-            <Show when={!sections().has("recent")}>
-              <ul class="tree-list">
-                <For each={latest()}>
-                  {(item) => {
-                    const href = () => props.documentHref(item.id);
-                    return (
-                      <li>
-                        <a
-                          class="tree-row"
-                          href={href()}
-                          aria-current={props.openId === item.id ? "page" : undefined}
-                          title={item.path}
-                          onClick={(e) => {
-                            follow(e, href());
-                            if (e.defaultPrevented) props.onOpened();
-                          }}
-                        >
-                          <DocumentIcon html={item.kind === "html"} />
-                          <span class="tree-label">{item.title || fileName(item.path)}</span>
-                          <span class="tree-age">{shortAge(item.updated_at)}</span>
-                        </a>
-                      </li>
+          <a
+            class="tree-row tree-top"
+            href={props.sharedHref}
+            aria-current={props.sharedOpen ? "page" : undefined}
+            onClick={(e) => {
+              follow(e, props.sharedHref);
+              if (e.defaultPrevented) props.onOpened();
+            }}
+          >
+            <LinkIcon />
+            <span class="tree-label">Shared links</span>
+            <Show when={props.sharedCount !== undefined}>
+              <span class="tree-count">{props.sharedCount}</span>
+            </Show>
+          </a>
+          <Switch>
+            <Match when={props.projects?.length === 0}>
+              <p class="tree-hint">No documents yet.</p>
+            </Match>
+            <Match when={props.documents === undefined}>
+              <p class="tree-hint">{props.readError ? "Couldn't load" : "Loading..."}</p>
+            </Match>
+            <Match when={true}>
+              {sectionHead("recent", "Recent")}
+              <Show when={!sections().has("recent")}>
+                <ul class="tree-list">
+                  <For each={latest()}>
+                    {(item) => {
+                      const href = () => props.documentHref(item.id);
+                      return (
+                        <li>
+                          <a
+                            class="tree-row"
+                            href={href()}
+                            aria-current={props.openId === item.id ? "page" : undefined}
+                            title={item.path}
+                            onClick={(e) => {
+                              follow(e, href());
+                              if (e.defaultPrevented) props.onOpened();
+                            }}
+                          >
+                            <DocumentIcon html={item.kind === "html"} />
+                            <span class="tree-label">{item.title || fileName(item.path)}</span>
+                            <span class="tree-age">{shortAge(item.updated_at)}</span>
+                          </a>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+              </Show>
+              {sectionHead("files", "Files")}
+              <Show when={!sections().has("files")}>
+                <div
+                  class="tree-files"
+                  role="tree"
+                  aria-label="Files"
+                  tabindex="0"
+                  aria-activedescendant={cursorAt() >= 0 ? rowId(rows()[cursorAt()]!) : undefined}
+                  onKeyDown={onKey}
+                  onFocus={() => {
+                    if (cursorAt() >= 0 || !rows().length) return;
+                    const open = rows().find(
+                      (r) => r.path === (props.openFolder || props.openPath),
                     );
+                    setCursor((open ?? rows()[0]!).path);
                   }}
-                </For>
-              </ul>
-            </Show>
-            {sectionHead("files", "Files")}
-            <Show when={!sections().has("files")}>
-              <div
-                class="tree-files"
-                role="tree"
-                aria-label="Files"
-                tabindex="0"
-                aria-activedescendant={cursorAt() >= 0 ? rowId(rows()[cursorAt()]!) : undefined}
-                onKeyDown={onKey}
-                onFocus={() => {
-                  if (cursorAt() >= 0 || !rows().length) return;
-                  const open = rows().find((r) => r.path === (props.openFolder || props.openPath));
-                  setCursor((open ?? rows()[0]!).path);
-                }}
-              >
-                <For each={rows()} keyed={(r) => `${r.kind}:${r.path}`}>
-                  {(row) => treeRow(row)}
-                </For>
-              </div>
-            </Show>
-          </Match>
-        </Switch>
+                >
+                  <For each={rows()} keyed={(r) => `${r.kind}:${r.path}`}>
+                    {(row) => treeRow(row)}
+                  </For>
+                </div>
+              </Show>
+            </Match>
+          </Switch>
+        </Show>
       </div>
       <Show when={props.readError}>
         <div class="tree-strip" role="status" title={props.readError}>

@@ -9,6 +9,7 @@
 ### Improvements
 
 - Ktrlr Cloud has a page for every project and folder. The home lists every project with its machine, documents, last push and links, then the 10 latest pushes. A project or folder shows its folders and documents in a table with kind, last push, version and link; a click on a column header sorts it, and the browser keeps the sort. Each row has Share and a menu: open, open in a new tab, copy its link, share, copy the share link and stop sharing. Breadcrumbs lead back up, and a folder's name in the tree opens its page while the arrow beside it folds it. Every page has its own link (`/drive/<machine>/<project>/<folder>`, `/shared`) that survives a reload and a sign-in. A folder link that holds nothing now says so and links to the nearest folder that does.
+- Ktrlr Cloud's tree has a Search documents field under the project picker. It searches the shown project only, and its hits (title, path and the matching text) take the place of Shared links, Recent and Files. Up and Down move through the hits, Enter opens one, and Esc brings the tree back. Picking another project drops the old hits and searches the new one. The bar's search still searches everything.
 
 ### Fixes
 

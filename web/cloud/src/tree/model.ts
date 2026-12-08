@@ -211,3 +211,40 @@ export function chooseSource(
   const first = pickerGroups(projects)[0]?.projects[0];
   return first && { machine: first.machine, project: first.project };
 }
+
+/** The server drops words shorter than this (`MIN_TERM_CHARS` in crates/cloud-server/src/search.rs). */
+const MIN_TERM_CHARS = 2;
+
+/**
+ * What the project search sends for what was typed, or undefined when the server would find nothing to search: no
+ * word of two characters or more. Each request spends the account's search budget (60 a minute), so a query the
+ * server would drop is never sent.
+ */
+export function searchable(text: string): string | undefined {
+  const query = text.trim();
+  const words = query.split(/[^\p{L}\p{N}]+/u);
+  return words.some((w) => [...w].length >= MIN_TERM_CHARS) ? query : undefined;
+}
+
+/** What a key in the project search field does to the hits: move the highlight, open one, or end the search. */
+export type HitMove = { active: number } | { open: number } | { clear: true };
+
+/**
+ * Up and Down move the highlight over `count` hits and stop at the ends; Enter opens the highlighted hit; Esc ends
+ * the search, bringing the tree back. Undefined for a key the field keeps (typing, Home and End in the text).
+ */
+export function hitKey(count: number, at: number, key: string): HitMove | undefined {
+  if (key === "Escape") return { clear: true };
+  if (!count) return undefined;
+  const has = at >= 0 && at < count;
+  switch (key) {
+    case "ArrowDown":
+      return { active: has ? Math.min(at + 1, count - 1) : 0 };
+    case "ArrowUp":
+      return { active: has ? Math.max(at - 1, 0) : 0 };
+    case "Enter":
+      return { open: has ? at : 0 };
+    default:
+      return undefined;
+  }
+}

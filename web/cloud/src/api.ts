@@ -247,7 +247,16 @@ export const api = {
   share: (id: string, expires_in: string) =>
     call<Share>("PUT", `/documents/${encodeURIComponent(id)}/share`, { expires_in }),
   unshare: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}/share`),
-  search: (q: string) => call<SearchHit[]>("GET", `/search?q=${encodeURIComponent(q)}`),
+  /** The whole account's documents, or one source's when `source` is given. */
+  search: (q: string, source?: { machine: string; project: string }) =>
+    call<SearchHit[]>(
+      "GET",
+      `/search?q=${encodeURIComponent(q)}${
+        source
+          ? `&machine=${encodeURIComponent(source.machine)}&project=${encodeURIComponent(source.project)}`
+          : ""
+      }`,
+    ),
   shared: (slug: string) => call<SharedDocument>("GET", `/public/${encodeURIComponent(slug)}`),
   threads: async (at: ThreadsAt): Promise<ThreadList> => {
     const { last, all } = await allPages<ThreadList, Thread>(
