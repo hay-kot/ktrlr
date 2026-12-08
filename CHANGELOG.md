@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Mermaid diagrams in Ktrlr Cloud open full page: click a diagram, press Enter on it or use its expand button. There a drag pans, the wheel, a pinch or the buttons zoom, `0` fits it to the window, and Escape closes it. Inline, a wide diagram keeps a readable size and pans with a drag instead of shrinking to a sliver.
+
 ### Fixes
 
 - Tasks inside an epic or a parent task show in work order: a task blocked by a sibling comes after it, the rest oldest first. A plan made as one tree no longer shows its phases and steps in id order.

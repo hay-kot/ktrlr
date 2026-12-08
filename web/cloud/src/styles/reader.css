@@ -537,6 +537,126 @@
   height: auto;
 }
 
+/* A diagram card, as the desktop reader's (src/markdown/mermaid/card.rs): the diagram on a dot grid, moved by a
+   transform, with zoom controls in the top-right corner. */
+.fence-mermaid.diagram {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+}
+.diagram-viewport,
+.diagram-full-viewport {
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  background: radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 1.5px) 0 0 / 16px
+    16px;
+}
+/* Inline, a vertical swipe still scrolls the page; a sideways one pans the diagram. */
+.diagram-viewport {
+  touch-action: pan-y;
+}
+.diagram-viewport:active,
+.diagram-full-viewport:active {
+  cursor: grabbing;
+}
+.diagram-viewport:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+.diagram-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.diagram-canvas svg {
+  display: block;
+  max-width: none;
+}
+.diagram-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  background: var(--chrome);
+}
+.diagram-button {
+  font: 14px/1 var(--mono);
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  background: none;
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+.diagram-button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.diagram-button:disabled {
+  opacity: 0.4;
+}
+.diagram-percent {
+  font-size: 11px;
+  min-width: 44px;
+}
+
+/* Full page: the whole window, a bar with the controls, and the diagram under it. */
+.diagram-full {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--app);
+  color: var(--text);
+}
+.diagram-full[open] {
+  display: flex;
+  flex-direction: column;
+}
+.diagram-full::backdrop {
+  background: var(--app);
+}
+.diagram-full-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px var(--pad);
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+}
+/* Not .label: inside .fence-mermaid that name belongs to Mermaid's node text, reset above. */
+.diagram-full-title {
+  margin: 0;
+  font: 12px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+.diagram-full-title::before {
+  content: "// ";
+  color: var(--faint);
+}
+.diagram-full-bar .diagram-controls {
+  position: static;
+}
+.diagram-full-viewport {
+  flex: 1;
+  touch-action: none;
+}
+
 /* A phone shows one pane at a time: the list, or the document with a way back. */
 @media (max-width: 720px) {
   .panes:not(.is-reading) .reader-pane,

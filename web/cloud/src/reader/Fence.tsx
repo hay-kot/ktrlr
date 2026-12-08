@@ -6,6 +6,7 @@ import { TreeFence } from "../fences/TreeFence";
 import { parseCalls, parseForge, parseTree } from "../fences/data";
 import { highlight } from "../markdown/highlight";
 import { mermaidError, renderMermaid } from "../markdown/mermaid";
+import { Diagram } from "./Diagram";
 import { type Part, renderFenceSource } from "../markdown/render";
 import { colorScheme } from "./scheme";
 
@@ -110,7 +111,9 @@ function Mermaid(props: { source: string }) {
         />
       }
     >
-      <figure class="fence fence-mermaid" aria-busy={svg() ? "false" : "true"} innerHTML={svg()} />
+      <Show when={svg()} fallback={<figure class="fence fence-mermaid" aria-busy="true" />}>
+        {(markup) => <Diagram svg={markup()} />}
+      </Show>
     </Show>
   );
 }
