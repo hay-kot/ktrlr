@@ -5,6 +5,7 @@
 ### Features
 
 - The Memories page has a filter over its list: by scope, kind, status, author (agent or person), tag, machine, approved or private, and words in the title.
+- The conversation view's feed has a scroll bar, the same as other scrolling panes: it follows the feed while text streams in and when you jump to the latest, and dragging it scrolls. (Experimental.)
 
 ## [0.1.152] - 2026-12-08
 

@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use crate::settings::{self, color as c, z};
 
 const HANDLE: f32 = 6.0;
+/// How far the grab area reaches past the panel's border into the view beside it. A scroll bar
+/// at that view's edge keeps this clear, or the edge takes its pointer.
+pub const REACH: f32 = HANDLE / 2.0;
 const BORDER: f32 = 1.0;
 
 /// Which side of its view the panel sits on; its resize edge is the other one.
@@ -125,8 +128,8 @@ impl SideWidth {
             .top_0()
             .bottom_0()
             .map(|d| match self.spec.side {
-                Side::Left => d.right(-px(HANDLE / 2.0)),
-                Side::Right => d.left(-px(HANDLE / 2.0)),
+                Side::Left => d.right(-px(REACH)),
+                Side::Right => d.left(-px(REACH)),
             })
             .w(px(HANDLE))
             .cursor_col_resize()

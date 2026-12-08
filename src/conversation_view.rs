@@ -2134,6 +2134,20 @@ fn questions_of(tool: &Value) -> Vec<Question> {
 
 /// End, or Cmd+Down (Ctrl+End off macOS), in an empty composer jumps to the latest message: there the keys would move
 /// nothing.
+/// The shared scroll bar over the feed's right edge, painted after the rows so they never cover
+/// its thumb. It always shows, as a terminal pane's does (Hayden, t-v5687fjn), not only while the
+/// feed scrolls. With the card open it stays clear of the card's resize edge, which reaches into the feed.
+fn feed_scrollbar(list: &ListState, card_open: bool) -> Div {
+    let clear = if card_open { px(ui::side_width::REACH) } else { px(0.0) };
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .right(clear)
+        .child(gpui_base::Scrollbar::vertical(list).id("conversation-scrollbar").mode(gpui_base::ScrollbarMode::Always).viewport_from_layout())
+}
+
 fn jumps_on(keystroke: &Keystroke) -> bool {
     let m = &keystroke.modifiers;
     match keystroke.key.as_str() {
@@ -2382,6 +2396,7 @@ impl Render for ConversationView {
                 .flex_1()
                 .min_h_0()
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
+                .child(feed_scrollbar(&self.list, !self.side.hidden()))
                 .children(self.jump_button(cx))
                 .into_any_element()
         };
@@ -2442,7 +2457,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2703,5 +2718,67 @@ mod tests {
     fn markdown_becomes_plain_text() {
         let markdown = "## Title\n\n**Bold** and *soft* and `code` with [a link](http://x.dev) in snake_case_name.\n\n* one\n  - two\n\n```rust\nlet _x = *y;\n```";
         assert_eq!(markdown_to_plain(markdown), "Title\n\nBold and soft and code with a link in snake_case_name.\n\n- one\n  - two\n\nlet _x = *y;");
+    }
+
+    struct Feed {
+        list: gpui::ListState,
+        card_open: bool,
+    }
+
+    impl gpui::Render for Feed {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, list, px};
+            div()
+                .relative()
+                .size_full()
+                .child(list(self.list.clone(), |_, _, _| div().h(px(40.0)).into_any_element()).size_full())
+                .child(feed_scrollbar(&self.list, self.card_open))
+        }
+    }
+
+    fn feed(cx: &mut gpui::TestAppContext, card_open: bool) -> (gpui::Entity<Feed>, &mut gpui::VisualTestContext) {
+        use gpui::{ListAlignment, ListState, px};
+        cx.update(gpui_base::init);
+        let (feed, cx) = cx.add_window_view(|_, _| Feed { list: ListState::new(200, ListAlignment::Top, px(1000.0)), card_open });
+        cx.run_until_parked();
+        (feed, cx)
+    }
+
+    fn scrolled(feed: &gpui::Entity<Feed>, cx: &mut gpui::VisualTestContext) -> gpui::Pixels {
+        feed.read_with(cx, |f, _| -f.list.scroll_px_offset_for_scrollbar().y)
+    }
+
+    fn drag_down_the_right_edge(feed: &gpui::Entity<Feed>, cx: &mut gpui::VisualTestContext, inset: gpui::Pixels) {
+        // Well inside the thumb, which starts a few px below the top.
+        drag_from(feed, cx, inset, gpui::px(40.0));
+    }
+
+    fn drag_from(feed: &gpui::Entity<Feed>, cx: &mut gpui::VisualTestContext, inset: gpui::Pixels, down: gpui::Pixels) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let bounds = feed.read_with(cx, |f, _| f.list.viewport_bounds());
+        let top = point(bounds.right() - inset, bounds.top() + down);
+        let lower = point(top.x, top.y + px(200.0));
+        cx.simulate_mouse_move(top, None, Modifiers::default());
+        cx.simulate_mouse_down(top, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(lower, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(lower, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dragging_the_feeds_scroll_bar_scrolls_it(cx: &mut gpui::TestAppContext) {
+        let (feed, cx) = feed(cx, false);
+        drag_down_the_right_edge(&feed, cx, gpui::px(5.0));
+        assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb at the feed's right edge takes the drag");
+    }
+
+    #[gpui::test]
+    fn with_the_card_open_the_scroll_bar_leaves_the_cards_edge_alone(cx: &mut gpui::TestAppContext) {
+        let (feed, cx) = feed(cx, true);
+        // Mid-track: a press the bar took there would jump the feed.
+        drag_from(&feed, cx, gpui::px(1.0), gpui::px(600.0));
+        assert!(scrolled(&feed, cx) < gpui::px(10.0), "the strip the card's resize edge reaches into is not the scroll bar's");
+        drag_down_the_right_edge(&feed, cx, gpui::px(crate::ui::side_width::REACH + 5.0));
+        assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb sits just inside that strip");
     }
 }
