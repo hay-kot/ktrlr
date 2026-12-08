@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, beforeEach } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 
@@ -108,7 +108,8 @@ const values: Record<string, any> = {
   Popup: { new: (id: string, trigger: Rendered) => makeElement().id(id).child(trigger) },
   Input: { new: makeElement },
   Switch: { new: (id: string) => makeElement().id(id) },
-  SwitchFace: { new: makeElement },
+  // The face keeps the state it shows, so a test reads what the person sees.
+  SwitchFace: { new: (id: string, props: { on: boolean }) => Object.assign(makeElement().id(id), { on: props.on }) },
   Chip: { new: (id: string, props: { label: string }) => makeElement().id(id).child(props.label) },
   plugins: () => ({ changed: pluginsChanged }),
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
@@ -128,7 +129,9 @@ const values: Record<string, any> = {
   daemonMachines: () => daemonList,
   daemonCall: async (method: string, input: any) => {
     daemonCalls.push([method, input]);
-    return daemonAnswers[method] ?? { ok: true, result: {} };
+    // An answer may be a function of the input, for a fake daemon whose writes change what the next read answers.
+    const answer = daemonAnswers[method];
+    return (typeof answer === "function" ? answer(input) : answer) ?? { ok: true, result: {} };
   },
   exec: async () => {
     if (wslList instanceof Error) throw wslList;
@@ -695,7 +698,7 @@ const pluginLists = (plugins: any[], collections: any[] = [{ machine: "local", n
   daemonAnswers["plugin.list"] = { ok: true, result: { plugins, machines } };
   daemonAnswers["plugin_collection.list"] = { ok: true, result: { collections, machines } };
 };
-const drain = () => new Promise((resolve) => setTimeout(resolve, 0));
+const drain = () => new Promise((resolve) => setTimeout(resolve, 0)).then(() => { clickStale = false; });
 
 test("the Plugins page reads every machine once, and again only when the counter moves", async () => {
   daemonCalls.length = 0;
@@ -704,7 +707,7 @@ test("the Plugins page reads every machine once, and again only when the counter
   try {
     const view = new Settings();
     Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null });
-    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    const cx = plainCx;
     view.readShownSection(cx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin.list", {}]);
@@ -732,7 +735,7 @@ test("a plugin switch goes to the machine of its row, and a refusal reverts it w
   try {
     const view = new Settings();
     Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null });
-    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    const cx = plainCx;
     view.togglePlugin(row, cx);
     expect(view.pluginPending["box/standup"]).toBe(true);
     await drain();
@@ -764,7 +767,7 @@ test("the Plugins page lists each plugin once with where it is on, and its page 
   try {
     const view = new Settings();
     Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null });
-    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    const cx = plainCx;
     view.readShownSection(cx);
     await drain();
     const tree = view.pluginsSection({}, cx);
@@ -820,7 +823,7 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
   try {
     const view = new Settings();
     Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, jobPending: {} });
-    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    const cx = plainCx;
     view.readShownSection(cx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_job.list", {}]);
@@ -856,6 +859,87 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
   }
 });
 
+// A switch on the plugin pages, driven through a fake daemon that keeps the state: the face shows where it is going at once, a
+// second click while it goes does nothing, and once the write lands the face shows what the daemon answers on the next read.
+const faceOf = (tree: Rendered, id: string) => (control(tree, `${id}-face`) as any)?.on;
+
+async function switchRoundTrip(name: string, o: {
+  view: any;
+  draw: () => Rendered;
+  id: (on: boolean) => string;
+  setOp: (on: boolean) => string;
+  sent: (on: boolean) => any;
+  flipOutside: () => void;
+}) {
+  const { view, draw, id, setOp, sent } = o;
+  for (const want of [true, false]) {
+    const op = setOp(want);
+    const before = daemonCalls.filter(([m]) => m === op).length;
+    const tree = draw();
+    await drain();
+    control(tree, id(!want))!.click!(null, plainCx);
+    expect(faceOf(draw(), id(!want)), `${name}: the face shows ${want} while it goes`).toBe(want);
+    // The same click again before the write lands: a second event in the host, with the pending state still up.
+    control(tree, id(!want))!.click?.(null, asyncCx);
+    await drain();
+    await drain();
+    const sets = daemonCalls.filter(([m]) => m === op).slice(before);
+    expect(sets, `${name}: one write per click, and none while one goes`).toEqual([[op, sent(want)]]);
+    expect(faceOf(draw(), id(want)), `${name}: after the write it shows what the daemon reads`).toBe(want);
+  }
+  o.flipOutside();
+  pluginsChanged++;
+  draw();
+  await drain();
+  await drain();
+  expect(faceOf(draw(), id(true)), `${name}: a change from elsewhere shows after the next read`).toBe(true);
+  void view;
+}
+
+test("every switch on the plugin pages takes a click, ignores a second one while it goes, and shows the daemon's state after", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  // A default plugin other than scratch: its workflows keep bare ids.
+  const state = { plugin: false, job: false, jobNew: true, flag: false };
+  const plugin = () => pluginRow({ name: "core", enabled: state.plugin, state: state.plugin ? "ok" : "disabled" });
+  daemonAnswers["plugin.list"] = () => ({ ok: true, result: { plugins: [plugin()], machines: [{ name: "local", state: "connected" }] } });
+  daemonAnswers["plugin_collection.list"] = { ok: true, result: { collections: [{ machine: "local", name: "team", path: "/p", own: true, problems: [], plugins: 1 }], machines: [{ name: "local", state: "connected" }] } };
+  daemonAnswers["plugin.enable"] = () => { state.plugin = true; return { ok: true, result: plugin() }; };
+  daemonAnswers["plugin.disable"] = () => { state.plugin = false; return { ok: true, result: plugin() }; };
+  const job = () => jobRow({ plugin: "core", job: "workflow:github", title: "GitHub", on: state.job, new: state.jobNew });
+  daemonAnswers["plugin_job.list"] = () => ({ ok: true, result: { jobs: [job()], machines: [{ name: "local", state: "connected" }] } });
+  daemonAnswers["plugin_job.set"] = (input: any) => { state.job = input.on; state.jobNew = false; return { ok: true, result: job() }; };
+  const input = () => ({ machine: "local", plugin: "core", key: "loud", type: "bool", set: true, env: "KTRLR_INPUT_LOUD", title: "Loud", default: false, value: state.flag });
+  daemonAnswers["plugin_input.list"] = () => ({ ok: true, result: { inputs: [input()], machines: [{ name: "local", state: "connected" }] } });
+  daemonAnswers["plugin_input.set"] = (i: any) => { state.flag = i.value; return { ok: true, result: input() }; };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const overview = () => view.pluginsSection({}, plainCx);
+    const page = () => pageOf(view.pluginPage({}, "core", plainCx));
+
+    expect(control(overview(), "st-need-job-local/workflow:github"), "a new job waits in Needs you").toBeDefined();
+    control(overview(), "st-need-job-local/workflow:github")!.click!(null, plainCx);
+    await drain();
+    await drain();
+    expect(control(overview(), "st-need-job-local/workflow:github"), "turning it on clears it from Needs you").toBeUndefined();
+    expect(faceOf(page(), "st-job-local/workflow:github")).toBe(true);
+    state.job = false;
+    pluginsChanged++;
+    page();
+    await drain();
+
+    await switchRoundTrip("job", { view, draw: page, id: () => "st-job-local/workflow:github", setOp: () => "plugin_job.set", sent: (on) => ({ machine: "local", job: "workflow:github", on }), flipOutside: () => { state.job = true; } });
+    await switchRoundTrip("plugin", { view, draw: page, id: () => "st-plugin-local/core", setOp: (on) => (on ? "plugin.enable" : "plugin.disable"), sent: () => ({ machine: "local", plugin: "core" }), flipOutside: () => { state.plugin = true; } });
+    await switchRoundTrip("bool input", { view, draw: page, id: () => "st-input-sw-local/core/loud", setOp: () => "plugin_input.set", sent: (on) => ({ machine: "local", plugin: "core", key: "loud", value: on }), flipOutside: () => { state.flag = true; } });
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 const installedRow = (over: any = {}) => pluginRow({ name: "graveyard", collection: "hay-kot", origin: "installed", version: "0.1.0", enabled: true, state: "ok", installed: { source: "https://github.com/hay-kot/plugins", plugin: "graveyard", git_ref: "graveyard-v0.1.0", commit: "abcdef123", pinned: true, live_chats: [] }, ...over });
 // A plugin page is the body's list of sections; the tests read it as one tree.
 const pageOf = (items: Rendered[]) => ({ items }) as Rendered;
@@ -874,7 +958,23 @@ function fakeField() {
   let text = "";
   return { value: () => text, set_value: (next: string) => { text = next; }, focus: () => {} };
 }
-const plainCx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+// The cx a spawned body gets lasts across awaits. A click's cx does not: the host reports a stale-context error when one is used
+// after an await, so this one throws then too, and a handler that keeps it fails the test instead of looking fine.
+const asyncCx: any = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task(asyncCx), timer: { after: () => {} } };
+let clickStale = false;
+const stale = () => {
+  if (clickStale) throw new Error("a click's cx was used after an await: take the cx cx.spawn hands its body");
+};
+const plainCx = {
+  notify: stale,
+  spawn: (task: (cx: unknown) => Promise<void>) => {
+    stale();
+    // The body's awaits resume in microtasks; the click is over by then. drain() ends the click's turn, as the next event would.
+    queueMicrotask(() => { clickStale = true; });
+    return task(asyncCx);
+  },
+};
+beforeEach(() => { clickStale = false; });
 
 test("a problem on one of two machines is one Needs-you row with that machine's chip, and Open shows its page there", async () => {
   pluginLists(

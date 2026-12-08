@@ -1021,9 +1021,18 @@ export default class Settings extends View {
   // Reads every machine's collections and plugins. The last good read stays on screen while the next one runs
   // and when it fails; a newer read drops an older answer that arrives late.
   loadPlugins(cx) {
+    cx.spawn(async (cx) => {
+      await this.refreshPlugins();
+      cx.notify();
+    });
+  }
+
+  // The read itself, for a body that must see the new lists before it goes on: a switch keeps showing where it is going until
+  // they land, so a second click reads the new state, not the one before the first.
+  async refreshPlugins() {
     const token = ++this.pluginToken;
     this.pluginsSeen = plugins().changed;
-    cx.spawn(async (cx) => {
+    {
       let next;
       try {
         const [collections, list, jobs, sources, inputs, bindings] = await Promise.all([
@@ -1047,8 +1056,7 @@ export default class Settings extends View {
       this.pluginData = next;
       if (!next.error) this.pieces = {};
       this.landLink();
-      cx.notify();
-    });
+    }
   }
 
   // A link to a plugin that no machine has goes to All plugins instead of an empty page.
@@ -1099,7 +1107,7 @@ export default class Settings extends View {
     if (key in this.pluginPending) return;
     this.pluginPending[key] = !row.enabled;
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       let failure = null;
       try {
         const answer = await daemonCall(row.enabled ? "plugin.disable" : "plugin.enable", { machine: row.machine, plugin: row.name });
@@ -1107,9 +1115,9 @@ export default class Settings extends View {
       } catch (e) {
         failure = String(e?.message ?? e);
       }
+      if (!failure) await this.refreshPlugins();
       delete this.pluginPending[key];
       if (failure) notify({ title: "Couldn't change the plugin", body: `${/[.!?]$/.test(failure) ? failure : `${failure}.`} Nothing changed.`, level: "needs" });
-      else this.loadPlugins(cx);
       cx.notify();
     });
   }
@@ -1119,7 +1127,7 @@ export default class Settings extends View {
     if (key in this.jobPending) return;
     this.jobPending[key] = !row.on;
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       let failure = null;
       try {
         const answer = await daemonCall("plugin_job.set", { machine: row.machine, job: row.job, on: !row.on });
@@ -1127,9 +1135,9 @@ export default class Settings extends View {
       } catch (e) {
         failure = String(e?.message ?? e);
       }
+      if (!failure) await this.refreshPlugins();
       delete this.jobPending[key];
       if (failure) notify({ title: "Couldn't change the job", body: `${/[.!?]$/.test(failure) ? failure : `${failure}.`} Nothing changed.`, level: "needs" });
-      else this.loadPlugins(cx);
       cx.notify();
     });
   }
@@ -1296,7 +1304,7 @@ export default class Settings extends View {
     const machines = data.machines.filter((m) => m.state === "connected").map((m) => m.name);
     this.updatesChecking = true;
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answers = await Promise.all(machines.map((machine) => daemonCall("plugin.check_updates", { machine }).then((answer) => [machine, answer])));
       this.updatesChecking = false;
       const problems = answers.flatMap(([machine, answer]) => answer.ok
@@ -1343,8 +1351,9 @@ export default class Settings extends View {
     this.installConfirm = null;
     cx.notify();
     const stop = (row.installed?.live_chats?.length ?? 0) > 0;
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop, ...(version ? { version } : {}) });
+      await this.refreshPlugins();
       delete this.installBusy[key];
       if (!answer.ok) {
         const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
@@ -1356,7 +1365,6 @@ export default class Settings extends View {
           ? { title: `Updated ${row.name}${where}`, body: r.from && r.to && r.from !== r.to ? `${r.from} to ${r.to}.` : "It has the source's newest files.", level: "success" }
           : { title: `${row.name} is up to date${where}`, body: r.to ? `It stays at ${r.to}.` : "Nothing changed.", level: "info" });
       }
-      this.loadPlugins(cx);
       cx.notify();
     });
   }
@@ -1398,10 +1406,11 @@ export default class Settings extends View {
   writeInput(i, value, cx) {
     const id = this.inputId(i);
     if (this.inputBusy[id]) return;
-    this.inputBusy[id] = true;
+    this.inputBusy[id] = { value };
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answer = await daemonCall("plugin_input.set", { machine: i.machine, plugin: i.plugin, key: i.key, ...(value === undefined ? {} : { value }) });
+      if (answer.ok) await this.refreshPlugins();
       delete this.inputBusy[id];
       if (!answer.ok) {
         const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
@@ -1410,7 +1419,7 @@ export default class Settings extends View {
         this.inputEdit = null;
         this.handle.focus();
       }
-      this.loadPlugins(cx);
+      if (!answer.ok) this.loadPlugins(cx);
       cx.notify();
     });
   }
@@ -1447,7 +1456,7 @@ export default class Settings extends View {
     const reset = own ? [this.button(t, `st-input-reset-${id}`, i.default !== null && i.default !== undefined ? "Use default" : "Clear", (_e, cx) => this.writeInput(i, undefined, cx), off)] : [];
     const slot = h_flex().id(`st-input-ctl-${id}`).flex_none().gap(8).items_center().when(down, (el) => el.tooltip("This machine isn't reachable now"));
     if (i.type === "bool") {
-      const on = Boolean(i.value ?? i.default);
+      const on = Boolean(busy ? this.inputBusy[id].value ?? i.default : i.value ?? i.default);
       const sw = Switch.new(`st-input-sw-${id}`).checked(on).disabled(off)
         .on_change((_next, cx) => this.writeInput(i, !on, cx))
         .flex_none().rounded_full().border_1().border_color("#00000000")
@@ -1558,14 +1567,14 @@ export default class Settings extends View {
     if (this.inputBusy[id]) return;
     this.inputBusy[id] = true;
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answer = await daemonCall("plugin_binding.set", { machine: b.machine, plugin: b.plugin, binding: b.binding, ...(to ? { to } : {}) });
+      await this.refreshPlugins();
       delete this.inputBusy[id];
       if (!answer.ok) {
         const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
         notify({ title: "Couldn't change the inbox", body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
       }
-      this.loadPlugins(cx);
       cx.notify();
     });
   }
@@ -1701,8 +1710,9 @@ export default class Settings extends View {
     if (key in this.installBusy) return;
     this.installBusy[key] = op;
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answer = await daemonCall(op === "trust" ? "plugin_source.trust" : "plugin_source.untrust", { machine: s.machine, source: s.key });
+      await this.refreshPlugins();
       delete this.installBusy[key];
       if (!answer.ok) {
         const message = answer.error?.message || "The daemon refused.";
@@ -1710,7 +1720,6 @@ export default class Settings extends View {
       } else {
         for (const f of answer.result?.failed ?? []) notify({ title: `Couldn't install ${f.plugin}`, body: `${f.error}. It still waits; trust the source again to retry.`, level: "needs" });
       }
-      this.loadPlugins(cx);
       cx.notify();
     });
   }
@@ -2007,7 +2016,7 @@ export default class Settings extends View {
     if (!form || form.busy || !path) return;
     this.collectionAdd = { ...form, busy: true, error: null };
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answer = await daemonCall("plugin_collection.add", { machine: form.machine, path });
       if (!this.collectionAdd) return;
       if (answer.ok) {
@@ -2132,7 +2141,7 @@ export default class Settings extends View {
     if (key in this.installBusy) return;
     this.installBusy[key] = "install";
     cx.notify();
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       const answer = await daemonCall("plugin.install", { machine, spec: `${entry.name}@${catalog.source}` });
       delete this.installBusy[key];
       if (!answer.ok) {
