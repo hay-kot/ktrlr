@@ -5,6 +5,7 @@
 ### Fixes
 
 - Ktrlr Cloud refuses a sign-in address longer than 254 bytes, or one without a single `@`, before any other check, and a sign-in request over 4 KiB. One request with a very long address could crash the server. Policy globs need an `@`: write `*@example.com`, or `*@*` for every address.
+- A Ktrlr Cloud push that rewrites a large document with comment threads no longer uses memory without bound or holds up other requests while it moves the threads. Over 100,000 changed lines or 2,000 line edits, threads in the changed part find their place by their quoted text.
 
 ## [0.1.166] - 2026-12-08
 

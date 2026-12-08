@@ -123,6 +123,11 @@ impl Store {
     pub fn push_document(&self, account_id: &str, push: &DocumentPush) -> anyhow::Result<Pushed> {
         let id = new_id("d")?;
         let now = jiff::Timestamp::now().to_string();
+        // The line diff can take a while on a big push, so it runs before the lock. A push that lands in between
+        // leaves the map for the wrong version, and the threads fall back to the quote search.
+        let lines = self
+            .anchored_version(account_id, push)?
+            .map(|(sha, prev)| (sha, crate::anchor::LineMap::new(&prev, &push.content)));
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let existing = tx
@@ -149,22 +154,6 @@ impl Store {
         )?;
         let size = push.content.len() as i64;
         let kind = kind_text(push.kind);
-        let previous = match &existing {
-            Some(document) if document.sha256 != push.sha256 => tx
-                .query_row(
-                    "SELECT content FROM blobs WHERE sha256 = ?1",
-                    [&document.sha256],
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-                .map(|content| {
-                    (
-                        document.sha256.clone(),
-                        String::from_utf8_lossy(&content).into_owned(),
-                    )
-                }),
-            _ => None,
-        };
         let id = match &existing {
             Some(document) => {
                 tx.execute(
@@ -191,17 +180,20 @@ impl Store {
             push.kind,
             &push.content,
         )?;
-        let threads_moved = match &previous {
-            Some((prev_sha, prev)) => crate::threads::reanchor_threads(
+        let threads_moved = match &existing {
+            Some(document) if document.sha256 != push.sha256 => crate::threads::reanchor_threads(
                 &tx,
                 &id,
-                prev_sha,
-                prev,
+                &document.sha256,
+                lines
+                    .as_ref()
+                    .filter(|(sha, _)| *sha == document.sha256)
+                    .map(|(_, map)| map),
                 &push.sha256,
                 &push.content,
                 push.kind == DocumentKind::Html,
             )?,
-            None => false,
+            _ => false,
         };
         // A blob no document names any more goes with the push that let it go.
         tx.execute(
@@ -219,6 +211,31 @@ impl Store {
             created: existing.is_none(),
             changed: true,
             threads_moved,
+        })
+    }
+
+    /// The current version's sha256 and content of the document this push replaces, when the push changes it and a
+    /// thread is anchored to that version.
+    fn anchored_version(
+        &self,
+        account_id: &str,
+        push: &DocumentPush,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT d.sha256, b.content FROM documents d JOIN blobs b ON b.sha256 = d.sha256
+                 WHERE d.account_id = ?1 AND d.machine = ?2 AND d.project = ?3 AND d.path = ?4 AND d.sha256 != ?5
+                   AND EXISTS (SELECT 1 FROM threads t WHERE t.document_id = d.id AND t.quote IS NOT NULL
+                               AND t.anchor_sha256 = d.sha256)",
+                params![account_id, push.machine, push.project, push.path, push.sha256],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        String::from_utf8_lossy(&r.get::<_, Vec<u8>>(1)?).into_owned(),
+                    ))
+                },
+            )
+            .optional()
         })
     }
 

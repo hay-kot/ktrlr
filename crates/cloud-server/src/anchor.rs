@@ -16,15 +16,19 @@ pub struct Anchor {
     pub outdated: bool,
 }
 
-/// Moves each anchor from `prev` to `next`. `prev` is the version the anchors were placed on; `None` when that
+/// Moves each anchor to `next`. `lines` maps the version the anchors were placed on to `next`; `None` when that
 /// version is gone, so only the quote can find them.
-pub fn reanchor(prev: Option<&str>, next: &str, anchors: &[Anchor], html: bool) -> Vec<Anchor> {
+pub fn reanchor(
+    lines: Option<&LineMap>,
+    next: &str,
+    anchors: &[Anchor],
+    html: bool,
+) -> Vec<Anchor> {
     if anchors.is_empty() {
         return Vec::new();
     }
-    let lines = prev
-        .map(|prev| LineMap::new(prev, next))
-        .unwrap_or_default();
+    let none = LineMap::default();
+    let lines = lines.unwrap_or(&none);
     let mut source: Option<Normalized> = None;
     anchors
         .iter()
@@ -77,12 +81,20 @@ pub fn line_count(text: &str) -> u32 {
     text.split_inclusive('\n').count() as u32
 }
 
-/// Maps a 1-based line of the old text to its line in the new text, or 0 when it changed or went.
+/// The most lines the diff takes on, old and new together, once the common head and tail are matched.
+pub const MAX_DIFF_LINES: usize = 100_000;
+/// The most line inserts and deletes the diff searches before it gives up. The trace it keeps grows with the square
+/// of this (about 16 MB at 2,000), and its time with this times the lines.
+pub const MAX_DIFF_EDITS: usize = 2_000;
+
+/// Maps a 1-based line of the old text to its line in the new text, or 0 when it changed or went. A push too big or
+/// too different to diff within [`MAX_DIFF_LINES`] and [`MAX_DIFF_EDITS`] maps only its common head and tail, and
+/// threads in the middle fall back to the quote search.
 #[derive(Default)]
-struct LineMap(Vec<u32>);
+pub struct LineMap(Vec<u32>);
 
 impl LineMap {
-    fn new(prev: &str, next: &str) -> Self {
+    pub fn new(prev: &str, next: &str) -> Self {
         let old: Vec<&str> = prev.split_inclusive('\n').collect();
         let new: Vec<&str> = next.split_inclusive('\n').collect();
         let mut map = vec![0; old.len() + 1];
@@ -121,7 +133,7 @@ impl LineMap {
 }
 
 /// The pairs (old index, new index) of lines a shortest edit script keeps. The common head and tail are matched
-/// first, so a typical edit leaves Myers a small middle.
+/// first, so a typical edit leaves Myers a small middle. A middle over the ceilings keeps only the head and tail.
 fn matched_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let tail = old[head..]
@@ -132,23 +144,47 @@ fn matched_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
         .count();
     let mut pairs: Vec<(usize, usize)> = (0..head).map(|i| (i, i)).collect();
     let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
-    pairs.extend(myers(a, b).into_iter().map(|(i, j)| (i + head, j + head)));
+    if a.len() + b.len() <= MAX_DIFF_LINES {
+        let (a, b) = intern(a, b);
+        if let Some(middle) = myers(&a, &b, MAX_DIFF_EDITS) {
+            pairs.extend(middle.into_iter().map(|(i, j)| (i + head, j + head)));
+        }
+    }
     pairs.extend((0..tail).map(|k| (old.len() - tail + k, new.len() - tail + k)));
     pairs
 }
 
-/// Myers' O(ND) diff: the matched pairs of one shortest edit script between `a` and `b`.
-fn myers(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+/// The lines as small numbers, equal lines the same number, so the diff compares integers.
+fn intern<'a>(a: &[&'a str], b: &[&'a str]) -> (Vec<u32>, Vec<u32>) {
+    let mut ids: std::collections::HashMap<&'a str, u32> = std::collections::HashMap::new();
+    let mut ids_of = |lines: &[&'a str]| -> Vec<u32> {
+        lines
+            .iter()
+            .map(|line| {
+                let next = ids.len() as u32;
+                *ids.entry(line).or_insert(next)
+            })
+            .collect()
+    };
+    let a = ids_of(a);
+    let b = ids_of(b);
+    (a, b)
+}
+
+/// Myers' O(ND) diff: the matched pairs of one shortest edit script between `a` and `b`, or None when it needs more
+/// than `max_edits` inserts and deletes. Each step keeps only its own frontier (diagonals -d..=d), so the trace is
+/// O(D²), not O(D(N+M)).
+fn myers(a: &[u32], b: &[u32], max_edits: usize) -> Option<Vec<(usize, usize)>> {
     let (n, m) = (a.len() as isize, b.len() as isize);
     if n == 0 || m == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let max = (n + m) as usize;
-    let offset = max as isize;
-    let mut v = vec![0isize; 2 * max + 2];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
-    'outer: for d in 0..=max as isize {
-        trace.push(v.clone());
+    let max = (n + m).min(isize::try_from(max_edits).unwrap_or(isize::MAX));
+    let offset = max + 1;
+    let mut v = vec![0isize; 2 * offset as usize + 1];
+    let mut fronts: Vec<Vec<u32>> = Vec::new();
+    let mut end = None;
+    'outer: for d in 0..=max {
         for k in (-d..=d).step_by(2) {
             let idx = (k + offset) as usize;
             let mut x = if k == -d || (k != d && v[idx - 1] < v[idx + 1]) {
@@ -163,40 +199,43 @@ fn myers(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
             }
             v[idx] = x;
             if x >= n && y >= m {
+                end = Some(d);
                 break 'outer;
             }
         }
+        fronts.push(
+            v[(offset - d) as usize..=(offset + d) as usize]
+                .iter()
+                .map(|&x| x as u32)
+                .collect(),
+        );
     }
-    // Walk the trace back from the end, collecting the diagonal moves.
+    let end = end?;
     let mut pairs = Vec::new();
     let (mut x, mut y) = (n, m);
-    for (d, v) in trace.iter().enumerate().rev() {
-        let d = d as isize;
+    for d in (1..=end).rev() {
+        let prev = &fronts[d as usize - 1];
+        let at = |k: isize| prev[(k + d - 1) as usize] as isize;
         let k = x - y;
-        let prev_k =
-            if k == -d || (k != d && v[(k - 1 + offset) as usize] < v[(k + 1 + offset) as usize]) {
-                k + 1
-            } else {
-                k - 1
-            };
-        let prev_x = if d == 0 {
-            0
-        } else {
-            v[(prev_k + offset) as usize]
-        };
-        let prev_y = prev_x - prev_k;
-        while x > prev_x && y > prev_y {
+        let down = k == -d || (k != d && at(k - 1) < at(k + 1));
+        let prev_k = if down { k + 1 } else { k - 1 };
+        let prev_x = at(prev_k);
+        let snake_start = if down { prev_x } else { prev_x + 1 };
+        while x > snake_start {
             x -= 1;
             y -= 1;
             pairs.push((x as usize, y as usize));
         }
-        if d > 0 {
-            x = prev_x;
-            y = prev_y;
-        }
+        x = prev_x;
+        y = prev_x - prev_k;
+    }
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        pairs.push((x as usize, y as usize));
     }
     pairs.reverse();
-    pairs
+    Some(pairs)
 }
 
 /// Lowercases `s` and keeps its letters and digits, every run of anything else one space. A quote is rendered text
@@ -606,16 +645,93 @@ mod tests {
         ];
         for (name, prev, next, input, want) in cases {
             assert_eq!(
-                reanchor(Some(prev), next, &[input], false),
+                reanchor(Some(&LineMap::new(prev, next)), next, &[input], false),
                 vec![want],
                 "{name}"
             );
         }
     }
 
+    /// The length of the longest common subsequence, the count of pairs every shortest edit script keeps.
+    fn lcs(a: &[u32], b: &[u32]) -> usize {
+        let mut row = vec![0usize; b.len() + 1];
+        for x in a {
+            let mut diag = 0;
+            for (j, y) in b.iter().enumerate() {
+                let up = row[j + 1];
+                row[j + 1] = if x == y { diag + 1 } else { up.max(row[j]) };
+                diag = up;
+            }
+        }
+        row[b.len()]
+    }
+
+    #[test]
+    fn myers_keeps_a_longest_common_subsequence() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = |bound: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % bound
+        };
+        for _ in 0..500 {
+            let (n, m) = (next(12) as usize, next(12) as usize);
+            let a: Vec<u32> = (0..n).map(|_| next(4)).collect();
+            let b: Vec<u32> = (0..m).map(|_| next(4)).collect();
+            let pairs = myers(&a, &b, usize::MAX).unwrap();
+            assert_eq!(pairs.len(), lcs(&a, &b), "{a:?} {b:?}");
+            assert!(pairs.iter().all(|&(i, j)| a[i] == b[j]), "{a:?} {b:?}");
+            assert!(
+                pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1),
+                "{a:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn myers_gives_up_past_its_edit_ceiling() {
+        let a: Vec<u32> = (0..100).collect();
+        let b: Vec<u32> = (100..200).collect();
+        assert!(myers(&a, &b, 199).is_none());
+        assert_eq!(myers(&a, &b, 200), Some(Vec::new()));
+    }
+
+    /// `lines` lines, every other one changed when `changed`.
+    fn alternating(lines: usize, changed: bool) -> String {
+        (0..lines)
+            .map(|i| match (i % 2, changed) {
+                (1, true) => format!("changed line {i}\n"),
+                _ => format!("line {i}\n"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_diff_over_the_ceilings_maps_only_the_head_and_tail_and_quotes_find_the_rest() {
+        for lines in [20_000, 200_000] {
+            let prev = format!(
+                "# Head\n\n{}Keep the old ones.\n",
+                alternating(lines, false)
+            );
+            let next = format!("# Head\n\n{}Keep the old ones.\n", alternating(lines, true));
+            let map = LineMap::new(&prev, &next);
+            let last = line_count(&prev);
+            assert_eq!(map.at(1), 1, "{lines}");
+            assert_eq!(map.at(last), last, "{lines}");
+            assert_eq!(
+                map.at(5),
+                0,
+                "an unchanged middle line goes unmapped past the ceilings ({lines})"
+            );
+            let moved = reanchor(Some(&map), &next, &[anchor(5, 5, "line 2")], false);
+            assert_eq!(moved, vec![anchor(5, 5, "line 2")], "{lines}");
+        }
+    }
+
     #[test]
     fn reanchor_without_anchors_is_empty() {
-        assert!(reanchor(Some("a"), "b", &[], false).is_empty());
+        assert!(reanchor(Some(&LineMap::new("a", "b")), "b", &[], false).is_empty());
     }
 
     #[test]

@@ -557,14 +557,14 @@ fn visible_comment(
     .ok_or_else(comment_gone)
 }
 
-/// Moves the anchored threads of `document_id` from `prev` (the version being replaced, `prev_sha`) to `next`.
-/// Runs in the push's transaction. A thread placed on a version other than `prev_sha` (a push it missed) is found by
-/// its quote alone. Answers whether any thread changed.
+/// Moves the anchored threads of `document_id` from `prev_sha` (the version being replaced) to `next`, with `lines`
+/// mapping `prev_sha` to `next`. Runs in the push's transaction. Without `lines`, or for a thread placed on another
+/// version (a push it missed), the quote search alone places the thread. Answers whether any thread changed.
 pub(crate) fn reanchor_threads(
     tx: &Connection,
     document_id: &str,
     prev_sha: &str,
-    prev: &str,
+    lines: Option<&anchor::LineMap>,
     next_sha: &str,
     next: &str,
     html: bool,
@@ -593,7 +593,7 @@ pub(crate) fn reanchor_threads(
     let (current, stale): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(_, sha)| sha == prev_sha);
     let current: Vec<anchor::Anchor> = current.into_iter().map(|(a, _)| a).collect();
     let stale: Vec<anchor::Anchor> = stale.into_iter().map(|(a, _)| a).collect();
-    let mut moved = anchor::reanchor(Some(prev), next, &current, html);
+    let mut moved = anchor::reanchor(lines, next, &current, html);
     moved.extend(anchor::reanchor(None, next, &stale, html));
     for a in &moved {
         tx.execute(
