@@ -59,6 +59,7 @@ mod plugin_move;
 mod plugin_secrets;
 mod user;
 mod workflow_starts;
+mod unattended;
 mod reviews;
 mod platform;
 mod powershell;

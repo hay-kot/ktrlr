@@ -1990,7 +1990,7 @@ fn runs(inner: &Inner, workflow: &str) -> bool {
 type Answer = Result<Vec<Value>, String>;
 
 /// The exec sources that run off the poll thread. A command can run for minutes; on the poll thread it would hold back every other
-/// source, and a cron due time seen more than `cron::MISSED_AFTER` late with `missed: skip` would be dropped.
+/// source, and a cron due time seen more than `ktrlr_kernel::cron::MISSED_AFTER` late with `missed: skip` would be dropped.
 #[derive(Default)]
 struct ExecRuns {
     running: HashMap<String, (Job, Receiver<Answer>)>,

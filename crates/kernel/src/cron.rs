@@ -18,6 +18,29 @@ use jiff::{ToSpan, ZonedDateTime};
 /// like `0 0 29 2 *` can wait eight years across a skipped leap day.
 const SEARCH_YEARS: i16 = 12;
 
+/// How far back a schedule tick or a `cron` source poll looks for the
+/// newest due time. A longer downtime still sees that one due time, a
+/// monthly expression still has one after a fresh load, and the limit
+/// bounds the work of a frequent expression.
+pub const LOOKBACK: Duration = Duration::from_secs(31 * 24 * 3600);
+
+/// A due time older than this at the tick or poll that sees it came while
+/// the daemon was down or asleep: both run every minute.
+pub const MISSED_AFTER: Duration = Duration::from_secs(120);
+
+/// Whether `due` came while the daemon was down or asleep, as `now` sees it.
+pub fn missed(due: &ZonedDateTime, now: &ZonedDateTime) -> bool {
+    let late = now.timestamp().as_second() - due.timestamp().as_second();
+    late > i64::try_from(MISSED_AFTER.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// A due time as people read it in names and titles: `2026-12-07 09:00`,
+/// in the time's own zone.
+pub fn clock_text(at: &ZonedDateTime) -> String {
+    let dt = at.datetime();
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute())
+}
+
 /// A parsed 5-field cron expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cron {

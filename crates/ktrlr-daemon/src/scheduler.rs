@@ -20,20 +20,18 @@ use ::workspaces::manifest::{OnMissed, Schedule};
 use jiff::tz::TimeZone;
 use jiff::ZonedDateTime;
 use ktrlr_ops::agent::schedules::{NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, SchedulePause, ScheduleRef, ScheduleResume, ScheduleRun, ScheduleRunOut};
-use ktrlr_ops::agent::sessions::SessionSpec;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
-use ktrlr_kernel::cron::Cron;
-use runs::Links;
+use ktrlr_kernel::cron::{Cron, LOOKBACK, clock_text, missed};
 use serde_json::{Map, Value, json};
 use sessions::{Kind, ScheduleState, State as SessionState};
 
 use crate::contain::contain;
 use crate::agent_workspaces::{ScheduleSource, local_id, not_found, schedule_sources};
 use crate::plugins::{self, Piece};
-use crate::run_service::{self, RunSpec};
+use crate::unattended::{self, StartRun};
 use crate::{Inner, Router, lock};
 
 /// The run kind of a fire. It has no retry: Run now is the retry.
@@ -41,10 +39,6 @@ pub(crate) const RUN_KIND: &str = "chat.schedule";
 /// The session prop that names the schedule a chat was started by.
 pub(crate) const SCHEDULE_PROP: &str = "ktrlr.schedule";
 
-/// A due time older than this at the tick that sees it came while the daemon was down or asleep: the tick runs every minute.
-const MISSED_AFTER_S: i64 = 120;
-/// How far back a tick looks for due times. A longer downtime fires once at the newest due time anyway; the limit bounds the work of a frequent cron.
-const LOOKBACK: Duration = Duration::from_secs(31 * 24 * 3600);
 /// The time the scheduler runs by: now, in the zone cron expressions are read in.
 pub type Clock = Arc<dyn Fn() -> ZonedDateTime + Send + Sync>;
 
@@ -217,7 +211,7 @@ fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, n
         Some("the schedule is disabled")
     } else if state.paused {
         Some("the schedule is paused")
-    } else if now_s - due_s > MISSED_AFTER_S && schedule.on_missed == OnMissed::Skip {
+    } else if missed(&due, now) && schedule.on_missed == OnMissed::Skip {
         Some("it came due while the daemon was down and on_missed is skip")
     } else if has_live_chat(inner, &source.key, &schedule.id) {
         Some("the chat of the previous fire is still active")
@@ -236,11 +230,6 @@ fn has_live_chat(inner: &Arc<Inner>, key: &str, schedule: &str) -> bool {
     all.iter().any(|s| s.kind == Kind::Chat && s.workspace.as_deref() == Some(key) && matches!(s.state, SessionState::Active | SessionState::Creating) && s.props.get(SCHEDULE_PROP).and_then(Value::as_str) == Some(schedule))
 }
 
-fn clock_text(at: &ZonedDateTime) -> String {
-    let dt = at.datetime();
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute())
-}
-
 /// A session name from the schedule's name and the time: the name rules allow only some characters.
 fn chat_name(schedule: &Schedule, at: &ZonedDateTime) -> String {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | ':' | '/' | '-');
@@ -253,52 +242,21 @@ fn chat_name(schedule: &Schedule, at: &ZonedDateTime) -> String {
 
 /// What a scheduled agent starts with: who it is, that nobody watches, the task, and how to end the chat so the next fire is not blocked.
 fn framed_prompt(source: &ScheduleSource, schedule: &Schedule) -> String {
-    unattended_prompt(&format!("the scheduled task \"{}\"", schedule.display_name()), &source.name, &schedule.prompt, "A chat left active blocks this schedule's next run.")
-}
-
-/// The first message of a chat nobody watches: `started_as` says what started it (`the scheduled task "x"`), and `left_active` what a
-/// chat that does not end holds up.
-pub(crate) fn unattended_prompt(started_as: &str, workspace: &str, task: &str, left_active: &str) -> String {
-    format!(
-        "You are running as {started_as} in the \"{workspace}\" workspace. Nobody is watching this chat. Do the task below without asking questions; if something blocks you, say what it is and stop.\n\n{}\n\n\
-         When your task is complete you MUST end this session. Run this command, exactly as written, as your last step:\n\n    ktrl session end\n\n\
-         ktrlr stops this chat a few seconds later and keeps its record. Anything worth keeping belongs in a file or a document, not in this conversation. {left_active}",
-        task.trim_end()
-    )
+    unattended::prompt(&format!("the scheduled task \"{}\"", schedule.display_name()), &source.name, &schedule.prompt, "A chat left active blocks this schedule's next run.")
 }
 
 /// Starts the chat of a fire and records it: a `chat.schedule` run linked to the chat, and the schedule's last fire.
 fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stamp: &ZonedDateTime, now: &ZonedDateTime) -> Result<ScheduleRunOut, RpcError> {
     let mut props = Map::new();
     props.insert(SCHEDULE_PROP.to_owned(), Value::String(schedule.id.clone()));
-    let spec = SessionSpec {
-        name: chat_name(schedule, stamp),
-        machine: None,
-        remote: None,
-        path: None,
-        clone: None,
-        branch: None,
-        workspace: Some(WorkspaceId::new(LOCAL, &source.key).to_string()),
-        agent: None,
-        no_agent: false,
-        prompt: Some(framed_prompt(source, schedule)),
-        terminals: Vec::new(),
-        props: Some(props),
-        tags: Vec::new(),
-        source_item: None,
-    };
+    let chat = unattended::Chat { name: chat_name(schedule, stamp), machine: LOCAL, workspace: &source.key, prompt: framed_prompt(source, schedule), props, prompt_label: "the schedule's prompt" };
+    let created = unattended::start_chat(inner, chat);
     let title = format!("Schedule {} in {}", schedule.display_name(), source.name);
-    let leaked = spec.prompt.as_deref().and_then(|prompt| crate::plugin_secrets::leak(inner, "the schedule's prompt", prompt));
-    let created = match leaked {
-        Some(why) => Err(RpcError::new(ErrorKind::Invalid, why)),
-        None => spec.validate().and_then(|()| crate::chats::create(inner, &spec)),
-    };
     let at = Timestamp(now.timestamp().as_second().saturating_mul(1_000_000_000));
     let key = source.key.as_str();
     let outcome = match created {
-        Ok(view) => {
-            let session = view.session.id.clone();
-            let recorded = record_run(inner, &title, Some(&session), Ok(()));
+        Ok(session) => {
+            let recorded = record_run(inner, title, Some(&session), Ok(()));
             let run_id = recorded.as_ref().map(|r| r.clone()).unwrap_or_default();
             update_state(inner, key, &schedule.id, now.timestamp().as_second(), |s| {
                 s.last_at = Some(at);
@@ -311,7 +269,7 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
         }
         Err(e) => {
             let message = e.message.clone();
-            let run_id = record_run(inner, &title, None, Err(message.clone())).unwrap_or_default();
+            let run_id = record_run(inner, title, None, Err(message.clone())).unwrap_or_default();
             update_state(inner, key, &schedule.id, now.timestamp().as_second(), |s| {
                 s.last_at = Some(at);
                 s.last_status = Some("failed".into());
@@ -327,15 +285,8 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
     outcome
 }
 
-fn record_run(inner: &Arc<Inner>, title: &str, session: Option<&str>, outcome: Result<(), String>) -> Result<String, RpcError> {
-    let links = Links { session_id: session.map(str::to_owned), ..Links::default() };
-    let handle = run_service::start(inner, RunSpec { kind: RUN_KIND.to_owned(), title: title.to_owned(), links })?;
-    let id = handle.run().id.clone();
-    if let Some(session) = session {
-        handle.step("Start chat").log(&format!("started chat {session}"));
-    }
-    handle.finish(outcome);
-    Ok(id)
+fn record_run(inner: &Arc<Inner>, title: String, session: Option<&str>, outcome: Result<(), String>) -> Result<String, RpcError> {
+    unattended::record_run(inner, StartRun { kind: RUN_KIND, title, step: "Start chat".to_owned(), session }, outcome)
 }
 
 fn publish_changed(inner: &Arc<Inner>, key: &str, schedule: &str) {

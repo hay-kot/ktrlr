@@ -6,15 +6,11 @@
 use std::time::Duration;
 
 use jiff::ZonedDateTime;
-use ktrlr_kernel::cron::Cron;
+use ktrlr_kernel::cron::{Cron, LOOKBACK, clock_text, missed};
 use serde_json::{Value, json};
 
 /// How often a cron source polls: a due time is a minute, so a poll each minute sees every one.
 pub const INTERVAL: Duration = Duration::from_secs(60);
-/// How far back a poll looks for the newest due time. A monthly expression still has a due time to show after a fresh load.
-pub const LOOKBACK: Duration = Duration::from_secs(31 * 24 * 3600);
-/// A due time older than this at the poll that sees it came while the daemon was down or asleep: a poll runs every minute.
-pub const MISSED_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CronSource {
@@ -46,13 +42,11 @@ impl CronSource {
     /// `missed` is skip. `node` names the source node, for the title.
     pub fn message(&self, node: &str, now: &ZonedDateTime) -> Option<Value> {
         let due = self.cron.as_ref()?.latest_due(i64::MIN, now, LOOKBACK)?;
-        let late = now.timestamp().as_second() - due.timestamp().as_second();
-        if self.missed == Missed::Skip && late > MISSED_AFTER.as_secs() as i64 {
+        if self.missed == Missed::Skip && missed(&due, now) {
             return None;
         }
         let stamp = due.timestamp().to_string();
-        let dt = due.datetime();
-        let clock = format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute());
+        let clock = clock_text(&due);
         Some(json!({
             "id": stamp,
             "title": format!("{node} {clock}"),

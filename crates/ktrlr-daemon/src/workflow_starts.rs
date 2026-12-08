@@ -12,10 +12,9 @@ use std::sync::{Arc, Mutex};
 use ::inbox::notify as template;
 use ::inbox::workflow::{Chat, SessionStart, Start};
 use ktrlr_ops::core::machines::LOCAL;
-use runs::{Links, StepStatus};
 use serde_json::{Map, Value, json};
 
-use crate::run_service::{self, RunSpec};
+use crate::unattended::{self, StartRun};
 use crate::Inner;
 
 pub(crate) const RUN_KIND: &str = "workflow.start";
@@ -109,20 +108,12 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     props.insert(NODE_PROP.to_owned(), json!(job.address()));
     props.insert(ITEM_PROP.to_owned(), json!(id));
     let plugin = crate::plugins::owner_of(inner, crate::plugins::Piece::Workflow(&job.workflow_id));
-    let params = match &job.start {
-        Start::Chat(chat) => chat_params(inner, plugin.as_deref(), job, chat, machine, title, message, props),
-        Start::Session(session) => session_params(inner, plugin.as_deref(), job, session, machine, title, message, props),
+    let created = match &job.start {
+        Start::Chat(chat) => start_chat(inner, plugin.as_deref(), job, chat, machine, title, message, props),
+        Start::Session(session) => start_session(inner, plugin.as_deref(), job, session, machine, title, message, props),
     };
-    let params = match params {
-        Ok(params) => params,
-        Err(error) => {
-            record_run(inner, job, id, title, None, Err(error.clone()));
-            return Err(error);
-        }
-    };
-    let created = crate::call(inner, None, "session.create", Value::Object(params));
-    let session = created.as_ref().ok().and_then(|created| created["id"].as_str()).map(str::to_owned);
-    let mut outcome = created.map(|_| ()).map_err(|e| e.message);
+    let session = created.as_ref().ok().cloned();
+    let mut outcome = created.map(|_| ());
     if let (Start::Session(start), Some(session)) = (&job.start, &session)
         && let Some(task) = start.task.as_deref().map(|task| template::render(task, message)).filter(|task| !task.trim().is_empty())
     {
@@ -134,23 +125,11 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
 
 /// A run per start, linked to the session when one started. A run that cannot be recorded is logged: the session started anyway.
 fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, session: Option<&str>, outcome: Result<(), String>) {
-    let links = Links { session_id: session.map(str::to_owned), ..Links::default() };
-    let spec = RunSpec { kind: RUN_KIND.to_owned(), title: format!("{} in workflow {}: {title}", job.start.type_name(), job.workflow_name), links };
-    let handle = match run_service::start(inner, spec) {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::warn!(node = %job.address(), error = %error.message, "cannot record a workflow start run");
-            return;
-        }
-    };
-    let step = handle.step(&format!("Start {} for {id}", job.start.type_name()));
-    match (&outcome, session) {
-        (Ok(()), Some(session)) => step.log(&format!("started session {session}")),
-        (Err(error), _) => step.log(error),
-        (Ok(()), None) => {}
+    let kind = job.start.type_name();
+    let run = StartRun { kind: RUN_KIND, title: format!("{kind} in workflow {}: {title}", job.workflow_name), step: format!("Start {kind} for {id}"), session };
+    if let Err(error) = unattended::record_run(inner, run, outcome) {
+        tracing::warn!(node = %job.address(), error = %error.message, "cannot record a workflow start run");
     }
-    step.finish(if outcome.is_ok() { StepStatus::Succeeded } else { StepStatus::Failed });
-    handle.finish(outcome);
 }
 
 /// Assigns the task a session node names to the session it started. The session runs either way; a failure fails the run and shows on
@@ -161,13 +140,7 @@ fn assign_task(inner: &Arc<Inner>, task: &str, session: &str) -> Result<(), Stri
         .map_err(|e| format!("started session {session}, but cannot assign task {task}: {}", e.message))
 }
 
-/// A prompt goes to an agent and into its transcript, so one that holds a stored secret's value starts nothing. The value can come
-/// from the node's own text or from the message it renders, such as a fetched item that echoes a token.
-fn refuse_leak(inner: &Inner, prompt: &str) -> Result<(), String> {
-    crate::plugin_secrets::leak(inner, "the prompt", prompt).map_or(Ok(()), Err)
-}
-
-fn session_params(inner: &Inner, plugin: Option<&str>, job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<Map<String, Value>, String> {
+fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<String, String> {
     let mut params = Map::new();
     params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
     params.insert("machine".into(), json!(machine));
@@ -178,26 +151,22 @@ fn session_params(inner: &Inner, plugin: Option<&str>, job: &Pending, start: &Se
     if let Some(prompt) = &start.prompt {
         let prompt = crate::plugin_bindings::render_refs(inner, plugin, prompt, machine == LOCAL)?;
         let prompt = template::render(&prompt, message);
-        refuse_leak(inner, &prompt)?;
+        unattended::refuse_leak(inner, "the prompt", &prompt).map_err(|e| e.message)?;
         params.insert("prompt".into(), json!(prompt));
     }
     if !start.tags.is_empty() {
         params.insert("tags".into(), json!(start.tags));
     }
     params.insert("props".into(), Value::Object(props));
-    Ok(params)
+    let created = crate::call(inner, None, "session.create", Value::Object(params)).map_err(|e| e.message)?;
+    created["id"].as_str().map(str::to_owned).ok_or_else(|| "session.create answered without a session id".to_owned())
 }
 
-fn chat_params(inner: &Inner, plugin: Option<&str>, job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<Map<String, Value>, String> {
+fn start_chat(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<String, String> {
     let started_as = format!("the \"{}\" node of the workflow \"{}\"", job.node, job.workflow_name);
     let workspace = crate::plugin_bindings::workspace_key(inner, plugin, &chat.workspace)?;
     let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
-    let prompt = crate::scheduler::unattended_prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
-    refuse_leak(inner, &prompt)?;
-    let mut params = Map::new();
-    params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
-    params.insert("workspace".into(), json!(format!("{machine}/workspace/{workspace}")));
-    params.insert("prompt".into(), json!(prompt));
-    params.insert("props".into(), Value::Object(props));
-    Ok(params)
+    let prompt = unattended::prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
+    let chat = unattended::Chat { name: crate::actions::session_name(title, &job.node), machine, workspace: &workspace, prompt, props, prompt_label: "the prompt" };
+    unattended::start_chat(inner, chat).map_err(|e| e.message)
 }
