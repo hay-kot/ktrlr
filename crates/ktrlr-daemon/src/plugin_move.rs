@@ -43,11 +43,11 @@ fn run(inner: &Arc<Inner>, input: &PieceMoveIn, moving: bool) -> Result<PieceMov
     if input.machine != LOCAL {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {:?}", input.machine)).hint("the hub forwards a plugin op to its machine"));
     }
-    if input.kind != PieceKind::Workflow {
-        return Err(RpcError::new(ErrorKind::Invalid, "plugin move and copy take workflows for now; a workspace moves with its folder by hand").hint("move the folder into the plugin's workspaces/, then piece.rename its state"));
-    }
     let from = input.piece.trim().strip_prefix(&format!("{LOCAL}/")).unwrap_or(input.piece.trim()).to_owned();
     let target = find_target(inner, input.to.trim())?;
+    if input.kind == PieceKind::Workspace {
+        return move_workspace(inner, &from, &target, moving);
+    }
     let stem = from.rsplit_once(':').map_or(from.as_str(), |(_, stem)| stem);
     let to = if plugins::default_plugin(inner).as_deref() == Some(target.name.as_str()) { stem.to_owned() } else { format!("{}:{stem}", target.name) };
     if to == from {
@@ -81,6 +81,12 @@ fn run(inner: &Arc<Inner>, input: &PieceMoveIn, moving: bool) -> Result<PieceMov
         inboxes: rewrite.inboxes.into_iter().map(|keyed| MovedInbox { binding: format!("{INBOX}.{}", keyed.key), inbox: keyed.inbox, added: keyed.added }).collect(),
         notes: rewrite.notes,
     })
+}
+
+fn move_workspace(inner: &Arc<Inner>, from: &str, target: &Bindable, moving: bool) -> Result<PieceMoveOut, RpcError> {
+    let from = crate::agent_workspaces::canonical_key(inner, from.strip_prefix("workspace/").unwrap_or(from));
+    let (to, backup) = crate::agent_workspaces::move_into_plugin(inner, &from, &target.name, &target.folder, !moving)?;
+    Ok(PieceMoveOut { machine: LOCAL.to_owned(), kind: PieceKind::Workspace, from, to, backup: backup.map(|folder| folder.to_string_lossy().into_owned()), inboxes: Vec::new(), notes: Vec::new() })
 }
 
 fn find_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {

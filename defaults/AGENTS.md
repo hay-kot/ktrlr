@@ -3437,7 +3437,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   for a `$inbox.<key>` the plugin does not declare, and for a `plugin.yaml` with
   comments that already has `inboxes:` (the error gives the lines to add).
   `ktrl plugin copy workflow <id> --to <plugin>` writes the same file and keeps the
-  original; the copy starts switched off everywhere.
+  original; the copy starts switched off everywhere. `ktrl plugin move workspace
+  <key> --to <plugin>` moves a workspace folder into the plugin's `workspaces/` as
+  `<plugin>:<name>`; its chats, schedule state and switches, memories and Drive
+  project follow. It is refused while a chat could be resumed (delete it first: the
+  agent finds a conversation by its folder). `ktrl plugin copy workspace` copies
+  the authored files, not the generated ones or `docs/`, and its schedules start off.
 - **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
   (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
   keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS

@@ -837,18 +837,115 @@ pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(),
         if to_dir.exists() {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{} already exists", to_dir.display())).hint("pick another name"));
         }
-        let resumable: Vec<String> = workspace_chats(inner, from)
-            .into_iter()
-            .filter(|chat| matches!(chat.state, sessions::State::Active | sessions::State::Stopped | sessions::State::Creating))
-            .map(|chat| format!("{} ({})", chat.name, chat.id))
-            .collect();
-        if !resumable.is_empty() {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} has chats that could be resumed: {}", resumable.join(", ")))
-                .hint("the agent finds a chat's conversation by its folder, so a rename would cut them off: delete them first with ktrl session delete <id>"));
-        }
+        refuse_resumable(inner, &id, from, "a rename")?;
         move_workspace(inner, (from, &from_dir), (to, &to_dir))?;
     }
     written(inner, to).map(drop)
+}
+
+/// Files and folders the generator and the agents write into a workspace: a copy leaves them behind and makes its own.
+const GENERATED: [&str; 10] = ["AGENTS.gen.md", "CLAUDE.md", ".mcp.json", ".codex", ".claude", ".agents", ".pi", ".gemini", ".ktrlr-installed", "docs"];
+
+/// Where a workspace goes in `plugin` (`plugin.move`, `plugin.copy`): its key there and its folder. The default plugin's workspaces
+/// stay in the root and keep bare keys.
+fn plugin_target(inner: &Arc<Inner>, name: &str, plugin: &str, folder: &Path) -> Result<(String, PathBuf), RpcError> {
+    ::workspaces::write::validate_dir_name(name).map_err(write_error)?;
+    if crate::plugins::default_plugin(inner).as_deref() == Some(plugin) {
+        return Ok((name.to_owned(), writable_root(inner)?.join(name)));
+    }
+    Ok((format!("{plugin}:{name}"), folder.join(PLUGIN_WORKSPACES).join(name)))
+}
+
+/// Moves workspace `from` into `plugin`, whose folder is `folder`, or copies it there. Answers its key there. A move keeps its chats'
+/// rows, schedule state, memories and Drive project, as `piece.rename` does, and is refused while a chat could be resumed: the agent finds
+/// a conversation by its folder, and backs up the databases first. A copy takes the authored files only, and its schedules start off
+/// on every machine. Answers the key there and, for a move, the backup folder.
+pub(crate) fn move_into_plugin(inner: &Arc<Inner>, from: &str, plugin: &str, folder: &Path, copy: bool) -> Result<(String, Option<PathBuf>), RpcError> {
+    let (to, backup) = {
+        let _write = lock(&inner.workspaces.write_guard);
+        let _turn = crate::scheduler::hold_turn(inner);
+        let _no_reload = lock(&inner.workspaces.reload_guard);
+        let id = WorkspaceId::new(LOCAL, from);
+        let (external, from_dir, owner) = {
+            let service = lock(&inner.workspaces.service);
+            let status = service.store.as_ref().and_then(|store| store.status(from)).ok_or_else(|| not_found(&id))?;
+            (status.external, status.path.clone(), status.plugin.clone())
+        };
+        let name = from.rsplit_once(':').map_or(from, |(_, name)| name);
+        let (to, to_dir) = plugin_target(inner, name, plugin, folder)?;
+        if to == from {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is already in plugin {plugin}; nothing changed")));
+        }
+        if to_dir.exists() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} already exists; nothing changed", to_dir.display())).hint("rename one of them first"));
+        }
+        if copy {
+            copy_authored(&from_dir, &to_dir).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&to_dir);
+                RpcError::new(ErrorKind::Unavailable, format!("cannot copy {}: {e}", from_dir.display())).hint("nothing changed")
+            })?;
+            (to, None)
+        } else {
+            let writable = owner.as_deref().is_none_or(|owner| crate::plugins::workflow_folders(inner).iter().any(|folder| folder.plugin == owner && folder.writable));
+            if external || !writable {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is in a folder ktrlr does not move: another collection's or an outside path; nothing changed")).hint("use plugin copy to take a copy of it"));
+            }
+            refuse_resumable(inner, &id, from, "a move")?;
+            let backup = crate::pieces::back_up(inner, ktrlr_ops::agent::pieces::PieceKind::Workspace, from)?;
+            if let Some(parent) = to_dir.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make {}: {e}", parent.display())).hint("nothing changed"))?;
+            }
+            move_workspace(inner, (from, &from_dir), (&to, &to_dir))?;
+            crate::pieces::move_job_switches(inner, ktrlr_ops::agent::pieces::PieceKind::Workspace, from, &to)?;
+            (to, Some(backup))
+        }
+    };
+    written(inner, &to)?;
+    Ok((to, backup))
+}
+
+fn refuse_resumable(inner: &Arc<Inner>, id: &WorkspaceId, key: &str, what: &str) -> Result<(), RpcError> {
+    let resumable: Vec<String> = workspace_chats(inner, key)
+        .into_iter()
+        .filter(|chat| matches!(chat.state, sessions::State::Active | sessions::State::Stopped | sessions::State::Creating))
+        .map(|chat| format!("{} ({})", chat.name, chat.id))
+        .collect();
+    if resumable.is_empty() {
+        return Ok(());
+    }
+    Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} has chats that could be resumed: {}", resumable.join(", ")))
+        .hint(format!("the agent finds a chat's conversation by its folder, so {what} would cut them off: delete them first with ktrl session delete <id>")))
+}
+
+/// Copies `from` into a new folder `to`, leaving out what the generator and the agents write there.
+fn copy_authored(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if GENERATED.iter().any(|generated| name == *generated) {
+            continue;
+        }
+        copy_tree(&entry.path(), &to.join(&name))?;
+    }
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(from)?.file_type();
+    if kind.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if kind.is_file() {
+        std::fs::copy(from, to).map(drop)
+    } else {
+        // A link may point outside the workspace, so a copy into a plugin does not follow it.
+        Ok(())
+    }
 }
 
 fn move_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_dir): (&str, &Path)) -> Result<(), RpcError> {

@@ -7708,6 +7708,44 @@ fn moving_a_workflow_into_a_plugin_keys_its_inboxes_and_keeps_its_items_and_a_co
 }
 
 #[test]
+fn moving_a_workspace_into_a_plugin_keeps_its_schedule_switch_and_a_copy_takes_only_its_authored_files() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
+    conn.call("workspace.create", json!({"machine": "local", "dir": "notes", "name": "Notes", "command": CHAT_COMMAND, "context": "Be brief.", "schedules": [schedule]})).unwrap();
+    assert_eq!(job_row(&mut conn, "schedule:notes#daily")["on"], true);
+    let root = h.paths.config_home.join("workspaces");
+    std::fs::write(root.join("notes/notes.md"), "mine\n").unwrap();
+    conn.call("plugin.new", json!({"name": "lab"})).unwrap();
+
+    let chat = conn.call("session.create", json!({"name": "Ask", "workspace": "local/workspace/notes"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let refused = conn.call("plugin.move", json!({"kind": "workspace", "piece": "notes", "to": "lab"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("could be resumed"), "a chat that could be resumed blocks a move: {refused}");
+    conn.call("session.delete", json!({"session": chat})).unwrap();
+
+    let moved = conn.call("plugin.move", json!({"kind": "workspace", "piece": "notes", "to": "lab"})).unwrap();
+    assert_eq!((moved["from"].as_str(), moved["to"].as_str()), (Some("notes"), Some("lab:notes")), "{moved}");
+    assert!(moved["backup"].as_str().is_some_and(|folder| Path::new(folder).join("sessions.db").is_file()), "a move backs up first: {moved}");
+    assert!(!root.join("notes").exists(), "the folder left the root");
+    let listed = conn.call("workspace.list", json!({})).unwrap();
+    let row = listed["workspaces"].as_array().unwrap().iter().find(|row| row["id"] == "local/workspace/lab:notes").unwrap_or_else(|| panic!("no lab:notes in {listed}")).clone();
+    let folder = Path::new(row["path"].as_str().unwrap()).to_path_buf();
+    assert!(folder.join("notes.md").is_file() && folder.join("AGENTS.gen.md").is_file(), "the files moved and the agent files are generated: {}", folder.display());
+    assert_eq!(job_row(&mut conn, "schedule:lab:notes#daily")["on"], true, "its schedule switch moved with it");
+
+    conn.call("plugin.new", json!({"name": "pantry"})).unwrap();
+    let copied = conn.call("plugin.copy", json!({"kind": "workspace", "piece": "lab:notes", "to": "pantry"})).unwrap();
+    assert_eq!((copied["to"].as_str(), copied["backup"].clone()), (Some("pantry:notes"), Value::Null), "{copied}");
+    let copy = folder.parent().unwrap().parent().unwrap().with_file_name("pantry").join("workspaces/notes");
+    assert!(copy.join("agent-workspace.yaml").is_file() && copy.join("notes.md").is_file(), "the copy has the authored files: {}", copy.display());
+    assert!(folder.join("notes.md").is_file(), "the original stays");
+    wait_until("the copy's schedule to list", || job_row_maybe(&mut conn, "schedule:pantry:notes#daily").is_some());
+    assert_eq!(job_row(&mut conn, "schedule:pantry:notes#daily")["on"], false, "a copy's schedule starts off");
+    let again = conn.call("plugin.copy", json!({"kind": "workspace", "piece": "lab:notes", "to": "pantry"})).unwrap_err();
+    assert_eq!(kind(&again), "invalid", "a folder that is there already is refused: {again}");
+}
+
+#[test]
 fn a_plugin_cron_takes_its_schedule_from_an_input_and_follows_a_new_value() {
     let h = Harness::start();
     let mut conn = h.conn();

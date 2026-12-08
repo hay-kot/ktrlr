@@ -5786,6 +5786,12 @@ fn two_machines_plugin_move() {
     assert!(std::fs::read_to_string(&file).unwrap().contains("inbox: $inbox.pager"), "the file moved on the box");
     assert!(!local.path("config/plugins/personal/kitchen").exists(), "nothing was written on the local machine");
 
+    std::fs::create_dir_all(remote.path("config/workspaces/desk")).unwrap();
+    remote.write_file("config/workspaces/desk/agent-workspace.yaml", "version: 6\nname: Desk\ncommand: claude\n");
+    wait_for("the box to list its workspace", || local.json(&["workspace", "list"]).to_string().contains("box/workspace/desk"));
+    let desk = local.json(&["plugin", "move", "workspace", "desk", "--to", "kitchen", "--machine", REMOTE]);
+    assert_eq!((desk["machine"].as_str(), desk["to"].as_str()), (Some(REMOTE), Some("kitchen:desk")), "{desk}");
+    assert!(remote.path("config/plugins/personal/kitchen/workspaces/desk/agent-workspace.yaml").is_file() && !remote.path("config/workspaces/desk").exists(), "the folder moved on the box");
     assert_eq!(local.run(&["plugin", "move", "workflow", "sweep", "--to", "kitchen", "--machine", "nowhere"]).status.code(), Some(3));
 }
 

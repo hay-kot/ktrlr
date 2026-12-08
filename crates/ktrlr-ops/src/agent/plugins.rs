@@ -606,7 +606,7 @@ pub struct PieceMoveIn {
     /// What the piece is.
     #[arg(index = 1, value_enum)]
     pub kind: crate::agent::pieces::PieceKind,
-    /// The piece's id now: a workflow id (`wf-jb04e5vn`, `lab:sweep`) on that machine.
+    /// The piece's id now on that machine: a workflow id (`wf-jb04e5vn`, `lab:sweep`) or a workspace key (`notes`, `lab:ops`).
     #[arg(index = 2)]
     pub piece: String,
     /// The plugin it goes into, one of the machine's own collection.
@@ -660,12 +660,14 @@ impl Op for PluginMove {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Move a workflow into a plugin of your own collection and keep all of its state",
+        summary: "Move a workflow or a workspace into a plugin of your own collection and keep all of its state",
         guidance: "Writes the file into the plugin's workflows/ as `<plugin>:<stem>` and removes the old one. \
                    A deliver node that names an inbox by id gets `$inbox.<key>`: the key comes from the inbox's title, is added to the plugin's plugin.yaml `inboxes:`, and is bound to that inbox on the machine, so its items and unread marks stay. \
                    Absolute paths into the plugin's folder become `$KTRLR_PLUGIN_PATH`; other absolute paths stay and show in `notes`. \
                    Then inbox items, script kv, node state, tags, runs and job switches move to the new id, as piece.rename moves them, after a backup of the databases. \
-                   Refused while the workflow has active sessions, for an inbox another plugin's key holds, and for a plugin.yaml with comments that has an `inboxes:` list already (the error gives the lines to add).",
+                   Refused while the workflow has active sessions, for an inbox another plugin's key holds, and for a plugin.yaml with comments that has an `inboxes:` list already (the error gives the lines to add). \
+                   A workspace's folder goes to the plugin's workspaces/ as `<plugin>:<name>` (the root for the default plugin), and its chats' rows, schedule state and switches, memories and Drive project follow, after a backup. \
+                   Refused while it has a chat that could be resumed, and for a workspace of another collection or an outside path.",
     };
     type In = PieceMoveIn;
     type Out = PieceMoveOut;
@@ -679,9 +681,10 @@ impl Op for PluginCopy {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Copy a workflow into a plugin of your own collection",
+        summary: "Copy a workflow or a workspace into a plugin of your own collection",
         guidance: "Writes the file into the plugin's workflows/ with the same rewrites as plugin.move, and leaves the original and its state as they are. \
-                   The copy starts switched off on every machine, so it does not deliver the original's items a second time: switch it on with plugin_job.set when the original is off.",
+                   The copy starts switched off on every machine, so it does not deliver the original's items a second time: switch it on with plugin_job.set when the original is off. \
+                   A workspace copy takes its authored files, not the generated agent files or docs/, and its schedules start off.",
     };
     type In = PieceMoveIn;
     type Out = PieceMoveOut;
