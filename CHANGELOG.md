@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.154] - 2026-12-08
+
 ### Fixes
 
-- `session.read` on a codex conversation shows its earlier turns before anyone opens the conversation view, instead of only what the daemon saw since it started. (Experimental.)
+- [CLI only] `session.read` on a codex conversation shows its earlier turns before anyone opens the conversation view, instead of only what the daemon saw since it started. (Experimental.) Try it: `ktrl session read <session>`
 
 ## [0.1.153] - 2026-12-08
 
