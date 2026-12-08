@@ -83,6 +83,12 @@ const DIM_ROW: f32 = 22.0;
 /// The send button: a 28 px control, as `radius::CONTROL` is drawn for.
 const SEND: f32 = 28.0;
 
+/// The composer's bottom row: its controls (+, model, mode) at the left, the send button at the right. The controls
+/// are shorter than the send button and sit on its bottom edge (Hayden, t-tnp26qrl).
+fn control_row(controls: impl IntoIterator<Item = AnyElement>, send: AnyElement) -> gpui::Div {
+    div().flex().items_end().gap(z(space::HAIR)).children(controls).child(div().flex_1()).child(send)
+}
+
 /// The one inset of a run (Hayden on t-x3z7psac: one inset for the whole run): its cards, their bodies and a
 /// subagent's records start where the run line's words do, past its chevron.
 const RUN_INSET: f32 = sidebar_icons::CHEVRON + space::ROW;
@@ -1800,17 +1806,12 @@ impl ConversationView {
             .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
             .children(self.file_chips(cx))
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(space::HAIR))
-                    .child(self.attach_button(can_write, cx))
-                    .when(!agent.is_empty(), |d| d.child(self.model_chip(view, can_write, cx)))
-                    .children(self.mode_chip(view, can_write, cx))
-                    .child(div().flex_1())
-                    .child(self.send_button(can_write, cx)),
-            )
+            .child(control_row(
+                std::iter::once(self.attach_button(can_write, cx))
+                    .chain((!agent.is_empty()).then(|| self.model_chip(view, can_write, cx)))
+                    .chain(self.mode_chip(view, can_write, cx)),
+                self.send_button(can_write, cx).into_any_element(),
+            ))
     }
 
     /// A filled square with an up arrow, in the ink's colour so it stands out on either theme; faded until there is
@@ -2865,6 +2866,31 @@ mod tests {
             cx.debug_bounds(format!("copy-{:x}", hash.finish()).leak()).is_some()
         });
         assert!(copy, "a fenced block in the person's message gets the reply's code header");
+    }
+
+    struct Controls;
+
+    impl gpui::Render for Controls {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
+            let control = |name: &'static str| div().debug_selector(move || name.into()).w(px(40.0)).h(px(20.0)).into_any_element();
+            let send = div().debug_selector(|| "send".into()).size(px(super::SEND)).into_any_element();
+            div().w(px(480.0)).child(super::control_row([control("attach"), control("model")], send))
+        }
+    }
+
+    #[gpui::test]
+    fn the_composers_controls_sit_on_the_send_buttons_bottom_edge(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let (_, cx) = cx.add_window_view(|_, _| Controls);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let send = cx.debug_bounds("send").expect("send drawn");
+        for name in ["attach", "model"] {
+            let control = cx.debug_bounds(name).expect("control drawn");
+            assert_eq!(control.bottom(), send.bottom(), "{name} shares the send button's bottom edge");
+            assert!(control.top() > send.top(), "{name} is shorter than the send button");
+        }
     }
 
     #[gpui::test]

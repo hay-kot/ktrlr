@@ -8,6 +8,7 @@
 - A Ktrlr Cloud push that rewrites a large document with comment threads no longer uses memory without bound or holds up other requests while it moves the threads. Over 100,000 changed lines or 2,000 line edits, threads in the changed part find their place by their quoted text.
 - Ktrlr Cloud answers every failed sign-in code the same way and no longer says how many tries are left, so the answer never tells which addresses can sign in. A code request answers before the server checks the address, so the response time does not tell either.
 - Opening Settings at a section while Settings is already open (`ktrlr do app.settings`, a toast's link, the Look shortcut) goes to that section instead of closing Settings.
+- The chat composer's +, model and permission controls sit on the send button's bottom edge.
 
 ### Improvements
 
