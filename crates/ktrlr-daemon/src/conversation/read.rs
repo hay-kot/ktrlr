@@ -14,13 +14,14 @@ use crate::Inner;
 const OUTPUT_LINES: usize = 3;
 
 /// None when the session's agent shows in its terminal, or `terminal` names another terminal: read that terminal.
-/// Reading never starts the agent's process. claude's and pi's earlier turns come from their own history files;
-/// codex's arrive only when the view opens the conversation, so until then a read holds what this daemon saw.
+/// Reading never starts the session's agent. The earlier turns come from the agent's own history, once
+/// (`read_history`): claude's and pi's files, codex's `thread/read`. When that fails, the read holds what this daemon
+/// saw and says it is not complete.
 pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, lines: usize) -> Result<Option<SessionReadOut>, RpcError> {
     let Some(session) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
     let command = agent_command(inner, &session)?;
     let Some(agent) = Agent::of(&session, &command) else { return Ok(None) };
-    read_history(inner, &session, agent);
+    read_history(inner, &session, &command, agent);
     let state = inner.state();
     let conversation = state.conversations.by_session.get(&session.id);
     let items = conversation.map_or(&[][..], |c| &c.transcript.items[..]);
@@ -28,7 +29,7 @@ pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, 
     let activity = conversation.and_then(|c| c.activity.as_deref());
     let error = conversation.and_then(|c| c.error.as_deref());
     let (text, cut) = render(items, status, activity, error, lines);
-    let whole = agent != Agent::Codex || conversation.is_some_and(|c| c.loaded);
+    let whole = conversation.is_some_and(|c| c.history_read || c.loaded);
     Ok(Some(SessionReadOut {
         session: session.id.clone(),
         terminal: agent_name(&command),

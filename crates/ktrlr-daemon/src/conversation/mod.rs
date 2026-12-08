@@ -623,7 +623,7 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
         }
         return Ok(());
     }
-    read_history(inner, session, agent);
+    read_history(inner, session, command, agent);
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &session.id, agent);
@@ -640,14 +640,23 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
     Ok(())
 }
 
-/// Reads claude's or pi's earlier turns from the agent's own history file into the conversation, once, and starts
-/// nothing. codex keeps its history behind `thread/resume`, so it reads nothing here.
-fn read_history(inner: &Arc<Inner>, session: &Session, agent: Agent) {
-    if agent == Agent::Codex || inner.state().conversations.by_session.get(&session.id).is_some_and(|c| c.history_read) {
+/// Reads the earlier turns into the conversation, once, without starting the session's agent: claude's and pi's from
+/// their own history files, codex's from a short-lived `codex app-server` asked `thread/read`. A codex conversation the
+/// view opened already holds them from `thread/resume`.
+fn read_history(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) {
+    if inner.state().conversations.by_session.get(&session.id).is_some_and(|c| c.history_read || (agent == Agent::Codex && c.loaded)) {
         return;
     }
     let mut transcript = Transcript::default();
-    if agent == Agent::Pi {
+    if agent == Agent::Codex {
+        match codex_history(inner, session, command) {
+            Ok(read) => transcript = read,
+            Err(e) => {
+                tracing::warn!(session = %session.id, "cannot read the codex thread's history: {e}");
+                return;
+            }
+        }
+    } else if agent == Agent::Pi {
         if let (Some(id), Some(dir)) = (&session.agent_session_id, pi_sessions_dir(inner))
             && let Some(file) = pi::session_file(&dir, &session.path, id)
             && let Ok(text) = std::fs::read_to_string(&file)
@@ -678,6 +687,59 @@ fn read_history(inner: &Arc<Inner>, session: &Session, agent: Agent) {
         conversation.transcript = transcript;
         conversation.history_read = true;
     }
+}
+
+/// How long a read waits for codex to start and answer `thread/read`.
+const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
+
+/// The session's codex thread as codex itself answers `thread/read`, from a `codex app-server` that lives for this one
+/// request: the same command, flags and login as the session's agent, with no turn and no model call. A session with no
+/// thread on disk yet has no history.
+fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
+    let mut transcript = Transcript::default();
+    let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
+    let command = Agent::Codex.with_settings(command, &settings_of(session), true);
+    let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&agent_sessions::wired(inner, &command)));
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
+    let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot start {}: {e}", program(&command)))?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(record) = serde_json::from_str::<Value>(&line)
+                && record["id"].is_u64()
+                && tx.send(record).is_err()
+            {
+                return;
+            }
+        }
+    });
+    let deadline = Instant::now() + HISTORY_DEADLINE;
+    let answer = |id: u64| -> Result<Value, String> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let record = rx.recv_timeout(left).map_err(|_| "codex did not answer in time".to_owned())?;
+            if record["id"] == id {
+                return match record.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("codex refused the request").to_owned()),
+                    None => Ok(record["result"].clone()),
+                };
+            }
+        }
+    };
+    let mut write = |record: &Value| writeln!(stdin, "{record}").map_err(|e| format!("cannot write to codex: {e}"));
+    let read = write(&codex::read_initialize())
+        .and_then(|()| answer(codex::READ_INITIALIZE))
+        .and_then(|_| codex::read_thread(thread).iter().try_for_each(&mut write))
+        .and_then(|()| answer(codex::READ_THREAD));
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    codex::history(&mut transcript, &read?["thread"]);
+    Ok(transcript)
 }
 
 fn show(inner: &Arc<Inner>, reference: &str) -> Result<ConversationView, RpcError> {

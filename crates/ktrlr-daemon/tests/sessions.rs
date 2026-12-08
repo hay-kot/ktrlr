@@ -8406,8 +8406,8 @@ fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
     assert_eq!(settled["item"]["text"], "abcd", "the turn's end settles the answer for clients too: {settled}");
 }
 
-/// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread)
-/// and 3 (the first turn); its approval request is 0.
+/// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread,
+/// or `thread/read` for a read) and 3 (the first turn); its approval request is 0.
 const STUB_CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 while IFS= read -r line; do
@@ -8415,6 +8415,7 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
     *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[]}}}' ;;
     *'"method":"thread/resume"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-1","items":[{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]},{"type":"agentMessage","id":"m-1","text":"done"}]}]}}}' ;;
+    *'"method":"thread/read"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-0","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"an earlier question"}]},{"type":"commandExecution","id":"x-0","command":"ls","commandActions":[],"aggregatedOutput":"a.txt","exitCode":0,"status":"completed"},{"type":"agentMessage","id":"m-0","text":"an earlier answer"}]}]}}}' ;;
     *'"method":"turn/start"'*)
       printf '%s\n' '{"id":3,"result":{"turn":{"id":"tu-1"}}}'
       printf '%s\n' '{"method":"item/started","params":{"item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]}}}'
@@ -8427,6 +8428,42 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+#[test]
+fn session_read_shows_a_codex_threads_history_before_the_view_opens_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("codexread");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let codex = bin.join("codex");
+    std::fs::write(&codex, STUB_CODEX).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "cxr", "path": folder, "agent": codex.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let day = h.paths.data_home.join("codex/sessions/2026/12/07");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
+
+    // A new daemon holds nothing of the conversation, and nothing opened the view since.
+    h.restart();
+    let mut conn = h.conn();
+    let started = || std::fs::read_to_string(bin.join("codex.args")).unwrap().lines().count();
+    let before = started();
+    let read = conn.call("session.read", json!({"session": id})).unwrap();
+    assert_eq!(read["text"], "> an earlier question\n\n* Running ls\n  a.txt\n\nan earlier answer\n\n[stopped]", "codex's own thread/read answer: {read}");
+    assert_eq!(read["complete"], true, "{read}");
+    assert_eq!(started(), before + 1, "one short-lived app server answered the read");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["status"], Value::Null, "the session's agent did not start");
+    conn.call("session.read", json!({"session": id})).unwrap();
+    assert_eq!(started(), before + 1, "the history is read once");
+}
 
 #[test]
 fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it() {

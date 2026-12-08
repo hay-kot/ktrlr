@@ -82,7 +82,7 @@ Anything written for an agent to read (review feedback, archives, logs, handoff 
 Hayden, 2026-12-07 (t-6wxnoz5v), following T3 Code: ktrlr drives an agent only through its official CLI, spawned on the session's machine under the login that machine's user already has, and reads only that CLI's own output. The full rule, with what each agent reads and writes, is in `.hive/design-docs/2026-12-07-rich-chat-view.md` ("Rule: the agent's own CLI, the person's own login").
 
 - Spawn the CLI (`claude -p --input-format stream-json ...`, `codex app-server`, `pi --mode rpc`) or its TUI in a core terminal. No agent SDK that takes a token from ktrlr.
-- Read its stdout, its own transcript (`~/.claude/projects/<cwd>/<id>.jsonl` on the session's machine) or its own history request (`thread/resume`, `get_messages`). Nothing else.
+- Read its stdout, its own transcript (`~/.claude/projects/<cwd>/<id>.jsonl` on the session's machine) or its own history request (`thread/resume` or `thread/read`, `get_messages`). Nothing else.
 - Never read, copy, store or forward an agent's credentials: `~/.claude/.credentials.json`, the macOS keychain entry, `~/.codex/auth.json`, pi's auth files. Never set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` for an agent.
 - Never call a model provider's API from the daemon or the app. A feature that needs what the CLI does not print (usage, rate limits, a model list) shows what the CLI says, or nothing.
 - Why: Anthropic's terms bar subscription OAuth in third-party products (February 2026), and OpenCode removed its Claude Pro/Max login for that reason.

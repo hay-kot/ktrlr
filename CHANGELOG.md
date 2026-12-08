@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- `session.read` on a codex conversation shows its earlier turns before anyone opens the conversation view, instead of only what the daemon saw since it started. (Experimental.)
+
 ## [0.1.153] - 2026-12-08
 
 ### Features

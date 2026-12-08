@@ -354,15 +354,7 @@ impl Fold {
                 if resumed {
                     *items = Transcript::default();
                 }
-                let mut changed = Vec::new();
-                for turn in result["thread"]["turns"].as_array().into_iter().flatten() {
-                    for item in turn["items"].as_array().into_iter().flatten() {
-                        changed.extend(put(items, item, false));
-                    }
-                }
-                for item in &mut items.items {
-                    settle(item);
-                }
+                let changed = history(items, &result["thread"]);
                 let queued = std::mem::take(&mut self.queued);
                 let out = queued.iter().map(|(text, attachments)| self.turn_start(&thread, text, attachments)).collect();
                 (changed, Signal::SessionId(thread), out)
@@ -587,6 +579,33 @@ fn user_images(items: &mut Transcript, content: &Value) -> Vec<ImageRef> {
         }
     }
     images
+}
+
+/// Holds a thread's turns as codex answers them to `thread/resume` and `thread/read`, all settled. Answers the ids it put.
+pub(crate) fn history(items: &mut Transcript, thread: &Value) -> Vec<String> {
+    let mut changed = Vec::new();
+    for turn in thread["turns"].as_array().into_iter().flatten() {
+        for item in turn["items"].as_array().into_iter().flatten() {
+            changed.extend(put(items, item, false));
+        }
+    }
+    for item in &mut items.items {
+        settle(item);
+    }
+    changed
+}
+
+/// The requests that read thread `id` with its turns and start nothing: the handshake, then `thread/read` once codex
+/// answers it. codex refuses a request before `initialize` is answered.
+pub(crate) const READ_INITIALIZE: u64 = 1;
+pub(crate) const READ_THREAD: u64 = 2;
+
+pub(crate) fn read_initialize() -> Value {
+    json!({ "id": READ_INITIALIZE, "method": "initialize", "params": { "clientInfo": { "name": "ktrlr", "version": env!("CARGO_PKG_VERSION") } } })
+}
+
+pub(crate) fn read_thread(id: &str) -> [Value; 2] {
+    [json!({ "method": "initialized", "params": {} }), json!({ "id": READ_THREAD, "method": "thread/read", "params": { "threadId": id, "includeTurns": true } })]
 }
 
 /// An item from history is finished: nothing in it streams or waits any more.
