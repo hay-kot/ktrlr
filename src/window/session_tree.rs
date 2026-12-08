@@ -38,24 +38,16 @@ const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
-/// Puts the colours people picked for groups on their rows.
-fn stored_group_colors(rows: &mut [Row]) {
-    crate::daemon::with_group_colors(|colors| crate::sessions::tree::apply_stored_colors(rows, &|machine, key| colors.get(machine, key).map(str::to_owned)));
-}
-
 /// The gaps between the parts of a group row and of a terminal row; a session row takes the tree's.
 const GROUP_GAP: f32 = 7.0;
+/// A session's colour square.
+const SESSION_SQUARE: f32 = 8.0;
 const TERMINAL_GAP: f32 = 6.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 pub(super) fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
     json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
-}
-/// The popup of a repo or workspace group: `items` and a Color row. `id` and `machine` say which group `group.color` marks.
-fn group_menu(kind: &str, id: &str, machine: Option<&str>, color: Option<&str>, items: &[(String, &str, &str, Value, bool)]) -> Value {
-    let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
-    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "group", "kind": kind, "id": id, "machine": machine, "color": color, "items": rows } })
 }
 
 /// What Pinned says while nothing is pinned, so the feature can be found.
@@ -321,8 +313,7 @@ impl AppWindow {
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
         let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let mut rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
-        stored_group_colors(&mut rows);
+        let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
         (chats, rows)
     }
 
@@ -371,8 +362,7 @@ impl AppWindow {
         } else {
             self.sync_code_filter_fields(cx);
             let sessions = self.tree_sessions();
-            let mut rows = self.session_tree.rows(&sessions);
-            stored_group_colors(&mut rows);
+            let rows = self.session_tree.rows(&sessions);
             (sessions, rows, &self.session_tree)
         };
         let (place, focus, keys, scroll) = if chats {
@@ -1058,7 +1048,7 @@ impl AppWindow {
                     if let Some(bounds) = rows.bounds(&anchor) {
                         ktrlr_shell::clicked::set(bounds);
                     }
-                    this.open_row_menu(&id, None, window, cx);
+                    this.open_row_menu(&id, window, cx);
                 })))
             })
             // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does.
@@ -1082,7 +1072,7 @@ impl AppWindow {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_row_menu(&menu, None, window, cx);
+                this.open_row_menu(&menu, window, cx);
             }))
             .when(!renaming, |el| el.child(hover_only(actions, ROW)))
     }
@@ -1098,11 +1088,6 @@ impl AppWindow {
 
     /// The menu a row's right-click and its ⋮ open: one definition for both.
     pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
-        self.row_menu_colored(node, None)
-    }
-
-    /// `color`: the group's mark colour, for the check in a group menu's Color row.
-    fn row_menu_colored(&self, node: &NodeId, color: Option<&str>) -> Option<Value> {
         match node {
             NodeId::Session(id) => {
                 let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, id));
@@ -1123,15 +1108,13 @@ impl AppWindow {
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => {
-                let (machine, _) = crate::sessions::tree::workspace_place(id)?;
                 let items = [
                     ("Edit...".to_owned(), "square-pen", "workspace.edit", json!({ "id": id }), false),
                     ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false),
                     (strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true),
                 ];
-                Some(group_menu("workspace", id, machine, color, &items))
+                Some(items_menu(&items))
             }
-            NodeId::Repo { machine, repo: Some(repo) } => Some(group_menu("repo", repo, machine.as_deref(), color, &[])),
             _ => None,
         }
     }
@@ -1173,8 +1156,8 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn open_row_menu(&mut self, node: &NodeId, color: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(spec) = self.row_menu_colored(node, color) {
+    fn open_row_menu(&mut self, node: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(spec) = self.row_menu(node) {
             self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
         }
     }
@@ -1448,35 +1431,35 @@ impl AppWindow {
             _ => None,
         };
         let fold = row.id.is_older_fold();
-        let menu = self.row_menu(&row.id).filter(|_| marked).map(|_| (row.id.clone(), row.color.clone()));
-        let more = menu.as_ref().map(|(node, color)| (node.clone(), color.clone(), format!("more-{}", row.id.key())));
+        let menu = self.row_menu(&row.id).filter(|_| marked).map(|_| row.id.clone());
+        let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
         tree_shape(el.group(BAND), row.depth, inset)
             .gap(z(GROUP_GAP))
             .flex_none()
             .text_color(c("dim"))
             .text_size(z(tokens::text::DETAIL))
-            .when(marked, |d| d.mt_0().h(z(row_window::WELL_HEADER)).rounded_t(z(tokens::radius::LG)).text_size(z(tokens::text::TITLE)))
+            .when(marked, |d| d.mt_0().h(z(row_window::WELL_HEADER)).rounded_t(z(tokens::radius::LG)).text_size(z(tokens::text::BODY)))
             .hover(|s| s.bg(c("row_step")))
             .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
-            .when_some(menu, |d, (node, color)| {
+            .when_some(menu, |d, node| {
                 d.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.open_row_menu(&node, color.as_deref(), window, cx);
+                    this.open_row_menu(&node, window, cx);
                 }))
             })
             .child(self.group_label(row, cx))
             .when(!marked && !open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
             .when_some(new, |d, (key, command, input)| d.child(self.band_new(key, command, input, offline.clone(), cx)))
-            .when_some(more, |d, (node, color, anchor)| d.child(self.band_more(node, color, anchor, cx)))
+            .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, sidebar_icons::CHEVRON, c("dim"))))
     }
 
     /// A group's name. A workspace's name opens its editor and the rest of the row folds it.
     fn group_label(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
         let label = div().min_w_0().truncate().font_weight(FontWeight::MEDIUM);
-        // Only a colour someone picked tints a group; the rest stay neutral (Hayden, t-f8twf973).
-        let name = row.color.as_deref().map_or(c("foreground"), c);
+        // Groups carry no colour (Hayden, t-qerkojzh): the name is the session names' size, in bold.
+        let name = c("foreground");
         let label = match &row.id {
             NodeId::Repo { repo: Some(_), .. } => match row.label.rsplit_once('/') {
                 Some((owner, _)) => label.font_weight(FontWeight::SEMIBOLD).child(StyledText::new(row.label.clone()).with_highlights([(owner.len() + 1..row.label.len(), HighlightStyle { color: Some(name), font_weight: Some(FontWeight::BOLD), ..Default::default() })])),
@@ -1521,7 +1504,7 @@ impl AppWindow {
     }
 
     /// A band's ⋮: the row's menu, hung from the button. It shows on hover beside the +.
-    fn band_more(&self, node: NodeId, color: Option<String>, anchor: String, cx: &mut Context<Self>) -> impl IntoElement {
+    fn band_more(&self, node: NodeId, anchor: String, cx: &mut Context<Self>) -> impl IntoElement {
         let (rows, key) = (self.tree_rows.clone(), anchor.clone());
         sidebar_icons::row_button(SharedString::from(format!("sessions-{anchor}")), Icon::MoreVertical)
             .debug_selector(move || format!("sessions-{key}"))
@@ -1535,12 +1518,12 @@ impl AppWindow {
                 if let Some(bounds) = rows.bounds(&anchor) {
                     ktrlr_shell::clicked::set(bounds);
                 }
-                this.open_row_menu(&node, color.as_deref(), window, cx);
+                this.open_row_menu(&node, window, cx);
             }))
     }
 
-    /// A session's colour is a small square at the row's end, so every name in a group starts on one edge (Hayden's
-    /// Well layout, t-qerkojzh).
+    /// A session's colour is a small square ahead of its name. Its slot stays when there is no colour, so every name
+    /// in a group starts on one edge (Hayden, t-qerkojzh).
     fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, inset: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
         let closes = self.has_actions(&row.id);
@@ -1552,6 +1535,7 @@ impl AppWindow {
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
+            .child(div().flex_none().size(z(SESSION_SQUARE)).rounded(z(2.0)).when_some(row.color.clone(), |d, color| d.bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE))))
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
@@ -1604,10 +1588,6 @@ impl AppWindow {
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
             .when(row.stopped, |d| d.child(ui::hover_only(div().flex_none().child(self.start_button(&row.id, offline, cx)), ROW)))
             .when(row.stopped, |d| d.child(asleep_mark(row)))
-            .when_some(row.color.clone(), |d, color| {
-                let square = div().flex_none().size(z(8.0)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE));
-                d.child(if closes { ui::hidden_on_hover(square, ROW) } else { square })
-            })
     }
 
     /// A stopped session's Start, in the row's trailing slot. It sits left of

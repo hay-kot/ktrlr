@@ -6977,24 +6977,6 @@ impl AppWindow {
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
-            "group.color" => {
-                let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("group.color needs kind and id") };
-                let color = Self::arg(a, "color").unwrap_or_default();
-                let (machine, key, color) = match crate::sessions::tree::group_color_target(kind, id, Self::arg(a, "machine"), color) {
-                    Ok(target) => target,
-                    Err(e) => return self.fail(e),
-                };
-                crate::daemon::note_group_color(machine.as_deref(), &key, color.as_deref());
-                let mut params = json!({ "ns": crate::daemon::GROUP_COLOR_NS, "key": key, "machine": machine.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE) });
-                let method = match color {
-                    Some(color) => {
-                        params["value"] = json!(color);
-                        "kv.set"
-                    }
-                    None => "kv.delete",
-                };
-                self.daemon_write(method, params, window, cx);
-            }
             "sound.set" => {
                 let dir = mods::app_dir();
                 let previous = self.person.sounds.file.clone();
