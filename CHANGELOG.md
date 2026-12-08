@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.159] - 2026-12-08
+
 ### Improvements
 
 - Sessions and Chats line up in two columns instead of boxes: each repo or workspace group has its letter tile and each session its colour square in the same slot, so every group and session name starts on one edge. Group names are one colour, and each group gets a little room above it.
