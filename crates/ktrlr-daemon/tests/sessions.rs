@@ -7616,6 +7616,35 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     assert_eq!((nothing["memories"].as_array().unwrap().len(), nothing["repo"].as_str(), nothing["scopes"].clone()), (0, Some(""), json!(["global"])), "recall with no repo is no error: {nothing}");
 }
 
+/// The Memories page shows a memory whose cited quote left its file: list and show check the cites against the
+/// repository's main folder on the memory's machine, as recall checks the session's checkout.
+#[test]
+fn list_and_show_mark_a_memory_stale_when_a_cited_quote_leaves_the_main_folder() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    let main_folder = PathBuf::from(h.folder("app"));
+    std::fs::write(main_folder.join("build.md"), "run cargo through just\n").unwrap();
+    set_config(&h, &mut sub, json!({"repos": [{"remote": "https://github.com/Acme/App", "path": main_folder.to_str().unwrap()}]}));
+    let cited = conn.call("memory.add", json!({"title": "Build through just", "scope": "repo/acme/app", "cites": [{"path": "build.md", "quote": "through just"}]})).unwrap()["id"].as_str().unwrap().to_owned();
+    let plain = conn.call("memory.add", json!({"title": "No cites", "scope": "repo/acme/app"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let unknown = conn.call("memory.add", json!({"title": "A repo with no folder here", "scope": "repo/acme/other", "cites": [{"path": "x.md", "quote": "y"}]})).unwrap()["id"].as_str().unwrap().to_owned();
+    let stale_in_list = |conn: &mut Conn, id: &str| conn.call("memory.list", json!({"status": "all"})).unwrap()["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["stale"].clone();
+    let stale_in_show = |conn: &mut Conn, id: &str| conn.call("memory.show", json!({"id": id})).unwrap()["stale"].clone();
+
+    assert_eq!((stale_in_list(&mut conn, &cited), stale_in_show(&mut conn, &cited)), (json!(false), json!(false)), "the quote is there");
+    assert_eq!((stale_in_list(&mut conn, &plain), stale_in_show(&mut conn, &plain)), (Value::Null, Value::Null), "nothing to check");
+    assert_eq!(stale_in_list(&mut conn, &unknown), Value::Null, "no main folder of that repository on this machine");
+
+    std::fs::write(main_folder.join("build.md"), "run make\n").unwrap();
+    assert_eq!((stale_in_list(&mut conn, &cited), stale_in_show(&mut conn, &cited)), (json!(true), json!(true)), "the quote left its file");
+    let searched = conn.call("memory.search", json!({"query": "just"})).unwrap();
+    assert_eq!(searched["memories"].as_array().unwrap().iter().find(|row| row["id"] == cited.as_str()).unwrap()["stale"], true, "{searched}");
+
+    conn.call("memory.edit", json!({"id": cited, "cites": [{"path": "build.md", "quote": "run make"}]})).unwrap();
+    assert_eq!(stale_in_show(&mut conn, &cited), json!(false), "fixing the cite clears it");
+}
+
 #[test]
 fn only_a_person_approves_a_memory_and_recall_ranks_it_first() {
     let h = Harness::start();

@@ -415,7 +415,7 @@ impl DriveView {
         let selected = self.memories.selected.as_deref() == Some(row.id.as_str());
         let selector = format!("drive-memory-{}", row.id);
         let status = (row.status != "active" && !row.status.is_empty()).then(|| row.status.clone()).unwrap_or_default();
-        let meta = [status, row.scope.clone(), row.author.clone(), score(row.score)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let meta = [status, row.cites_stale.then(|| "stale".to_owned()).unwrap_or_default(), row.scope.clone(), row.author.clone(), score(row.score)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let offline = row.stale.then(|| format!("{} is offline: this is the memory as it was last seen", row.machine));
         let retired = row.status == "retired";
         let id = row.id.clone();
@@ -816,6 +816,15 @@ impl DriveView {
         let paths = (!memory.paths.is_empty()).then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.paths.join("  ")));
         let retired = (memory.status != "active").then(|| ui::chip(memory.status.clone(), None, ui::Tone::Neutral));
         let reason = memory.retired_reason.clone().map(|r| quiet(format!("Retired: {r}")));
+        let stale_mark = memory.stale.then(|| ui::chip("Stale", Some(Icon::Alert), ui::Tone::Neutral));
+        let stale_note = memory.stale.then(|| {
+            div()
+                .debug_selector(|| "drive-memory-stale".into())
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("foreground"))
+                .child("A quote it cites is gone from its repository's main folder on its machine. Check it, then Edit its cites, or Retire it.")
+        });
+        let cites = (!memory.cites.is_empty()).then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(memory.cites.iter().map(|cite| div().truncate().child(cite.clone()))));
         let verified = memory.approved().then(|| verified_mark("drive-memory-verified".into()));
         div()
             .id("drive-memory-scroll")
@@ -828,15 +837,17 @@ impl DriveView {
                     .gap(z(10.0))
                     .px(z(32.0))
                     .py(z(24.0))
-                    .child(div().flex().items_center().gap(z(8.0)).child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone())).children(verified).children(retired))
+                    .child(div().flex().items_center().gap(z(8.0)).child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone())).children(verified).children(stale_mark).children(retired))
                     .child(div().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.scope.clone()))
                     .child(quiet(facts))
                     .children(reason)
+                    .children(stale_note)
                     .child(self.memory_actions(memory, cx))
                     .children(self.memories.retire.as_ref().map(|(form, _)| form.clone()))
                     .children(self.memories.relocate.as_ref().map(|(form, _)| form.clone()))
                     .children(tags)
                     .children(paths)
+                    .children(cites)
                     .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories))))
                     .child(self.memory_feedback(memory))
                     .child(self.memory_history(memory, cx)),
@@ -985,6 +996,8 @@ mod tests {
         added: Mutex<Vec<String>>,
         /// `mem-a`'s verdicts, oldest first.
         feedback: Mutex<Vec<Value>>,
+        /// A quote `mem-a` cites is gone, until an edit gives it new cites.
+        stale: Mutex<bool>,
         /// `mem-a`'s scope once a move changed it.
         moved_to: Mutex<Option<String>>,
         /// `mem-a`'s changes, oldest first, as `memory.revisions` answers them: edits of the title only.
@@ -1016,7 +1029,7 @@ mod tests {
         }
         fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
             let status = if self.retired.lock().unwrap().is_some() { "retired" } else { "active" };
-            let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z" });
+            let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z", "stale": *self.stale.lock().unwrap() });
             let moved = self.moved_to.lock().unwrap().clone();
             let mut rows = if moved.is_some_and(|scope| scope != query.scope) { vec![] } else { vec![row] };
             rows.extend(self.added.lock().unwrap().iter().map(|id| json!({ "id": id, "machine": "local", "scope": query.scope, "title": "Added", "kind": "lesson", "status": "active", "author_kind": "human", "user": "sam", "score": 0, "updated_at": "2026-12-07T12:00:00Z" })));
@@ -1035,7 +1048,11 @@ mod tests {
                 memory["retired"] = json!({ "at": "2026-12-06T12:00:00Z", "reason": reason });
             }
             let revisions = self.revisions.lock().unwrap().len();
-            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions })).unwrap())
+            let stale = *self.stale.lock().unwrap();
+            if stale {
+                memory["cites"] = json!([{ "path": "justfile", "quote": "cargo:" }]);
+            }
+            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions, "stale": stale })).unwrap())
         }
         fn memory_revisions(&self, _: &str) -> Result<Vec<super::RevisionRow>, String> {
             Ok(super::RevisionRow::list_from_json(&json!({ "revisions": *self.revisions.lock().unwrap() })))
@@ -1060,6 +1077,7 @@ mod tests {
                     self.added.lock().unwrap().push("box/mem-copy".into());
                     return Ok(json!({ "id": "box/mem-copy" }));
                 }
+                "memory.edit" if params.get("cites").is_some() => *self.stale.lock().unwrap() = false,
                 "memory.edit" if params.get("scope").is_some() => *self.moved_to.lock().unwrap() = params["scope"].as_str().map(str::to_owned),
                 "memory.edit" => {
                     let mut revisions = self.revisions.lock().unwrap();
@@ -1388,5 +1406,28 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.filter_memories_for_test("", window, cx));
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-a", "mem-b"]));
+    }
+
+    #[gpui::test]
+    fn a_stale_memory_says_so_and_new_cites_in_edit_fix_it(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        *store.stale.lock().unwrap() = true;
+        view.update_in(cx, |v, window, cx| {
+            v.load_memories(window, cx);
+            v.read_memory("mem-a".into(), window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-memory-stale").is_some(), "the detail says what is wrong and how to fix it");
+        view.update_in(cx, |v, window, cx| v.filter_memories_for_test("is:stale", window, cx));
+        view.read_with(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-a"], "is:stale finds it"));
+
+        click(cx, "drive-memory-edit");
+        let form = view.read_with(cx, |v, _| v.memories.edit.as_ref().unwrap().0.clone());
+        form.update_in(cx, |f, window, cx| f.set_cites_for_test("justfile:cargo *args:", window, cx));
+        click(cx, "drive-memory-form-save");
+        assert_eq!(writes(&store), [("memory.edit".to_owned(), json!({ "id": "mem-a", "cites": [{ "path": "justfile", "quote": "cargo *args:" }] }))]);
+        assert!(cx.debug_bounds("drive-memory-stale").is_none(), "new cites that hold clear it");
+        view.read_with(cx, |v, _| assert!(v.listed_memories().is_empty(), "and it leaves the is:stale list"));
     }
 }

@@ -152,7 +152,33 @@ fn row(store: &MemoryStore, memory: Memory, snippet: String, with_links: bool) -
 
 fn show(store: &MemoryStore, id: &str) -> Result<MemoryShowOut, RpcError> {
     let memory = store.get(id).map_err(memory_error)?;
-    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory })
+    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory, stale: None })
+}
+
+/// The main folders of the repositories a call's memories cite, looked up once per repository: a lookup may scan the
+/// workspace roots.
+#[derive(Default)]
+struct Folders(BTreeMap<String, Option<PathBuf>>);
+
+impl Folders {
+    /// Whether a quote `memory` cites is gone from its repository's main folder on this machine. Run it outside the
+    /// state lock: it reads files.
+    fn stale(&mut self, inner: &Inner, memory: &Memory) -> Option<bool> {
+        if memory.cites.is_empty() {
+            return None;
+        }
+        let repo = memory.scope.strip_prefix("repo/")?;
+        let folder = self.0.entry(repo.to_owned()).or_insert_with(|| crate::agent_sessions::repo_folder(inner, repo));
+        stale(folder.as_deref(), memory)
+    }
+}
+
+/// `memory.list` or `memory.search` with each row's stale: rows read under the lock, cites checked after it.
+fn listed(inner: &Arc<Inner>, read: impl FnOnce(&State) -> Result<Vec<(Memory, MemoryRow)>, RpcError>) -> Result<MemoryListOut, RpcError> {
+    let rows = read(&inner.state())?;
+    let mut folders = Folders::default();
+    let memories = rows.into_iter().map(|(memory, row)| MemoryRow { stale: folders.stale(inner, &memory), ..row }).collect();
+    Ok(MemoryListOut { memories, machines: Vec::new() })
 }
 
 fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
@@ -251,18 +277,22 @@ fn approve(ctx: &mut Ctx, input: MemoryApproveIn) -> Result<MemoryShowOut, RpcEr
 
 pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryAdd>(add);
-    router.bind::<MemoryShow>(|ctx, input| show(&ctx.state.memories, &input.id));
-    router.bind::<MemoryList>(|ctx, input| {
-        let filter = list_filter(ctx.state, &input);
-        let store = &ctx.state.memories;
-        let memories = store.list(&filter).map_err(memory_error)?.into_iter().map(|m| row(store, m, String::new(), input.links)).collect::<Result<_, _>>()?;
-        Ok(MemoryListOut { memories, machines: Vec::new() })
+    router.bind_free::<MemoryShow>(|inner, _, input| {
+        let shown = show(&inner.state().memories, &input.id)?;
+        let stale = Folders::default().stale(inner, &shown.memory);
+        Ok(MemoryShowOut { stale, ..shown })
     });
-    router.bind::<MemorySearch>(|ctx, input| {
-        let filter = list_filter(ctx.state, &input.filter);
-        let store = &ctx.state.memories;
-        let memories = store.search(&input.query, &filter).map_err(memory_error)?.into_iter().map(|(m, snippet)| row(store, m, snippet, input.filter.links)).collect::<Result<_, _>>()?;
-        Ok(MemoryListOut { memories, machines: Vec::new() })
+    router.bind_free::<MemoryList>(|inner, _, input| {
+        listed(inner, |state| {
+            let store = &state.memories;
+            store.list(&list_filter(state, &input)).map_err(memory_error)?.into_iter().map(|m| Ok((m.clone(), row(store, m, String::new(), input.links)?))).collect()
+        })
+    });
+    router.bind_free::<MemorySearch>(|inner, _, input| {
+        listed(inner, |state| {
+            let store = &state.memories;
+            store.search(&input.query, &list_filter(state, &input.filter)).map_err(memory_error)?.into_iter().map(|(m, snippet)| Ok((m.clone(), row(store, m, snippet, input.filter.links)?))).collect()
+        })
     });
     router.bind::<MemoryEdit>(edit);
     router.bind::<MemoryRetire>(retire);
@@ -447,7 +477,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
             let position = ask.chain.iter().position(|scope| *scope == memory.scope).unwrap_or(ask.chain.len());
             let (rank, hits) = rank(&memory, position, &paths, &input.tags, ask.text_hits.contains(&memory.id), stale);
             let updated = memory.updated_at.clone();
-            (RecallRow { row: MemoryRow::of(memory), rank, hits, stale }, updated)
+            (RecallRow { row: MemoryRow { stale, ..MemoryRow::of(memory) }, rank, hits }, updated)
         })
         .collect();
     rows.sort_by(|(a, a_at), (b, b_at)| b.rank.cmp(&a.rank).then_with(|| b_at.cmp(a_at)));

@@ -63,6 +63,8 @@ pub struct MemoryRow {
     /// Kept out of other users' lists.
     pub private: bool,
     pub tags: Vec<String>,
+    /// A quote it cites is gone from its repository's main folder on its machine.
+    pub cites_stale: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -97,6 +99,7 @@ impl MemoryList {
                     author_kind: if m["author_kind"] == "agent" { "agent" } else { "person" }.to_owned(),
                     private: m["visibility"] == "private",
                     tags: m["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
+                    cites_stale: m["stale"] == true,
                 })
             })
             .collect();
@@ -129,6 +132,10 @@ pub struct MemoryDetail {
     pub feedback: Vec<FeedbackRow>,
     /// How many revisions `memory.revisions` lists.
     pub revisions: usize,
+    /// The lines it rests on, as `PATH:QUOTE`.
+    pub cites: Vec<String>,
+    /// A quote it cites is gone from its repository's main folder on its machine.
+    pub stale: bool,
 }
 
 /// One change to a memory (`memory.revisions`): who made it, when, and the fields it changed. `memory.edit
@@ -235,6 +242,8 @@ impl MemoryDetail {
                 .map(|f| FeedbackRow { verdict: text(f, "verdict"), note: text(f, "note"), by: author(f["by_kind"].as_str().unwrap_or_default(), "", f["by"].as_str().unwrap_or_default()), at: text(f, "created_at") })
                 .collect(),
             revisions: reply["revisions"].as_u64().unwrap_or_default() as usize,
+            cites: m["cites"].as_array().into_iter().flatten().map(|c| format!("{}:{}", text(c, "path"), text(c, "quote"))).collect(),
+            stale: reply["stale"] == true,
         })
     }
 }
@@ -334,6 +343,8 @@ pub struct MemoryDraft {
     pub tags: Vec<String>,
     /// As typed: globs split by spaces, commas or lines.
     pub paths: String,
+    /// As typed: one `PATH:QUOTE` a line.
+    pub cites: String,
     pub body: String,
     /// A new memory's place: None while editing one, whose scope stays.
     pub place: Option<ScopeChoice>,
@@ -342,7 +353,7 @@ pub struct MemoryDraft {
 
 impl MemoryDraft {
     pub fn of(memory: &MemoryDetail) -> MemoryDraft {
-        MemoryDraft { title: memory.title.clone(), kind: memory.kind.clone(), tags: memory.tags.clone(), paths: memory.paths.join(" "), body: memory.body.clone(), place: None, private: false }
+        MemoryDraft { title: memory.title.clone(), kind: memory.kind.clone(), tags: memory.tags.clone(), paths: memory.paths.join(" "), cites: memory.cites.join("\n"), body: memory.body.clone(), place: None, private: false }
     }
 
     /// An empty form for a new memory in `place`.
@@ -378,6 +389,13 @@ pub fn add_params(draft: &MemoryDraft) -> Result<Value, String> {
         }
         params["paths"] = json!(paths);
     }
+    let cites = split_cites(&draft.cites)?;
+    if !cites.is_empty() {
+        if !place.takes_paths() {
+            return Err(format!("Only a repository's memories cite lines, and {} is not one", place.label));
+        }
+        params["cites"] = json!(cites);
+    }
     if !draft.tags.is_empty() {
         params["tags"] = json!(draft.tags);
     }
@@ -385,6 +403,18 @@ pub fn add_params(draft: &MemoryDraft) -> Result<Value, String> {
         params["visibility"] = json!("private");
     }
     Ok(params)
+}
+
+/// The cites field's lines as `{path, quote}`, in order. A quote keeps its own colons and spaces: only the first colon
+/// splits. Err names a line that is not `PATH:QUOTE`.
+pub fn split_cites(text: &str) -> Result<Vec<Value>, String> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| match line.split_once(':') {
+            Some((path, quote)) if !path.trim().is_empty() && !quote.is_empty() => Ok(json!({ "path": path.trim(), "quote": quote })),
+            _ => Err(format!("Each cite is PATH:QUOTE on its own line, and this one is not: {}", line.trim())),
+        })
+        .collect()
 }
 
 /// The globs of the paths field, in order, each once.
@@ -421,6 +451,16 @@ pub fn edit_params(was: &MemoryDetail, draft: &MemoryDraft) -> Result<Option<Val
             params.insert("clear_paths".into(), json!(true));
         } else {
             params.insert("paths".into(), json!(paths));
+        }
+    }
+    let cites = split_cites(&draft.cites)?;
+    if cites != split_cites(&was.cites.join("\n"))? {
+        if cites.is_empty() {
+            params.insert("clear_cites".into(), json!(true));
+        } else if !was.takes_paths() {
+            return Err(format!("Only a repository's memories cite lines, and this one is {}", was.scope));
+        } else {
+            params.insert("cites".into(), json!(cites));
         }
     }
     let change = crate::session_tags::diff(&was.tags, &draft.tags);
@@ -600,5 +640,20 @@ mod tests {
 
         let mine = MemoryDetail { machine: "local".into(), ..detail("user/sam") };
         assert!(!relocations(&mine, &places).iter().any(|o| matches!(o, Relocation::Move(p) if p.scope == "user")), "a memory of yours is already in your scope");
+    }
+
+    #[test]
+    fn a_stale_memory_shows_its_cites_and_an_edit_replaces_or_clears_them() {
+        let reply = json!({ "memory": { "id": "mem-a", "scope": "repo/o/r", "title": "T", "kind": "lesson", "cites": [{ "path": "build.md", "quote": "run: just" }] }, "stale": true });
+        let was = MemoryDetail::from_json(&reply).unwrap();
+        assert!(was.stale);
+        assert_eq!(was.cites, ["build.md:run: just"]);
+        assert_eq!(edit_params(&was, &MemoryDraft::of(&was)), Ok(None), "an untouched cite writes nothing");
+        let fixed = MemoryDraft { cites: "build.md:run make\n\n".into(), ..MemoryDraft::of(&was) };
+        assert_eq!(edit_params(&was, &fixed), Ok(Some(json!({ "id": "mem-a", "cites": [{ "path": "build.md", "quote": "run make" }] }))));
+        assert_eq!(edit_params(&was, &MemoryDraft { cites: " ".into(), ..MemoryDraft::of(&was) }), Ok(Some(json!({ "id": "mem-a", "clear_cites": true }))));
+        assert!(edit_params(&was, &MemoryDraft { cites: "no colon here".into(), ..MemoryDraft::of(&was) }).is_err());
+        let row = MemoryList::from_json(&json!({ "memories": [{ "id": "mem-a", "stale": true }, { "id": "mem-b", "stale": null }] }));
+        assert_eq!(row.rows.iter().map(|r| r.cites_stale).collect::<Vec<_>>(), [true, false]);
     }
 }

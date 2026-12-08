@@ -1067,7 +1067,7 @@ The main ones:
   shows in the strip under the list. Retired memories stay listed, faded. The
   filter over the list takes `scope:` (a whole scope, or a kind such as `repo`
   or `user`), `kind:`, `status:`, `author:agent|person`, `tag:`, `machine:` and
-  `is:approved|private`, a comma list each and `-` to negate; other words match
+  `is:approved|private|stale`, a comma list each and `-` to negate; other words match
   the title. New
   memory in the page's top bar adds one: it applies to the shown project's
   scope unless the person picks another Drive project's (a repository, a
@@ -1087,7 +1087,9 @@ The main ones:
   Drive project's scope on the memory's own machine (`memory.edit {scope}`,
   dropping paths outside a repository), a copy makes one with the same scope
   on another machine (`memory.copy {to}`) and selects it.
-  `drive.memory_delete {id}` is the page's Delete: a
+  A stale memory (a quote it cites left its file) shows Stale and says how
+  to fix it: Edit takes its cites, one `PATH:QUOTE` a line, for a
+  repository's memory. `drive.memory_delete {id}` is the page's Delete: a
   person confirms first unless `confirmed` is true, an agent's call deletes at
   once and answers `{id}`. Agents write memories with `ktrl memory`. Opening a
   document leaves it. Drive also opens
@@ -2826,7 +2828,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   global memories; `--repo o/r --path src/x.rs` without a session, `--scope`
   adds a scope, `--query` and `--tag` for more, `--machine all` for every
   machine); `stale: true` means a
-  quote it cites is gone, so check it and give feedback. `ktrl memory graph
+  quote it cites is gone, so check it and give feedback. `memory list`,
+  `search` and `show` mark it too, checked against the repository's main
+  folder on the memory's machine (`null`: no cites or no folder there). `ktrl memory graph
   --from <id> [--depth 2] [--rel see_also]` walks links across machines (tasks,
   PRs and other records come back as leaf nodes), and `ktrl memory copy <id>
   --to <machine>` copies a memory with a `source` link back to it. Each memory

@@ -96,6 +96,10 @@ pub struct MemoryRow {
     /// The memory's links, when the list asked for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<Link>>,
+    /// Whether a quote the memory cites is gone from its file: in the session's checkout for a recall, else in the
+    /// repository's main folder on the memory's machine. Null when nothing was checked: no cites, or no folder.
+    #[serde(default)]
+    pub stale: Option<bool>,
 }
 
 impl MemoryRow {
@@ -117,6 +121,7 @@ impl MemoryRow {
             updated_at: memory.updated_at,
             snippet: String::new(),
             links: None,
+            stale: None,
         }
     }
 }
@@ -245,6 +250,10 @@ pub struct MemoryShowOut {
     pub feedback: Vec<Feedback>,
     /// How many revisions `memory.revisions` lists.
     pub revisions: usize,
+    /// Whether a quote it cites is gone from its file in the repository's main folder on its machine. Null when nothing
+    /// was checked: no cites, not a repository's memory, or no folder of it there.
+    #[serde(default)]
+    pub stale: Option<bool>,
 }
 
 pub struct MemoryShow;

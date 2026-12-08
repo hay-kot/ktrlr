@@ -13558,6 +13558,14 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "stale": {
+            "default": null,
+            "description": "Whether a quote it cites is gone from its file in the repository's main folder on its machine. Null when nothing\nwas checked: no cites, not a repository's memory, or no folder of it there.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -14793,6 +14801,14 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "stale": {
+            "default": null,
+            "description": "Whether a quote it cites is gone from its file in the repository's main folder on its machine. Null when nothing\nwas checked: no cites, not a repository's memory, or no folder of it there.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -15521,6 +15537,14 @@
                 "description": "A piece of the text around the match, for a search.",
                 "type": "string"
               },
+              "stale": {
+                "default": null,
+                "description": "Whether a quote the memory cites is gone from its file: in the session's checkout for a recall, else in the\nrepository's main folder on the memory's machine. Null when nothing was checked: no cites, or no folder.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "status": {
                 "type": "string"
               },
@@ -15878,7 +15902,7 @@
                 "$ref": "#/$defs/AuthorKind"
               },
               "hits": {
-                "description": "Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text, approved (a person approved it).",
+                "description": "Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text, approved (a person approved it).\nThe row's stale is checked against the session's checkout.",
                 "items": {
                   "type": "string"
                 },
@@ -15928,7 +15952,7 @@
               },
               "stale": {
                 "default": null,
-                "description": "Whether a quote the memory cites is gone from its file in the checkout. Null when nothing was checked: no cites, or no checkout.",
+                "description": "Whether a quote the memory cites is gone from its file: in the session's checkout for a recall, else in the\nrepository's main folder on the memory's machine. Null when nothing was checked: no cites, or no folder.",
                 "type": [
                   "boolean",
                   "null"
@@ -17031,6 +17055,14 @@
                 "description": "A piece of the text around the match, for a search.",
                 "type": "string"
               },
+              "stale": {
+                "default": null,
+                "description": "Whether a quote the memory cites is gone from its file: in the session's checkout for a recall, else in the\nrepository's main folder on the memory's machine. Null when nothing was checked: no cites, or no folder.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "status": {
                 "type": "string"
               },
@@ -17477,6 +17509,14 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "stale": {
+            "default": null,
+            "description": "Whether a quote it cites is gone from its file in the repository's main folder on its machine. Null when nothing\nwas checked: no cites, not a repository's memory, or no folder of it there.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [

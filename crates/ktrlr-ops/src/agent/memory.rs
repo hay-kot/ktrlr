@@ -99,10 +99,8 @@ pub struct RecallRow {
     /// matching words 10, a person's approval 100, plus 6 for the narrowest scope, 5 for the next and so on, plus the feedback score, minus 50 when stale.
     pub rank: i64,
     /// Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text, approved (a person approved it).
+    /// The row's stale is checked against the session's checkout.
     pub hits: Vec<String>,
-    /// Whether a quote the memory cites is gone from its file in the checkout. Null when nothing was checked: no cites, or no checkout.
-    #[serde(default)]
-    pub stale: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

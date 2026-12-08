@@ -5,6 +5,7 @@
 ### Features
 
 - The Memories page has a filter over its list: by scope, kind, status, author (agent or person), tag, machine, approved or private, and words in the title.
+- A memory whose cited quote left its file shows Stale on the Memories page (`is:stale` finds them), and Edit takes its cites so a person can fix it. `ktrl memory list`, `search` and `show` report `stale` too, checked against the repository's main folder on the memory's machine.
 - The conversation view's feed has a scroll bar, the same as other scrolling panes: it follows the feed while text streams in and when you jump to the latest, and dragging it scrolls. (Experimental.)
 
 ### Fixes

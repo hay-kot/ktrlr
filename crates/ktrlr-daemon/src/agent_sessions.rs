@@ -1146,11 +1146,20 @@ fn list_repos(inner: &Inner, machine: Option<&str>) -> Result<RepoListOut, RpcEr
 /// The repository's main folder on this machine, where a rule's `copy` reads from: the folder of its `repos` entry, else a checkout under `workspaces`.
 /// A checkout of a session is not it: the daemon resets those.
 pub(crate) fn main_folder(inner: &Inner, remote: &str) -> Option<PathBuf> {
+    folder_where(inner, |r| remote::equivalent(r, remote))
+}
+
+/// The main folder on this machine of the repository a `repo/<owner>/<name>` scope names, as `main_folder` finds it.
+pub(crate) fn repo_folder(inner: &Inner, owner_repo: &str) -> Option<PathBuf> {
+    folder_where(inner, |r| remote::owner_repo(r).eq_ignore_ascii_case(owner_repo))
+}
+
+fn folder_where(inner: &Inner, matches: impl Fn(&str) -> bool) -> Option<PathBuf> {
     let config = lock(&inner.config).clone();
-    let configured = config.repos.iter().filter(|r| remote::equivalent(&r.remote, remote)).filter_map(|r| r.path.as_deref()).map(expand_home).find(|p| p.is_dir());
+    let configured = config.repos.iter().filter(|r| matches(&r.remote)).filter_map(|r| r.path.as_deref()).map(expand_home).find(|p| p.is_dir());
     configured.or_else(|| {
         let roots: Vec<PathBuf> = config.workspaces.iter().map(|r| expand_home(r)).collect();
-        discover::scan_roots(&roots).repos.into_iter().filter(|r| remote::equivalent(&r.remote, remote)).filter_map(|r| r.path).map(PathBuf::from).find(|p| p.is_dir())
+        discover::scan_roots(&roots).repos.into_iter().filter(|r| matches(&r.remote)).filter_map(|r| r.path).map(PathBuf::from).find(|p| p.is_dir())
     })
 }
 

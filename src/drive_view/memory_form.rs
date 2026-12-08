@@ -33,6 +33,8 @@ pub struct MemoryForm {
     kind: Entity<InputState>,
     tags: Entity<TagInput>,
     paths: Entity<InputState>,
+    /// One `PATH:QUOTE` a line: the lines it rests on, which mark it stale when they leave their file.
+    cites: Entity<TextareaState>,
     /// An edited memory's: its scope stays. A new one's follows the place picked.
     takes_paths: bool,
     /// Only a new memory picks where it goes.
@@ -87,6 +89,11 @@ impl MemoryForm {
         let title = cx.new(|cx| line(&draft.title, "One line an agent sees in a recall", window, cx));
         let kind = cx.new(|cx| line(&draft.kind, "lesson, convention, hazard or fact", window, cx));
         let paths = cx.new(|cx| line(&draft.paths, "src/** docs/*.md", window, cx));
+        let cites = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).placeholder("src/build.rs:fn build(").rows(3);
+            state.set_value(draft.cites.clone(), window, cx);
+            state
+        });
         let body = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).placeholder("The lesson, in Markdown").rows(10);
             state.set_value(draft.body.clone(), window, cx);
@@ -134,7 +141,7 @@ impl MemoryForm {
             }
             cx.stop_propagation();
         }));
-        MemoryForm { title, kind, tags, paths, takes_paths, place, body, error: None, saving: false, focused_once: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        MemoryForm { title, kind, tags, paths, cites, takes_paths, place, body, error: None, saving: false, focused_once: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     fn pick_place(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -173,6 +180,7 @@ impl MemoryForm {
             kind: self.kind.read(cx).value().to_string(),
             tags: tags.list,
             paths: self.paths.read(cx).value().to_string(),
+            cites: self.cites.read(cx).value().to_string(),
             body: self.body.read(cx).value().to_string(),
             place: self.place.as_ref().map(|p| p.chosen.clone()),
             private: self.place.as_ref().is_some_and(|p| p.private && p.chosen.takes_visibility()),
@@ -211,6 +219,11 @@ impl MemoryForm {
     }
 
     #[cfg(test)]
+    pub fn set_cites_for_test(&mut self, cites: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cites.update(cx, |s, cx| s.set_value(cites.to_owned(), window, cx));
+    }
+
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -239,10 +252,17 @@ impl Render for MemoryForm {
         let focused = |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
         let (title_focused, kind_focused, paths_focused) = (focused(&self.title), focused(&self.kind), focused(&self.paths));
         let body_focused = self.body.read(cx).focus_handle(cx).is_focused(window);
+        let cites_focused = self.cites.read(cx).focus_handle(cx).is_focused(window);
         let paths = if self.takes_paths {
             text_field("Paths", true, &self.paths, paths_focused).into_any_element()
         } else {
             form_field("Paths", false, div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Only a repository's memories have paths: they are globs from its root.")).into_any_element()
+        };
+        // A cite only means something against a repository's files, as a path does.
+        let cites = if self.takes_paths {
+            text_area_field("Cites, one PATH:QUOTE a line", true, &self.cites, cites_focused, 72.0).into_any_element()
+        } else {
+            form_field("Cites", false, div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Only a repository's memories cite lines: a quote from a file under its root.")).into_any_element()
         };
         let place = self.place.as_ref().map(|place| {
             let can_hide = place.chosen.takes_visibility();
@@ -281,6 +301,7 @@ impl Render for MemoryForm {
                     .child(text_field("Title", false, &self.title, title_focused))
                     .child(div().flex().gap(z(12.0)).child(div().flex_1().child(text_field("Kind", false, &self.kind, kind_focused))).child(div().flex_1().child(form_field("Tags", true, self.tags.clone()))))
                     .child(paths)
+                    .child(cites)
                     .child(text_area_field("Body", true, &self.body, body_focused, 260.0))
                     .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
                     .child(

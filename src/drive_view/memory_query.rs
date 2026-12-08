@@ -1,5 +1,5 @@
 //! The Memories page's filter, in the grammar of the inbox search and the Code filter (`ui::QueryField`):
-//! `scope:repo/acme/app kind:hazard status:retired author:person tag:build machine:box is:approved is:private
+//! `scope:repo/acme/app kind:hazard status:retired author:person tag:build machine:box is:approved is:private is:stale
 //! parser`. A qualifier takes a comma list (any of them) and a leading `-` negates it. `scope:` matches a whole
 //! scope or its kind (`scope:repo` is every repository's, `scope:user` every person's). The other words match the
 //! title. Everything must match. It narrows the rows the page has read.
@@ -14,12 +14,12 @@ use crate::ui::{FilterField, FilterValue, Icon};
 const KEYS: [&str; 7] = ["scope:", "kind:", "status:", "author:", "tag:", "machine:", "is:"];
 
 /// What `is:` reads.
-pub const IS: [&str; 2] = ["approved", "private"];
+pub const IS: [&str; 3] = ["approved", "private", "stale"];
 
 pub static GRAMMAR: Grammar = Grammar { keys: &KEYS, lists: &["scope", "kind", "status", "author", "tag", "machine", "is"], toggle, count: |text| Query::parse(text).rules.len() };
 
 /// The filter's grammar, on hover: the placeholder stays a few words.
-pub const HINT: &str = "Search titles, or filter: scope:repo kind:hazard status:retired author:person tag: machine: is:approved is:private";
+pub const HINT: &str = "Search titles, or filter: scope:repo kind:hazard status:retired author:person tag: machine: is:approved is:private is:stale";
 
 fn toggle(text: &str, key: &str, value: &str) -> String {
     toggle_among(&KEYS, text, key, value)
@@ -86,12 +86,22 @@ impl Query {
                 Key::Author => values.iter().any(|v| *v == row.author_kind),
                 Key::Tag => row.tags.iter().any(|t| values.contains(&t.to_lowercase())),
                 Key::Machine => values.contains(&row.machine.to_lowercase()),
-                Key::Is => values.iter().any(|v| (v == "approved" && row.approved) || (v == "private" && row.private)),
+                Key::Is => values.iter().any(|v| is(v, row)),
             };
             hit != *negated
         });
         let title = row.title.to_lowercase();
         rules && self.words.iter().all(|w| title.contains(w.as_str()))
+    }
+}
+
+/// What `is:<word>` says of a row.
+fn is(word: &str, row: &MemoryRow) -> bool {
+    match word {
+        "approved" => row.approved,
+        "private" => row.private,
+        "stale" => row.cites_stale,
+        _ => false,
     }
 }
 
@@ -122,7 +132,7 @@ pub fn fields(rows: &[MemoryRow], text: &str) -> Vec<FilterField> {
         field("kind", "Kind", Icon::Bookmark, Key::Kind, &|r| vec![r.kind.clone()]),
         field("status", "Status", Icon::StatusInProgress, Key::Status, &|r| vec![r.status.clone()]),
         field("author", "Author", Icon::User, Key::Author, &|r| vec![r.author_kind.clone()]),
-        field("is", "Marked", Icon::Check, Key::Is, &|r| IS.iter().filter(|w| (**w == "approved" && r.approved) || (**w == "private" && r.private)).map(|w| (*w).to_owned()).collect()),
+        field("is", "Marked", Icon::Check, Key::Is, &|r| IS.iter().filter(|w| is(w, r)).map(|w| (*w).to_owned()).collect()),
         field("tag", "Tag", Icon::Tag, Key::Tag, &|r| r.tags.clone()),
         field("machine", "Machine", Icon::Layers, Key::Machine, &|r| vec![r.machine.clone()]),
     ]
@@ -134,7 +144,7 @@ mod tests {
     use crate::drive_view::memory_data::MemoryRow;
 
     fn row(title: &str, scope: &str, kind: &str, status: &str, author_kind: &str) -> MemoryRow {
-        MemoryRow { id: title.into(), machine: "local".into(), scope: scope.into(), title: title.into(), kind: kind.into(), author: String::new(), author_kind: author_kind.into(), score: 0, updated_at: String::new(), stale: false, status: status.into(), approved: false, private: false, tags: vec![] }
+        MemoryRow { id: title.into(), machine: "local".into(), scope: scope.into(), title: title.into(), kind: kind.into(), author: String::new(), author_kind: author_kind.into(), score: 0, updated_at: String::new(), stale: false, status: status.into(), approved: false, private: false, tags: vec![], cites_stale: false }
     }
 
     fn passes(q: &str, r: &MemoryRow) -> bool {
@@ -154,6 +164,8 @@ mod tests {
         assert!(passes("tag:style", &mine) && !passes("tag:style", &lesson), "tags compare without case");
         assert!(passes("machine:box", &mine) && !passes("machine:box", &lesson));
         assert!(passes("is:approved", &mine) && passes("is:private", &mine) && passes("-is:approved", &lesson) && !passes("is:private", &lesson));
+        let stale = MemoryRow { cites_stale: true, ..lesson.clone() };
+        assert!(passes("is:stale", &stale) && !passes("is:stale", &lesson) && passes("-is:stale", &lesson));
     }
 
     #[test]
