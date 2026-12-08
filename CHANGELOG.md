@@ -30,6 +30,10 @@
 - Plugins put their commands on PATH. List them in `plugin.yaml` (`bin: [bin/ktrl-feed]`), and the plugin's workflow commands, the chats in its workspaces and the chats of workspaces that use one of its skills run them by name, so no install script or `~/.local/bin` link is needed. Only the listed files go on PATH, and a listed file that is missing or not executable shows as a problem on the plugin.
 - [CLI only] Install a plugin from a git repository or a folder. `ktrl plugin install <plugin>@<source>[:<version>]` fetches only that plugin's folder, at its `<plugin>-v<version>` tag, as a read-only copy on one machine, and switches it on there. Its workspaces run in their own folder under `plugin-state`, so updates never touch your chats. A machine installs nothing from a source until you trust it there: the install shows what the plugin adds (workspaces, workflows, schedules, MCP servers, mods, skills) and waits for `ktrl plugin source trust`. `ktrl plugin update` moves to the newest tag or, with `--version`, any version (that is how to roll back), `pin`, `remove`, `catalog` and `versions` round it out. An agent asks you to run install, update and trust. Try it: `ktrl plugin install lab@github.com/acme/plugins --machine box`
 
+### Fixes
+
+- An empty or deleted `plugins.json` no longer switches every plugin and job back to its default. An editor that saves in place empties the file for a moment, and the daemon could read it then. Now an empty file is a bad edit: the last good switches stay and `plugins.error` says why. A file you delete also keeps the last good switches until you write it again; write `{}` to reset them.
+
 ## [0.1.162] - 2026-12-08
 
 ### Features

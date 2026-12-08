@@ -342,6 +342,14 @@ fn plugins_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_switches() {
     let refused = conn.call("plugin.enable", json!({"plugin": "a"})).unwrap_err();
     assert!(refused["message"].as_str().unwrap().contains("nothing changed"), "{refused}");
 
+    // An editor that saves in place truncates first, and some delete before they write: neither resets the switches.
+    std::fs::write(h.config_file("plugins.json"), "").unwrap();
+    wait_for("plugins.error to say the file is empty", || std::fs::read_to_string(h.config_file("plugins.error")).is_ok_and(|text| text.contains("is empty")));
+    assert_eq!(row(&mut conn, "lab", "a")["enabled"], false, "an empty file keeps the last good switches");
+    std::fs::remove_file(h.config_file("plugins.json")).unwrap();
+    wait_for("plugins.error to say the file is gone", || std::fs::read_to_string(h.config_file("plugins.error")).is_ok_and(|text| text.contains("is gone")));
+    assert_eq!(row(&mut conn, "lab", "a")["enabled"], false, "a deleted file keeps the last good switches");
+
     std::fs::write(h.config_file("plugins.json"), "{}").unwrap();
     wait_for("the error to clear", || !h.config_file("plugins.error").exists());
     wait_for("the default to come back", || row(&mut conn, "lab", "a")["enabled"] == true);

@@ -661,10 +661,14 @@ fn sources(raw_list: &[String], last_good: &mut BTreeMap<PathBuf, Index>) -> Vec
 fn read_switches(config_home: &Path, previous: &StateFile) -> (StateFile, Option<String>) {
     let path = config_home.join(STATE_FILE);
     let error_file = config_home.join(STATE_ERROR_FILE);
+    // An empty file is a bad edit, not a reset: an editor that saves in place truncates first, and a reload that reads the file then
+    // would switch every plugin and job back to its default. A file that is gone keeps the last good switches too, since some editors
+    // delete before they write; with none read yet (a machine that never had the file) the defaults apply. `{}` resets.
     let parsed = match std::fs::read_to_string(&path) {
-        Ok(text) if text.trim().is_empty() => Ok(StateFile::default()),
+        Ok(text) if text.trim().is_empty() => Err(format!("{} is empty; write {{}} to reset the switches", path.display())),
         Ok(text) => serde_json::from_str::<StateFile>(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(StateFile::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && *previous == StateFile::default() => Ok(StateFile::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!("{} is gone; this machine keeps the switches it read last: write {{}} to reset them", path.display())),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     };
     match parsed {
@@ -1234,6 +1238,30 @@ mod tests {
         }
         std::fs::write(home.path().join(STATE_FILE), "{}").unwrap();
         assert_eq!(read_switches(home.path(), &good), (StateFile::default(), None));
+        assert!(!home.path().join(STATE_ERROR_FILE).exists());
+    }
+
+    #[test]
+    fn an_empty_or_deleted_switch_file_keeps_the_last_good_switches_and_a_machine_without_one_has_the_defaults() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(STATE_FILE);
+        assert_eq!(read_switches(home.path(), &StateFile::default()), (StateFile::default(), None), "never written: the defaults");
+        assert!(!home.path().join(STATE_ERROR_FILE).exists());
+
+        std::fs::write(&file, r#"{"plugins": {"lab": {"enabled": false, "jobs": {"workflow:lab:sweep": true}}}}"#).unwrap();
+        let (good, _) = read_switches(home.path(), &StateFile::default());
+        for (what, change) in [("empty", Some("")), ("blank", Some("  \n")), ("deleted", None)] {
+            match change {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            let (kept, error) = read_switches(home.path(), &good);
+            assert_eq!(kept, good, "{what}");
+            assert!(error.as_deref().is_some_and(|why| why.contains("write {} to reset")), "{what}: {error:?}");
+            assert!(home.path().join(STATE_ERROR_FILE).is_file(), "{what}");
+        }
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(read_switches(home.path(), &good), (StateFile::default(), None), "{{}} resets");
         assert!(!home.path().join(STATE_ERROR_FILE).exists());
     }
 
