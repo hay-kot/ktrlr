@@ -78,6 +78,9 @@ pub(crate) enum Signal {
     None,
     /// A turn ended.
     TurnDone { error: Option<String> },
+    /// A turn began: one a send started, or one the agent started itself, as claude does when an `asyncRewake` Stop
+    /// hook exits 2 after the turn ended.
+    TurnBegan,
     /// A tool waits for an answer: (request id, tool item id).
     Asking { request: String, tool: String },
     /// The conversation's id, as the agent reports it. codex picks it, so it can differ from the session's.
@@ -1333,7 +1336,14 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
             }
             adopted = Some(id);
         }
-        Signal::SessionId(_) | Signal::None => {
+        // A turn nobody sent: the view shows it working until its result, as a terminal does.
+        Signal::TurnBegan if conversation.status == ConversationStatus::Idle => {
+            conversation.turn_started_at = Some(now_ms());
+            conversation.status = ConversationStatus::Working;
+            conversation.error = None;
+            status_moved = true;
+        }
+        Signal::SessionId(_) | Signal::TurnBegan | Signal::None => {
             if !codex && conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Idle;
                 status_moved = true;

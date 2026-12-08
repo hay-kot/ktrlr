@@ -12,7 +12,7 @@ use super::{ModelNews, Signal, Transcript};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
-pub(crate) const STRUCTURED_FLAGS: &str = "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio";
+pub(crate) const STRUCTURED_FLAGS: &str = "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --include-hook-events --permission-prompt-tool stdio";
 
 /// The longest tool output an item keeps. A build log or a file read can be megabytes; the item is for reading at a glance.
 const MAX_OUTPUT: usize = 16 * 1024;
@@ -214,6 +214,9 @@ pub(crate) struct Fold {
     partial_input: std::collections::HashMap<String, String>,
     /// What the agent said about its models since the runtime last took it.
     pub(crate) news: ModelNews,
+    /// Between a turn's `init` and its `result`. A Stop hook's feedback inside a turn comes again as a `user` record;
+    /// an `asyncRewake` hook's comes after the result and only as its hook event.
+    turn_open: bool,
 }
 
 impl Fold {
@@ -234,7 +237,13 @@ impl Fold {
         match record["type"].as_str().unwrap_or_default() {
             "system" if record["subtype"] == "init" => {
                 self.news.model = record["model"].as_str().map(str::to_owned);
-                (Vec::new(), record["session_id"].as_str().map_or(Signal::None, |id| Signal::SessionId(id.to_owned())))
+                self.turn_open = true;
+                (Vec::new(), Signal::TurnBegan)
+            }
+            "system" if record["subtype"] == "hook_response" && record["hook_event"] == "Stop" && record["exit_code"] == 2 && !self.turn_open => {
+                let Some(id) = record["uuid"].as_str() else { return (Vec::new(), Signal::None) };
+                let feedback = record["stderr"].as_str().filter(|t| !t.trim().is_empty()).or(record["output"].as_str()).unwrap_or_default();
+                (said(items, id, None, &format!("Stop hook feedback:\n{feedback}"), Vec::new()), Signal::None)
             }
             "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INITIALIZE_REQUEST)) && record["response"]["subtype"] == "success" => {
                 self.news.models = Some(models_of(&record["response"]["response"]));
@@ -246,6 +255,7 @@ impl Fold {
             "user" => (user(items, record), Signal::None),
             "attachment" => (queued(items, record), Signal::None),
             "result" => {
+                self.turn_open = false;
                 let error = (record["is_error"] == true || record["subtype"] != "success").then(|| record["result"].as_str().or(record["subtype"].as_str()).unwrap_or("the turn failed").to_owned());
                 (Vec::new(), Signal::TurnDone { error })
             }
@@ -646,7 +656,7 @@ mod tests {
             json!({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Done."}]}}),
             json!({"type":"result","subtype":"success","is_error":false,"result":"Done."}),
         ]);
-        assert_eq!(signals[0], Signal::SessionId("c1".into()));
+        assert_eq!(signals[0], Signal::TurnBegan);
         assert_eq!(signals[3], Signal::Asking { request: "r1".into(), tool: "toolu_1".into() });
         assert_eq!(signals[6], Signal::TurnDone { error: None });
         let kinds: Vec<ItemKind> = items.items.iter().map(|i| i.kind).collect();
@@ -768,6 +778,26 @@ mod tests {
         assert_eq!(record["response"]["response"]["behavior"], "allow", "an answer lets the question tool finish");
         assert_eq!(record["response"]["response"]["updatedInput"]["answers"], json!({"Which database?": "Postgres, SQLite"}));
         assert_eq!(record["response"]["response"]["updatedInput"]["questions"], input["questions"]);
+    }
+
+    /// Records as claude 2.1.339 writes them with `--include-hook-events` (t-yf2qxa6x): an `asyncRewake` Stop hook that
+    /// exits 2 after the turn's result starts a turn of its own, and only its hook event carries the feedback.
+    #[test]
+    fn an_async_stop_hook_s_feedback_shows_and_begins_a_turn_and_an_in_turn_one_shows_once() {
+        let hook = |uuid: &str| json!({"type": "system", "subtype": "hook_response", "hook_name": "Stop", "hook_event": "Stop", "output": "Reply with BANANA.\n", "stdout": "", "stderr": "Reply with BANANA.\n", "exit_code": 2, "outcome": "error", "uuid": uuid});
+        let said = |id: &str, text: &str| json!({"type": "assistant", "message": {"id": id, "content": [{"type": "text", "text": text}]}});
+        let result = |text: &str| json!({"type": "result", "subtype": "success", "is_error": false, "result": text});
+        let init = json!({"type": "system", "subtype": "init", "session_id": "c1"});
+
+        let (items, signals) = fold(&[init.clone(), said("m1", "ok"), result("ok"), hook("h1"), init.clone(), said("m2", "BANANA"), result("BANANA")]);
+        assert_eq!(signals, [Signal::TurnBegan, Signal::None, Signal::TurnDone { error: None }, Signal::None, Signal::TurnBegan, Signal::None, Signal::TurnDone { error: None }]);
+        let shown: Vec<_> = items.items.iter().map(|i| (i.kind, i.event.as_ref().map(|e| e.summary.clone()))).collect();
+        assert_eq!(shown, [(ItemKind::Assistant, None), (ItemKind::Event, Some("Stop hook: Reply with BANANA.".into())), (ItemKind::Assistant, None)]);
+
+        let feedback = json!({"type": "user", "uuid": "u2", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback:\n[hook.sh]: Reply with BANANA.\n"}]}});
+        let (items, _) = fold(&[init, said("m1", "ok"), hook("h1"), feedback, said("m2", "BANANA"), result("BANANA")]);
+        let events: Vec<_> = items.items.iter().filter(|i| i.kind == ItemKind::Event).map(|i| i.id.as_str()).collect();
+        assert_eq!(events, ["u2"], "a hook inside the turn shows once, from claude's own feedback record");
     }
 
     #[test]

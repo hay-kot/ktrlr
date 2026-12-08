@@ -8063,6 +8063,63 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
 }
 
+/// A `claude` with an `asyncRewake` Stop hook, as claude 2.1.339 streams it with `--include-hook-events`: it answers
+/// the message and ends the turn; once `$0.rewake` exists the hook exits 2 and claude starts a turn by itself, which
+/// ends once `$0.finish` exists.
+const STUB_CLAUDE_REWAKE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"ok"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+      (
+        until [ -e "$0.rewake" ]; do sleep 0.05; done
+        printf '%s\n' '{"type":"system","subtype":"hook_response","hook_name":"Stop","hook_event":"Stop","output":"New work is waiting.\n","stdout":"","stderr":"New work is waiting.\n","exit_code":2,"outcome":"error","uuid":"h1"}'
+        printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+        printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"on it"}]}}'
+        until [ -e "$0.finish" ]; do sleep 0.05; done
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"on it"}'
+      ) & ;;
+  esac
+done
+wait
+"#;
+
+#[test]
+fn an_async_stop_hook_wakes_the_conversation_and_shows_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("rewake");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE_REWAKE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "rewake", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "ok"));
+    let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+    assert!(args.contains("--include-hook-events"), "claude streams the hook events that carry an async hook's feedback: {args}");
+
+    std::fs::write(bin.join("claude.rewake"), "").unwrap();
+    let woke = conversation_until(&mut conn, &id, |v| v["status"] == "working");
+    assert!(woke["turn_started_at"].as_u64().is_some(), "the turn claude started says when: {woke}");
+    let hook = woke["items"].as_array().unwrap().iter().find(|i| i["kind"] == "event").cloned().unwrap_or_else(|| panic!("no hook item: {woke}"));
+    assert_eq!(hook["event"]["summary"], "Stop hook: New work is waiting.", "{hook}");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["status"], "working", "the session shows the woken agent working");
+
+    std::fs::write(bin.join("claude.finish"), "").unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "on it"));
+    let kinds: Vec<&str> = done["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "assistant", "event", "assistant"], "{done}");
+}
+
 /// A `claude` that answers each message at once and keeps a permission mode the way claude 2.1 does: it names the mode
 /// in a status record after each change, refuses `dontAsk` with an error reply, and moves to `auto` itself when asked
 /// to. It records its arguments and every line it reads.
