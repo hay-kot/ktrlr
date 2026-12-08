@@ -18,6 +18,8 @@ pub const MAX_THREADS_PER_DOCUMENT: i64 = 500;
 pub const MAX_COMMENTS_PER_THREAD: i64 = 200;
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
 pub const MAX_QUOTE_CHARS: usize = 2000;
+/// The longest agent badge a token may write under.
+pub const MAX_AGENT_CHARS: usize = 64;
 
 /// The document a thread call is about, resolved from the owner's id or a live link.
 #[derive(Debug, Clone)]
@@ -46,6 +48,27 @@ impl Actor {
                 Via::Token(name) => Some(name.clone()),
                 Via::Session => None,
             },
+        })
+    }
+
+    /// Writes under `agent` as the badge instead of the token's name: a hub that holds one token writes for many
+    /// sessions, and each names itself. A signed-in person has no badge to replace.
+    pub fn badged(self, agent: Option<&str>) -> Result<Actor, AuthError> {
+        let Some(agent) = agent.map(str::trim) else {
+            return Ok(self);
+        };
+        if self.token.is_none() {
+            return Err(invalid("only an API token writes as an agent"));
+        }
+        let chars = agent.chars().count();
+        if chars == 0 || chars > MAX_AGENT_CHARS || agent.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "an agent's name is 1 to {MAX_AGENT_CHARS} characters with no control characters"
+            )));
+        }
+        Ok(Actor {
+            token: Some(agent.to_owned()),
+            ..self
         })
     }
 }
@@ -621,6 +644,7 @@ mod tests {
                         quote: quote.into(),
                     }),
                     body: body.into(),
+                    agent: None,
                 },
                 1_000,
             )
@@ -716,6 +740,7 @@ mod tests {
                 document_sha256: doc.sha256.clone(),
                 anchor: None,
                 body: "late".into(),
+                agent: None,
             },
             1,
         );
@@ -821,6 +846,27 @@ mod tests {
             "the last comment takes the thread"
         );
         assert!(e.store.threads(&doc.document_id, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_token_writes_under_the_badge_it_names_and_a_person_has_none() {
+        let e = env();
+        let agent = e.other.clone().badged(Some(" fix-login ")).unwrap();
+        assert_eq!(agent.token.as_deref(), Some("fix-login"));
+        assert_eq!(
+            e.other.clone().badged(None).unwrap().token.as_deref(),
+            Some("claude")
+        );
+        for bad in ["", "a\nb", &"x".repeat(MAX_AGENT_CHARS + 1)] {
+            assert!(matches!(
+                e.other.clone().badged(Some(bad)),
+                Err(AuthError::Invalid(_))
+            ));
+        }
+        assert!(matches!(
+            e.owner.clone().badged(Some("claude")),
+            Err(AuthError::Invalid(_))
+        ));
     }
 
     #[test]

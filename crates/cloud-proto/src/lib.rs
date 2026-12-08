@@ -300,16 +300,28 @@ pub struct ThreadCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
     pub body: String,
+    /// With a push token: the badge to write under instead of the token's name, such as the agent session's name.
+    /// A signed-in person may not set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
-/// `POST .../threads/{id}/comments` and `PATCH .../comments/{id}`.
+/// `POST .../threads/{id}/comments` and `PATCH .../comments/{id}`. An edit keeps the comment's badge and ignores `agent`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentBody {
     pub body: String,
+    /// With a push token: the badge to write under instead of the token's name, such as the agent session's name.
+    /// A signed-in person may not set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// `PATCH .../threads/{id}`: resolve or reopen. The document's owner and the thread's author may.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadUpdate {
     pub resolved: bool,
+    /// With a push token: the badge to write under instead of the token's name, such as the agent session's name.
+    /// A signed-in person may not set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }

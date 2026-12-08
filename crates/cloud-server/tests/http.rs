@@ -1116,6 +1116,29 @@ async fn signed_in_readers_comment_through_a_link_and_the_owner_reads_them() {
         )
         .await
         .json();
+    let badged: Comment = client
+        .call(
+            "POST",
+            &format!("{link}/{}/comments", thread.id),
+            &[("Authorization", &bo)],
+            r#"{"body": "Moved it to Monday.", "agent": "fix-dates"}"#,
+        )
+        .await
+        .json();
+    assert_eq!(
+        badged.author.unwrap().agent.as_deref(),
+        Some("fix-dates"),
+        "a token writes under the badge it names"
+    );
+    let unbadged = client
+        .call(
+            "POST",
+            &format!("{link}/{}/comments", thread.id),
+            &[("Authorization", &bo)],
+            r#"{"body": "x", "agent": " "}"#,
+        )
+        .await;
+    assert_eq!(unbadged.status, 400, "{}", unbadged.body);
     let resolve = client
         .call(
             "PATCH",
