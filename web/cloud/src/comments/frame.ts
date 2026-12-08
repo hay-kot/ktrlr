@@ -219,3 +219,85 @@ export function nextFrameHeight(state: FrameHeight, reported: number): FrameHeig
 export function frameReloaded(state: FrameHeight): FrameHeight {
   return { height: state.height, grewBy: 0, streak: 0, runaway: false };
 }
+
+// A page's script can post as often as it likes, and every message is parsed and may re-render the reader (audit
+// L8). Past this many in one second the rest of that second is dropped. Height reports on a resize come at most once
+// a frame, so a page that behaves stays well under it.
+export const FRAME_MESSAGES_PER_SECOND = 120;
+
+export type MessageBudget = { start: number; count: number };
+
+export const freshBudget: MessageBudget = { start: Number.NEGATIVE_INFINITY, count: 0 };
+
+/** Spends one message at `now` (ms). Returns the new budget and whether the message may be read. */
+export function spendMessage(budget: MessageBudget, now: number): [MessageBudget, boolean] {
+  if (now - budget.start >= 1000) return [{ start: now, count: 1 }, true];
+  if (budget.count >= FRAME_MESSAGES_PER_SECOND) return [budget, false];
+  return [{ start: budget.start, count: budget.count + 1 }, true];
+}
+
+/** The Comment button's size (comments.css `.comment-offer`), and how far it sits from the selection. */
+export const OFFER_WIDTH = 96;
+export const OFFER_HEIGHT = 28;
+const OFFER_GAP = 6;
+
+/** A box in the comments area's coordinates. */
+export type Box = { top: number; left: number; width: number; height: number };
+
+const clamp = (v: number, low: number, high: number) =>
+  Math.max(low, Math.min(v, Math.max(low, high)));
+
+/**
+ * Where the Comment button goes for a selection the page reported: above or below the selection's end, held inside
+ * the frame's box (`frame`) and the comments area (`areaWidth`) wide. The rect is the page's word, so without the
+ * clamp a page could put the button anywhere over the reader (audit L8). Returns the button's top and its right
+ * edge, which is where the composer lines up too.
+ */
+export function offerPlace(
+  selection: FrameRect,
+  up: boolean,
+  frame: Box,
+  areaWidth: number,
+): { top: number; right: number } {
+  const top =
+    frame.top +
+    (up ? selection.y - OFFER_HEIGHT - OFFER_GAP : selection.y + selection.h + OFFER_GAP);
+  const right = frame.left + selection.x + selection.w;
+  const maxRight = Math.min(frame.left + frame.width, areaWidth);
+  return {
+    top: clamp(top, Math.max(0, frame.top), frame.top + frame.height - OFFER_HEIGHT),
+    right: clamp(right, Math.max(0, frame.left) + OFFER_WIDTH, maxRight),
+  };
+}
+
+/**
+ * What the frame did since the reader set its URL, counted for one signal: its `load` events, or the `ready` the
+ * comment bridge posts once per page. A shared page may navigate its own frame (a sandboxed frame always can), and
+ * the next page would sit inside the app under its header (audit M4). The app's CSP lets the frame load only the
+ * usercontent origin, so the next page is another shared page, with a bridge of its own: its `ready` comes before its
+ * `load`. The reader sets the URL and expects one of each; a second at the same URL is the page going somewhere else,
+ * and the reader takes the frame away. A new URL (a push) starts again.
+ */
+export type FrameSeen = { src: string; count: number; navigated: boolean };
+
+export const nothingSeen: FrameSeen = { src: "", count: 0, navigated: false };
+
+export function frameSeen(state: FrameSeen, src: string): FrameSeen {
+  if (src !== state.src) return { src, count: 1, navigated: false };
+  return { src, count: state.count + 1, navigated: true };
+}
+
+/** Comments sends this on the frame when it sees the page navigate; the reader then takes the frame away. */
+export const FRAME_NAVIGATED = "ktrlr-frame-navigated";
+
+/** The line above a shared HTML page that says whose page it is and where it runs, so a sign-in form in it reads as
+ * the page's, not the app's. */
+export function frameOrigin(frameUrl: string, whose: string): string {
+  let host = "another site";
+  try {
+    host = new URL(frameUrl).host;
+  } catch {
+    // An unparsable URL never comes from the server; the line still warns.
+  }
+  return `${whose}, from ${host}. Ktrlr Cloud never asks you to sign in inside it.`;
+}

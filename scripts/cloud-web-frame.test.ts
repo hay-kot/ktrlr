@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import {
+  FRAME_MESSAGES_PER_SECOND,
   MAX_FRAME_HEIGHT,
   MIN_FRAME_HEIGHT,
+  OFFER_HEIGHT,
+  OFFER_WIDTH,
+  frameOrigin,
   frameReloaded,
+  freshBudget,
   initialFrameHeight,
   nextFrameHeight,
+  frameSeen,
+  nothingSeen,
+  offerPlace,
   parseFrameMessage,
+  spendMessage,
 } from "../web/cloud/src/comments/frame";
 
 const known = new Set<string>();
@@ -81,5 +90,82 @@ describe("the frame's height", () => {
     let state = at(800);
     for (const height of [816, 832, 848]) state = nextFrameHeight(state, height);
     expect(frameReloaded(state)).toEqual({ height: 832, grewBy: 0, streak: 0, runaway: false });
+  });
+});
+
+describe("the frame's message budget", () => {
+  test("a second takes the budget's worth and drops the rest", () => {
+    let budget = freshBudget;
+    let read = 0;
+    for (let i = 0; i < FRAME_MESSAGES_PER_SECOND * 3; i++) {
+      let ok: boolean;
+      [budget, ok] = spendMessage(budget, 5_000 + i);
+      if (ok) read++;
+    }
+    expect(read).toBe(FRAME_MESSAGES_PER_SECOND);
+  });
+
+  test("the next second starts a new budget", () => {
+    let budget = freshBudget;
+    for (let i = 0; i < FRAME_MESSAGES_PER_SECOND; i++) [budget] = spendMessage(budget, 100);
+    expect(spendMessage(budget, 999)[1]).toBe(false);
+    expect(spendMessage(budget, 1_100)[1]).toBe(true);
+  });
+});
+
+describe("the Comment button's place", () => {
+  const frame = { top: 200, left: 40, width: 600, height: 400 };
+
+  test("it sits under the selection's end, or above it", () => {
+    const rect = { x: 100, y: 50, w: 80, h: 18 };
+    expect(offerPlace(rect, false, frame, 1000)).toEqual({ top: 200 + 50 + 18 + 6, right: 40 + 180 });
+    expect(offerPlace(rect, true, frame, 1000)).toEqual({ top: 200 + 50 - OFFER_HEIGHT - 6, right: 40 + 180 });
+  });
+
+  test("a rect outside the frame cannot place it outside the frame", () => {
+    for (const rect of [
+      { x: -5_000, y: -5_000, w: 0, h: 0 },
+      { x: 5_000, y: 5_000, w: 10, h: 10 },
+      { x: 1e9, y: -1e9, w: 1e9, h: 1e9 },
+    ]) {
+      for (const up of [true, false]) {
+        const at = offerPlace(rect, up, frame, 1000);
+        expect(at.top).toBeGreaterThanOrEqual(frame.top);
+        expect(at.top + OFFER_HEIGHT).toBeLessThanOrEqual(frame.top + frame.height);
+        expect(at.right - OFFER_WIDTH).toBeGreaterThanOrEqual(frame.left);
+        expect(at.right).toBeLessThanOrEqual(frame.left + frame.width);
+      }
+    }
+  });
+
+  test("it stays inside a comments area narrower than the frame", () => {
+    const at = offerPlace({ x: 590, y: 10, w: 5, h: 5 }, false, frame, 300);
+    expect(at.right).toBe(300);
+  });
+});
+
+describe("the frame's loads and readies", () => {
+  test("one per URL is the page; a second is the page navigating away", () => {
+    let seen = frameSeen(nothingSeen, "https://content.test/raw/a");
+    expect(seen.navigated).toBe(false);
+    seen = frameSeen(seen, "https://content.test/raw/a");
+    expect(seen.navigated).toBe(true);
+  });
+
+  test("a new URL (a push) starts again, and so does an empty first load", () => {
+    let seen = frameSeen(nothingSeen, "");
+    seen = frameSeen(seen, "https://content.test/raw/a");
+    expect(seen.navigated).toBe(false);
+    seen = frameSeen(seen, "https://content.test/raw/b");
+    expect(seen.navigated).toBe(false);
+  });
+});
+
+describe("the frame's origin line", () => {
+  test("it names whose page it is and the host it runs on", () => {
+    expect(frameOrigin("https://content.example:8443/raw/x", "Ada's page")).toBe(
+      "Ada's page, from content.example:8443. Ktrlr Cloud never asks you to sign in inside it.",
+    );
+    expect(frameOrigin("not a url", "A shared page")).toContain("from another site");
   });
 });

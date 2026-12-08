@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- A Ktrlr Cloud HTML document that moves its own frame to another address is closed, with a note and a way to show it again, and the reader sends it nothing more. A line above every HTML document says whose page it is and where it runs. The reader also limits how many messages a page can send each second and keeps the Comment button inside the page's frame.
+
 ## [0.1.167] - 2026-12-08
 
 ### Fixes

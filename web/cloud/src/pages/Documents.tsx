@@ -303,6 +303,7 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
                             kind={body().document.kind}
                             content={body().content}
                             frameUrl={body().frame_url}
+                            whose="Your page"
                             path={body().document.path}
                             siblings={siblings()}
                             head={<OwnerHead document={body().document} comment={comment} />}

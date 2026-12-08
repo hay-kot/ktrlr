@@ -137,6 +137,21 @@
    height from the page's report), so the window scrolls it with no scrollbar of its own. Until the page reports, it
    holds the window's height below the header. The browser's default white stays behind a page that sets no
    background, so its default black text reads in either scheme. */
+/* Above a shared HTML page: whose page it is and where it runs. Its own row, so the frame never moves under it. */
+.frame-origin {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+.frame-stopped {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.frame-stopped p {
+  margin: 0;
+}
+
 .html-frame {
   display: block;
   width: calc(100% + 2 * var(--pad));

@@ -254,6 +254,7 @@ export function SharedPage(props: { slug: string }) {
                       kind={doc().kind}
                       content={doc().content}
                       frameUrl={doc().frame_url}
+                      whose={doc().owner ? `${doc().owner}'s page` : "A shared page"}
                       path={doc().name}
                       siblings={new Map()}
                       head={

@@ -16,8 +16,15 @@ import {
   frameReloaded,
   initialFrameHeight,
   nextFrameHeight,
+  FRAME_NAVIGATED,
+  OFFER_WIDTH,
+  freshBudget,
+  frameSeen,
+  nothingSeen,
+  offerPlace,
   parseFrameMessage,
   showInFrame,
+  spendMessage,
 } from "./frame";
 import { railShown } from "./rail";
 import { ThreadCard, composerKeys } from "./ThreadCard";
@@ -232,9 +239,14 @@ export function Commented(props: {
     document.addEventListener("selectionchange", onSelectionChange);
 
     // A reload of the frame (a push changes its src) posts `ready` again, so one listener serves every load.
+    let budget = freshBudget;
+    let readies = nothingSeen;
     const onFrameMessage = (event: MessageEvent) => {
       const iframe = htmlFrame();
       if (!iframe || !iframe.contentWindow || event.source !== iframe.contentWindow) return;
+      let allowed: boolean;
+      [budget, allowed] = spendMessage(budget, performance.now());
+      if (!allowed) return;
       const message = parseFrameMessage(event.data, new Set(framed().map((t) => t.id)));
       if (!message) return;
       switch (message.type) {
@@ -245,6 +257,12 @@ export function Commented(props: {
           break;
         }
         case "ready":
+          readies = frameSeen(readies, iframe.getAttribute("src") ?? "");
+          if (readies.navigated) {
+            setOffer(null);
+            iframe.dispatchEvent(new Event(FRAME_NAVIGATED));
+            break;
+          }
           frameHeight = frameReloaded(frameHeight);
           setPlacedY(new Map());
           setFrameOutdated(new Set<string>());
@@ -260,15 +278,18 @@ export function Commented(props: {
           setComposeError("");
           const origin = frame.getBoundingClientRect();
           const box = iframe.getBoundingClientRect();
-          const top = box.top - origin.top + selection.rect.y;
-          setOffer({
-            anchor: selection.anchor,
-            top: Math.max(0, selection.up ? top - 34 : top + selection.rect.h + 6),
-            left: Math.min(
-              box.left - origin.left + selection.rect.x + selection.rect.w,
-              frame.clientWidth - 120,
-            ),
-          });
+          const place = offerPlace(
+            selection.rect,
+            selection.up,
+            {
+              top: box.top - origin.top + iframe.clientTop,
+              left: box.left - origin.left + iframe.clientLeft,
+              width: iframe.clientWidth,
+              height: iframe.clientHeight,
+            },
+            frame.clientWidth,
+          );
+          setOffer({ anchor: selection.anchor, top: place.top, left: place.right });
           break;
         }
         case "placed":
@@ -478,7 +499,7 @@ export function Commented(props: {
             <button
               type="button"
               class="comment-offer"
-              style={{ top: `${at().top}px`, left: `${Math.max(0, at().left - 96)}px` }}
+              style={{ top: `${at().top}px`, left: `${Math.max(0, at().left - OFFER_WIDTH)}px` }}
               // Keeps the selection: a press would collapse it before the click lands.
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => startComposer(at())}
