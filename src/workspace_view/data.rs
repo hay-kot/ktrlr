@@ -251,9 +251,12 @@ pub fn update_input(base: &Detail, form: &Form) -> Option<Value> {
     changed.then_some(input)
 }
 
-/// `workspace.create` params. The context is left out when empty.
-pub fn create_input(machine: &str, dir: &str, form: &Form) -> Value {
+/// `workspace.create` params. The context is left out when empty, and so is the plugin when the workspace goes loose.
+pub fn create_input(machine: &str, dir: &str, plugin: Option<&str>, form: &Form) -> Value {
     let mut input = json!({ "machine": machine, "dir": dir, "name": form.name, "command": form.command, "mcps": form.mcps, "skills": form.skills });
+    if let Some(plugin) = plugin {
+        input["plugin"] = json!(plugin);
+    }
     if !form.context.trim().is_empty() {
         input["context"] = json!(form.context);
     }
@@ -265,6 +268,10 @@ pub trait Backend: Send + Sync + 'static {
     fn machines(&self) -> Vec<Value>;
     fn show(&self, id: &str) -> Result<Detail, Failure>;
     fn library(&self, machine: &str) -> Result<Library, Failure>;
+    /// `plugin.list`: the plugins of every machine, from which the Plugin picker takes the machine's own.
+    fn plugins(&self) -> Result<Value, Failure>;
+    /// `plugin.new` with the machine and the name.
+    fn new_plugin(&self, input: Value) -> Result<Value, Failure>;
     fn create(&self, input: Value) -> Result<Value, Failure>;
     fn update(&self, input: Value) -> Result<Value, Failure>;
     fn add(&self, input: Value) -> Result<Value, Failure>;
@@ -289,6 +296,14 @@ impl Backend for DaemonBackend {
 
     fn library(&self, machine: &str) -> Result<Library, Failure> {
         Ok(Library::from_json(&crate::daemon::call("workspace.library", json!({ "machine": machine }))?))
+    }
+
+    fn plugins(&self) -> Result<Value, Failure> {
+        Ok(crate::daemon::call("plugin.list", json!({}))?)
+    }
+
+    fn new_plugin(&self, input: Value) -> Result<Value, Failure> {
+        Ok(crate::daemon::call("plugin.new", input)?)
     }
 
     fn create(&self, input: Value) -> Result<Value, Failure> {
@@ -342,6 +357,12 @@ impl Backend for NoDaemon {
         Self::refuse()
     }
     fn library(&self, _: &str) -> Result<Library, Failure> {
+        Self::refuse()
+    }
+    fn plugins(&self) -> Result<Value, Failure> {
+        Self::refuse()
+    }
+    fn new_plugin(&self, _: Value) -> Result<Value, Failure> {
         Self::refuse()
     }
     fn create(&self, _: Value) -> Result<Value, Failure> {

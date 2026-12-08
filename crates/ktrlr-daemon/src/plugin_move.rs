@@ -93,6 +93,17 @@ fn move_workspace(inner: &Arc<Inner>, from: &str, target: &Bindable, moving: boo
     Ok(PieceMoveOut { machine: LOCAL.to_owned(), kind: PieceKind::Workspace, from, to, backup: backup.map(|folder| folder.to_string_lossy().into_owned()), inboxes: Vec::new(), notes: Vec::new() })
 }
 
+/// The own plugin a create (`workspace.create`, `workflow.create`) puts its piece in. A plugin that is not this machine's own, or
+/// that does not load, is refused with the names of the own plugins that would do.
+pub(crate) fn create_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {
+    find_target(inner, name.trim()).map_err(|e| {
+        let mut own: Vec<String> = plugins::workflow_folders(inner).into_iter().filter(|folder| folder.writable).map(|folder| folder.plugin).collect();
+        own.sort();
+        let hint = if own.is_empty() { "this machine has no plugin of its own yet: ktrl plugin new <name> makes one".to_owned() } else { format!("this machine's own plugins: {}", own.join(", ")) };
+        RpcError::new(ErrorKind::Invalid, e.message).hint(hint)
+    })
+}
+
 fn find_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {
     let writable = plugins::workflow_folders(inner).into_iter().any(|folder| folder.plugin == name && folder.writable);
     let found = plugins::bindable(inner).into_iter().find(|plugin| plugin.name == name);

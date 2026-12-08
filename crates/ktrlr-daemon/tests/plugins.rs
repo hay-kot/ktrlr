@@ -628,3 +628,78 @@ fn the_migration_plan_is_empty_with_nothing_to_move_and_refuses_an_unknown_machi
     }
     assert_eq!(conn.call("plugin.migration", json!({"machine": "nowhere"})).unwrap_err()["data"]["kind"], "not_found");
 }
+
+fn two_plugins(h: &Harness) -> PathBuf {
+    let collection = h.dir("mine");
+    for name in ["core", "extra"] {
+        std::fs::create_dir_all(collection.join(name)).unwrap();
+    }
+    write_index(&collection, &format!("schema: 1\nname: mine\ndefault: core\nplugins:\n{}{}", entry("core", "core"), entry("extra", "extra")));
+    collection
+}
+
+fn create_workspace(conn: &mut Conn, dir: &str, plugin: Option<&str>) -> Result<Value, Value> {
+    let mut input = json!({"dir": dir, "name": "Notes", "command": "claude"});
+    if let Some(plugin) = plugin {
+        input["plugin"] = json!(plugin);
+    }
+    conn.call("workspace.create", input)
+}
+
+#[test]
+fn a_workspace_made_in_a_plugin_lands_in_its_folder_with_the_plugin_key_and_one_made_without_stays_loose() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = two_plugins(&h);
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    wait_for("both plugins to load", || plugins(&mut conn).len() >= 2);
+
+    let made = create_workspace(&mut conn, "notes", Some("extra")).unwrap();
+    assert_eq!(made["key"], "extra:notes", "{made}");
+    assert!(collection.join("extra/workspaces/notes/agent-workspace.yaml").is_file());
+
+    let loose = create_workspace(&mut conn, "scratch", None).unwrap();
+    assert_eq!(loose["key"], "scratch", "{loose}");
+    assert!(h.paths.config_home.join("workspaces/scratch/agent-workspace.yaml").is_file());
+
+    let again = create_workspace(&mut conn, "notes", Some("extra")).unwrap_err();
+    assert_eq!(again["data"]["kind"], "invalid", "{again}");
+}
+
+#[test]
+fn a_create_names_only_an_own_plugin_and_the_refusal_lists_the_own_ones() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = two_plugins(&h);
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    wait_for("both plugins to load", || plugins(&mut conn).len() >= 2);
+
+    for refused in [create_workspace(&mut conn, "w", Some("nowhere")).unwrap_err(), conn.call("workflow.create", json!({"title": "T", "plugin": "nowhere"})).unwrap_err()] {
+        assert_eq!(refused["data"]["kind"], "invalid", "{refused}");
+        let hint = refused["data"]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("core") && hint.contains("extra"), "{refused}");
+    }
+    assert!(!h.paths.config_home.join("workspaces/w").exists());
+}
+
+#[test]
+fn a_workflow_made_in_a_plugin_is_a_file_of_its_workflows_folder_with_the_plugin_id() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = two_plugins(&h);
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    wait_for("both plugins to load", || plugins(&mut conn).len() >= 2);
+
+    let made = conn.call("workflow.create", json!({"title": "In extra", "plugin": "extra"})).unwrap();
+    let id = made["id"].as_str().unwrap().strip_prefix("local/").unwrap();
+    let stem = id.strip_prefix("extra:").unwrap_or_else(|| panic!("a plugin id: {made}"));
+    assert!(collection.join(format!("extra/workflows/{stem}.yaml")).is_file(), "{made}");
+
+    let loose = conn.call("workflow.create", json!({"title": "Loose"})).unwrap();
+    let loose_id = loose["id"].as_str().unwrap().strip_prefix("local/").unwrap();
+    assert!(!loose_id.contains(':') && h.paths.config_home.join(format!("workflows/{loose_id}.yaml")).is_file(), "{loose}");
+
+    let listed = conn.call("workflow.list", json!({})).unwrap();
+    let ids: Vec<&str> = listed["workflows"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
+    assert!(ids.iter().any(|listed| listed.ends_with(id)) && ids.iter().any(|listed| listed.ends_with(loose_id)), "{ids:?}");
+}

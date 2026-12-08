@@ -48,6 +48,8 @@ pub struct View {
     tabs: BTreeMap<String, TabView>,
     recent: Vec<Recent>,
     attention: BTreeMap<String, Seen>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    last_plugin: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -159,6 +161,7 @@ impl View {
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled, unseen: t.unseen })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
+            last_plugin: model.last_plugin.clone(),
         }
     }
 
@@ -184,6 +187,8 @@ impl View {
                 merged.attention.insert(address.clone(), seen.clone());
             }
         }
+        let key = machine.unwrap_or(crate::daemon::LOCAL_MACHINE);
+        merged.last_plugin.extend(self.last_plugin.iter().filter(|(m, _)| m.as_str() == key).map(|(m, p)| (m.clone(), p.clone())));
         if machine.is_none() {
             merged.recent = self.recent.clone();
         }
@@ -203,6 +208,8 @@ impl View {
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.attention.extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        let unloaded_machine = |machine: &str| !loaded((machine != crate::daemon::LOCAL_MACHINE).then_some(machine));
+        self.last_plugin.extend(saved.last_plugin.iter().filter(|(machine, _)| unloaded_machine(machine)).map(|(m, p)| (m.clone(), p.clone())));
     }
 
     pub fn apply(&self, model: &mut Model) {
@@ -223,6 +230,7 @@ impl View {
         }
         model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
         model.recent = self.recent.clone();
+        model.last_plugin = self.last_plugin.clone();
         for (a, s) in &self.attention {
             model.agents.entry(a.clone()).or_insert_with(|| Agent { word: s.word.clone(), seen: s.seen, ..Default::default() });
         }
@@ -268,6 +276,22 @@ mod tests {
         doc.replace(&mut fresh, None);
         serde_json::from_str::<View>(&serde_json::to_string(&view).unwrap()).unwrap().apply(&mut fresh);
         assert!(!fresh.tab("t").unwrap().unseen);
+    }
+    #[test]
+    fn the_last_plugin_of_each_machine_is_saved_and_a_machine_that_has_not_loaded_keeps_its_saved_one() {
+        let mut m = model();
+        m.last_plugin.insert("local".into(), "home".into());
+        m.last_plugin.insert("box".into(), "lab".into());
+        let saved: View = serde_json::from_str(&serde_json::to_string(&View::capture(&m)).unwrap()).unwrap();
+
+        let mut fresh = model();
+        saved.apply_machine(&mut fresh, None);
+        assert_eq!(fresh.last_plugin.get("local").map(String::as_str), Some("home"));
+        assert_eq!(fresh.last_plugin.get("box"), None, "box has not loaded yet");
+
+        let mut next = View::capture(&fresh);
+        next.preserve_unloaded(&saved, |machine| machine.is_none());
+        assert_eq!(next.last_plugin.get("box").map(String::as_str), Some("lab"), "saving before box loads does not drop its choice");
     }
     #[test]
     fn a_single_pane_does_not_restore_zoom() {

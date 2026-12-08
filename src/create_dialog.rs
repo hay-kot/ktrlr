@@ -1,7 +1,10 @@
 //! The name of a new workflow, inbox or folder, asked on one dialog. A create flow
 //! on an app that knows more than one machine adds the machine picker below the name (default: this
 //! computer, a machine that is not connected is listed faded). With only this computer there is no
-//! picker. Enter saves, Esc cancels, and the window turns the answer into the daemon's write.
+//! machine picker. A workflow also asks which plugin to make it in, under the machine picker. Enter
+//! saves, Esc cancels, and the window turns the answer into the daemon's write.
+
+use std::collections::BTreeMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -10,6 +13,7 @@ use serde_json::Value;
 
 use crate::daemon::LOCAL_MACHINE;
 use crate::new_session::machine_items;
+use crate::plugin_picker::{PluginPickEvent, PluginPicker};
 use crate::ui::form::{error_band, form_field, text_field};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem};
 
@@ -23,13 +27,24 @@ pub struct CreateSpec {
     pub placeholder: String,
     /// The machine picker's rows. Empty: no picker, the caller already knows the machine.
     pub machines: Vec<SelectItem>,
+    /// The Plugin picker's data. None: the dialog makes nothing that lives in a plugin, so it has no picker.
+    pub plugins: Option<PluginChoices>,
+}
+
+/// The own plugins of every machine, and the plugin last chosen for each machine.
+pub struct PluginChoices {
+    pub plugins: Vec<(String, String)>,
+    pub remembered: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CreateDialogEvent {
     Cancel,
-    /// `machine` is Some only when the dialog showed the picker.
-    Submit { name: String, machine: Option<String> },
+    /// `machine` is Some only when the dialog showed the picker. `plugin` is the plugin the Plugin picker chose, and None for
+    /// "No plugin (loose)" and for a dialog without that picker.
+    Submit { name: String, machine: Option<String>, plugin: Option<String> },
+    /// The "New plugin..." row asks for `plugin.new` on `machine`. The window answers with `plugin_made` or `plugin_failed`.
+    NewPlugin { machine: String, name: String },
 }
 
 pub struct CreateDialog {
@@ -38,6 +53,7 @@ pub struct CreateDialog {
     icon: Icon,
     name: Entity<InputState>,
     picker: Option<Entity<Select>>,
+    plugin_picker: Option<Entity<PluginPicker>>,
     machine: String,
     error: Option<String>,
     focus: FocusHandle,
@@ -70,6 +86,13 @@ impl CreateDialog {
                 select
             })
         });
+        let plugin_picker = spec.plugins.map(|choices| {
+            cx.new(|cx| {
+                let mut picker = PluginPicker::new("name-dialog-plugin", LOCAL_MACHINE, window, cx);
+                picker.set_plugins(choices.plugins, choices.remembered, cx);
+                picker
+            })
+        });
         let mut subscriptions = vec![cx.subscribe_in(&name, window, |this, _, event: &InputEvent, _, cx| match event {
             InputEvent::PressEnter { .. } => this.submit(cx),
             InputEvent::Change => {
@@ -81,7 +104,16 @@ impl CreateDialog {
         if let Some(picker) = &picker {
             subscriptions.push(cx.subscribe(picker, |this, _, SelectEvent::Change(item), cx| {
                 this.machine = item.value.to_string();
+                if let Some(plugins) = &this.plugin_picker {
+                    plugins.update(cx, |p, cx| p.set_machine(&item.value, cx));
+                }
                 cx.notify();
+            }));
+        }
+        if let Some(plugins) = &plugin_picker {
+            subscriptions.push(cx.subscribe(plugins, |this, _, PluginPickEvent::New { machine, name }, cx| {
+                this.error = None;
+                cx.emit(CreateDialogEvent::NewPlugin { machine: machine.clone(), name: name.clone() });
             }));
         }
         let weak = cx.entity().downgrade();
@@ -96,6 +128,7 @@ impl CreateDialog {
             icon: spec.icon,
             name,
             picker,
+            plugin_picker,
             machine: LOCAL_MACHINE.to_owned(),
             error: None,
             focus: cx.focus_handle(),
@@ -109,13 +142,42 @@ impl CreateDialog {
     }
 
     #[cfg(test)]
+    pub fn error_for_test(&self) -> Option<String> {
+        self.error.clone()
+    }
+
+    #[cfg(test)]
+    pub fn plugin_picker(&self) -> Option<Entity<PluginPicker>> {
+        self.plugin_picker.clone()
+    }
+
+    /// `plugin.new` made `name` on `machine`: the picker lists it and chooses it.
+    pub fn plugin_made(&mut self, machine: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(plugins) = self.plugin_picker.clone() {
+            plugins.update(cx, |p, cx| p.made(machine, name, window, cx));
+        }
+    }
+
+    /// `plugin.new` was refused: the band says why and the typed name stays.
+    pub fn plugin_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(plugins) = self.plugin_picker.clone() {
+            plugins.update(cx, |p, cx| p.failed(cx));
+        }
+        self.error = Some(message);
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub fn type_name(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.name.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
     }
 
     #[cfg(test)]
-    pub fn choose_machine(&mut self, machine: &str) {
+    pub fn choose_machine(&mut self, machine: &str, cx: &mut Context<Self>) {
         self.machine = machine.to_owned();
+        if let Some(plugins) = &self.plugin_picker {
+            plugins.update(cx, |p, cx| p.set_machine(machine, cx));
+        }
     }
 
     #[cfg(test)]
@@ -129,32 +191,52 @@ impl CreateDialog {
             self.error = Some(format!("A {} needs a name", self.noun));
             return cx.notify();
         }
-        cx.emit(CreateDialogEvent::Submit { name, machine: self.picker.is_some().then(|| self.machine.clone()) });
+        let plugin = self.plugin_picker.as_ref().and_then(|p| p.read(cx).chosen().map(str::to_owned));
+        cx.emit(CreateDialogEvent::Submit { name, machine: self.picker.is_some().then(|| self.machine.clone()), plugin });
     }
 
-    /// Esc closes unless the picker's list is open (it closes first), and Tab moves between the name and the picker.
+    /// Esc closes unless a picker's list is open (it closes first) or the plugin name is being typed (Esc leaves it), and Tab moves
+    /// between the name and the pickers.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(picker) = self.picker.clone() {
-            if picker.update(cx, |s, cx| s.handle_key(keystroke, window, cx)) {
-                return true;
-            }
-            let m = keystroke.modifiers;
-            if keystroke.key == "tab" && !m.platform && !m.control && !m.alt {
-                let in_picker = picker.read(cx).has_focus(window, cx);
-                if in_picker {
-                    self.name.update(cx, |s, cx| s.focus(window, cx));
-                } else {
-                    let handle = picker.read(cx).focus_handle().clone();
-                    window.focus(&handle, cx);
-                }
-                return true;
-            }
+        if let Some(picker) = self.picker.clone()
+            && picker.update(cx, |s, cx| s.handle_key(keystroke, window, cx))
+        {
+            return true;
+        }
+        if let Some(plugins) = self.plugin_picker.clone()
+            && plugins.update(cx, |p, cx| p.handle_key(keystroke, window, cx))
+        {
+            return true;
+        }
+        let m = keystroke.modifiers;
+        if keystroke.key == "tab" && !m.platform && !m.control && !m.alt && (self.picker.is_some() || self.plugin_picker.is_some()) {
+            self.move_focus(m.shift, window, cx);
+            return true;
         }
         if keystroke.key == "escape" && !keystroke.modifiers.modified() {
             cx.emit(CreateDialogEvent::Cancel);
             return true;
         }
         false
+    }
+
+    fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.picker {
+            picker.update(cx, |s, cx| s.close(window, cx));
+        }
+        if let Some(plugins) = &self.plugin_picker {
+            plugins.update(cx, |p, cx| p.close_list(window, cx));
+        }
+        let mut handles = vec![self.name.read(cx).focus_handle(cx)];
+        handles.extend(self.picker.as_ref().map(|p| p.read(cx).focus_handle().clone()));
+        handles.extend(self.plugin_picker.as_ref().map(|p| p.read(cx).focus_handle(cx)));
+        let at = handles.iter().position(|h| h.contains_focused(window, cx));
+        let next = match at {
+            Some(at) if backwards => (at + handles.len() - 1) % handles.len(),
+            Some(at) => (at + 1) % handles.len(),
+            None => 0,
+        };
+        window.focus(&handles[next], cx);
     }
 }
 
@@ -174,6 +256,7 @@ impl Render for CreateDialog {
             Dialog::new("name-dialog-panel", self.title.clone(), self.icon)
                 .child(text_field("Name", false, &self.name, name_focused))
                 .when_some(self.picker.clone(), |d, picker| d.child(form_field("Machine", false, picker)))
+                .when_some(self.plugin_picker.clone(), |d, plugins| d.child(form_field("Plugin", false, plugins)))
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateDialogEvent::Cancel))),
@@ -188,9 +271,90 @@ impl Render for CreateDialog {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{Context, Entity, IntoElement, Render, TestAppContext, Window, div};
     use serde_json::json;
 
-    use super::machine_choices;
+    use super::{CreateDialog, CreateDialogEvent, CreateSpec, PluginChoices, machine_choices};
+    use crate::new_session::machine_items;
+    use crate::ui::Icon;
+
+    struct Host(Entity<CreateDialog>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn workflow_dialog(cx: &mut TestAppContext) -> (Entity<CreateDialog>, Rc<RefCell<Vec<CreateDialogEvent>>>, &mut gpui::VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let spec = CreateSpec {
+            title: "New workflow".into(),
+            icon: Icon::GitBranch,
+            label: "workflow",
+            value: "New workflow".into(),
+            placeholder: "Workflow name".into(),
+            machines: machine_items(&[json!({ "name": "box", "link": "connected" })]),
+            plugins: Some(PluginChoices {
+                plugins: vec![("local".into(), "home".into()), ("local".into(), "lab".into()), ("box".into(), "ops".into())],
+                remembered: BTreeMap::from([("local".to_owned(), "lab".to_owned()), ("box".to_owned(), "gone".to_owned())]),
+            }),
+        };
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| CreateDialog::new(spec, window, cx))));
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|_, cx| cx.subscribe(&dialog, move |_, event: &CreateDialogEvent, _| seen.borrow_mut().push(event.clone())).detach());
+        (dialog, events, cx)
+    }
+
+    #[gpui::test]
+    fn the_plugin_picker_starts_on_the_last_plugin_of_the_machine_and_follows_the_machine_picker(cx: &mut TestAppContext) {
+        let (dialog, events, cx) = workflow_dialog(cx);
+        let picker = cx.read(|cx| dialog.read(cx).plugin_picker().unwrap());
+        let shown = |cx: &gpui::VisualTestContext| cx.read(|cx| (picker.read(cx).listed(cx), picker.read(cx).chosen().map(str::to_owned)));
+        assert_eq!(shown(cx), (vec!["".to_owned(), "home".into(), "lab".into(), "+new".into()], Some("lab".to_owned())));
+
+        dialog.update(cx, |d, cx| d.choose_machine("box", cx));
+        assert_eq!(shown(cx), (vec!["".to_owned(), "ops".into(), "+new".into()], None), "the box's own list; its remembered plugin is gone");
+
+        dialog.update(cx, |d, cx| d.choose_machine("local", cx));
+        dialog.update_in(cx, |d, window, cx| {
+            d.type_name("Triage", window, cx);
+            d.submit_now(cx);
+        });
+        assert_eq!(*events.borrow(), [CreateDialogEvent::Submit { name: "Triage".into(), machine: Some("local".into()), plugin: Some("lab".into()) }]);
+    }
+
+    #[gpui::test]
+    fn a_name_typed_on_the_new_plugin_row_asks_the_window_and_the_answer_chooses_the_plugin(cx: &mut TestAppContext) {
+        let (dialog, events, cx) = workflow_dialog(cx);
+        let picker = cx.read(|cx| dialog.read(cx).plugin_picker().unwrap());
+        picker.update_in(cx, |p, window, cx| {
+            p.pick_for_test("+new", window, cx);
+            p.type_name_for_test("notes", window, cx);
+        });
+        assert_eq!(*events.borrow(), [CreateDialogEvent::NewPlugin { machine: "local".into(), name: "notes".into() }]);
+
+        dialog.update_in(cx, |d, window, cx| d.plugin_made("local", "notes", window, cx));
+        assert_eq!(cx.read(|cx| picker.read(cx).chosen().map(str::to_owned)), Some("notes".to_owned()));
+        assert_eq!(cx.read(|cx| picker.read(cx).listed(cx)), ["", "home", "lab", "notes", "+new"]);
+    }
+
+    #[gpui::test]
+    fn a_refused_new_plugin_keeps_its_name_and_says_why(cx: &mut TestAppContext) {
+        let (dialog, _, cx) = workflow_dialog(cx);
+        let picker = cx.read(|cx| dialog.read(cx).plugin_picker().unwrap());
+        picker.update_in(cx, |p, window, cx| p.pick_for_test("+new", window, cx));
+        dialog.update(cx, |d, cx| d.plugin_failed("plugin id taken".into(), cx));
+        assert!(cx.read(|cx| picker.read(cx).is_naming()), "the name field stays to be fixed");
+        assert_eq!(cx.read(|cx| dialog.read(cx).error_for_test()), Some("plugin id taken".to_owned()));
+    }
 
     #[test]
     fn the_picker_exists_only_with_more_than_this_computer() {

@@ -32,6 +32,7 @@ mod item_edit;
 mod action_dialog;
 mod actions;
 mod create_dialog;
+mod plugin_picker;
 mod views;
 mod session_tags;
 mod mirror;

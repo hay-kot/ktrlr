@@ -453,11 +453,12 @@ Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace
 
 ## `workspace.new`
 
-Open a tab that makes an agent workspace on a machine (default: local; the form's Machine picker changes it): a folder name, name, command, MCP servers, skill packages and context. With existing true the tab registers a folder that already has an agent-workspace.yaml (its path on that machine) instead. Both end in the editor on the new workspace.
+Open a tab that makes an agent workspace on a machine (default: local; the form's Machine picker changes it) in a plugin (plugin picks one of the machine's own plugins; the form's Plugin picker changes it; default: the one last used on that machine, else none): a folder name, name, command, MCP servers, skill packages and context. With existing true the tab registers a folder that already has an agent-workspace.yaml (its path on that machine) instead. Both end in the editor on the new workspace.
 
 | Argument | Required |
 |---|---|
 | `machine` | no |
+| `plugin` | no |
 | `existing` | no |
 
 ## `workspace.edit`
@@ -695,12 +696,22 @@ Open a workflow as a tab: the workflow view, a graph of the workflow's nodes (so
 
 ## `workflow.new`
 
-Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one) and open it as `workflow.open` does. title names it (default: "New workflow"). A person's call without machine or title, on an app that knows other machines, opens a dialog with a name field and a machine picker (this computer first; a machine that is not connected is listed faded); with only this computer it makes the workflow at once. The + button of the Workflows section does the same. Needs the inbox feature.
+Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one), in the machine's own plugin named by plugin (default: none, loose), and open it as `workflow.open` does. title names it (default: "New workflow"). A person's call without machine, title or plugin opens a dialog with a name field, a machine picker when the app knows other machines (this computer first; a machine that is not connected is listed faded) and a Plugin picker (that machine's own plugins, No plugin, New plugin...; it starts on the plugin last used on that machine). The + button of the Workflows section does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `machine` | no |
 | `title` | no |
+| `plugin` | no |
+
+## `workflow.run`
+
+Run now: start a workflow's chat or session node that a cron source feeds, at once, with the cron's message for this minute (`workflow.run` of the daemon). workflow is `<machine>/<id>` or a bare `<id>` for this machine; node is the node's id. It starts even when the workflow is switched off or the node is at max_live, and a second run of the node in the same minute is refused. It answers at once; a refused or failed start raises a toast. Run now in a row's menu in the Workflows section does the same; it lists the nodes a cron feeds. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `workflow` | yes |
+| `node` | yes |
 
 ## `workflow.panel`
 
@@ -1572,7 +1583,7 @@ No arguments.
 
 ## `app.whats_new`
 
-Show what this release brought (it opens once by itself after an update).
+Open Settings > Updates at the release notes (a release with a spotlight also opens a window once by itself after an update).
 
 No arguments.
 
@@ -1586,11 +1597,14 @@ Toggle the command palette: every command and place by name, with its key; calli
 
 ## `app.settings`
 
-Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (installed plugins, sources that wait for trust, and each plugin's jobs per machine), machines, alerts, updates, privacy and config (every file, folder, binary and database each machine's daemon uses, from daemon.paths).
+Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (All plugins: what needs you on every machine, each plugin with a dot per machine, jobs by machine, sources), plugins:browse (Browse sources: read a source's index on a machine and install from it through the trust flow; machine picks where installs go and source reads that source at once), plugin:<id> (one plugin's page: its switch, inputs, inboxes, jobs and source per machine), machines, alerts, updates, privacy and config (titled Paths: every file, folder, binary and database each machine's daemon uses, from daemon.paths). On a plugin page, anchor scrolls to a section and marks it (problems, machine, inputs, bindings, jobs, source) and machine picks the machine shown; the short form is app.settings:plugin:<id>#<anchor>@<machine>, as a plugin problem's settings field gives it. An unknown plugin opens All plugins, an unknown anchor the top of the page and an unknown machine the usual pick.
 
 | Argument | Required |
 |---|---|
 | `section` | no |
+| `anchor` | no |
+| `machine` | no |
+| `source` | no |
 
 ## `feature.set`
 

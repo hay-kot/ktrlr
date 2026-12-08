@@ -135,6 +135,10 @@ pub struct WorkflowCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
+    /// The plugin to make it in: one of the machine's own plugins (`plugin.list`). The file is `<plugin folder>/workflows/<id>.yaml` and the id `<plugin>:<id>`. Without it the file goes to the machine's workflows folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub plugin: Option<String>,
 }
 
 impl Validate for WorkflowCreateIn {

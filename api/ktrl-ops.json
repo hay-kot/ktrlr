@@ -47407,6 +47407,13 @@
               "null"
             ]
           },
+          "plugin": {
+            "description": "The plugin to make it in: one of the machine's own plugins (`plugin.list`). The file is `<plugin folder>/workflows/<id>.yaml` and the id `<plugin>:<id>`. Without it the file goes to the machine's workflows folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "description": "The title people see. It becomes the file's `name:`.",
             "type": "string"
@@ -48597,6 +48604,13 @@
           "name": {
             "description": "The name to show.",
             "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin to make it in: one of the machine's own plugins (`plugin.list`). The folder is `<plugin folder>/workspaces/<dir>` and the key `<plugin>:<dir>`. Without it the workspace goes loose in the workspace root.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "schedules": {
             "default": [],

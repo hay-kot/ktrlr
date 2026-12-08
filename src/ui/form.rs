@@ -28,21 +28,22 @@ pub fn form_field(label: impl Into<SharedString>, optional: bool, control: impl 
 /// keyboard (`focus_handle(cx).is_focused(window)`) for the ring. The caller
 /// sets `ui::input_style()` on the state.
 pub fn text_field(label: impl Into<SharedString>, optional: bool, state: &Entity<InputState>, focused: bool) -> Div {
-    form_field(
-        label,
-        optional,
-        div()
-            .flex()
-            .items_center()
-            .h(z(40.0))
-            .px(z(12.0))
-            .rounded(z(tokens::radius::XL))
-            .border_1()
-            .border_color(ring(focused))
-            .bg(c("canvas"))
-            .text_size(z(tokens::text::FIELD))
-            .child(div().flex_1().min_w_0().child(Input::new(state))),
-    )
+    form_field(label, optional, text_control(state, focused))
+}
+
+/// The box of a one-line input, without its label.
+pub fn text_control(state: &Entity<InputState>, focused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(z(40.0))
+        .px(z(12.0))
+        .rounded(z(tokens::radius::XL))
+        .border_1()
+        .border_color(ring(focused))
+        .bg(c("canvas"))
+        .text_size(z(tokens::text::FIELD))
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
 }
 
 /// A multi-line text input with its label, `height` tall (in unzoomed

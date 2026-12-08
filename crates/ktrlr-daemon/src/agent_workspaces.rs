@@ -720,7 +720,16 @@ fn written(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
 fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow, RpcError> {
     this_machine(&input.machine)?;
     let _write = lock(&inner.workspaces.write_guard);
-    let root = writable_root(inner)?;
+    let (root, key) = match input.plugin.as_deref() {
+        Some(plugin) => {
+            let target = crate::plugin_move::create_target(inner, plugin)?;
+            let (key, dir) = plugin_target(inner, &input.dir, &target.name, &target.folder)?;
+            let root = dir.parent().map(Path::to_path_buf).ok_or_else(|| RpcError::new(ErrorKind::Internal, "internal error"))?;
+            std::fs::create_dir_all(&root).map_err(|e| nothing_changed(&format!("make {}", root.display()), &e))?;
+            (root, key)
+        }
+        None => (writable_root(inner)?, input.dir.clone()),
+    };
     let workspace = Workspace {
         version: WORKSPACE_VERSION,
         name: input.name.clone(),
@@ -732,8 +741,8 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
         ..Workspace::default()
     };
     create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
-    let row = written(inner, &input.dir)?;
-    schedules_written(inner, &input.dir, &[], &workspace);
+    let row = written(inner, &key)?;
+    schedules_written(inner, &key, &[], &workspace);
     Ok(row)
 }
 

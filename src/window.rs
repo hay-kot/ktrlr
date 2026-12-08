@@ -2026,8 +2026,14 @@ impl AppWindow {
                         }
                     }
                     crate::workspace_view::WorkspaceViewEvent::Delete(id) => this.run("workspace.delete", json!({ "id": id }), window, cx),
+                    crate::workspace_view::WorkspaceViewEvent::PluginUsed { machine, plugin } => this.remember_plugin(machine, plugin.clone()),
                 }
             });
+            let mut remembered = self.model.last_plugin.clone();
+            if let Some(plugin) = props["plugin"].as_str().filter(|p| !p.is_empty()) {
+                remembered.insert(props["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), plugin.to_owned());
+            }
+            view.update(cx, |view, cx| view.set_remembered_plugins(remembered, cx));
             self.workspace_views.insert(pane, (view, subscription));
         }
         self.sync_drive_views(window, cx);
@@ -2192,11 +2198,14 @@ impl AppWindow {
         self.open_in_own_space(crate::flow_view::VIEW, "workflow", &workflow, &model::workflow_space(&workflow), &name, window, cx)
     }
 
-    /// Makes an empty workflow on `machine` (default: this one) and opens it. The daemon names it by id, the title is the file's `name:`.
-    fn new_workflow(&mut self, machine: Option<String>, title: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes an empty workflow on `machine` (default: this one), in `plugin` when one is named, and opens it. The daemon names it by id, the title is the file's `name:`.
+    fn new_workflow(&mut self, machine: Option<String>, title: String, plugin: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut params = json!({ "title": title });
         if let Some(machine) = machine {
             params["machine"] = json!(machine);
+        }
+        if let Some(plugin) = plugin {
+            params["plugin"] = json!(plugin);
         }
         self.record_op("workflow.create", &params);
         // A window test has no daemon to ask.
@@ -7637,7 +7646,7 @@ impl AppWindow {
                 self.answer(r);
             }
             "workspace.new" => {
-                let props = json!({ "machine": Self::arg(a, "machine").filter(|m| !m.is_empty()), "existing": a.get("existing").and_then(Value::as_bool) == Some(true) });
+                let props = json!({ "machine": Self::arg(a, "machine").filter(|m| !m.is_empty()), "plugin": Self::arg(a, "plugin").filter(|p| !p.is_empty()), "existing": a.get("existing").and_then(Value::as_bool) == Some(true) });
                 let r = self.open_workspace(None, props, window, cx);
                 self.answer(r);
             }
@@ -17146,10 +17155,25 @@ mod tests {
             let panel = this.inbox_panel.as_ref().expect("the inbox feature makes the panel").0.clone();
             panel.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&reply)), cx));
 
-            // This computer alone: no picker, so a workflow is made at once.
+            // This computer alone: no machine picker, but the dialog still asks for the plugin.
             this.run_as("workflow.new", json!({}), true, window, cx);
+            let dialog = this.create_dialog.as_ref().expect("a person is asked for the plugin").0.clone();
+            assert!(!dialog.read(cx).has_picker() && dialog.read(cx).plugin_picker().is_some());
+            let plugins = dialog.read(cx).plugin_picker().unwrap();
+            assert_eq!(plugins.read(cx).listed(cx), ["", "+new"], "no plugin is listed until the daemon names some");
+            dialog.update(cx, |d, cx| {
+                d.type_name("Triage", window, cx);
+                d.submit_now(cx);
+            });
+        });
+        view.update_in(cx, |this, window, cx| {
             assert!(this.create_dialog.is_none());
-            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))));
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "Triage" }))), "no plugin chosen: made loose, as before");
+            this.run_as("workflow.new", json!({ "plugin": "home" }), true, window, cx);
+            assert!(this.create_dialog.is_none(), "a person who named the plugin is not asked");
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow", "plugin": "home" }))));
+            this.run_as("workflow.new", json!({}), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))), "an agent is never asked, and needs no plugin yet");
 
             // Edit is one dialog for the name and the tags, a workflow's too.
             let wf: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": ["project/demo"]}], "sources": []}"#).unwrap();
@@ -17220,7 +17244,7 @@ mod tests {
             let before = ops(this).len();
             dialog.update(cx, |d, cx| {
                 d.type_name("Nightly", window, cx);
-                d.choose_machine("box");
+                d.choose_machine("box", cx);
                 d.submit_now(cx);
             });
             assert_eq!(ops(this).len(), before, "nothing is made until the answer is delivered");

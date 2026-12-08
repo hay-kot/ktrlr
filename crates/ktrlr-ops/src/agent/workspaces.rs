@@ -290,6 +290,10 @@ pub struct WorkspaceCreateIn {
     /// The folder name under the machine's workspace root. One plain name: no slash, no leading dot.
     #[arg(index = 1)]
     pub dir: String,
+    /// The plugin to make it in: one of the machine's own plugins (`plugin.list`). The folder is `<plugin folder>/workspaces/<dir>` and the key `<plugin>:<dir>`. Without it the workspace goes loose in the workspace root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub plugin: Option<String>,
     /// The name to show.
     #[arg(long)]
     pub name: String,

@@ -46,6 +46,7 @@ pub fn delete_detail(name: &str, machine: &str, external: bool, chats: u64) -> S
 }
 
 pub const MACHINE: &str = "Machine";
+pub const PLUGIN: &str = "Plugin";
 pub const DIR: &str = "Folder name";
 pub const PATH: &str = "Folder path";
 pub const PATH_PLACEHOLDER: &str = "/absolute/path/to/a/folder/with/agent-workspace.yaml";

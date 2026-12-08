@@ -8,6 +8,12 @@
 
 - Drive opened before its daemon answers shows Loading, not an error with Retry, and loads once the daemon connects. A project that no machine has says so in the tree and the memory list, instead of an error and a list that never loads.
 
+### Plugins
+
+#### Features
+
+- New workspace and New workflow ask which plugin to make it in, and `ktrl workspace create` and `ktrl workflow create` take `--plugin`.
+
 ## [0.1.179] - 2026-12-08
 
 ### Plugins

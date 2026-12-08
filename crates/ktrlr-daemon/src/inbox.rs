@@ -1300,7 +1300,15 @@ fn workflow_create(
     input: &WorkflowCreateIn,
 ) -> Result<WorkflowCreateOut, RpcError> {
     let title = input.title.trim();
-    let folder = dir(inner);
+    let (folder, prefix) = match input.plugin.as_deref() {
+        Some(plugin) => {
+            let target = crate::plugin_move::create_target(inner, plugin)?;
+            let prefix = (plugins::default_plugin(inner).as_deref() != Some(target.name.as_str())).then_some(target.name);
+            (target.folder.join(plugins::PLUGIN_WORKFLOWS), prefix)
+        }
+        None => (dir(inner), None),
+    };
+    let qualified = |stem: &str| prefix.as_ref().map_or_else(|| stem.to_owned(), |plugin| format!("{plugin}:{stem}"));
     std::fs::create_dir_all(&folder).map_err(|e| {
         RpcError::new(
             ErrorKind::Unavailable,
@@ -1309,18 +1317,19 @@ fn workflow_create(
     })?;
     let text = graph::to_text(&json!({ "name": title, "nodes": [] })).map_err(invalid_workflow)?;
     // `create_new` makes a clash with a hand-named file an error instead of an overwrite; ids are random, so one retry is plenty.
-    let mut id = ::inbox::new_workflow_id();
+    let mut stem = ::inbox::new_workflow_id();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(folder.join(format!("{id}.{WORKFLOW_EXTENSION}")));
+        .open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
     if file.is_err() {
-        id = ::inbox::new_workflow_id();
+        stem = ::inbox::new_workflow_id();
         file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(folder.join(format!("{id}.{WORKFLOW_EXTENSION}")));
+            .open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
     }
+    let id = qualified(&stem);
     let mut file = file.map_err(|e| {
         RpcError::new(
             ErrorKind::Unavailable,

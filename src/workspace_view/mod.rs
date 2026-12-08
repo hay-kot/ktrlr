@@ -11,7 +11,7 @@ pub mod strings;
 
 use crate::ui::tokens;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -33,6 +33,7 @@ pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule
 
 use crate::daemon::LOCAL_MACHINE;
 use crate::new_session::{Failure, machine_items, slugify};
+use crate::plugin_picker::{PluginPickEvent, PluginPicker, own_plugins};
 use crate::settings::{self, color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
 use crate::ui::form_section::{self, Columns, Section};
@@ -46,6 +47,8 @@ pub enum WorkspaceViewEvent {
     Changed { id: String, name: String },
     /// The Delete button: the window asks first.
     Delete(String),
+    /// A create went out with this plugin (None: loose) on `machine`, which the window keeps as that machine's next default.
+    PluginUsed { machine: String, plugin: Option<String> },
 }
 
 impl EventEmitter<WorkspaceViewEvent> for WorkspaceView {}
@@ -76,6 +79,7 @@ enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Machine,
+    Plugin,
     Dir,
     Path,
     Name,
@@ -160,6 +164,12 @@ pub struct WorkspaceView {
     mcps: Vec<String>,
     skills: Vec<String>,
     machines: Entity<Select>,
+    plugin: Entity<PluginPicker>,
+    /// The plugin last chosen for each machine, from the window.
+    remembered_plugins: BTreeMap<String, String>,
+    plugins_load: Load,
+    /// Every machine's own plugins, as `plugin.list` gave them: (machine, name).
+    plugin_rows: Vec<(String, String)>,
     preset: Entity<Select>,
     dir: Entity<InputState>,
     path: Entity<InputState>,
@@ -192,6 +202,7 @@ pub struct WorkspaceView {
 impl WorkspaceView {
     pub fn new(backend: Arc<dyn Backend>, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let machines = cx.new(|cx| Select::new("ws-machine", window, cx));
+        let plugin = cx.new(|cx| PluginPicker::new("ws-plugin", LOCAL_MACHINE, window, cx));
         let preset = cx.new(|cx| {
             let mut select = Select::new("ws-preset", window, cx);
             select.set_placeholder("Loading\u{2026}", cx);
@@ -210,6 +221,7 @@ impl WorkspaceView {
         };
         let mut subscriptions = vec![
             cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.machine_picked(item.value.to_string(), window, cx)),
+            cx.subscribe_in(&plugin, window, |this, _, PluginPickEvent::New { machine, name }, window, cx| this.make_plugin(machine.clone(), name.clone(), window, cx)),
             cx.subscribe_in(&preset, window, |this, _, SelectEvent::Change(item), window, cx| this.preset_picked(item, window, cx)),
             cx.subscribe_in(&dir, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
             cx.subscribe_in(&path, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
@@ -246,6 +258,10 @@ impl WorkspaceView {
             mcps: Vec::new(),
             skills: Vec::new(),
             machines,
+            plugin,
+            remembered_plugins: BTreeMap::new(),
+            plugins_load: Load::Loading,
+            plugin_rows: Vec::new(),
             preset,
             dir,
             path,
@@ -277,9 +293,55 @@ impl WorkspaceView {
                 view.machine = LOCAL_MACHINE.to_owned();
                 view.sync_machines_selection(cx);
             }
+            view.plugin.update(cx, |p, cx| p.set_machine(&view.machine, cx));
             view.load_library(window, cx);
+            view.load_plugins(window, cx);
         }
         view
+    }
+
+    /// The plugin last chosen for each machine, which the Plugin picker starts on.
+    pub fn set_remembered_plugins(&mut self, remembered: BTreeMap<String, String>, cx: &mut Context<Self>) {
+        self.remembered_plugins = remembered.clone();
+        let plugins = self.plugin_rows.clone();
+        self.plugin.update(cx, |p, cx| p.set_plugins(plugins, remembered, cx));
+    }
+
+    /// Every machine's own plugins, read once: the picker shows the chosen machine's.
+    fn load_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins_load = Load::Loading;
+        self.load(window, cx, |b| b.plugins(), |this, result, _, cx| {
+            match result {
+                Ok(list) => {
+                    this.plugin_rows = own_plugins(&list);
+                    this.plugins_load = Load::Ready(());
+                    let (rows, remembered) = (this.plugin_rows.clone(), this.remembered_plugins.clone());
+                    this.plugin.update(cx, |p, cx| p.set_plugins(rows, remembered, cx));
+                }
+                Err(failure) => this.plugins_load = Load::Failed(failure.message.into()),
+            }
+            cx.notify();
+        });
+    }
+
+    /// The picker's "New plugin..." row: `plugin.new` on the machine, then the picker lists and chooses it.
+    fn make_plugin(&mut self, machine: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
+        let input = json!({ "machine": machine, "name": name });
+        self.load(window, cx, move |b| b.new_plugin(input), move |this, result, window, cx| {
+            match result {
+                Ok(row) => {
+                    let name = row["name"].as_str().unwrap_or(&name).to_owned();
+                    this.plugin.update(cx, |p, cx| p.made(&machine, &name, window, cx));
+                    this.plugin_rows.push((machine, name));
+                }
+                Err(failure) => {
+                    this.plugin.update(cx, |p, cx| p.failed(cx));
+                    this.failure = Some(failure);
+                }
+            }
+            cx.notify();
+        });
     }
 
     fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
@@ -714,7 +776,9 @@ impl WorkspaceView {
                 });
             }
             Mode::Create => {
-                let input = data::create_input(&self.machine, &self.effective_dir(&form, cx), &form);
+                let plugin = self.plugin.read(cx).chosen().map(str::to_owned);
+                let input = data::create_input(&self.machine, &self.effective_dir(&form, cx), plugin.as_deref(), &form);
+                cx.emit(WorkspaceViewEvent::PluginUsed { machine: self.machine.clone(), plugin });
                 let sent = self.keyed(&input);
                 self.load(window, cx, move |b| b.create(sent), move |this, result, window, cx| this.made(&input, result, window, cx));
             }
@@ -777,6 +841,7 @@ impl WorkspaceView {
             return;
         }
         self.machine = machine;
+        self.plugin.update(cx, |p, cx| p.set_machine(&self.machine, cx));
         self.failure = None;
         self.library = Library::default();
         self.mcps.clear();
@@ -857,6 +922,7 @@ impl WorkspaceView {
             return fields;
         }
         if self.mode == Mode::Create {
+            fields.push(Field::Plugin);
             fields.push(Field::Dir);
         }
         fields.extend([Field::Name, Field::Preset, Field::Command]);
@@ -869,6 +935,7 @@ impl WorkspaceView {
     fn focus_handle_of(&self, field: Field, cx: &App) -> FocusHandle {
         match field {
             Field::Machine => self.machines.read(cx).focus_handle().clone(),
+            Field::Plugin => self.plugin.read(cx).focus_handle(cx),
             Field::Preset => self.preset.read(cx).focus_handle().clone(),
             Field::Dir => self.dir.read(cx).focus_handle(cx),
             Field::Path => self.path.read(cx).focus_handle(cx),
@@ -889,6 +956,7 @@ impl WorkspaceView {
     fn focused_field(&self, window: &Window, cx: &App) -> Option<Field> {
         self.fields().into_iter().find(|f| match f {
             Field::Machine => self.machines.read(cx).has_focus(window, cx),
+            Field::Plugin => self.plugin.read(cx).has_focus(window, cx),
             Field::Preset => self.preset.read(cx).has_focus(window, cx),
             other => self.focus_handle_of(*other, cx).is_focused(window),
         })
@@ -898,6 +966,7 @@ impl WorkspaceView {
         for select in [&self.machines, &self.preset] {
             select.update(cx, |s, cx| s.close(window, cx));
         }
+        self.plugin.update(cx, |p, cx| p.close_list(window, cx));
         let fields = self.fields();
         let target = match self.focused_field(window, cx).and_then(|f| fields.iter().position(|x| *x == f)) {
             Some(at) if backwards => fields[(at + fields.len() - 1) % fields.len()],
@@ -925,7 +994,10 @@ impl WorkspaceView {
             }
             _ => {}
         }
-        !in_schedule && [self.machines.clone(), self.preset.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
+        if in_schedule {
+            return false;
+        }
+        self.plugin.update(cx, |p, cx| p.handle_key(keystroke, window, cx)) || [self.machines.clone(), self.preset.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
     }
 
     fn checklist(&self, group: &'static str, pick: Pick, rows: Vec<Check>, empty: &'static str, load: &Load, cx: &mut Context<Self>) -> Div {
@@ -1078,6 +1150,7 @@ impl Render for WorkspaceView {
                 .flex_col()
                 .gap(z(16.0))
                 .children(machine)
+                .when(self.mode == Mode::Create, |d| d.child(form_field(strings::PLUGIN, false, self.plugin.clone())))
                 .when(self.mode == Mode::Create, |d| d.child(text_field(strings::DIR, true, &self.dir, dir_focused)))
                 .child(text_field(strings::NAME, false, &self.name, name_focused))
                 .child(form_field(strings::PRESET, false, self.preset.clone()))
@@ -1206,6 +1279,10 @@ mod tests {
         listed: Arc<Mutex<Vec<String>>>,
         /// Every read fails, as it does before the daemon answers.
         no_daemon: Arc<Mutex<bool>>,
+        /// What `plugin.list` answers.
+        plugin_list: Value,
+        /// Each `plugin.new` input.
+        made_plugins: Arc<Mutex<Vec<Value>>>,
     }
 
     impl Fake {
@@ -1229,6 +1306,13 @@ mod tests {
         fn show(&self, id: &str) -> Result<Detail, Failure> {
             self.answer()?;
             Ok(Detail { schedules: self.specs.clone(), ..detail(id, self.external) })
+        }
+        fn plugins(&self) -> Result<Value, Failure> {
+            Ok(self.plugin_list.clone())
+        }
+        fn new_plugin(&self, input: Value) -> Result<Value, Failure> {
+            self.made_plugins.lock().unwrap().push(input.clone());
+            Ok(json!({ "machine": input["machine"], "name": input["name"], "origin": "mine", "enabled": true }))
         }
         fn library(&self, machine: &str) -> Result<Library, Failure> {
             self.libraries.lock().unwrap().push(machine.to_owned());
@@ -1454,6 +1538,77 @@ mod tests {
         assert_eq!(*created.lock().unwrap(), vec![json!({ "machine": "box", "dir": "gtm-plan", "name": "GTM plan", "command": "claude", "mcps": ["git"], "skills": [] })]);
         assert_eq!(cx.read(|cx| (view.read(cx).mode, view.read(cx).id.clone())), (Mode::Edit, Some("box/workspace/gtm-plan".to_owned())));
         assert_eq!(cx.read(|cx| view.read(cx).detail.as_ref().map(|d| d.machine.clone())).as_deref(), Some("box"));
+    }
+
+    fn plugin_rows() -> Value {
+        json!({ "plugins": [
+            { "machine": "local", "name": "home", "origin": "mine", "enabled": true },
+            { "machine": "local", "name": "off", "origin": "mine", "enabled": false },
+            { "machine": "local", "name": "team", "origin": "collection", "enabled": true },
+            { "machine": "box", "name": "lab", "origin": "mine", "enabled": true },
+        ] })
+    }
+
+    fn listed(view: &Entity<WorkspaceView>, cx: &VisualTestContext) -> Vec<String> {
+        cx.read(|cx| view.read(cx).plugin.read(cx).listed(cx))
+    }
+
+    #[gpui::test]
+    fn the_plugin_picker_lists_the_machines_own_enabled_plugins_and_follows_the_machine(cx: &mut TestAppContext) {
+        let backend = Fake { plugin_list: plugin_rows(), ..Fake::default() };
+        let (view, cx) = open(cx, backend, Target::Create { machine: None, existing: false });
+        assert_eq!(listed(&view, cx), ["", "home", "+new"], "this computer's own plugins that are on, between the loose row and the new row");
+        assert_eq!(cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned)), None, "nothing remembered: loose");
+        view.update_in(cx, |v, window, cx| v.machine_picked("box".into(), window, cx));
+        assert_eq!(listed(&view, cx), ["", "lab", "+new"], "another machine, its own list");
+    }
+
+    #[gpui::test]
+    fn each_machine_starts_on_the_plugin_last_used_there_and_create_sends_the_choice(cx: &mut TestAppContext) {
+        let backend = Fake { plugin_list: plugin_rows(), ..Fake::default() };
+        let created = backend.created.clone();
+        let (view, cx) = open(cx, backend, Target::Create { machine: None, existing: false });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _subscription = cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::WorkspaceViewEvent, _| {
+            if let super::WorkspaceViewEvent::PluginUsed { machine, plugin } = event {
+                seen.borrow_mut().push((machine.clone(), plugin.clone()));
+            }
+        }));
+        view.update(cx, |v, cx| v.set_remembered_plugins(std::collections::BTreeMap::from([("local".to_owned(), "home".to_owned()), ("box".to_owned(), "gone".to_owned())]), cx));
+        let chosen = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned));
+        assert_eq!(chosen(cx), Some("home".to_owned()));
+        view.update_in(cx, |v, window, cx| v.machine_picked("box".into(), window, cx));
+        assert_eq!(chosen(cx), None, "a remembered plugin the machine no longer lists is not chosen");
+        view.update_in(cx, |v, window, cx| v.machine_picked("local".into(), window, cx));
+        assert_eq!(chosen(cx), Some("home".to_owned()), "back on the machine, its choice is back");
+
+        view.update_in(cx, |v, window, cx| {
+            v.name.update(cx, |s, cx| s.set_value("GTM plan", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(created.lock().unwrap()[0]["plugin"], "home");
+        assert_eq!(*events.borrow(), [("local".to_owned(), Some("home".to_owned()))]);
+    }
+
+    #[gpui::test]
+    fn the_new_plugin_row_makes_a_plugin_on_the_machine_and_chooses_it(cx: &mut TestAppContext) {
+        let backend = Fake { plugin_list: plugin_rows(), ..Fake::default() };
+        let made = backend.made_plugins.clone();
+        let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: false });
+        view.update_in(cx, |v, window, cx| {
+            v.plugin.update(cx, |p, cx| {
+                p.pick_for_test("+new", window, cx);
+                assert!(p.is_naming(), "the name field takes the picker's place");
+                p.type_name_for_test("notes", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(*made.lock().unwrap(), [json!({ "machine": "box", "name": "notes" })]);
+        assert_eq!(listed(&view, cx), ["", "lab", "notes", "+new"]);
+        assert_eq!(cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned)), Some("notes".to_owned()));
+        assert!(!cx.read(|cx| view.read(cx).plugin.read(cx).is_naming()));
     }
 
     #[gpui::test]

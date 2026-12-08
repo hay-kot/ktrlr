@@ -1964,9 +1964,9 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   changed and shows the daemon's error in the form. A name in the manifest that
   the machine does not have stays checked, marked "Not on this machine". An
   external workspace (one at the top of a plugin's outside path) is read-only: its fields
-  fade with the reason and there is no Save. `workspace.new {machine?, existing?}`
-  opens the same view to make one (folder name, name, command, pickers; Save is
-  `workspace.create`), or with `existing: true` to list a folder by its path on
+  fade with the reason and there is no Save. `workspace.new {machine?, plugin?, existing?}`
+  opens the same view to make one (a Plugin picker, folder name, name, command, pickers; Save is
+  `workspace.create`, with the picker's plugin: `plugin` picks one of the machine's own plugins, else the one last used on that machine, else none), or with `existing: true` to list a folder by its path on
   that machine as a plugin (`plugin.add`; its workspace is `<plugin>:<plugin>`); both then show the editor on the new
   workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
   folder to the Trash on <machine> and deletes N chats"; for an external workspace
@@ -3356,8 +3356,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (names the machine cannot resolve; nothing is written). A bare key is refused: the
   id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
   skill packages and command presets that machine offers.
-  `ktrl workspace create <dir> --name N --command C [--machine box] [--mcp ID] [--skill PKG] [--context TEXT]`
-  makes the folder under that machine's root, writes its manifest and an `AGENTS.md`
+  `ktrl workspace create <dir> --name N --command C [--machine box] [--plugin NAME] [--mcp ID] [--skill PKG] [--context TEXT]`
+  makes the folder under that machine's root (with `--plugin`, under the plugin's `workspaces/`, and its key is `<plugin>:<dir>`), writes its manifest and an `AGENTS.md`
   stub and generates the agent files (a bad folder name, command template or
   schedule is refused, as is a folder that exists). Schedules go in the JSON
   input of the op. `ktrl workspace update <id> [--name N] [--command C] [--mcp ID]
@@ -3648,8 +3648,8 @@ one file, `workflows/<id>.yaml` in this folder, and the file is how you change
 it: edit it with your file tools (or `ktrl workflow put --text` for a machine
 whose disk you can't reach), and the daemon applies each save at once. The
 app shows a workflow read-only and opens its file in the person's editor.
-`ktrl workflow create <title>`
-makes an empty one and answers its generated id (`wf-3k9x0abq`); the file's
+`ktrl workflow create <title> [--plugin NAME]`
+makes an empty one and answers its generated id (`wf-3k9x0abq`; `<plugin>:wf-3k9x0abq` with `--plugin`, whose file goes in the plugin's `workflows/`); the file's
 `name:` is the title people see, and a rename changes only the title.
 `description:` says, in Markdown, what the workflow is for, and each node takes
 its own `description:` for the intent behind it: write both when you make or
@@ -4023,7 +4023,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   poll and the error of a deliver node whose inbox is missing. A `cron` row
   lists its `next` three due times, and a `chat` or `session` row that a cron
   feeds has `runs_now: true`.
-  `ktrl workflow create <title>` makes an empty workflow with a generated id,
+  `ktrl workflow create <title> [--plugin NAME]` makes an empty workflow with a generated id (in one of the machine's own plugins with `--plugin`),
   and `ktrl workflow delete <workflow>` removes the file and keeps the items.
 - `ktrl workflow get [<machine>/]<workflow>` prints the file as written
   (`text`), its `path` on the machine that holds it, its `error`, and the same
@@ -4173,9 +4173,9 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
   `show` is `inbox` or `sessions`; without it the sidebar flips. `inbox.go` (`cmd-shift-i`, `ctrl-shift-i` off macOS)
   goes there from any page: the Code page, its Inbox panel and the selected inbox's tab.
-- `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
-  one) with `workflow.create` and opens it. A person's call with neither, on an app that knows other machines, opens a dialog
-  with a name and a machine picker first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
+- `workflow.new {machine?, title?, plugin?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
+  one), in the machine's own plugin `plugin` (default: none, loose), with `workflow.create` and opens it. A person's call with none of them
+  opens a dialog with a name, a machine picker (when the app knows other machines) and a Plugin picker (the machine's own plugins, No plugin, New plugin...) first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
   `<id>`): its title and its tags, in one dialog. A changed title goes to the daemon's `workflow.rename` (the file's `name:`; its comments and
   the id stay) and the tags to `tag.edit` with kind `workflow`. Workflow rows show the tag mark that session rows show. An agent
   renames one with `ktrl workflow rename`.

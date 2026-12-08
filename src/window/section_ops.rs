@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::AppWindow;
 use crate::inbox_view::{normalize_folder, normalize_inbox};
-use crate::create_dialog::{CreateDialogEvent, CreateSpec, machine_choices};
+use crate::create_dialog::{CreateDialogEvent, CreateSpec, PluginChoices, machine_choices};
 use crate::new_session::machine_label;
 use crate::ui::{Icon, SelectItem};
 use gpui::*;
@@ -58,17 +58,88 @@ fn machine_rows() -> Vec<SelectItem> {
 }
 
 impl AppWindow {
-    /// Asks for a name on the create dialog and hands it, with the machine the picker chose, to `then`.
-    fn ask_title(&mut self, spec: CreateSpec, then: impl Fn(&mut Self, String, Option<String>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for a name on the create dialog and hands it, with the machine and the plugin the pickers chose, to `then`.
+    fn ask_title(&mut self, spec: CreateSpec, then: impl Fn(&mut Self, String, Option<String>, Option<String>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let has_plugin_picker = spec.plugins.is_some();
         let dialog = cx.new(|cx| crate::create_dialog::CreateDialog::new(spec, window, cx));
-        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &CreateDialogEvent, window, cx| {
+        let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &CreateDialogEvent, window, cx| {
+            if let CreateDialogEvent::NewPlugin { machine, name } = event {
+                this.make_plugin_for(dialog.clone(), machine.clone(), name.clone(), window, cx);
+                return;
+            }
             this.close_create_dialog(window, cx);
-            if let CreateDialogEvent::Submit { name, machine } = event {
-                then(this, name.clone(), machine.clone(), window, cx);
+            if let CreateDialogEvent::Submit { name, machine, plugin } = event {
+                if has_plugin_picker {
+                    this.remember_plugin(machine.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE), plugin.clone());
+                }
+                then(this, name.clone(), machine.clone(), plugin.clone(), window, cx);
             }
         });
         self.create_dialog = Some((dialog, subscription));
         cx.notify();
+    }
+
+    /// A choice on the Plugin picker is the plugin that machine's next create starts on.
+    pub(super) fn remember_plugin(&mut self, machine: &str, plugin: Option<String>) {
+        match plugin {
+            Some(plugin) => self.model.last_plugin.insert(machine.to_owned(), plugin),
+            None => self.model.last_plugin.remove(machine),
+        };
+    }
+
+    /// The dialog's "New plugin..." row: `plugin.new` on the machine, then the picker lists the new plugin and chooses it.
+    fn make_plugin_for(&mut self, dialog: Entity<crate::create_dialog::CreateDialog>, machine: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let params = json!({ "machine": machine, "name": name });
+        self.record_op("plugin.new", &params);
+        // A window test has no daemon to ask.
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let made = cx.background_executor().spawn(async move { crate::daemon::call("plugin.new", params) }).await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                dialog.update(cx, |dialog, cx| match made {
+                    Ok(row) => dialog.plugin_made(&machine, row["name"].as_str().unwrap_or(&name), window, cx),
+                    Err(e) => dialog.plugin_failed(if e.data.hint.is_empty() { e.message } else { format!("{} {}", e.message, e.data.hint) }, cx),
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// The New workflow dialog: its machine picker, and the Plugin picker with each machine's own plugins from `plugin.list`.
+    /// A daemon that cannot list them still opens the dialog, with only "No plugin (loose)" and "New plugin...".
+    fn ask_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = |this: &mut Self, plugins: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>| {
+            let spec = CreateSpec {
+                title: "New workflow".to_owned(),
+                icon: Icon::GitBranch,
+                label: "workflow",
+                value: NEW_WORKFLOW_TITLE.to_owned(),
+                placeholder: "Workflow name".to_owned(),
+                machines: machine_rows(),
+                plugins: Some(PluginChoices { plugins, remembered: this.model.last_plugin.clone() }),
+            };
+            this.ask_title(spec, |this, name, machine, plugin, window, cx| {
+                let mut args = with_machine(json!({ "title": name }), machine);
+                if let Some(plugin) = plugin {
+                    args["plugin"] = json!(plugin);
+                }
+                this.run("workflow.new", args, window, cx)
+            }, window, cx);
+        };
+        if cfg!(test) {
+            return ask(self, Vec::new(), window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = cx.background_executor().spawn(async move { crate::daemon::call("plugin.list", json!({})) }).await;
+            let plugins = listed.map(|list| crate::plugin_picker::own_plugins(&list)).unwrap_or_else(|e| {
+                tracing::warn!("cannot list the plugins for the New workflow dialog: {}", e.message);
+                Vec::new()
+            });
+            let _ = this.update_in(cx, |this, window, cx| ask(this, plugins, window, cx));
+        })
+        .detach();
     }
 
     pub(super) fn close_create_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,24 +171,16 @@ impl AppWindow {
 
     // ---- workflows
 
-    /// `workflow.new`: with a machine or a title, or with this computer the only machine, it makes the workflow at once.
-    /// A person's call on an app that knows other machines asks for the name and the machine first.
+    /// `workflow.new`: with a machine or a title it makes the workflow at once, in `plugin` when the call names one. A person's call
+    /// with neither asks for the name, the machine and the plugin first.
     pub(super) fn workflow_new(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         let machine = text_arg(a, "machine");
         let title = text_arg(a, "title");
-        let machines = if person && machine.is_none() && title.is_none() { machine_rows() } else { Vec::new() };
-        if machines.is_empty() {
-            return self.new_workflow(machine, title.unwrap_or_else(|| NEW_WORKFLOW_TITLE.to_owned()), window, cx);
+        let plugin = text_arg(a, "plugin");
+        if person && machine.is_none() && title.is_none() && plugin.is_none() {
+            return self.ask_workflow(window, cx);
         }
-        let spec = CreateSpec {
-            title: "New workflow".to_owned(),
-            icon: Icon::GitBranch,
-            label: "workflow",
-            value: NEW_WORKFLOW_TITLE.to_owned(),
-            placeholder: "Workflow name".to_owned(),
-            machines,
-        };
-        self.ask_title(spec, |this, name, machine, window, cx| this.run("workflow.new", with_machine(json!({ "title": name }), machine), window, cx), window, cx);
+        self.new_workflow(machine, title.unwrap_or_else(|| NEW_WORKFLOW_TITLE.to_owned()), plugin, window, cx);
     }
 
     // ---- inboxes
@@ -137,10 +200,10 @@ impl AppWindow {
         }
         // A folder or a machine from the caller already says where it goes.
         let machines = if machine.is_none() && folder.is_none() { machine_rows() } else { Vec::new() };
-        let spec = CreateSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), machines };
+        let spec = CreateSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), machines, plugins: None };
         self.ask_title(
             spec,
-            move |this, name, picked, window, cx| {
+            move |this, name, picked, _, window, cx| {
                 let mut args = with_machine(json!({ "title": name }), picked.or_else(|| machine.clone()));
                 if let Some(folder) = &folder {
                     args["folder"] = json!(folder);
@@ -228,8 +291,8 @@ impl AppWindow {
             return Err("inbox_folder.new needs name".to_owned());
         }
         let machines = if machine.is_none() { machine_rows() } else { Vec::new() };
-        let spec = CreateSpec { title: "New folder".to_owned(), icon: Icon::Folder, label: "folder", value: String::new(), placeholder: "Folder name".to_owned(), machines };
-        self.ask_title(spec, move |this, name, picked, window, cx| {
+        let spec = CreateSpec { title: "New folder".to_owned(), icon: Icon::Folder, label: "folder", value: String::new(), placeholder: "Folder name".to_owned(), machines, plugins: None };
+        self.ask_title(spec, move |this, name, picked, _, window, cx| {
             let mut again = args(&name, picked.or_else(|| machine.clone()));
             again.as_object_mut().expect("args are an object").insert("name".to_owned(), json!(name));
             this.run("inbox_folder.new", again, window, cx)
