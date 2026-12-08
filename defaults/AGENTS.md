@@ -3481,6 +3481,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   workspaces; a server of a plugin that is off or missing on that machine is a
   problem on the workspace that names it, which still opens without it.
   `ktrl workspace library` lists plugin servers as `<plugin>:<server>`.
+- **Skills of plugins.** A plugin's skills are its folders `skills/<name>/SKILL.md`,
+  and its `skills.yml` (the root's format) holds packages over them and the shipped
+  skills. A workspace's `skills:` names packages or single skills: a bare name is its
+  plugin's package or skill, then (root and default-plugin workspaces only) the root's
+  `skills.yml` package or `.shared/skills` skill, then a shipped skill of that name;
+  `<plugin>:<name>` is another plugin's (`skills: [solidcraft, feed:agent-feed]`).
+  Skills install under their own name in `.claude/skills` and `.agents/skills`, so
+  no symlink or copy is needed. When two sources install a skill of one name, the
+  workspace's own plugin wins and a shipped skill loses; otherwise neither installs
+  and the workspace shows why. A plugin whose `skills.yml` does not load has a
+  problem (piece `skills:skills.yml`), and so do the workspaces that use it.
+  `ktrl workspace library` lists plugin packages as `<plugin>:<package>`.
 - **Ktrlr Cloud** is a web app that shares Drive documents. The hub signs in once
   and pushes every machine's documents; other machines need no token.
   `ktrl cloud login --url https://cloud.example.com` reads an API token with scope

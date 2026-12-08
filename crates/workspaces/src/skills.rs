@@ -15,7 +15,7 @@ use crate::yamlx::{decode, null_default};
 const LIBRARY_VERSION: u32 = 1;
 pub(crate) const SKILLS_LIBRARY_FILE: &str = "skills.yml";
 const SHARED_DIR: &str = ".shared";
-const SKILLS_DIR: &str = "skills";
+pub(crate) const SKILLS_DIR: &str = "skills";
 pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
 /// A skill body ready to install, keyed by the slug it installs under. The

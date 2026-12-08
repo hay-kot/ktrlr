@@ -9806,10 +9806,16 @@ fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
 /// Hayden's requirement (2026-12-07): plugins and workspaces define MCP servers, a workspace loads its own, its plugin's and another
 /// plugin's, and every agent's file lists them. A bad definition in one plugin stays on that plugin and the workspaces that load it.
 #[test]
-fn plugin_and_workspace_mcp_servers_reach_every_agent_file_and_a_bad_one_stays_in_its_plugin() {
+fn plugin_and_workspace_mcp_servers_and_skills_reach_every_agent_and_a_bad_one_stays_in_its_plugin() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let collection = team_collection(&h, &mut conn, &["printing", "homelab", "bad"]);
+    let collection = team_collection(&h, &mut conn, &["printing", "homelab", "bad", "feed"]);
+    for (plugin, skill) in [("printing", "solidcraft-modeling"), ("feed", "agent-feed")] {
+        let folder = collection.join(plugin).join("skills").join(skill);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("SKILL.md"), format!("---\ndescription: {skill}\n---\n")).unwrap();
+    }
+    std::fs::write(collection.join("bad/skills.yml"), "version: 1\npackages: [nope\n").unwrap();
     let manifest = |plugin: &str, name: &str, text: &str| {
         let folder = collection.join(plugin).join("workspaces").join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -9819,7 +9825,7 @@ fn plugin_and_workspace_mcp_servers_reach_every_agent_file_and_a_bad_one_stays_i
     let printing = manifest(
         "printing",
         "3d-printing",
-        "version: 6\nname: 3D Printing\ncommand: claude\nmcps: [solidcraft, homelab:grafana]\nmcp_servers:\n  solidcraft:\n    command: uvx\n    args: [solidcraft@0.53.0, mcp, --allow-path, \"${KTRLR_WORKSPACE_PATH}\"]\n",
+        "version: 6\nname: 3D Printing\ncommand: claude\nskills: [solidcraft-modeling, feed:agent-feed]\nmcps: [solidcraft, homelab:grafana]\nmcp_servers:\n  solidcraft:\n    command: uvx\n    args: [solidcraft@0.53.0, mcp, --allow-path, \"${KTRLR_WORKSPACE_PATH}\"]\n",
     );
     manifest("homelab", "ops", "version: 6\nname: Ops\ncommand: claude\nmcps: [grafana]\n");
     manifest("bad", "broken", "version: 6\nname: Broken\ncommand: claude\nmcps: [oops]\n");
@@ -9835,6 +9841,7 @@ fn plugin_and_workspace_mcp_servers_reach_every_agent_file_and_a_bad_one_stays_i
     assert_eq!(problems_of(&mut conn, "printing:3d-printing"), Some(Vec::new()));
     assert_eq!(problems_of(&mut conn, "homelab:ops"), Some(Vec::new()));
     wait_until("the bad server to be a problem of its plugin", || plugin_problems(&mut conn, "bad").contains(&("piece".to_owned(), "mcp:oops".to_owned())));
+    wait_until("the bad skills.yml to be a problem of its plugin", || plugin_problems(&mut conn, "bad").contains(&("piece".to_owned(), "skills:skills.yml".to_owned())));
     assert!(plugin_problems(&mut conn, "homelab").is_empty() && plugin_problems(&mut conn, "printing").is_empty());
 
     conn.call("session.create", json!({"name": "Print", "workspace": "local/workspace/printing:3d-printing"})).unwrap();
@@ -9844,6 +9851,9 @@ fn plugin_and_workspace_mcp_servers_reach_every_agent_file_and_a_bad_one_stays_i
     };
     assert_eq!(json_servers(".mcp.json"), ["grafana", "solidcraft"]);
     assert_eq!(json_servers(".pi/mcp.json"), ["grafana", "solidcraft"]);
+    for skill in ["solidcraft-modeling", "agent-feed"] {
+        assert!(printing.join(".claude/skills").join(skill).join("SKILL.md").is_file() && printing.join(".agents/skills").join(skill).join("SKILL.md").is_file(), "{skill} installs from its plugin");
+    }
     let codex = std::fs::read_to_string(printing.join(".codex/config.toml")).unwrap();
     assert!(codex.contains("[mcp_servers.grafana]") && codex.contains("[mcp_servers.solidcraft]"), "{codex}");
     let claude = std::fs::read_to_string(printing.join(".mcp.json")).unwrap();

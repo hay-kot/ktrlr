@@ -142,7 +142,7 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
         .collect()
 }
 
-fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> WorkspaceRow {
+fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
     let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, plugin: status.plugin.clone(), path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
     row.problems.extend(status.error.clone());
@@ -158,15 +158,13 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> Workspac
         row.skills.clone_from(&workspace.skills);
         row.schedules = schedule_rows(workspace);
         row.problems.extend(store.mcp_problems(&status.dir));
-        if !workspace.skills.is_empty() {
-            row.problems.extend(store.skills_error().map(str::to_owned));
-        }
+        row.problems.extend(store.skill_problems(&status.dir, shipped));
     }
     row
 }
 
-fn rows(store: &Store, settings: &Settings) -> Vec<WorkspaceRow> {
-    store.statuses().map(|status| row(status, store, settings)).collect()
+fn rows(store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> Vec<WorkspaceRow> {
+    store.statuses().map(|status| row(status, store, settings, shipped)).collect()
 }
 
 /// Ids whose row is new, gone or different.
@@ -303,7 +301,7 @@ fn update_watch(inner: &Arc<Inner>, root: &Path, wanted: Vec<PathBuf>) {
 
 fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     let ws = &inner.workspaces;
-    let (all, changed, server_problems) = {
+    let (all, changed, server_problems, skill_problems) = {
         let mut service = lock(&ws.service);
         let mut store = Store::load(&settings.root).with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone()).with_leak_guard(crate::plugin_secrets::leak_guard(inner));
         if let Some(error) = store.root_error() {
@@ -319,14 +317,16 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
         {
             refresh_shipped(store, &ws.shipped);
         }
-        let all = service.store.as_ref().map(|store| rows(store, settings)).unwrap_or_default();
+        let all = service.store.as_ref().map(|store| rows(store, settings, &ws.shipped)).unwrap_or_default();
         let changed = changed_ids(&service.rows, &all);
         service.settings = Some(settings.clone());
         service.rows.clone_from(&all);
         let server_problems = service.store.as_ref().map(Store::plugin_server_problems).unwrap_or_default();
-        (all, changed, server_problems)
+        let skill_problems = service.store.as_ref().map(Store::plugin_skill_problems).unwrap_or_default();
+        (all, changed, server_problems, skill_problems)
     };
     crate::plugins::set_piece_problems(inner, ::workspaces::store::MCP_PIECE, server_problems);
+    crate::plugins::set_piece_problems(inner, ::workspaces::store::SKILLS_PIECE, skill_problems);
     let values: Vec<Value> = all.iter().map(|r| serde_json::to_value(r).expect("a row is JSON")).collect();
     {
         let mut state = inner.state();
@@ -599,8 +599,8 @@ fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, Rpc
     let service = lock(&inner.workspaces.service);
     let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
     let status = store.status(&id.key).ok_or_else(|| not_found(&id))?;
-    let missing = if status.workspace.is_some() { store.missing(&id.key).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
-    let mut row = row(status, store, settings);
+    let missing = if status.workspace.is_some() { store.missing(&id.key, &inner.workspaces.shipped).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
+    let mut row = row(status, store, settings, &inner.workspaces.shipped);
     row.chats = chats;
     let context = status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default();
     drop(service);
@@ -1044,7 +1044,7 @@ mod tests {
         let config = AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..Default::default() };
         let settings = Settings::from_config(&config, Path::new("/unused"), plugins, BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]));
 
-        let all = rows(&store, &settings);
+        let all = rows(&store, &settings, &[]);
         let home = all.iter().find(|r| r.key == "home").unwrap();
         assert!(home.problems.is_empty(), "{:?}", home.problems);
         assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.command.starts_with("claude")), ("local/workspace/home", "local", "home name", false, true));
@@ -1061,7 +1061,7 @@ mod tests {
         std::fs::write(root.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
         let store = Store::load(root.path());
         let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path(), Vec::new(), BTreeMap::new());
-        let all = rows(&store, &settings);
+        let all = rows(&store, &settings, &[]);
         assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("bad", "", 1));
     }
 
@@ -1071,11 +1071,11 @@ mod tests {
         write_workspace(root.path(), "a", "");
         write_workspace(root.path(), "b", "");
         let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path(), Vec::new(), BTreeMap::new());
-        let before = rows(&Store::load(root.path()), &settings);
+        let before = rows(&Store::load(root.path()), &settings, &[]);
         std::fs::remove_dir_all(root.path().join("a")).unwrap();
         write_workspace(root.path(), "b", "mcps: [x]\n");
         write_workspace(root.path(), "c", "");
-        let after = rows(&Store::load(root.path()), &settings);
+        let after = rows(&Store::load(root.path()), &settings, &[]);
         assert_eq!(changed_ids(&before, &after), ["local/workspace/a", "local/workspace/b", "local/workspace/c"]);
         assert!(changed_ids(&after, &after).is_empty());
     }

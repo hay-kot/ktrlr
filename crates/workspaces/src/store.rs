@@ -13,7 +13,7 @@ use crate::gocompat::go_quote;
 use crate::library::{McpLibrary, McpServer, load_library};
 use crate::manifest::{Workspace, load_workspace};
 use crate::skills::{
-    RenderedSkill, SkillLibrary, load_shared_skills, load_skill_library, select_skills,
+    RenderedSkill, SharedSkill, SkillLibrary, load_shared_skills, load_skill_library,
     shared_skills_dir, skill_library_path, skill_names,
 };
 
@@ -69,7 +69,9 @@ pub struct Store {
     hidden: BTreeMap<String, Vec<String>>,
     /// Each loaded plugin's own MCP servers (`mcps:` of its `plugin.yaml`), one library per plugin so a bad one stays its own.
     plugin_servers: BTreeMap<String, PluginServers>,
-    /// The plugin bare ids point at, whose workspaces also see `mcps.yaml`.
+    /// Each loaded plugin's skills: its folder (for `skills/`, read when a workspace opens) and its `skills.yml` packages.
+    plugin_skills: BTreeMap<String, PluginSkills>,
+    /// The plugin bare ids point at, whose workspaces also see `mcps.yaml`, `skills.yml` and the shared skills.
     default_plugin: Option<String>,
     ktrl: Option<PathBuf>,
     leak_guard: Option<LeakGuard>,
@@ -78,6 +80,53 @@ pub struct Store {
 /// A check on text the store is about to generate into a workspace: `(what, text)` gives the reason to refuse `text`, or None. The
 /// daemon uses it to keep secret values out of generated files, which this crate knows nothing about.
 pub type LeakGuard = std::sync::Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+
+/// A plugin's skills: `skills/<name>/SKILL.md` in its folder, and the packages of its `skills.yml` (none without one).
+struct PluginSkills {
+    dir: PathBuf,
+    packages: Result<SkillLibrary, String>,
+}
+
+/// The piece a plugin's broken `skills.yml` or unreadable `skills/` is a problem of.
+pub const SKILLS_PIECE: &str = "skills:";
+
+/// Where a selected skill comes from, for the rule on two skills of one name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SkillSource {
+    /// Through a bare name, from the workspace's own plugin: it wins a name over any other source.
+    Own(String),
+    Plugin(String),
+    Root,
+    Shipped,
+}
+
+impl SkillSource {
+    fn label(&self) -> String {
+        match self {
+            SkillSource::Own(plugin) | SkillSource::Plugin(plugin) => format!("plugin {plugin}"),
+            SkillSource::Root => "the workspace root".into(),
+            SkillSource::Shipped => "ktrlr".into(),
+        }
+    }
+
+    /// The source a name lands in when two claim it, or None when neither may win.
+    fn winner<'a>(a: &'a SkillSource, b: &'a SkillSource) -> Option<&'a SkillSource> {
+        match (a, b) {
+            (SkillSource::Own(_), _) | (_, SkillSource::Shipped) => Some(a),
+            (_, SkillSource::Own(_)) | (SkillSource::Shipped, _) => Some(b),
+            _ => None,
+        }
+    }
+}
+
+/// A workspace's skills as its agent folders get them.
+#[derive(Debug, Default)]
+struct SkillResolution {
+    skills: Vec<RenderedSkill>,
+    /// Declared names that select nothing, sorted.
+    missing: Vec<String>,
+    problems: Vec<String>,
+}
 
 /// A plugin's MCP servers by name, each checked on its own; the whole list is an error when `mcps:` is not a mapping.
 type PluginServers = Result<BTreeMap<String, Result<Server, String>>, String>;
@@ -173,6 +222,7 @@ impl Store {
             statuses,
             hidden: BTreeMap::new(),
             plugin_servers: BTreeMap::new(),
+            plugin_skills: BTreeMap::new(),
             default_plugin: None,
             ktrl: None,
             leak_guard: None,
@@ -185,6 +235,10 @@ impl Store {
     pub fn with_plugins(mut self, plugins: &[PluginFolder]) -> Store {
         for plugin in plugins {
             self.plugin_servers.entry(plugin.plugin.clone()).or_insert_with(|| plugin_servers(plugin.mcps.as_ref()));
+            self.plugin_skills.entry(plugin.plugin.clone()).or_insert_with(|| PluginSkills {
+                dir: plugin.folder.join(crate::skills::SKILLS_DIR),
+                packages: load_or_default(load_skill_library(&skill_library_path(&plugin.folder))),
+            });
             if plugin.default {
                 self.default_plugin.get_or_insert_with(|| plugin.plugin.clone());
             }
@@ -312,23 +366,18 @@ impl Store {
             }
         };
 
-        let (rendered, missing_packages) = self.resolve_skills(workspace, shipped)?;
+        let skills = self.resolve_skills(status, workspace, shipped)?;
         let servers = self.resolve_servers(status, workspace);
-        self.refuse_leaks(dir, workspace, &servers.servers, &rendered)?;
+        self.refuse_leaks(dir, workspace, &servers.servers, &skills.skills)?;
         let mut outcome = generate(&GenerateInput {
             dir: &status.path,
             workspace,
             servers: &servers.servers,
-            skills: &rendered,
+            skills: &skills.skills,
         })?;
-        outcome.missing_packages = missing_packages;
+        outcome.missing_packages = skills.missing;
         outcome.missing_mcps = servers.missing;
-        outcome.problems.splice(0..0, servers.problems);
-        if !workspace.skills.is_empty() {
-            outcome
-                .problems
-                .extend(self.skills_error().map(str::to_owned));
-        }
+        outcome.problems.splice(0..0, servers.problems.into_iter().chain(skills.problems));
         Ok(outcome)
     }
 
@@ -336,7 +385,7 @@ impl Store {
     /// anything: the MCP ids the catalogue lacks and the skill packages
     /// `skills.yml` does not define. [`Store::open`] reports the same lists
     /// after it generates; this is for a read-only view of them.
-    pub fn missing(&self, key: &str) -> Result<Missing, Error> {
+    pub fn missing(&self, key: &str, shipped: &[RenderedSkill]) -> Result<Missing, Error> {
         let Some((status, workspace)) = self
             .statuses
             .get(key)
@@ -345,14 +394,8 @@ impl Store {
             return Err(Error::NotFound(go_quote(key)));
         };
         let mcps = self.resolve_servers(status, workspace).missing;
-        let library = self.skills.as_ref().ok().cloned().unwrap_or_default();
-        let mut packages: Vec<String> = workspace
-            .skills
-            .iter()
-            .filter(|name| !library.packages.contains_key(*name))
-            .cloned()
-            .collect();
-        packages.sort();
+        // An unreadable shared skills folder is one of the workspace's problems; it names nothing missing.
+        let packages = self.resolve_skills(status, workspace, shipped).map(|resolution| resolution.missing).unwrap_or_default();
         Ok(Missing { mcps, packages })
     }
 
@@ -384,6 +427,20 @@ impl Store {
         problems
     }
 
+    /// The plugins whose `skills.yml` does not load, as (plugin, `skills:skills.yml`, why).
+    pub fn plugin_skill_problems(&self) -> Vec<(String, String, String)> {
+        self.plugin_skills
+            .iter()
+            .filter_map(|(plugin, skills)| Some((plugin.clone(), format!("{SKILLS_PIECE}skills.yml"), skills.packages.as_ref().err()?.clone())))
+            .collect()
+    }
+
+    /// Why the workspace's declared skills do not all install, without writing anything.
+    pub fn skill_problems(&self, key: &str, shipped: &[RenderedSkill]) -> Vec<String> {
+        let Some((status, workspace)) = self.statuses.get(key).and_then(|status| Some((status, status.workspace.as_ref()?))) else { return Vec::new() };
+        self.resolve_skills(status, workspace, shipped).map_or_else(|e| vec![e.to_string()], |resolution| resolution.problems)
+    }
+
     /// Why the workspace's declared MCP servers do not all load, without writing anything: what [`Store::open`] reports
     /// beside the files it writes, less what only an agent's own file cannot carry.
     pub fn mcp_problems(&self, key: &str) -> Vec<String> {
@@ -399,14 +456,22 @@ impl Store {
         let shared = load_shared_skills(&shared_skills_dir(&self.root)).unwrap_or_default();
         let names = skill_names(shipped, &shared);
         let library = self.skills.as_ref().ok().cloned().unwrap_or_default();
-        library
+        let mut out: Vec<(String, Vec<String>)> = library
             .packages
             .iter()
             .map(|(name, package)| {
                 let slugs = package.members(&names).into_iter().map(|n| n.slug).collect();
                 (name.clone(), slugs)
             })
-            .collect()
+            .collect();
+        for (plugin, skills) in &self.plugin_skills {
+            let Ok(library) = &skills.packages else { continue };
+            let names = skill_names(shipped, &load_shared_skills(&skills.dir).unwrap_or_default());
+            for (name, package) in &library.packages {
+                out.push((format!("{plugin}:{name}"), package.members(&names).into_iter().map(|n| n.slug).collect()));
+            }
+        }
+        out
     }
 
     /// Runs the leak guard over every input [`generate`] writes from. The generator reads nothing else, so a value that is in none of
@@ -543,49 +608,134 @@ impl Store {
         }
     }
 
-    /// Expands a workspace's enabled packages into the skills they select. A
-    /// shared skill installs its authored file verbatim; a shipped one comes
-    /// from `shipped`. Enabled names `skills.yml` does not define are
-    /// returned as missing packages: the workspace still opens, the same way
-    /// a missing MCP id does not stop it.
-    fn resolve_skills(
-        &self,
-        workspace: &Workspace,
-        shipped: &[RenderedSkill],
-    ) -> Result<(Vec<RenderedSkill>, Vec<String>), Error> {
+    /// Resolves the workspace's `skills`. Each name is a package (of a `skills.yml`) or one skill. A bare name is its plugin's
+    /// package or skill, then (root and default-plugin workspaces only) the root's `skills.yml` package or shared skill, then a
+    /// shipped skill of that name; `<plugin>:<name>` is that plugin's. A package selects from its own source's skills and the
+    /// shipped ones. Two sources that install a skill of one name: the workspace's own plugin wins, a shipped one loses, and
+    /// otherwise neither installs, with a problem.
+    ///
+    /// The root's shared skills folder that cannot be read fails the open, as it always has: it would install a tree that has
+    /// quietly lost skills. A plugin's is a problem of the names that need it.
+    fn resolve_skills(&self, status: &WorkspaceStatus, workspace: &Workspace, shipped: &[RenderedSkill]) -> Result<SkillResolution, Error> {
+        let mut resolution = SkillResolution::default();
         if workspace.skills.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(resolution);
         }
-
-        // An unreadable shared directory is an error rather than a degraded
-        // read: it would generate a tree without those skills, which reads
-        // as a successful open of a workspace that has quietly lost part of
-        // its capability.
-        let shared = load_shared_skills(&shared_skills_dir(&self.root)).map_err(|e| {
-            Error::invalid(format!(
-                "workspace {}: reading the shared skills: {e}",
-                go_quote(&workspace.dir)
-            ))
-        })?;
-
-        let library = self.skills.as_ref().ok().cloned().unwrap_or_default();
-        let names = skill_names(shipped, &shared);
-        let (selected, missing) = select_skills(&library, &workspace.skills, &names);
-
-        let rendered = selected
-            .iter()
-            .filter_map(|name| {
-                if let Some(skill) = shared.iter().find(|skill| skill.slug == name.slug) {
-                    return Some(RenderedSkill::new(&skill.slug, skill.body.clone()));
+        let sees_root = self.sees_root_library(status);
+        let mut root_shared: Option<Vec<SharedSkill>> = None;
+        let mut picked: BTreeMap<String, (RenderedSkill, SkillSource)> = BTreeMap::new();
+        let mut refused: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for id in &workspace.skills {
+            let found: Result<Option<(Vec<RenderedSkill>, SkillSource)>, String> = match id.split_once(':') {
+                Some(("ktrlr", name)) => Ok(shipped.iter().find(|skill| skill.slug == name).map(|skill| (vec![skill.clone()], SkillSource::Shipped))),
+                Some((plugin, name)) => match self.plugin_skill_pick(plugin, name, shipped) {
+                    Err(why) => Err(why),
+                    Ok(Some(skills)) => Ok(Some((skills, SkillSource::Plugin(plugin.to_owned())))),
+                    Ok(None) if self.plugin_skills.contains_key(plugin) => Err(format!("plugin {plugin} has no skill or skill package {}", go_quote(name))),
+                    Ok(None) => Err(format!("skill {} is not available here: plugin {plugin} does not load on this machine", go_quote(id))),
+                },
+                None => {
+                    let mut own_error = None;
+                    let mut found = None;
+                    if let Some(plugin) = &status.plugin {
+                        match self.plugin_skill_pick(plugin, id, shipped) {
+                            Ok(Some(skills)) => found = Some((skills, SkillSource::Own(plugin.clone()))),
+                            Ok(None) => {}
+                            Err(why) => own_error = Some(why),
+                        }
+                    }
+                    if found.is_none() && sees_root {
+                        if root_shared.is_none() {
+                            root_shared = Some(load_shared_skills(&shared_skills_dir(&self.root)).map_err(|e| {
+                                Error::invalid(format!("workspace {}: reading the shared skills: {e}", go_quote(&workspace.dir)))
+                            })?);
+                        }
+                        let shared = root_shared.as_deref().unwrap_or_default();
+                        let library = self.skills.as_ref().ok();
+                        found = pick(library, shared, id, shipped).map(|skills| (skills, SkillSource::Root));
+                    }
+                    if found.is_none() {
+                        found = shipped.iter().find(|skill| &skill.slug == id).map(|skill| (vec![skill.clone()], SkillSource::Shipped));
+                    }
+                    match (found, own_error) {
+                        (Some(found), _) => Ok(Some(found)),
+                        (None, Some(why)) => Err(why),
+                        (None, None) => Ok(None),
+                    }
                 }
-                shipped
-                    .iter()
-                    .find(|skill| skill.slug == name.slug)
-                    .cloned()
+            };
+            match found {
+                Ok(Some((skills, source))) => {
+                    for skill in skills {
+                        if refused.contains_key(&skill.slug) {
+                            refused.get_mut(&skill.slug).expect("present").push(source.label());
+                            continue;
+                        }
+                        let Some((held_skill, held)) = picked.get(&skill.slug) else {
+                            picked.insert(skill.slug.clone(), (skill, source.clone()));
+                            continue;
+                        };
+                        // Two packages that select one shipped skill, say, install the same file.
+                        if held.label() == source.label() || held_skill.body == skill.body {
+                            continue;
+                        }
+                        match SkillSource::winner(held, &source) {
+                            Some(winner) if winner == held => {}
+                            Some(_) => {
+                                picked.insert(skill.slug.clone(), (skill, source.clone()));
+                            }
+                            None => {
+                                let (_, held) = picked.remove(&skill.slug).expect("present");
+                                refused.insert(skill.slug.clone(), vec![held.label(), source.label()]);
+                            }
+                        }
+                    }
+                }
+                Ok(None) => resolution.missing.push(id.clone()),
+                Err(why) => {
+                    resolution.missing.push(id.clone());
+                    resolution.problems.push(why);
+                }
+            }
+        }
+        for (slug, sources) in refused {
+            resolution.problems.push(format!("skill {} is not installed: {} each have one of that name", go_quote(&slug), sources.join(" and ")));
+        }
+        resolution.skills = picked.into_values().map(|(skill, _)| skill).collect();
+        resolution.missing.sort();
+        if sees_root {
+            resolution.problems.extend(self.skills_error().map(str::to_owned));
+        }
+        Ok(resolution)
+    }
+
+    /// `name` in a plugin: one of its `skills.yml` packages, else its skill of that name. None when the plugin has neither or
+    /// does not load here.
+    fn plugin_skill_pick(&self, plugin: &str, name: &str, shipped: &[RenderedSkill]) -> Result<Option<Vec<RenderedSkill>>, String> {
+        let Some(skills) = self.plugin_skills.get(plugin) else { return Ok(None) };
+        let library = skills.packages.as_ref().map_err(|why| format!("skill {}: the skills.yml of plugin {plugin} does not load: {why}", go_quote(name)))?;
+        let own = load_shared_skills(&skills.dir).map_err(|e| format!("skill {}: the skills of plugin {plugin} cannot be read: {e}", go_quote(name)))?;
+        Ok(pick(Some(library), &own, name, shipped))
+    }
+}
+
+/// `name` from one source: its package in `library` (members over `own` and `shipped`, an own skill winning a name), else its
+/// skill in `own`.
+fn pick(library: Option<&SkillLibrary>, own: &[SharedSkill], name: &str, shipped: &[RenderedSkill]) -> Option<Vec<RenderedSkill>> {
+    if let Some(package) = library.and_then(|library| library.packages.get(name)) {
+        let members = package.members(&skill_names(shipped, own));
+        let rendered = members
+            .iter()
+            .filter_map(|member| {
+                own.iter()
+                    .find(|skill| skill.slug == member.slug)
+                    .map(|skill| RenderedSkill::new(&skill.slug, skill.body.clone()))
+                    .or_else(|| shipped.iter().find(|skill| skill.slug == member.slug).cloned())
             })
             .collect();
-        Ok((rendered, missing))
+        return Some(rendered);
     }
+    own.iter().find(|skill| skill.slug == name).map(|skill| vec![RenderedSkill::new(&skill.slug, skill.body.clone())])
 }
 
 /// The workspaces of the root's folder list. A missing root has none.
@@ -682,14 +832,14 @@ mod tests {
         );
         let store = Store::load(root.path());
         assert_eq!(
-            store.missing("a").unwrap(),
+            store.missing("a", &[]).unwrap(),
             Missing {
                 mcps: vec!["nope".into()],
                 packages: vec!["gone".into()]
             }
         );
         assert!(!root.path().join("a").join("docs").exists());
-        assert!(store.missing("b").is_err());
+        assert!(store.missing("b", &[]).is_err());
     }
 
     #[test]
@@ -1121,9 +1271,9 @@ mod tests {
         let folders = [plugin_folder("lab", &lab, "tool: { command: lab-tool }"), default];
         let store = Store::load(root.path()).with_plugins(&folders);
 
-        assert!(store.missing("loose").unwrap().mcps.is_empty());
-        assert!(store.missing("note").unwrap().mcps.is_empty());
-        assert_eq!(store.missing("lab:ops").unwrap().mcps, ["mine"], "inside a plugin, bare is not the person's library");
+        assert!(store.missing("loose", &[]).unwrap().mcps.is_empty());
+        assert!(store.missing("note", &[]).unwrap().mcps.is_empty());
+        assert_eq!(store.missing("lab:ops", &[]).unwrap().mcps, ["mine"], "inside a plugin, bare is not the person's library");
         store.open("lab:ops", &[]).unwrap();
         let ops = fs::read_to_string(lab.join("workspaces/ops/.mcp.json")).unwrap();
         assert!(ops.contains("own-tool") && !ops.contains("lab-tool"), "the workspace's own definition wins: {ops}");
@@ -1143,7 +1293,82 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("the servers of plugin lab do not load"));
         assert_eq!(store.plugin_server_problems()[0].1, "mcp:*");
-        assert_eq!(store.missing("lab:ops").unwrap().mcps, ["grafana"]);
+        assert_eq!(store.missing("lab:ops", &[]).unwrap().mcps, ["grafana"]);
+    }
+
+
+    fn skill_file(dir: &Path, slug: &str, body: &str) {
+        write(&dir.join("skills").join(slug).join("SKILL.md"), body);
+    }
+
+    #[test]
+    fn a_workspace_installs_its_plugins_packages_and_another_plugins_skill_and_shipped_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = tempfile::tempdir().unwrap();
+        let printing = plugins.path().join("printing");
+        let feed = plugins.path().join("feed");
+        let other = plugins.path().join("other");
+        write(
+            &printing.join("workspaces/3d-printing").join(MANIFEST_FILE),
+            "version: 6\nname: 3D Printing\ncommand: claude\nskills: [solidcraft, feed:agent-feed, ktrlr-setup, gone:x, feed:nope, other:clash, notes]\n",
+        );
+        write(&printing.join("skills.yml"), "version: 1\npackages:\n  solidcraft:\n    include: [\"solidcraft-*\"]\n");
+        skill_file(&printing, "solidcraft-modeling", "model");
+        skill_file(&printing, "solidcraft-editing", "edit");
+        skill_file(&printing, "notes", "printing notes");
+        skill_file(&feed, "agent-feed", "feed");
+        skill_file(&other, "notes", "other notes");
+        skill_file(&other, "clash", "other clash");
+        write(&other.join("workspaces/b").join(MANIFEST_FILE), "version: 6\nname: B\ncommand: claude\nskills: [feed:agent-feed, printing:notes, clash]\n");
+        skill_file(&feed, "clash", "feed clash");
+        write(&other.join("workspaces/c").join(MANIFEST_FILE), "version: 6\nname: C\ncommand: claude\nskills: [feed:clash, printing:notes, other:clash, other:notes]\n");
+        let folders = [plugin_folder("printing", &printing, "null"), plugin_folder("feed", &feed, "null"), plugin_folder("other", &other, "null")];
+        let store = Store::load(root.path()).with_plugins(&folders);
+        let shipped = [RenderedSkill::new("ktrlr-setup", "shipped setup")];
+
+        let outcome = store.open("printing:3d-printing", &shipped).unwrap();
+        assert_eq!(outcome.missing_packages, ["feed:nope", "gone:x"]);
+        assert_eq!(outcome.problems.len(), 2, "{:?}", outcome.problems);
+        let installed = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(dir.join(".claude/skills")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        let dir = printing.join("workspaces/3d-printing");
+        assert_eq!(installed(&dir), ["agent-feed", "clash", "ktrlr-setup", "notes", "solidcraft-editing", "solidcraft-modeling"]);
+        assert_eq!(fs::read_to_string(dir.join(".claude/skills/notes/SKILL.md")).unwrap(), "printing notes", "the own plugin wins a name");
+
+        // Two other plugins that install one name: neither does, and the workspace says why.
+        let c = store.open("other:c", &shipped).unwrap();
+        assert!(c.problems.iter().any(|p| p.contains("\"clash\" is not installed: plugin feed and plugin other")), "{:?}", c.problems);
+        assert!(c.problems.iter().any(|p| p.contains("\"notes\" is not installed")), "{:?}", c.problems);
+        assert!(!installed(&other.join("workspaces/c")).contains(&"clash".to_owned()));
+        // Through a bare name the own plugin wins over another plugin's skill of the same name.
+        let b = store.open("other:b", &shipped).unwrap();
+        assert!(b.problems.is_empty(), "{:?}", b.problems);
+        assert_eq!(fs::read_to_string(other.join("workspaces/b/.claude/skills/clash/SKILL.md")).unwrap(), "other clash");
+        assert_eq!(store.skill_problems("other:b", &shipped), Vec::<String>::new());
+        assert!(store.packages(&shipped).iter().any(|(name, slugs)| name == "printing:solidcraft" && slugs == &["solidcraft-editing", "solidcraft-modeling"]));
+    }
+
+    #[test]
+    fn a_plugins_broken_skills_yml_is_its_problem_and_the_problem_of_the_workspaces_that_use_it_only() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = tempfile::tempdir().unwrap();
+        let bad = plugins.path().join("bad");
+        let good = plugins.path().join("good");
+        write(&bad.join("skills.yml"), "version: 1\npackages: [nope\n");
+        write(&bad.join("workspaces/a").join(MANIFEST_FILE), "version: 6\nname: A\ncommand: claude\nskills: [pkg]\n");
+        skill_file(&good, "tool", "t");
+        write(&good.join("workspaces/b").join(MANIFEST_FILE), "version: 6\nname: B\ncommand: claude\nskills: [tool]\n");
+        write(&good.join("workspaces/c").join(MANIFEST_FILE), "version: 6\nname: C\ncommand: claude\nskills: [bad:pkg]\n");
+        let store = Store::load(root.path()).with_plugins(&[plugin_folder("bad", &bad, "null"), plugin_folder("good", &good, "null")]);
+        assert!(store.skill_problems("good:b", &[]).is_empty());
+        assert!(store.skill_problems("bad:a", &[])[0].contains("the skills.yml of plugin bad does not load"));
+        assert!(store.skill_problems("good:c", &[])[0].contains("the skills.yml of plugin bad does not load"));
+        let problems = store.plugin_skill_problems();
+        assert_eq!((problems.len(), problems[0].0.as_str(), problems[0].1.as_str()), (1, "bad", "skills:skills.yml"));
+        assert_eq!(store.missing("good:c", &[]).unwrap().packages, ["bad:pkg"]);
     }
 
 }
