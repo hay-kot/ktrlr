@@ -11,7 +11,14 @@ import {
 } from "../api";
 import { follow } from "../router";
 import { quoteRects, selectionAnchor } from "./anchor";
-import { callFrame, parseFrameMessage, showInFrame } from "./frame";
+import {
+  callFrame,
+  frameReloaded,
+  initialFrameHeight,
+  nextFrameHeight,
+  parseFrameMessage,
+  showInFrame,
+} from "./frame";
 import { railShown } from "./rail";
 import { ThreadCard, composerKeys } from "./ThreadCard";
 
@@ -140,6 +147,14 @@ export function Commented(props: {
   );
 
   const markdown = () => doc?.querySelector<HTMLElement>(".markdown") ?? null;
+  // The HTML frame's height, from the page's reports. A plain variable: only this file's handlers read it.
+  let frameHeight = initialFrameHeight;
+  /** Whether the HTML page reads as part of this page: the frame has the page's height, so a y in the page is a y
+   * here. Not before the first report, nor for a page whose height follows the frame's (it scrolls inside). */
+  const frameIsPage = () => frameHeight.height !== null && !frameHeight.runaway;
+  /** Where the frame's top sits in Commented's frame box, for the y the page reports. */
+  const frameOffset = (iframe: HTMLIFrameElement) =>
+    iframe.getBoundingClientRect().top - frame.getBoundingClientRect().top + iframe.clientTop;
 
   /** Paints the highlights and, when the rail stands beside the document, lines each open thread up with its text. */
   const layout = () => {
@@ -149,6 +164,11 @@ export function Commented(props: {
       : [];
     setMarks(painted);
     const tops = new Map(painted.map((m) => [m.id, m.rects[0]?.top]));
+    const iframe = htmlFrame();
+    if (iframe && frameIsPage()) {
+      const offset = frameOffset(iframe);
+      for (const [id, y] of placedY()) tops.set(id, offset + y);
+    }
     const beside = openBox.getBoundingClientRect().left >= doc.getBoundingClientRect().right - 1;
     openBox.classList.toggle("is-aligned", beside);
     const offset = openBox.getBoundingClientRect().top - frame.getBoundingClientRect().top;
@@ -218,7 +238,14 @@ export function Commented(props: {
       const message = parseFrameMessage(event.data, new Set(framed().map((t) => t.id)));
       if (!message) return;
       switch (message.type) {
+        case "height": {
+          frameHeight = nextFrameHeight(frameHeight, message.height);
+          if (frameHeight.height !== null) iframe.style.height = `${frameHeight.height}px`;
+          schedule();
+          break;
+        }
         case "ready":
+          frameHeight = frameReloaded(frameHeight);
           setPlacedY(new Map());
           setFrameOutdated(new Set<string>());
           setOffer(null);
@@ -272,10 +299,24 @@ export function Commented(props: {
   const activate = (id: string) => {
     setActive(id);
     const card = cards.get(id);
-    // Beside a Markdown document a card stands level with its text, so it is in view already. Beside an HTML frame
-    // the cards stack, and the active one can be below the fold.
-    const level = openBox.classList.contains("is-aligned") && !htmlFrame();
+    // Beside the document a card stands level with its text, so it is in view already. Beside an HTML page that
+    // scrolls inside its frame the cards stack, and the active one can be below the fold.
+    const level = openBox.classList.contains("is-aligned") && (!htmlFrame() || frameIsPage());
     if (card && !level) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
+
+  /** Brings an HTML page's mark into view: this window scrolls when the frame has the page's height, else the page
+   * scrolls inside its frame. */
+  const scrollToMark = (id: string) => {
+    const iframe = htmlFrame();
+    if (!iframe) return;
+    const y = placedY().get(id);
+    if (!frameIsPage() || y === undefined) {
+      callFrame(iframe, "scrollTo", id);
+      return;
+    }
+    const top = iframe.getBoundingClientRect().top + iframe.clientTop + window.scrollY + y;
+    window.scrollTo({ top: Math.max(0, top - 120), behavior: "smooth" });
   };
 
   /** A click on a highlight opens its thread; the highlights let clicks through, so this hit-tests them. */
@@ -332,7 +373,7 @@ export function Commented(props: {
       active={active() === thread().id}
       onActivate={() => {
         activate(thread().id);
-        callFrame(htmlFrame(), "scrollTo", thread().id);
+        scrollToMark(thread().id);
       }}
       onChanged={() => void reload()}
       ref={(el) => cards.set(thread().id, el)}

@@ -5,6 +5,7 @@
 ### Features
 
 - Mermaid diagrams in Ktrlr Cloud open full page: click a diagram, press Enter on it or use its expand button. There a drag pans, the wheel, a pinch or the buttons zoom, `0` fits it to the window, and Escape closes it. Inline, a wide diagram keeps a readable size and pans with a drag instead of shrinking to a sliver.
+- HTML documents in Ktrlr Cloud read as part of the page, as an artifact does: no frame or border, the page's own background out to the reader's edges, and as tall as the page, so the window scrolls it with no scrollbar of its own. Comment cards stand level with their highlights, and a click on a card scrolls the window to its highlight. A new push keeps your place.
 
 ### Fixes
 

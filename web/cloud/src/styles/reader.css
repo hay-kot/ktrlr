@@ -132,13 +132,17 @@
   margin: 0;
 }
 
-/* A shared HTML page fills the rest of the window below the header, on the browser's default white. */
+/* A shared HTML page reads as part of this one, as an artifact or Hive Drive shows it (Hayden, t-mutxnn5x): no
+   border or box, its own background out to the reader's edges, and as tall as the page itself (Commented sets the
+   height from the page's report), so the window scrolls it with no scrollbar of its own. Until the page reports, it
+   holds the window's height below the header. The browser's default white stays behind a page that sets no
+   background, so its default black text reads in either scheme. */
 .html-frame {
   display: block;
-  width: 100%;
+  width: calc(100% + 2 * var(--pad));
+  margin: 0 calc(-1 * var(--pad));
   height: max(480px, calc(100dvh - 220px));
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border: 0;
   background: var(--paper);
 }
 

@@ -26,6 +26,7 @@ export type FrameMessage =
   | { type: "placed"; placed: Map<string, number>; outdated: Set<string> }
   | { type: "mark"; id: string }
   | { type: "key" }
+  | { type: "height"; height: number }
   | { type: "ignored" };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -114,6 +115,10 @@ export function parseFrameMessage(data: unknown, known: ReadonlySet<string>): Fr
     }
     case "key":
       return m.key === "c" ? { type: "key" } : null;
+    case "height": {
+      const height = number(m.height);
+      return height === null || height < 0 ? null : { type: "height", height };
+    }
     // Pick mode is not offered in the cloud reader.
     case "element":
     case "pickEnd":
@@ -165,4 +170,52 @@ export function showInFrame(
       active: themeColor("--amber-deep", "currentColor"),
     },
   });
+}
+
+// The frame's height follows the page (t-mutxnn5x), within limits: a page can ask for any number, so the reader holds
+// it between these.
+export const MIN_FRAME_HEIGHT = 160;
+export const MAX_FRAME_HEIGHT = 50_000;
+/** Growths of the same size in a row that mark a page whose height follows the frame's (100vh plus a margin). */
+const RUNAWAY_STREAK = 3;
+
+export type FrameHeight = {
+  /** What the frame is set to; null until the page reports. */
+  height: number | null;
+  /** The last growth, and how many growths of that size came in a row. */
+  grewBy: number;
+  streak: number;
+  /** The page grows whenever the frame does: the frame keeps its height and the page scrolls inside it. */
+  runaway: boolean;
+};
+
+export const initialFrameHeight: FrameHeight = {
+  height: null,
+  grewBy: 0,
+  streak: 0,
+  runaway: false,
+};
+
+/**
+ * The frame's next height for a height the page reported. It clamps the value, and it stops growing once the page
+ * grew by the same amount RUNAWAY_STREAK times in a row: each time the frame took the height, the page answered
+ * with that much more. A shrink always applies and ends the guard.
+ */
+export function nextFrameHeight(state: FrameHeight, reported: number): FrameHeight {
+  // Zero is a page not laid out yet: it would shrink the frame to its least and back.
+  if (reported <= 0) return state;
+  const height = Math.round(Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, reported)));
+  if (state.height === null || height < state.height) {
+    return { height, grewBy: 0, streak: 0, runaway: false };
+  }
+  if (height === state.height || state.runaway) return state;
+  const grewBy = height - state.height;
+  const streak = grewBy === state.grewBy ? state.streak + 1 : 1;
+  if (streak >= RUNAWAY_STREAK) return { ...state, grewBy, streak, runaway: true };
+  return { height, grewBy, streak, runaway: false };
+}
+
+/** A reload of the page (a push) keeps the height, so the reader does not jump, and gives the page a fresh guard. */
+export function frameReloaded(state: FrameHeight): FrameHeight {
+  return { height: state.height, grewBy: 0, streak: 0, runaway: false };
 }

@@ -15,6 +15,30 @@
 
   root.ktrlrCommentsTransport = (text) => parent.postMessage({ ktrlrComments: text }, app);
 
+  // The reader sizes the frame to the page, so the document reads as one page with no inner scrollbar (Hayden,
+  // t-mutxnn5x). The html element's own box is the content's height whatever the frame's height; the body's
+  // scrollHeight catches content that overflows a body held to the viewport. The reader clamps the value and stops
+  // a page whose height follows the frame's from growing it without end.
+  const doc = root.document;
+  let reported = -1;
+  const reportHeight = () => {
+    const body = doc.body;
+    const height = Math.ceil(
+      Math.max(doc.documentElement.getBoundingClientRect().height, body ? body.scrollHeight : 0),
+    );
+    // Zero is a page not laid out yet, not an empty one.
+    if (height === 0 || height === reported) return;
+    reported = height;
+    root.ktrlrCommentsTransport(JSON.stringify({ type: "height", height }));
+  };
+  if (typeof root.ResizeObserver === "function") {
+    const sizes = new root.ResizeObserver(reportHeight);
+    sizes.observe(doc.documentElement);
+    if (doc.body) sizes.observe(doc.body);
+  }
+  root.addEventListener("load", reportHeight);
+  reportHeight();
+
   root.addEventListener("message", (event) => {
     if (event.source !== parent || event.origin !== app) return;
     const data = event.data;
