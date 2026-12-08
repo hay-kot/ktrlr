@@ -200,6 +200,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
         "what a script node of a workflow remembers between calls",
     ),
     ("review_comments", "comments of a review"),
+    ("shares", "Ktrlr Cloud read links of a document"),
     ("steps", "steps of a run"),
     ("task_blockers", "links between two task items"),
     ("task_comments", "comments on a task item"),
