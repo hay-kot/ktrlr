@@ -23,6 +23,9 @@ pub const SEEN_LABEL: &str = "ktrlr.seen";
 pub const AGENT_SLOT_LABEL: &str = "ktrlr.agent_slot";
 pub const MAIN_AGENT_SLOT: &str = "main";
 pub const EXTRA_AGENT_SLOT: &str = "extra";
+/// On an extra claude or pi agent terminal: the conversation id ktrlr started it with, so its conversation view
+/// resumes that conversation and not another agent's in the same folder.
+pub const AGENT_SESSION_LABEL: &str = "ktrlr.agent_session";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

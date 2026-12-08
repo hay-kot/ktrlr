@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
-use ktrlr_ops::agent::conversation::{AgentView, VIEW_PROP};
+use ktrlr_ops::agent::conversation::{AgentView, CONVERSATIONS_PROP, VIEW_PROP};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -22,7 +22,7 @@ use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut,
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
 use serde_json::Value;
-use sessions::view::{AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
+use sessions::view::{AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, State as SessionState, discover, git, worktree};
 
@@ -143,6 +143,11 @@ pub(crate) fn main_agent(terminals: &[Terminal]) -> Option<&Terminal> {
     agents()
         .find(|t| t.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == MAIN_AGENT_SLOT))
         .or_else(|| agents().find(|t| !t.labels.contains_key(AGENT_SLOT_LABEL)))
+}
+
+/// The live agent terminal named `name` among `terminals`.
+pub(crate) fn agent_terminal<'a>(terminals: &'a [Terminal], name: &str) -> Option<&'a Terminal> {
+    terminals.iter().find(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()) && t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name))
 }
 
 fn has_live(terminals: Option<&Vec<Terminal>>) -> bool {
@@ -885,9 +890,11 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     }
     kill_terminals(inner, &session)?;
     crate::conversation::forget(inner, &session.id);
-    // A stopped session starts again in its terminal: the conversation view's process ended with the stop.
+    // A stopped session starts again in its terminal: the conversation view's process ended with the stop. Extra
+    // agents are not launch terminals, so their conversations end with it.
     let mut session = session;
     session.props.remove(VIEW_PROP);
+    session.props.remove(CONVERSATIONS_PROP);
     Ok(mark(inner, &session, SessionState::Stopped))
 }
 
@@ -938,9 +945,16 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     start_terminals(inner, &active, None)
 }
 
-/// `wanted`, or `wanted-2`, `wanted-3`... when a terminal of the session already has the name.
-fn unique_name(taken: &[Terminal], wanted: &str) -> String {
-    let names: Vec<&str> = taken.iter().filter(|t| is_live(t)).filter_map(|t| t.labels.get(TERMINAL_LABEL).map(String::as_str)).collect();
+/// `wanted`, or `wanted-2`, `wanted-3`... when a terminal of the session already has the name, or an agent in the
+/// conversation view holds it with no terminal: the main agent (`agent_name` of its command) or an extra
+/// (`props.conversations`).
+fn unique_name(session: &Session, taken: &[Terminal], wanted: &str) -> String {
+    let mut names: Vec<&str> = taken.iter().filter(|t| is_live(t)).filter_map(|t| t.labels.get(TERMINAL_LABEL).map(String::as_str)).collect();
+    names.extend(session.props.get(CONVERSATIONS_PROP).and_then(Value::as_object).into_iter().flat_map(|m| m.keys().map(String::as_str)));
+    let main = agent_name(session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT));
+    if AgentView::of(&session.props) == AgentView::Conversation {
+        names.push(&main);
+    }
     if !names.contains(&wanted) {
         return wanted.to_owned();
     }
@@ -957,22 +971,32 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     }
     let taken = live_terminals(inner, &session);
     let terminal = input.terminal.as_str();
+    // A second agent is an extra: the main one runs, or shows its conversation and has no terminal.
+    let extra_agent = main_agent(&taken).is_some() || AgentView::of(&session.props) == AgentView::Conversation;
+    let mut launch_id = None;
     let (name, role, argv) = if !input.argv.is_empty() {
         let role = input.role.map_or(Role::Shell, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
-        (unique_name(&taken, terminal), role, input.argv.clone())
+        (unique_name(&session, &taken, terminal), role, input.argv.clone())
     } else {
         let (name, implied, argv) = match terminal {
             "agent" if !session.kind.allows("session.open:agent") => return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id))),
             "agent" => {
                 let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
-                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), agent, None))
+                let line = match extra_agent.then(|| crate::conversation::launch_line(agent)).flatten() {
+                    Some((line, id)) => {
+                        launch_id = Some(id);
+                        line
+                    }
+                    None => agent.to_owned(),
+                };
+                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &line, None))
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),
             other => return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no launch terminal {other:?}", session.id)).hint("use agent, shell, or the name of a terminal the session was created with")),
         };
         let role = input.role.map_or(implied, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
-        (unique_name(&taken, &name), role, argv)
+        (unique_name(&session, &taken, &name), role, argv)
     };
     let was_stopped = session.state == SessionState::Stopped;
     let active = Session { state: SessionState::Active, ..session.clone() };
@@ -991,9 +1015,11 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         None
     };
     let mut spec = run_spec(inner, &active, token.as_deref(), &name, role, argv);
-    // A second agent is an extra: the main one runs, or shows its conversation and has no terminal.
-    if role == Role::Agent && (main_agent(&taken).is_some() || AgentView::of(&session.props) == AgentView::Conversation) {
+    if role == Role::Agent && extra_agent {
         spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
+    }
+    if let Some(id) = launch_id.filter(|_| role == Role::Agent) {
+        spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id);
     }
     if let Some(tab) = &input.tab {
         spec.labels.insert("ktrlr.tab".into(), tab.clone());

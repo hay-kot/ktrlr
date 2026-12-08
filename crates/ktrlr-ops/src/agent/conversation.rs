@@ -27,6 +27,11 @@ pub const MODE_PROP: &str = "ktrlr.mode";
 pub const MODEL_PROP: &str = "ktrlr.model";
 pub const EFFORT_PROP: &str = "ktrlr.effort";
 
+/// The session prop that holds each extra agent terminal's conversation, by terminal name: `view`, `agent_session_id`,
+/// `mode`, `model` and `effort`, as the main agent keeps them in the props above and `agent_session_id`. The session's
+/// main agent never has an entry. A stop clears it: an extra agent does not start again with the session.
+pub const CONVERSATIONS_PROP: &str = "conversations";
+
 /// A model the agent offers, as `conversation.model` takes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelChoice {
@@ -245,6 +250,9 @@ pub struct Item {
 pub struct ConversationView {
     pub session: String,
     pub machine: String,
+    /// The agent terminal this conversation belongs to; absent for the session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     pub view: AgentView,
     pub status: ConversationStatus,
     /// The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.
@@ -293,6 +301,11 @@ pub struct ConversationRef {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
 }
 
 impl Validate for ConversationRef {}
@@ -309,7 +322,8 @@ impl Op for ConversationShow {
         guidance: "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: \
                    user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
                    A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude and pi sessions and codex coding sessions have one so far). \
-                   Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
+                   terminal picks an agent terminal opened beside the main agent (`session.open agent`), by name: each agent terminal has its own conversation, view and settings. Absent, it is the session's main agent. \
+                   Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
     };
     type In = ConversationRef;
     type Out = ConversationView;
@@ -320,6 +334,11 @@ pub struct ConversationViewIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// terminal or conversation.
     #[arg(index = 2)]
     pub view: AgentView,
@@ -344,6 +363,7 @@ impl Op for ConversationSwitch {
                    To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. \
                    To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. \
                    A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. \
+                   terminal switches an agent terminal opened beside the main agent, by name; only that terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. \
                    Answers the conversation view.",
     };
     type In = ConversationViewIn;
@@ -355,6 +375,11 @@ pub struct ConversationSendIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// The message to the agent. May be empty when attachments are given.
     #[arg(index = 2, default_value = "")]
     #[serde(default)]
@@ -402,6 +427,11 @@ pub struct ConversationAnswerIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// The tool call's `request`, from its item.
     #[arg(index = 2)]
     pub request: String,
@@ -448,6 +478,11 @@ pub struct ConversationModeIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// The permission mode, one of the view's `modes`.
     #[arg(index = 2)]
     pub mode: String,
@@ -484,6 +519,11 @@ pub struct ConversationModelIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// The model, one of the view's `models` values.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -662,6 +702,11 @@ pub struct ConversationImageIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// The image's id, from an item's `images`.
     #[arg(index = 2)]
     pub image: String,
@@ -694,4 +739,40 @@ impl Op for ConversationImageShow {
     };
     type In = ConversationImageIn;
     type Out = ConversationImage;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationCloseIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The extra agent terminal's name (`pi-2`).
+    #[arg(index = 2)]
+    pub terminal: String,
+}
+
+impl Validate for ConversationCloseIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.terminal.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "terminal is empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationClose;
+
+impl Op for ConversationClose {
+    const SPEC: Spec = Spec {
+        name: "conversation.close",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "End an extra agent terminal's conversation (experimental)",
+        guidance: "End the conversation of an agent terminal opened beside the session's main agent: its structured process stops, its terminal closes when it runs, and the session forgets its view and settings. \
+                   The agent's own record of the conversation stays on disk. The session's main agent fails with kind invalid: it ends with the session. \
+                   Answers the conversation view, stopped and in the terminal view.",
+    };
+    type In = ConversationCloseIn;
+    type Out = ConversationView;
 }

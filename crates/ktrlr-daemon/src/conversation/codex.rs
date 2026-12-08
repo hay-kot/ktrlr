@@ -46,9 +46,10 @@ pub(crate) fn has_thread(home: &Path, id: &str) -> bool {
     rollouts(home).any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
 }
 
-/// The newest thread codex ran in `cwd` that changed at or after `since`: the agent of a session started in its terminal,
-/// where codex takes no id up front.
-pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime) -> Option<String> {
+/// The newest thread codex ran in `cwd` that changed at or after `since` and is not in `exclude`: the agent of a session
+/// started in its terminal, where codex takes no id up front. `exclude` holds the threads other agents of the session
+/// already hold, so two codex terminals in one folder do not take the same one.
+pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime, exclude: &[String]) -> Option<String> {
     let dirs = [cwd.to_owned(), std::fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
     rollouts(home)
         .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
@@ -61,6 +62,7 @@ pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime) -> Option
             let ran_here = meta["type"] == "session_meta" && payload["cwd"].as_str().is_some_and(|c| dirs.iter().any(|d| !d.is_empty() && d == c));
             ran_here.then(|| Some((modified, payload["id"].as_str()?.to_owned()))).flatten()
         })
+        .filter(|(_, id)| !exclude.contains(id))
         .max()
         .map(|(_, id)| id)
 }
@@ -979,9 +981,24 @@ mod tests {
         assert!(has_thread(home.path(), "th-1"));
         assert!(!has_thread(home.path(), "th-2"));
         let epoch = std::time::UNIX_EPOCH;
-        assert_eq!(newest_thread(home.path(), "/work", epoch).as_deref(), Some("th-1"));
-        assert_eq!(newest_thread(home.path(), "/elsewhere", epoch), None);
+        assert_eq!(newest_thread(home.path(), "/work", epoch, &[]).as_deref(), Some("th-1"));
+        assert_eq!(newest_thread(home.path(), "/elsewhere", epoch, &[]), None);
         let later = SystemTime::now() + std::time::Duration::from_secs(60);
-        assert_eq!(newest_thread(home.path(), "/work", later), None, "a thread from before the session is not its own");
+        assert_eq!(newest_thread(home.path(), "/work", later, &[]), None, "a thread from before the session is not its own");
+    }
+
+    #[test]
+    fn a_thread_another_agent_holds_is_left_out() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/08");
+        std::fs::create_dir_all(&day).unwrap();
+        let older = day.join("rollout-2026-12-08T00-00-00-th-a.jsonl");
+        std::fs::write(&older, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"th-a\",\"cwd\":\"/work\"}}\n").unwrap();
+        std::fs::File::options().write(true).open(&older).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(30)).unwrap();
+        std::fs::write(day.join("rollout-2026-12-08T00-00-10-th-b.jsonl"), "{\"type\":\"session_meta\",\"payload\":{\"id\":\"th-b\",\"cwd\":\"/work\"}}\n").unwrap();
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(newest_thread(home.path(), "/work", epoch, &[]).as_deref(), Some("th-b"));
+        assert_eq!(newest_thread(home.path(), "/work", epoch, &["th-b".to_owned()]).as_deref(), Some("th-a"), "the main agent holds th-b");
+        assert_eq!(newest_thread(home.path(), "/work", epoch, &["th-a".to_owned(), "th-b".to_owned()]), None);
     }
 }

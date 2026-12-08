@@ -9396,12 +9396,102 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     assert_eq!(switched["view"], "conversation", "{switched}");
     assert_eq!(slots(&h), [("claude-2".into(), "extra".into())], "only the main agent's terminal closed");
 
-    // With the main agent in its conversation view, another agent is an extra too, never the main one.
+    // With the main agent in its conversation view, another agent is an extra too, never the main one, and the main
+    // agent's name stays its own.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    assert_eq!(slots(&h), [("claude".into(), "extra".into()), ("claude-2".into(), "extra".into())]);
+    assert_eq!(slots(&h), [("claude-2".into(), "extra".into()), ("claude-3".into(), "extra".into())]);
     conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
     assert!(slots(&h).contains(&("claude".into(), "main".into())), "the main agent came back: {:?}", slots(&h));
     assert_eq!(slots(&h).len(), 3, "both extras kept running: {:?}", slots(&h));
+}
+
+#[test]
+fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("extra");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create(&mut conn, json!({"name": "extra", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let agent = |h: &Harness, name: &str| h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.terminal"] == name);
+    let main = agent(&h, "claude").unwrap();
+    let extra = agent(&h, "claude-2").unwrap();
+    let launched = extra.labels["ktrlr.agent_session"].clone();
+    assert!(extra.argv.join(" ").contains(&format!("--session-id {launched}")), "the extra claude starts on its own id: {:?}", extra.argv);
+    assert!(!main.argv.join(" ").contains("--session-id") && !main.labels.contains_key("ktrlr.agent_session"), "the main agent starts as before: {:?}", main.argv);
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation", "terminal": "claude-2"})).unwrap();
+    assert_eq!((switched["terminal"].as_str(), switched["view"].as_str(), switched["agent_session_id"].as_str()), (Some("claude-2"), Some("conversation"), Some(launched.as_str())), "{switched}");
+    assert!(agent(&h, "claude").is_some() && agent(&h, "claude-2").is_none(), "only the extra's terminal closed");
+    let props = conn.call("session.show", json!({"session": id})).unwrap()["props"].clone();
+    assert_eq!(props.get("ktrlr.view"), None, "the main agent stays in its terminal: {props}");
+    assert_eq!((props["conversations"]["claude-2"]["view"].as_str(), props["conversations"]["claude-2"]["agent_session_id"].as_str()), (Some("conversation"), Some(launched.as_str())), "{props}");
+    let main_view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((main_view["view"].as_str(), main_view.get("terminal")), (Some("terminal"), None), "{main_view}");
+    assert_eq!(kind(&conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap_err()), "conflict", "the main agent takes no conversation message");
+    assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "terminal": "nope"})).unwrap_err()), "not_found");
+
+    let extra_until = |conn: &mut Conn, pick: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let view = conn.call("conversation.show", json!({"session": id, "terminal": "claude-2"})).unwrap();
+            if pick(&view) {
+                return view;
+            }
+            assert!(Instant::now() < deadline, "the conversation stays {view}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    conn.call("conversation.send", json!({"session": id, "terminal": "claude-2", "text": "make a file"})).unwrap();
+    let item = sub.event_until(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "user");
+    assert_eq!(item["terminal"], "claude-2", "{item}");
+    extra_until(&mut conn, &|v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "terminal": "claude-2", "request": "r1", "allow": true})).unwrap();
+    extra_until(&mut conn, &|v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "done"));
+    let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+    assert!(args.contains(&format!("--session-id {launched}")), "the structured process runs the extra's own conversation: {args}");
+    let read = conn.call("session.read", json!({"session": id, "terminal": "claude-2"})).unwrap();
+    assert_eq!((read["terminal"].as_str(), read["address"].as_str()), (Some("claude-2"), Some(format!("conversation/{}/claude-2", id.rsplit('/').next().unwrap()).as_str())), "{read}");
+
+    // The main agent switches too: two conversations, each with its own items.
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let main_view = conn.call("conversation.show", json!({"session": id, "terminal": "claude"})).unwrap();
+    assert_eq!((main_view["view"].as_str(), main_view.get("terminal")), (Some("conversation"), None), "the main agent's name names it with no terminal: {main_view}");
+    assert!(main_view["items"].as_array().unwrap().is_empty(), "{main_view}");
+    assert_ne!(main_view["agent_session_id"].as_str(), Some(launched.as_str()));
+
+    h.restart();
+    let mut conn = h.conn();
+    let back = conn.call("conversation.show", json!({"session": id, "terminal": "claude-2"})).unwrap();
+    assert_eq!((back["view"].as_str(), back["agent_session_id"].as_str(), back["terminal"].as_str()), (Some("conversation"), Some(launched.as_str()), Some("claude-2")), "{back}");
+
+    // Back to its terminal: the extra starts again under its own name and id.
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "terminal": "claude-2"})).unwrap();
+    let again = agent(&h, "claude-2").expect("the extra's terminal came back");
+    assert_eq!((again.labels["ktrlr.agent_slot"].as_str(), again.labels["ktrlr.agent_session"].as_str()), ("extra", launched.as_str()));
+
+    assert_eq!(kind(&conn.call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap_err()), "invalid", "the main agent ends with the session");
+    let closed = conn.call("conversation.close", json!({"session": id, "terminal": "claude-2"})).unwrap();
+    assert_eq!((closed["terminal"].as_str(), closed["view"].as_str()), (Some("claude-2"), Some("terminal")), "{closed}");
+    assert!(agent(&h, "claude-2").is_none(), "its terminal closed");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("conversations"), None);
+
+    // A stop ends every extra: the next start brings back only the main agent.
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let name = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().labels["ktrlr.terminal"].clone();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation", "terminal": name})).unwrap();
+    assert!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"].get(&name).is_some());
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let props = conn.call("session.show", json!({"session": id})).unwrap()["props"].clone();
+    assert_eq!((props.get("conversations"), props.get("ktrlr.view")), (None, None), "{props}");
 }
 
 /// A `claude` with an `asyncRewake` Stop hook, as claude 2.1.339 streams it with `--include-hook-events`: it answers

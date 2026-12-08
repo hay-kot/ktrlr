@@ -1661,6 +1661,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2124,6 +2131,13 @@
           "status": {
             "$ref": "#/$defs/ConversationStatus"
           },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
             "format": "uint64",
@@ -2214,6 +2228,515 @@
         "type": "object"
       },
       "summary": "Put a file on a session's machine to attach to a message (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "End the conversation of an agent terminal opened beside the session's main agent: its structured process stops, its terminal closes when it runs, and the session forgets its view and settings. The agent's own record of the conversation stays on disk. The session's main agent fails with kind invalid: it ends with the session. Answers the conversation view, stopped and in the terminal view.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The extra agent terminal's name (`pi-2`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "terminal"
+        ],
+        "title": "ConversationCloseIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.close",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "parent": {
+                "description": "The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under\nthat call, not in the main transcript.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "streaming": {
+                "description": "The text still grows, or a tool's input is still being written.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
+                "type": "string"
+              }
+            ]
+          },
+          "ModelChoice": {
+            "description": "A model the agent offers, as `conversation.model` takes it.",
+            "properties": {
+              "efforts": {
+                "description": "The effort levels this model takes, lowest first; empty when it has no such choice.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name to show (\"Opus 5.5\").",
+                "type": "string"
+              },
+              "resolved": {
+                "description": "The id the CLI reports the model by while it runs, when that differs from `value` (claude's alias `opus` runs as\n`claude-opus-4-8`), so a record that names the running model finds its choice.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label"
+            ],
+            "type": "object"
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent": {
+            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
+          },
+          "effort": {
+            "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "The agent's permission mode, as its CLI names it (claude: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`,\n`bypassPermissions`; codex: `read-only`, `auto`, `full-access`); absent until known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "description": "The models `conversation.model` takes, as the running agent listed them; empty until it has, and for an\nagent that cannot list them.",
+            "items": {
+              "$ref": "#/$defs/ModelChoice"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "description": "The modes `conversation.mode` takes for this agent; empty when the agent has none (pi).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "End an extra agent terminal's conversation (experimental)",
       "toolset": "sessions"
     },
     {
@@ -2315,6 +2838,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2368,6 +2898,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2830,6 +3367,13 @@
           "status": {
             "$ref": "#/$defs/ConversationStatus"
           },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
             "format": "uint64",
@@ -2869,6 +3413,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3332,6 +3883,13 @@
           "status": {
             "$ref": "#/$defs/ConversationStatus"
           },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
             "format": "uint64",
@@ -3381,6 +3939,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -3843,6 +4408,13 @@
           "status": {
             "$ref": "#/$defs/ConversationStatus"
           },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
             "format": "uint64",
@@ -3885,6 +4457,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "text": {
             "default": "",
@@ -4352,6 +4931,13 @@
           "status": {
             "$ref": "#/$defs/ConversationStatus"
           },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
             "format": "uint64",
@@ -4380,13 +4966,20 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude and pi sessions and codex coding sessions have one so far). Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
+      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude and pi sessions and codex coding sessions have one so far). terminal picks an agent terminal opened beside the main agent (`session.open agent`), by name: each agent terminal has its own conversation, view and settings. Absent, it is the session's main agent. Events: conversation.item carries one changed item with the session, and terminal for an extra agent; conversation.changed carries the view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4849,6 +5442,13 @@
           "status": {
             "$ref": "#/$defs/ConversationStatus"
           },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
             "format": "uint64",
@@ -4877,7 +5477,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. Answers the conversation view.",
+      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. terminal switches an agent terminal opened beside the main agent, by name; only that terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. Answers the conversation view.",
       "input_schema": {
         "$defs": {
           "AgentView": {
@@ -4898,6 +5498,13 @@
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "view": {
             "$ref": "#/$defs/AgentView",
@@ -5364,6 +5971,13 @@
           },
           "status": {
             "$ref": "#/$defs/ConversationStatus"
+          },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "turn_started_at": {
             "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",

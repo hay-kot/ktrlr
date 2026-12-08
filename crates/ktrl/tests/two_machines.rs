@@ -5369,6 +5369,28 @@ fn two_machines_conversation_image() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_conversation_close() {
+    let c = Conversations::new();
+    let extra = json!({"address": "t2", "state": "live", "labels": {"ktrlr.session": SAME_ID, "ktrlr.role": "agent", "ktrlr.terminal": "claude-2", "ktrlr.agent_slot": "extra"}});
+    c.f.machines.remote.write_file("terminals.json", &json!([extra]).to_string());
+
+    let switched = c.ktrl("switch", &[&Fixture::qualified(), "conversation", "--terminal", "claude-2"]);
+    assert_eq!((switched["session"].as_str(), switched["terminal"].as_str(), switched["view"].as_str()), (Some("box/s-same0001"), Some("claude-2"), Some("conversation")), "{switched}");
+    assert_eq!(c.f.there()["props"]["conversations"]["claude-2"]["view"], "conversation", "the box's session keeps the extra's view");
+    assert_eq!(c.f.there()["props"].get("ktrlr.view"), None, "the main agent stays in its terminal");
+    assert_eq!(c.f.here()["props"].get("conversations"), None, "the local session with the same id must not change");
+    let shown = c.ktrl("show", &[&Fixture::qualified(), "--terminal", "claude-2"]);
+    assert_eq!((shown["machine"].as_str(), shown["view"].as_str()), (Some(REMOTE), Some("conversation")), "{shown}");
+
+    let closed = c.ktrl("close", &[&Fixture::qualified(), "claude-2"]);
+    assert_eq!((closed["session"].as_str(), closed["machine"].as_str(), closed["terminal"].as_str(), closed["view"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("claude-2"), Some("terminal")), "{closed}");
+    assert_eq!(c.f.there()["props"].get("conversations"), None, "the box forgot the extra's conversation");
+    let main = c.f.machines.local.run(&["conversation", "close", &Fixture::qualified(), "claude"]);
+    assert!(!main.status.success(), "the main agent has no close: {}", stderr(&main));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_conversation_interrupt() {
     let c = Conversations::new();
     c.ask();

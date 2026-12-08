@@ -1765,6 +1765,19 @@ a time. The switch moves the session's own agent (its terminal carries
 `ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
 <session> agent`) keeps running in its terminal and does not hold the switch.
 
+Each agent terminal of a coding session has its own conversation. Every daemon
+`conversation.*` op that names a session also takes `terminal`, the agent
+terminal's name (`pi-2`, `--terminal pi-2` in ktrl); without it, it is the
+session's main agent. An extra claude or pi starts with its own id (`--session-id`,
+kept on its terminal as `ktrlr.agent_session`), so its view never resumes the
+other agent's conversation in the same folder; an extra codex takes the newest
+thread no other agent of the session holds. The session keeps an extra's view,
+id and settings in `props.conversations.<name>`, so it comes back after a daemon
+restart. `conversation.close {session, terminal}` ends an extra's conversation
+and closes its terminal; a session stop ends every extra, and the next start
+brings back only the main agent. `conversation.changed` and `conversation.item`
+carry `terminal` for an extra.
+
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's
 stream-json and its own transcript under `~/.claude/projects`, codex's
@@ -1901,8 +1914,9 @@ doesn't show.
   before the person's messages, `* ` before tool calls (a tool's last output
   lines under it), the answers as written, and the status in brackets last
   (`[blocked] Waiting for your answer`). Its address is
-  `conversation/<session>`. `session.send` goes to the same conversation.
-- From the shell: `ktrl conversation show|switch|send|answer|interrupt|mode|image` (see
+  `conversation/<session>` (`conversation/<session>/<terminal>` for an extra
+  agent, with `terminal`). `session.send` goes to the same conversation.
+- From the shell: `ktrl conversation show|switch|send|answer|interrupt|mode|image|close` (see
   "The ktrl daemon"). `conversation.image <session> <image>` answers the bytes
   (base64) of an image an item names in its `images`.
 

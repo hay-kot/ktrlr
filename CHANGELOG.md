@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Features
+
+- [Backend only] Each agent terminal of a session can have its own conversation view, not only the session's own agent. A second claude or pi opened beside it starts with its own conversation, so its view never picks up the other agent's. The conversation ops take the agent terminal's name, the view comes back after a daemon restart, and `ktrl conversation close` ends an extra agent's conversation.
+
 #### Fixes
 
 - Moving a session's agent to the conversation view no longer closes a second agent opened beside it in the same session. Only the session's own agent moves, and a busy second agent no longer holds the switch.
