@@ -198,7 +198,12 @@ const SKILLS_REQUEST: u64 = u64::MAX;
 /// What a reply of ours answers.
 enum Pending {
     Initialize,
-    Thread { resumed: bool },
+    /// `paged` asked codex to leave the turns out, for `thread/turns/list` to page in.
+    Thread { resumed: bool, paged: bool },
+    /// A page of the resumed thread's turns.
+    Turns { thread: String },
+    /// The whole thread from `thread/read`, for a codex that has no `thread/turns/list`.
+    Hydrate { thread: String },
     Models,
     Skills,
     Turn,
@@ -213,8 +218,10 @@ pub(crate) struct Fold {
     resume: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
-    /// Messages sent before the thread was known.
+    /// Messages sent before the thread was known, or while its history still pages in.
     queued: Vec<(String, Attachments)>,
+    /// The resumed thread's history still arrives: a turn started now would land among it.
+    paging: bool,
     /// `cwd`, `approvalPolicy`, `sandbox` for `thread/start` and `thread/resume`.
     settings: Value,
     /// The model and effort every new turn asks for; none leaves codex's own choice.
@@ -231,7 +238,7 @@ impl Fold {
         let mut settings = thread_settings(command);
         settings["cwd"] = json!(cwd);
         let (model, effort) = command_choice(command);
-        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), settings, model, effort, news: ModelNews::default(), skills: HashMap::new() }
+        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), paging: false, settings, model, effort, news: ModelNews::default(), skills: HashMap::new() }
     }
 
     /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
@@ -253,23 +260,38 @@ impl Fold {
 
     /// The records that open the conversation: the handshake, then the thread once codex answers it.
     pub(crate) fn start(&mut self) -> Vec<Value> {
-        vec![self.request("initialize", json!({ "clientInfo": { "name": "ktrlr", "version": env!("CARGO_PKG_VERSION") } }), Pending::Initialize)]
+        vec![self.request("initialize", initialize_params(), Pending::Initialize)]
     }
 
-    fn open_thread(&mut self) -> Value {
+    /// A resumed thread's turns come in pages (`excludeTurns`, then `thread/turns/list`): codex deprecates the whole
+    /// history in one answer for paginated threads. `paged` false asks for it the old way.
+    fn open_thread(&mut self, paged: bool) -> Value {
         match self.resume.clone() {
             Some(thread) => {
                 let mut params = self.settings.clone();
                 params["threadId"] = json!(thread);
-                self.request("thread/resume", params, Pending::Thread { resumed: true })
+                if paged {
+                    params["excludeTurns"] = json!(true);
+                }
+                self.request("thread/resume", params, Pending::Thread { resumed: true, paged })
             }
-            None => self.request("thread/start", self.settings.clone(), Pending::Thread { resumed: false }),
+            None => self.request("thread/start", self.settings.clone(), Pending::Thread { resumed: false, paged: false }),
         }
     }
 
-    /// A message from the person: a new turn, or queued until the thread is known.
+    /// The thread's history is in: the messages that waited for it start their turns.
+    fn history_done(&mut self, items: &mut Transcript, thread: &str) -> Vec<Value> {
+        self.paging = false;
+        for item in &mut items.items {
+            settle(item);
+        }
+        let queued = std::mem::take(&mut self.queued);
+        queued.iter().map(|(text, attachments)| self.turn_start(thread, text, attachments)).collect()
+    }
+
+    /// A message from the person: a new turn, or queued until the thread is known and its history is in.
     pub(crate) fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        match self.thread.clone() {
+        match self.thread.clone().filter(|_| !self.paging) {
             Some(thread) => vec![self.turn_start(&thread, text, attachments)],
             None => {
                 self.queued.push((text.to_owned(), attachments.clone()));
@@ -314,10 +336,23 @@ impl Fold {
         if let Some(error) = record.get("error") {
             let message = error["message"].as_str().unwrap_or("codex refused the request").to_owned();
             return match pending {
+                // A codex older than paged history may refuse `excludeTurns`: ask again the old way before deciding the
+                // thread is gone.
+                Pending::Thread { resumed: true, paged: true } => (Vec::new(), Signal::None, vec![self.open_thread(false)]),
                 // A thread codex no longer has: start a new one rather than leave the person with no conversation.
-                Pending::Thread { resumed: true } => {
+                Pending::Thread { resumed: true, paged: false } => {
                     self.resume = None;
-                    (Vec::new(), Signal::None, vec![self.open_thread()])
+                    (Vec::new(), Signal::None, vec![self.open_thread(false)])
+                }
+                // A codex without `thread/turns/list`: read the whole thread the old way.
+                Pending::Turns { thread } => {
+                    let read = self.request("thread/read", json!({ "threadId": thread, "includeTurns": true }), Pending::Hydrate { thread });
+                    (Vec::new(), Signal::None, vec![read])
+                }
+                // No history to show; the conversation still goes on.
+                Pending::Hydrate { thread } => {
+                    tracing::warn!(thread = %thread, "codex answered no history for the resumed thread: {message}");
+                    (Vec::new(), Signal::None, self.history_done(items, &thread))
                 }
                 Pending::Other | Pending::Models | Pending::Skills => (Vec::new(), Signal::None, Vec::new()),
                 _ => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
@@ -326,7 +361,7 @@ impl Fold {
         let result = &record["result"];
         match pending {
             Pending::Initialize => {
-                let thread = self.open_thread();
+                let thread = self.open_thread(true);
                 self.pending.insert(MODELS_REQUEST, Pending::Models);
                 let models = json!({ "id": MODELS_REQUEST, "method": "model/list", "params": {} });
                 self.pending.insert(SKILLS_REQUEST, Pending::Skills);
@@ -343,7 +378,7 @@ impl Fold {
                 self.news.commands = Some(commands);
                 (Vec::new(), Signal::None, Vec::new())
             }
-            Pending::Thread { resumed } => {
+            Pending::Thread { resumed, paged } => {
                 let Some(thread) = result["thread"]["id"].as_str().map(str::to_owned) else {
                     return (Vec::new(), Signal::TurnDone { error: Some("codex answered no thread".into()) }, Vec::new());
                 };
@@ -354,10 +389,29 @@ impl Fold {
                 if resumed {
                     *items = Transcript::default();
                 }
+                // A codex that ignores `excludeTurns` answers the whole history here, as before paging.
+                let whole = result["thread"]["turns"].as_array().is_some_and(|t| !t.is_empty());
+                if resumed && paged && !whole {
+                    self.paging = true;
+                    let page = self.request("thread/turns/list", turns_page(&thread, None), Pending::Turns { thread: thread.clone() });
+                    return (Vec::new(), Signal::SessionId(thread), vec![page]);
+                }
                 let changed = history(items, &result["thread"]);
-                let queued = std::mem::take(&mut self.queued);
-                let out = queued.iter().map(|(text, attachments)| self.turn_start(&thread, text, attachments)).collect();
+                let out = self.history_done(items, &thread);
                 (changed, Signal::SessionId(thread), out)
+            }
+            Pending::Turns { thread } => {
+                let (changed, next) = page(items, result);
+                let out = match next {
+                    Some(cursor) => vec![self.request("thread/turns/list", turns_page(&thread, Some(&cursor)), Pending::Turns { thread })],
+                    None => self.history_done(items, &thread),
+                };
+                (changed, Signal::None, out)
+            }
+            Pending::Hydrate { thread } => {
+                let changed = history(items, &result["thread"]);
+                let out = self.history_done(items, &thread);
+                (changed, Signal::None, out)
             }
             Pending::Turn => {
                 if let Some(turn) = result["turn"]["id"].as_str() {
@@ -595,17 +649,23 @@ pub(crate) fn history(items: &mut Transcript, thread: &Value) -> Vec<String> {
     changed
 }
 
-/// The requests that read thread `id` with its turns and start nothing: the handshake, then `thread/read` once codex
-/// answers it. codex refuses a request before `initialize` is answered.
-pub(crate) const READ_INITIALIZE: u64 = 1;
-pub(crate) const READ_THREAD: u64 = 2;
-
-pub(crate) fn read_initialize() -> Value {
-    json!({ "id": READ_INITIALIZE, "method": "initialize", "params": { "clientInfo": { "name": "ktrlr", "version": env!("CARGO_PKG_VERSION") } } })
+pub(crate) fn initialize_params() -> Value {
+    json!({ "clientInfo": { "name": "ktrlr", "version": env!("CARGO_PKG_VERSION") } })
 }
 
-pub(crate) fn read_thread(id: &str) -> [Value; 2] {
-    [json!({ "method": "initialized", "params": {} }), json!({ "id": READ_THREAD, "method": "thread/read", "params": { "threadId": id, "includeTurns": true } })]
+/// `thread/turns/list` params for the page after `cursor`: oldest first, every item of each turn.
+pub(crate) fn turns_page(thread: &str, cursor: Option<&str>) -> Value {
+    let mut params = json!({ "threadId": thread, "itemsView": "full", "sortDirection": "asc" });
+    if let Some(cursor) = cursor {
+        params["cursor"] = json!(cursor);
+    }
+    params
+}
+
+/// Holds one `thread/turns/list` page of turns, settled. Answers the ids it put and the cursor of the next page, if any.
+pub(crate) fn page(items: &mut Transcript, result: &Value) -> (Vec<String>, Option<String>) {
+    let changed = history(items, &json!({ "turns": result["data"] }));
+    (changed, result["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned))
 }
 
 /// An item from history is finished: nothing in it streams or waits any more.
@@ -768,8 +828,10 @@ mod tests {
         let mut items = Transcript::default();
         fold.start();
         let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
-        assert_eq!((out[1]["method"].as_str(), out[1]["params"]["threadId"].as_str()), (Some("thread/resume"), Some("th-0")));
+        assert_eq!((out[1]["method"].as_str(), out[1]["params"]["threadId"].as_str(), out[1]["params"]["excludeTurns"].as_bool()), (Some("thread/resume"), Some("th-0"), Some(true)));
         let (_, _, out) = run(&mut fold, &mut items, json!({"id": 2, "error": {"code": -1, "message": "no rollout"}}));
+        assert_eq!((out[0]["method"].as_str(), out[0]["params"].get("excludeTurns")), (Some("thread/resume"), None), "an old codex may refuse excludeTurns: ask the old way first");
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "error": {"code": -1, "message": "no rollout"}}));
         assert_eq!(out[0]["method"], "thread/start", "a thread codex lost starts a new one");
         let turns = json!([{"id": "tu", "items": [
             {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "list files"}]},
@@ -777,12 +839,64 @@ mod tests {
             {"type": "commandExecution", "id": "x1", "command": "/bin/zsh -lc ls", "commandActions": [{"type": "listFiles", "command": "ls"}], "aggregatedOutput": "a\nb\n", "exitCode": 0, "status": "completed"},
             {"type": "commandExecution", "id": "x2", "command": "rm -rf b", "commandActions": [], "status": "declined"},
         ]}]);
-        let (changed, _, _) = run(&mut fold, &mut items, json!({"id": 3, "result": {"thread": {"id": "th-2", "turns": turns}}}));
+        let (changed, _, _) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "result": {"thread": {"id": "th-2", "turns": turns}}}));
         assert_eq!(changed, ["u1", "m1", "x1", "x2"]);
         assert_eq!(items.items[0].kind, ItemKind::User);
         let shell = items.items[2].tool.as_ref().unwrap();
         assert_eq!((shell.input["command"].as_str(), shell.output.as_str(), shell.status), (Some("ls"), "a\nb\n", ToolStatus::Done));
         assert_eq!(items.items[3].tool.as_ref().unwrap().status, ToolStatus::Denied);
+    }
+
+    fn turn(id: &str, text: &str) -> Value {
+        json!({"id": id, "items": [{"type": "agentMessage", "id": format!("m-{id}"), "text": text}]})
+    }
+
+    fn resumed(fold: &mut Fold, items: &mut Transcript) -> Vec<Value> {
+        fold.start();
+        run(fold, items, json!({"id": 1, "result": {}}));
+        let (_, signal, out) = run(fold, items, json!({"id": 2, "result": {"thread": {"id": "th-0", "turns": []}}}));
+        assert!(matches!(signal, Signal::SessionId(ref t) if t == "th-0"));
+        out
+    }
+
+    #[test]
+    fn a_resumed_thread_pages_its_history_and_holds_messages_until_it_is_in() {
+        let mut fold = Fold::new(Some("th-0".into()), "/w", "codex");
+        let mut items = Transcript::default();
+        let out = resumed(&mut fold, &mut items);
+        assert_eq!(out[0]["method"], "thread/turns/list");
+        assert_eq!(out[0]["params"], json!({"threadId": "th-0", "itemsView": "full", "sortDirection": "asc"}));
+        assert!(fold.send("next", &Attachments::default()).is_empty(), "a turn now would land among the history");
+        let (changed, _, more) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "result": {"data": [turn("t1", "first")], "nextCursor": "c2"}}));
+        assert_eq!(changed, ["m-t1"]);
+        assert_eq!((more[0]["method"].as_str(), more[0]["params"]["cursor"].as_str()), (Some("thread/turns/list"), Some("c2")));
+        let (_, _, done) = run(&mut fold, &mut items, json!({"id": more[0]["id"], "result": {"data": [turn("t2", "second")], "nextCursor": null}}));
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0]["method"].as_str(), done[0]["params"]["input"][0]["text"].as_str()), (Some("turn/start"), Some("next")), "the held message goes once the history is in");
+        let texts: Vec<&str> = items.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["first", "second"]);
+        assert_eq!(fold.send("again", &Attachments::default())[0]["method"], "turn/start");
+    }
+
+    #[test]
+    fn a_codex_without_paged_history_reads_the_whole_thread() {
+        let mut fold = Fold::new(Some("th-0".into()), "/w", "codex");
+        let mut items = Transcript::default();
+        let out = resumed(&mut fold, &mut items);
+        fold.send("next", &Attachments::default());
+        let (_, _, read) = run(&mut fold, &mut items, json!({"id": out[0]["id"], "error": {"code": -32601, "message": "unknown method"}}));
+        assert_eq!((read[0]["method"].as_str(), &read[0]["params"]), (Some("thread/read"), &json!({"threadId": "th-0", "includeTurns": true})));
+        let (changed, _, done) = run(&mut fold, &mut items, json!({"id": read[0]["id"], "result": {"thread": {"id": "th-0", "turns": [turn("t1", "first")]}}}));
+        assert_eq!(changed, ["m-t1"]);
+        assert_eq!(done[0]["method"], "turn/start");
+
+        let mut fold = Fold::new(Some("th-0".into()), "/w", "codex");
+        let mut items = Transcript::default();
+        fold.start();
+        run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        let (changed, _, out) = run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th-0", "turns": [turn("t1", "first")]}}}));
+        assert_eq!((changed, out.len()), (vec!["m-t1".to_owned()], 0), "a codex that ignores excludeTurns answers the whole thread: no paging");
+        assert_eq!(fold.send("next", &Attachments::default())[0]["method"], "turn/start");
     }
 
     #[test]

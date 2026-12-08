@@ -692,9 +692,10 @@ fn read_history(inner: &Arc<Inner>, session: &Session, command: &str, agent: Age
 /// How long a read waits for codex to start and answer `thread/read`.
 const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 
-/// The session's codex thread as codex itself answers `thread/read`, from a `codex app-server` that lives for this one
-/// request: the same command, flags and login as the session's agent, with no turn and no model call. A session with no
-/// thread on disk yet has no history.
+/// The session's codex thread as codex itself answers it, from a `codex app-server` that lives for this one read: the
+/// same command, flags and login as the session's agent, with no turn and no model call. It pages `thread/turns/list`,
+/// and asks `thread/read` for the whole thread when codex has no such method. A session with no thread on disk yet
+/// has no history.
 fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
@@ -704,7 +705,7 @@ fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
     let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot start {}: {e}", program(&command)))?;
-    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let (tx, rx) = std::sync::mpsc::channel::<Value>();
     std::thread::spawn(move || {
@@ -717,29 +718,61 @@ fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result
             }
         }
     });
-    let deadline = Instant::now() + HISTORY_DEADLINE;
-    let answer = |id: u64| -> Result<Value, String> {
+    let mut call = OneShot { stdin, replies: rx, next: 0, deadline: Instant::now() + HISTORY_DEADLINE };
+    let read = (|| {
+        call.ask("initialize", codex::initialize_params())?.map_err(|e| format!("codex refused initialize: {e}"))?;
+        call.tell("initialized")?;
+        let mut cursor: Option<String> = None;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let record = rx.recv_timeout(left).map_err(|_| "codex did not answer in time".to_owned())?;
-            if record["id"] == id {
-                return match record.get("error") {
-                    Some(error) => Err(error["message"].as_str().unwrap_or("codex refused the request").to_owned()),
-                    None => Ok(record["result"].clone()),
-                };
+            match call.ask("thread/turns/list", codex::turns_page(thread, cursor.as_deref()))? {
+                Ok(result) => match codex::page(&mut transcript, &result).1 {
+                    Some(next) => cursor = Some(next),
+                    None => return Ok(()),
+                },
+                Err(_) if cursor.is_none() => {
+                    let whole = call.ask("thread/read", json!({ "threadId": thread, "includeTurns": true }))?.map_err(|e| format!("codex refused thread/read: {e}"))?;
+                    codex::history(&mut transcript, &whole["thread"]);
+                    return Ok(());
+                }
+                Err(e) => return Err(format!("codex refused a later page of the thread: {e}")),
             }
         }
-    };
-    let mut write = |record: &Value| writeln!(stdin, "{record}").map_err(|e| format!("cannot write to codex: {e}"));
-    let read = write(&codex::read_initialize())
-        .and_then(|()| answer(codex::READ_INITIALIZE))
-        .and_then(|_| codex::read_thread(thread).iter().try_for_each(&mut write))
-        .and_then(|()| answer(codex::READ_THREAD));
-    drop(stdin);
+    })();
+    drop(call);
     let _ = child.kill();
     let _ = child.wait();
-    codex::history(&mut transcript, &read?["thread"]);
-    Ok(transcript)
+    read.map(|()| transcript)
+}
+
+/// One request at a time to a codex app-server, each answer awaited before the next request.
+struct OneShot {
+    stdin: ChildStdin,
+    replies: std::sync::mpsc::Receiver<Value>,
+    next: u64,
+    deadline: Instant,
+}
+
+impl OneShot {
+    fn tell(&mut self, method: &str) -> Result<(), String> {
+        writeln!(self.stdin, "{}", json!({ "method": method, "params": {} })).map_err(|e| format!("cannot write to codex: {e}"))
+    }
+
+    /// The outer error: codex is gone or slow. The inner one: codex answered with an error.
+    fn ask(&mut self, method: &str, params: Value) -> Result<Result<Value, String>, String> {
+        self.next += 1;
+        let id = self.next;
+        writeln!(self.stdin, "{}", json!({ "id": id, "method": method, "params": params })).map_err(|e| format!("cannot write to codex: {e}"))?;
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            let record = self.replies.recv_timeout(left).map_err(|_| "codex did not answer in time".to_owned())?;
+            if record["id"] == id {
+                return Ok(match record.get("error") {
+                    Some(error) => Err(error["message"].as_str().unwrap_or("codex refused the request").to_owned()),
+                    None => Ok(record["result"].clone()),
+                });
+            }
+        }
+    }
 }
 
 fn show(inner: &Arc<Inner>, reference: &str) -> Result<ConversationView, RpcError> {

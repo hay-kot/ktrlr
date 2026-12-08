@@ -8406,8 +8406,10 @@ fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
     assert_eq!(settled["item"]["text"], "abcd", "the turn's end settles the answer for clients too: {settled}");
 }
 
-/// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread,
-/// or `thread/read` for a read) and 3 (the first turn); its approval request is 0.
+/// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread) and 3
+/// (the first turn); its approval request is 0. `thread/resume` answers the whole thread, as a codex that ignores
+/// `excludeTurns` does. `thread/turns/list` answers two pages; once `$0.old` exists it is unknown, as in a codex from
+/// before paged history, and a read falls back to `thread/read`.
 const STUB_CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 while IFS= read -r line; do
@@ -8415,7 +8417,16 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
     *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[]}}}' ;;
     *'"method":"thread/resume"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-1","items":[{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]},{"type":"agentMessage","id":"m-1","text":"done"}]}]}}}' ;;
-    *'"method":"thread/read"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-0","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"an earlier question"}]},{"type":"commandExecution","id":"x-0","command":"ls","commandActions":[],"aggregatedOutput":"a.txt","exitCode":0,"status":"completed"},{"type":"agentMessage","id":"m-0","text":"an earlier answer"}]}]}}}' ;;
+    *'"method":"thread/turns/list"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      if [ -e "$0.old" ]; then printf '{"id":%s,"error":{"code":-32601,"message":"unknown method"}}\n' "$id"
+      else case "$line" in
+        *'"cursor":"c2"'*) printf '{"id":%s,"result":{"data":[{"id":"tu-0b","items":[{"type":"agentMessage","id":"m-0","text":"an earlier answer"}]}],"nextCursor":null}}\n' "$id" ;;
+        *) printf '{"id":%s,"result":{"data":[{"id":"tu-0a","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"an earlier question"}]},{"type":"commandExecution","id":"x-0","command":"ls","commandActions":[],"aggregatedOutput":"a.txt","exitCode":0,"status":"completed"}]}],"nextCursor":"c2"}}\n' "$id" ;;
+      esac; fi ;;
+    *'"method":"thread/read"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-0","items":[{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"an old question"}]},{"type":"agentMessage","id":"m-0","text":"an old answer"}]}]}}}\n' "$id" ;;
     *'"method":"turn/start"'*)
       printf '%s\n' '{"id":3,"result":{"turn":{"id":"tu-1"}}}'
       printf '%s\n' '{"method":"item/started","params":{"item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]}}}'
@@ -8463,6 +8474,14 @@ fn session_read_shows_a_codex_threads_history_before_the_view_opens_it() {
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["status"], Value::Null, "the session's agent did not start");
     conn.call("session.read", json!({"session": id})).unwrap();
     assert_eq!(started(), before + 1, "the history is read once");
+
+    // A codex from before paged history has no thread/turns/list: the read takes the whole thread from thread/read.
+    std::fs::write(bin.join("codex.old"), "").unwrap();
+    h.restart();
+    let mut conn = h.conn();
+    let read = conn.call("session.read", json!({"session": id})).unwrap();
+    assert_eq!(read["text"], "> an old question\n\nan old answer\n\n[stopped]", "{read}");
+    assert_eq!(read["complete"], true, "{read}");
 }
 
 #[test]
