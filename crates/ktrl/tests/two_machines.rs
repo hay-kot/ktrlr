@@ -5627,7 +5627,7 @@ impl Cloud {
 
     fn documents(&self) -> Vec<ktrlr_cloud_proto::Document> {
         let account = self.server().store().create_account("ada@example.com").unwrap();
-        self.server().store().documents(&account.id).unwrap()
+        self.server().store().documents(&account.id, &ktrlr_cloud_server::store::PageAt::first(1000)).unwrap().items
     }
 
     /// A reader's thread on the server document `document`, as the web makes one. Answers its id.
@@ -5636,7 +5636,8 @@ impl Cloud {
         let ada = store.create_account("ada@example.com").unwrap();
         let bea = store.create_account("bea@example.com").unwrap();
         let doc = store.owned_doc(&ada.id, document).unwrap().unwrap();
-        let line = doc.content.lines().position(|l| l.contains(quote)).unwrap() as u32 + 1;
+        let content = store.document_content(&ada.id, document).unwrap().unwrap();
+        let line = content.lines().position(|l| l.contains(quote)).unwrap() as u32 + 1;
         let anchor = ktrlr_cloud_proto::Anchor { start_line: line, end_line: line, quote: quote.into(), ..Default::default() };
         let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: body.into(), agent: None, person: false };
         let actor = ktrlr_cloud_server::threads::Actor { account_id: bea.id, token: None };
