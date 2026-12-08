@@ -3286,7 +3286,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   plugin is always on. `ktrl plugin show <plugin> [--machine box]` adds the index
   entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
   `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
-  machine only and write `plugins.json` in the config folder
+  machine only. `ktrl plugin mod-roots` lists the `mods` and `layouts` folders of this
+  computer's enabled plugins, which the app loads (local only). The switches live in
+  `plugins.json` in the config folder
   (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
   `overrides` gives a workspace this machine's agent command; a hand edit applies live, a
   bad one keeps the last good and writes `plugins.error`). A plugin that shows up in
