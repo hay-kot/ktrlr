@@ -18,7 +18,7 @@ pub struct Anchor {
 
 /// Moves each anchor from `prev` to `next`. `prev` is the version the anchors were placed on; `None` when that
 /// version is gone, so only the quote can find them.
-pub fn reanchor(prev: Option<&str>, next: &str, anchors: &[Anchor]) -> Vec<Anchor> {
+pub fn reanchor(prev: Option<&str>, next: &str, anchors: &[Anchor], html: bool) -> Vec<Anchor> {
     if anchors.is_empty() {
         return Vec::new();
     }
@@ -41,7 +41,13 @@ pub fn reanchor(prev: Option<&str>, next: &str, anchors: &[Anchor]) -> Vec<Ancho
                     hint = mapped;
                 }
             }
-            let source = source.get_or_insert_with(|| normalize_source(next));
+            let source = source.get_or_insert_with(|| {
+                if html {
+                    normalize_html(next)
+                } else {
+                    normalize_source(next)
+                }
+            });
             match source.find(&normalize_quote(&a.quote), hint) {
                 Some((start, end)) => {
                     a.start_line = start;
@@ -53,6 +59,17 @@ pub fn reanchor(prev: Option<&str>, next: &str, anchors: &[Anchor]) -> Vec<Ancho
             a
         })
         .collect()
+}
+
+/// The lines of an HTML document's source that hold the text a reader selected in the rendered page: `quote`, with
+/// up to [`comments.js`'s] 32 characters of page text on each side to tell repeated quotes apart. None when the
+/// source does not hold the text: a script wrote it.
+pub fn locate_html(content: &str, quote: &str, prefix: &str, suffix: &str) -> Option<(u32, u32)> {
+    normalize_html(content).find_in_context(
+        &normalize_quote(quote),
+        &normalize_quote(prefix),
+        &normalize_quote(suffix),
+    )
 }
 
 /// How many lines the reader numbers in `text`.
@@ -225,6 +242,142 @@ fn append_normalized(out: &mut String, s: &str, mut lines: Option<(&mut Vec<u32>
     }
 }
 
+/// The elements whose content a page does not show as text, as `comments.js` skips them.
+const HIDDEN: [&str; 5] = ["script", "style", "noscript", "template", "textarea"];
+/// Inline elements: a tag of one of these does not break the text around it, as a block's tag does.
+const INLINE: [&str; 26] = [
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q",
+    "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "label", "font",
+];
+
+/// HTML source under the [`normalize_quote`] rule, as its page reads: tags, comments and hidden elements' content
+/// dropped, a block tag counted as a break between words, character references decoded.
+fn normalize_html(src: &str) -> Normalized {
+    let mut out = Normalized {
+        text: String::new(),
+        line_of: Vec::new(),
+    };
+    let mut line: u32 = 1;
+    let mut rest = src;
+    while !rest.is_empty() {
+        let Some(lt) = rest.find('<') else {
+            out.push_text(rest, &mut line);
+            break;
+        };
+        out.push_text(&rest[..lt], &mut line);
+        rest = &rest[lt..];
+        let skipped = if rest.starts_with("<!--") {
+            rest.find("-->").map_or(rest.len(), |end| end + 3)
+        } else {
+            let end = rest.find('>').map_or(rest.len(), |end| end + 1);
+            let name = rest[1..end]
+                .trim_start_matches('/')
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if !INLINE.contains(&name.as_str()) {
+                out.word_break(line);
+            }
+            let opening = rest.as_bytes().get(1) != Some(&b'/');
+            if opening && HIDDEN.contains(&name.as_str()) {
+                // ASCII lowercasing keeps every byte offset, so `at` indexes `rest` too.
+                let close = format!("</{name}");
+                rest[end..]
+                    .to_ascii_lowercase()
+                    .find(&close)
+                    .map_or(rest.len(), |at| {
+                        let after = end + at;
+                        rest[after..]
+                            .find('>')
+                            .map_or(rest.len(), |gt| after + gt + 1)
+                    })
+            } else {
+                end
+            }
+        };
+        line += rest[..skipped].matches('\n').count() as u32;
+        rest = &rest[skipped..];
+    }
+    out
+}
+
+impl Normalized {
+    /// A run of text between tags, with its character references decoded, line by line.
+    fn push_text(&mut self, run: &str, line: &mut u32) {
+        for (i, part) in run.split('\n').enumerate() {
+            if i > 0 {
+                *line += 1;
+                self.word_break(*line);
+            }
+            append_normalized(
+                &mut self.text,
+                &decode_references(part),
+                Some((&mut self.line_of, *line)),
+            );
+        }
+    }
+
+    fn word_break(&mut self, line: u32) {
+        if !self.text.is_empty() && !self.text.ends_with(' ') {
+            self.text.push(' ');
+            self.line_of.push(line);
+        }
+    }
+}
+
+/// `&amp;`, `&#39;` and the like, as the page shows them; a soft hyphen shows as nothing. An unknown name stays as
+/// it is.
+fn decode_references(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('&') {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest[1..].find(';').map(|e| e + 1).filter(|e| *e <= 32);
+        let decoded = end.and_then(|end| {
+            let name = &rest[1..end];
+            if name == "shy" {
+                return Some((None, end + 1));
+            }
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "nbsp" => ' ',
+                _ => {
+                    let code = match name.strip_prefix('#') {
+                        Some(hex) if hex.starts_with(['x', 'X']) => {
+                            u32::from_str_radix(&hex[1..], 16).ok()
+                        }
+                        Some(dec) => dec.parse().ok(),
+                        None => None,
+                    }?;
+                    char::from_u32(code)?
+                }
+            };
+            Some((Some(c), end + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.extend(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.into()
+}
+
 /// The markup that starts a rendered block but is not its text: quote markers, a bullet or number, a heading's
 /// hashes and a task box. A selection across list items carries no "1." or "-". Hive matched it with
 /// `^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:\[[ xX]\][ \t]+)?`.
@@ -273,6 +426,49 @@ fn block_prefix_len(line: &str) -> usize {
 }
 
 impl Normalized {
+    /// The lines of the occurrence of `quote` whose surroundings share the most with `before` and `after`; the first
+    /// one on a tie. Whole-word occurrences win, as in [`Normalized::find`].
+    fn find_in_context(&self, quote: &str, before: &str, after: &str) -> Option<(u32, u32)> {
+        if quote.is_empty() {
+            return None;
+        }
+        let bytes = self.text.as_bytes();
+        let edge = |i: isize| i < 0 || i as usize >= bytes.len() || bytes[i as usize] == b' ';
+        for whole_words in [true, false] {
+            let mut best: Option<(usize, u32, u32)> = None;
+            let mut from = 0;
+            while let Some(found) = self.text[from..].find(quote) {
+                let at = from + found;
+                let end = at + quote.len();
+                from = at + self.text[at..].chars().next().map_or(1, char::len_utf8);
+                if whole_words && (!edge(at as isize - 1) || !edge(end as isize)) {
+                    continue;
+                }
+                let tail = self.text[..at]
+                    .trim_end()
+                    .bytes()
+                    .rev()
+                    .zip(before.bytes().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let head = self.text[end..]
+                    .trim_start()
+                    .bytes()
+                    .zip(after.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let score = tail + head;
+                if best.is_none_or(|(s, _, _)| score > s) {
+                    best = Some((score, self.line_of[at], self.line_of[end - 1]));
+                }
+            }
+            if let Some((_, start, end)) = best {
+                return Some((start, end));
+            }
+        }
+        None
+    }
+
     /// The lines of the match of `quote` nearest `hint`. Whole-word matches win over matches inside a word, so
     /// "one" does not land in "someone" when the word itself is there.
     fn find(&self, quote: &str, hint: u32) -> Option<(u32, u32)> {
@@ -409,13 +605,17 @@ mod tests {
             ),
         ];
         for (name, prev, next, input, want) in cases {
-            assert_eq!(reanchor(Some(prev), next, &[input]), vec![want], "{name}");
+            assert_eq!(
+                reanchor(Some(prev), next, &[input], false),
+                vec![want],
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn reanchor_without_anchors_is_empty() {
-        assert!(reanchor(Some("a"), "b", &[]).is_empty());
+        assert!(reanchor(Some("a"), "b", &[], false).is_empty());
     }
 
     #[test]
@@ -432,7 +632,7 @@ mod tests {
     fn a_gone_version_is_found_by_its_quote_not_its_stale_lines() {
         let next = "# Plan\n\nIntro.\n\nShip it on Friday.\n";
         assert_eq!(
-            reanchor(None, next, &[anchor(2, 2, "Ship it on Friday")]),
+            reanchor(None, next, &[anchor(2, 2, "Ship it on Friday")], false),
             vec![anchor(5, 5, "Ship it on Friday")]
         );
     }
@@ -466,5 +666,59 @@ mod tests {
         assert_eq!(line_count("a\nb"), 2);
         assert_eq!(line_count("a\nb\n"), 2);
         assert_eq!(line_count(""), 0);
+    }
+
+    const PAGE: &str = "<!doctype html>\n<html><head><title>Plan</title>\n<style>p { color: red }</style>\n<script>const ship = 'Ship it on Friday';</script></head>\n<body>\n<h1>Plan</h1>\n<p>We <b>ship</b> it on Mon&shy;day &amp; then\nrest.</p><p>Ship it on Friday.</p>\n<!-- Ship it on Friday -->\n<p>Ship it on Friday, again.</p>\n</body></html>\n";
+
+    #[test]
+    fn html_quotes_are_found_in_the_text_a_page_shows() {
+        // Tags inside the quote, an entity, and a line break between its words.
+        assert_eq!(
+            locate_html(PAGE, "ship it on Mon", "We", "day"),
+            Some((7, 7))
+        );
+        assert_eq!(locate_html(PAGE, "& then rest.", "", ""), Some((7, 8)));
+        // Script, style and comment text is not the page's: a quote only there is not found.
+        assert_eq!(locate_html(PAGE, "color red", "", ""), None);
+        assert_eq!(locate_html(PAGE, "const ship", "", ""), None);
+        // A repeated quote: the context picks which one.
+        assert_eq!(
+            locate_html(PAGE, "Ship it on Friday", "then rest.", "."),
+            Some((8, 8))
+        );
+        assert_eq!(
+            locate_html(PAGE, "Ship it on Friday", "", ", again."),
+            Some((10, 10))
+        );
+        assert_eq!(
+            locate_html(PAGE, "Ship it on Friday", "", ""),
+            Some((8, 8)),
+            "the first on a tie"
+        );
+        // Block tags break words; inline tags do not.
+        assert_eq!(locate_html("<p>a</p><p>b</p>", "a b", "", ""), Some((1, 1)));
+        assert_eq!(locate_html("<p>a</p><p>b</p>", "ab", "", ""), None);
+        assert_eq!(
+            locate_html("<p>w<b>or</b>d</p>", "word", "", ""),
+            Some((1, 1))
+        );
+        assert_eq!(
+            locate_html("<p>&#72;&#x69; &bogus; there</p>", "Hi bogus there", "", ""),
+            Some((1, 1))
+        );
+    }
+
+    #[test]
+    fn html_threads_follow_their_quote_through_a_push() {
+        let next = PAGE.replace(
+            "<h1>Plan</h1>",
+            "<h1>Plan</h1>\n<p>New intro.</p>\n<p>More.</p>",
+        );
+        // The line of the quote changed, so the line map does not hold it; the quote is found in the page text.
+        let moved = reanchor(None, &next, &[anchor(8, 8, "Ship it on Friday.")], true);
+        assert_eq!(moved, vec![anchor(10, 10, "Ship it on Friday.")]);
+        // Markdown rules would look in the script and find a quote only it has; HTML rules do not.
+        let gone = reanchor(None, &next, &[anchor(3, 3, "color red")], true);
+        assert!(gone[0].outdated);
     }
 }

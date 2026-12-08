@@ -219,13 +219,29 @@ pub struct SharedDocument {
     pub frame_url: Option<String>,
 }
 
-/// Where a thread sits in a Markdown document: 1-based source lines, front matter included, and the rendered text
-/// the reader selected. A push moves the lines; [`Thread::outdated`] says the quote is gone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Where a thread sits in a document: 1-based source lines, front matter included, and the rendered text the reader
+/// selected. A push moves the lines; [`Thread::outdated`] says the quote is gone.
+///
+/// In an HTML document the page's comment script also sends the text around the quote and the element that holds
+/// it, which find the quote again in the page; the server works out the lines from the quote and ignores the lines
+/// it was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
     pub start_line: u32,
     pub end_line: u32,
     pub quote: String,
+    /// Up to 32 characters of page text before the quote. HTML only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// Up to 32 characters of page text after the quote. HTML only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub suffix: String,
+    /// A CSS selector of the element that holds the quote, unique in the page when it was made; may be empty. HTML only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selector: String,
+    /// That element's tag name, lowercase. HTML only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
 }
 
 /// Who wrote a comment, as every reader may see it.

@@ -199,6 +199,7 @@ impl Store {
                 prev,
                 &push.sha256,
                 &push.content,
+                push.kind == DocumentKind::Html,
             )?,
             None => false,
         };

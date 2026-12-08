@@ -18,6 +18,10 @@ pub const MAX_THREADS_PER_DOCUMENT: i64 = 500;
 pub const MAX_COMMENTS_PER_THREAD: i64 = 200;
 pub const MAX_COMMENT_BYTES: usize = 8 * 1024;
 pub const MAX_QUOTE_CHARS: usize = 2000;
+/// An HTML anchor's page text on each side of the quote: the comment script sends 32 characters.
+const MAX_CONTEXT_BYTES: usize = 256;
+const MAX_SELECTOR_BYTES: usize = 1024;
+const MAX_TAG_BYTES: usize = 32;
 /// The longest agent badge a token may write under.
 pub const MAX_AGENT_CHARS: usize = 64;
 
@@ -59,7 +63,10 @@ impl Actor {
             if agent.is_some() {
                 return Err(invalid("a write is the person's or an agent's, not both"));
             }
-            return Ok(Actor { token: None, ..self });
+            return Ok(Actor {
+                token: None,
+                ..self
+            });
         }
         let Some(agent) = agent.map(str::trim) else {
             return Ok(self);
@@ -106,15 +113,6 @@ fn check_body(body: &str) -> Result<String, AuthError> {
 }
 
 fn check_anchor(doc: &Doc, anchor: &Anchor) -> Result<Anchor, AuthError> {
-    if doc.kind != DocumentKind::Markdown {
-        return Err(invalid(
-            "only Markdown documents take comments on their text; leave the anchor out for a general thread",
-        ));
-    }
-    let lines = line_count(&doc.content);
-    if anchor.start_line < 1 || anchor.end_line < anchor.start_line || anchor.end_line > lines {
-        return Err(invalid(format!("anchor lines are within 1..{lines}")));
-    }
     let quote = anchor.quote.trim();
     let chars = quote.chars().count();
     if chars == 0 || chars > MAX_QUOTE_CHARS {
@@ -122,11 +120,42 @@ fn check_anchor(doc: &Doc, anchor: &Anchor) -> Result<Anchor, AuthError> {
             "an anchor's quote is 1 to {MAX_QUOTE_CHARS} characters"
         )));
     }
+    let prefix = anchor_field("prefix", &anchor.prefix, MAX_CONTEXT_BYTES)?;
+    let suffix = anchor_field("suffix", &anchor.suffix, MAX_CONTEXT_BYTES)?;
+    let selector = anchor_field("selector", &anchor.selector, MAX_SELECTOR_BYTES)?;
+    let tag = anchor_field("tag", &anchor.tag, MAX_TAG_BYTES)?;
+    let (start_line, end_line) = match doc.kind {
+        // The page's text is not its source: the server finds the lines the quote sits on, so a push can move them.
+        DocumentKind::Html => anchor::locate_html(&doc.content, quote, &prefix, &suffix)
+            .ok_or_else(|| {
+                invalid("the selected text is not in the document's source: a script on the page wrote it")
+            })?,
+        DocumentKind::Markdown => {
+            let lines = line_count(&doc.content);
+            if anchor.start_line < 1 || anchor.end_line < anchor.start_line || anchor.end_line > lines {
+                return Err(invalid(format!("anchor lines are within 1..{lines}")));
+            }
+            (anchor.start_line, anchor.end_line)
+        }
+    };
     Ok(Anchor {
-        start_line: anchor.start_line,
-        end_line: anchor.end_line,
+        start_line,
+        end_line,
         quote: quote.to_owned(),
+        prefix,
+        suffix,
+        selector,
+        tag,
     })
+}
+
+fn anchor_field(name: &str, text: &str, max: usize) -> Result<String, AuthError> {
+    if text.len() > max {
+        return Err(invalid(format!(
+            "an anchor's {name} is at most {max} bytes"
+        )));
+    }
+    Ok(text.trim().to_owned())
 }
 
 /// The part of an email before the `@`, for an account with no display name.
@@ -172,7 +201,7 @@ struct ThreadRow {
 }
 
 const THREAD_COLUMNS: &str = "id, author_id, author_token, start_line, end_line, quote, outdated, resolved_at, \
-    resolved_by_id, resolved_by_token, created_at";
+    resolved_by_id, resolved_by_token, created_at, prefix, suffix, selector, tag";
 
 fn thread_row(r: &rusqlite::Row) -> rusqlite::Result<ThreadRow> {
     let start: Option<u32> = r.get(3)?;
@@ -188,6 +217,10 @@ fn thread_row(r: &rusqlite::Row) -> rusqlite::Result<ThreadRow> {
                 start_line,
                 end_line,
                 quote,
+                prefix: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+                suffix: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                selector: r.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                tag: r.get::<_, Option<String>>(14)?.unwrap_or_default(),
             }),
             _ => None,
         },
@@ -329,10 +362,14 @@ impl Store {
             Some(a) => (Some(a.start_line), Some(a.end_line), Some(a.quote.as_str())),
             None => (None, None, None),
         };
+        let html = |pick: fn(&Anchor) -> &str| anchor.as_ref().map(pick).filter(|v| !v.is_empty());
         tx.execute(
-            "INSERT INTO threads (id, document_id, author_id, author_token, start_line, end_line, quote, anchor_sha256, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, doc.document_id, actor.account_id, actor.token, start, end, quote, anchor.as_ref().map(|_| &current), now],
+            "INSERT INTO threads (id, document_id, author_id, author_token, start_line, end_line, quote, anchor_sha256, created_at, prefix, suffix, selector, tag)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                id, doc.document_id, actor.account_id, actor.token, start, end, quote, anchor.as_ref().map(|_| &current), now,
+                html(|a| &a.prefix), html(|a| &a.suffix), html(|a| &a.selector), html(|a| &a.tag)
+            ],
         )?;
         tx.execute(
             "INSERT INTO comments (id, thread_id, author_id, author_token, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -530,6 +567,7 @@ pub(crate) fn reanchor_threads(
     prev: &str,
     next_sha: &str,
     next: &str,
+    html: bool,
 ) -> rusqlite::Result<bool> {
     let mut stmt = tx.prepare(
         "SELECT id, start_line, end_line, quote, outdated, anchor_sha256 FROM threads
@@ -555,8 +593,8 @@ pub(crate) fn reanchor_threads(
     let (current, stale): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(_, sha)| sha == prev_sha);
     let current: Vec<anchor::Anchor> = current.into_iter().map(|(a, _)| a).collect();
     let stale: Vec<anchor::Anchor> = stale.into_iter().map(|(a, _)| a).collect();
-    let mut moved = anchor::reanchor(Some(prev), next, &current);
-    moved.extend(anchor::reanchor(None, next, &stale));
+    let mut moved = anchor::reanchor(Some(prev), next, &current, html);
+    moved.extend(anchor::reanchor(None, next, &stale, html));
     for a in &moved {
         tx.execute(
             "UPDATE threads SET start_line = ?2, end_line = ?3, outdated = ?4, anchor_sha256 = ?5 WHERE id = ?1",
@@ -649,6 +687,7 @@ mod tests {
                         start_line: line,
                         end_line: line,
                         quote: quote.into(),
+                        ..Anchor::default()
                     }),
                     body: body.into(),
                     agent: None,
@@ -863,7 +902,12 @@ mod tests {
         let agent = e.other.clone().badged(Some(" fix-login "), false).unwrap();
         assert_eq!(agent.token.as_deref(), Some("fix-login"));
         assert_eq!(
-            e.other.clone().badged(None, false).unwrap().token.as_deref(),
+            e.other
+                .clone()
+                .badged(None, false)
+                .unwrap()
+                .token
+                .as_deref(),
             Some("claude")
         );
         assert_eq!(

@@ -382,7 +382,7 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let bea = store.create_account("bea@example.com").unwrap();
     let doc = store.owned_doc(&ada.id, &document).unwrap().unwrap();
     let bea = ktrlr_cloud_server::threads::Actor { account_id: bea.id, token: None };
-    let anchor = ktrlr_cloud_proto::Anchor { start_line: 3, end_line: 3, quote: "Ship it on Friday.".into() };
+    let anchor = ktrlr_cloud_proto::Anchor { start_line: 3, end_line: 3, quote: "Ship it on Friday.".into(), ..Default::default() };
     let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: "Why Friday?".into(), agent: None, person: false };
     let thread = store.create_thread(&doc, &bea, &create, 1_000).unwrap();
 

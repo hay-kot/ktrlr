@@ -1671,3 +1671,122 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
         .to_owned();
     assert_eq!(client.get(&raw2, &from_frame).await.body, page2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn html_threads_anchor_in_the_page_text_and_follow_a_push() {
+    use ktrlr_cloud_proto::{
+        Anchor, DocumentKind, DocumentPush, DocumentPushed, Thread, ThreadCreate, ThreadList,
+    };
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let account = server.store().create_account("ada@example.com").unwrap();
+    let secret = server
+        .auth()
+        .mint_token(&account.id, "hub", Scope::Push, "")
+        .unwrap()
+        .0;
+    let ada = format!("Bearer {secret}");
+    let push = async |content: &str| -> DocumentPushed {
+        let body = serde_json::to_string(&DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: "plan.html".into(),
+            kind: DocumentKind::Html,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        })
+        .unwrap();
+        client
+            .call(
+                "PUT",
+                "/api/v1/documents",
+                &[("Authorization", &ada)],
+                &body,
+            )
+            .await
+            .json()
+    };
+    let v1 = "<!doctype html>\n<h1>Plan</h1>\n<p>Ship <b>it</b> on Friday.</p>\n<p>Ship it on Friday, again.</p>\n<script>document.body.append('Written by a script')</script>\n";
+    let doc = push(v1).await.document;
+    let threads = format!("/api/v1/documents/{}/threads", doc.id);
+    let create = async |anchor: Anchor| {
+        let body = serde_json::to_string(&ThreadCreate {
+            document_sha256: sha256_hex(v1.as_bytes()),
+            anchor: Some(anchor),
+            body: "Which Friday?".into(),
+            agent: None,
+            person: false,
+        })
+        .unwrap();
+        client
+            .call("POST", &threads, &[("Authorization", &ada)], &body)
+            .await
+    };
+
+    // The page sends the quote and its surroundings; the lines it sends are ignored, the server finds them.
+    let made = create(Anchor {
+        start_line: 99,
+        end_line: 99,
+        quote: "Ship it on Friday".into(),
+        prefix: "Plan".into(),
+        suffix: ".".into(),
+        selector: "body > p:nth-of-type(1)".into(),
+        tag: "p".into(),
+    })
+    .await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made: Thread = made.json();
+    let anchor = made.anchor.unwrap();
+    assert_eq!((anchor.start_line, anchor.end_line), (3, 3));
+    assert_eq!(anchor.prefix, "Plan");
+    assert_eq!(anchor.selector, "body > p:nth-of-type(1)");
+    assert_eq!(anchor.tag, "p");
+
+    // The context picks the second occurrence.
+    let second: Thread = create(Anchor {
+        quote: "Ship it on Friday".into(),
+        suffix: ", again.".into(),
+        ..Anchor::default()
+    })
+    .await
+    .json();
+    assert_eq!(second.anchor.unwrap().start_line, 4);
+
+    // Text only a script writes is not in the source: no lines to keep, so it is refused.
+    let scripted = create(Anchor {
+        quote: "Written by a script".into(),
+        ..Anchor::default()
+    })
+    .await;
+    assert_eq!(scripted.status, 400, "{}", scripted.body);
+    assert!(scripted.body.contains("script"), "{}", scripted.body);
+
+    // A push that moves the text moves the thread, context and all; one that drops it makes it outdated.
+    push(&v1.replace(
+        "<h1>Plan</h1>\n",
+        "<h1>Plan</h1>\n<p>Intro.</p>\n<p>More.</p>\n",
+    ))
+    .await;
+    let list: ThreadList = client
+        .get(&threads, &[("Authorization", &ada)])
+        .await
+        .json();
+    let moved = list.threads.iter().find(|t| t.id == made.id).unwrap();
+    assert!(!moved.outdated);
+    let anchor = moved.anchor.as_ref().unwrap();
+    assert_eq!((anchor.start_line, anchor.prefix.as_str()), (5, "Plan"));
+
+    push("<!doctype html>\n<h1>Plan</h1>\n<p>Ship it on Monday.</p>\n").await;
+    let list: ThreadList = client
+        .get(&threads, &[("Authorization", &ada)])
+        .await
+        .json();
+    assert!(list.threads.iter().all(|t| t.outdated));
+}

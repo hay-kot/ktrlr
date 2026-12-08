@@ -129,6 +129,12 @@ const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER documents_fts_gone AFTER DELETE ON documents BEGIN
         DELETE FROM documents_fts WHERE document_id = old.id;
     END;",
+    // 7: where a thread sits in an HTML page, as the page's comment script finds it again: the text around the quote
+    // and the element that held it. Null on Markdown threads.
+    "ALTER TABLE threads ADD COLUMN prefix TEXT;
+    ALTER TABLE threads ADD COLUMN suffix TEXT;
+    ALTER TABLE threads ADD COLUMN selector TEXT;
+    ALTER TABLE threads ADD COLUMN tag TEXT;",
 ];
 
 pub fn schema_version() -> u32 {
