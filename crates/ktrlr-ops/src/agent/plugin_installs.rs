@@ -1,0 +1,502 @@
+//! Installed plugins: read-only copies of one plugin folder of a collection that lives in a git repository or a folder, fetched at a
+//! `<plugin>-v<semver>` tag, a ref or the default branch into the machine's `plugins.installed` folder. Each machine trusts sources for
+//! itself, so an install on a machine that has not trusted the source waits for the person there.
+
+use clap::Args;
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::agent::plugins::PluginRow;
+use crate::core::machines::{LOCAL, MachineStatus};
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "plugins";
+
+/// The message of the refusal an agent gets for installing, updating or removing a plugin, or for trusting a source.
+pub const PERSON_ONLY: &str = "installing plugins and trusting their sources is the person's call";
+/// Its hint.
+pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin install|update|pin|remove, or ktrl plugin source trust|untrust";
+
+fn local() -> String {
+    LOCAL.to_owned()
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+fn check(machine: &str, what: &str, value: &str) -> Result<(), RpcError> {
+    if machine.trim().is_empty() {
+        return Err(invalid("give the machine's name"));
+    }
+    if value.trim().is_empty() {
+        return Err(invalid(format!("give the {what}")));
+    }
+    Ok(())
+}
+
+/// A workspace an installed plugin brings, and the agent command it starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AddedWorkspace {
+    pub name: String,
+    pub command: String,
+}
+
+/// A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AddedWorkflow {
+    pub name: String,
+    pub nodes: Vec<String>,
+}
+
+/// What a plugin adds to a machine, for the person to read before they trust its source.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginAdds {
+    pub workspaces: Vec<AddedWorkspace>,
+    pub workflows: Vec<AddedWorkflow>,
+    /// The workspace schedules it brings, as `<workspace>#<schedule>`.
+    pub schedules: Vec<String>,
+    /// MCP servers its plugin.yaml defines.
+    pub mcps: Vec<String>,
+    pub mods: Vec<String>,
+    pub skills: Vec<String>,
+    /// Executables its plugin.yaml puts on PATH.
+    pub bin: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InstallIn {
+    /// The machine that installs it. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// `<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.
+    /// The source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts.
+    #[arg(index = 1)]
+    pub spec: String,
+    /// The id it gets on the machine, when another plugin there holds its name.
+    #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+    #[arg(long = "as")]
+    pub as_id: Option<String>,
+}
+
+impl Validate for InstallIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "plugin to install: <plugin>@<source>", &self.spec)
+    }
+}
+
+/// An install that waits for the person to trust its source on the machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TrustRequest {
+    /// The source as resolved: a git URL or a folder on the machine.
+    pub source: String,
+    /// The key trust is recorded under.
+    pub source_key: String,
+    /// The source's collection name.
+    pub collection: String,
+    pub adds: PluginAdds,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InstallOut {
+    pub machine: String,
+    /// The plugin's id on the machine.
+    pub plugin: String,
+    /// The plugin's row once installed. None while it waits for trust.
+    #[serde(default)]
+    pub row: Option<PluginRow>,
+    /// Set when the machine does not trust the source yet: nothing is installed, and the request waits as a pending row of
+    /// plugin_source.list until the person trusts the source there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_trust: Option<TrustRequest>,
+}
+
+pub struct PluginInstall;
+
+impl Op for PluginInstall {
+    const SPEC: Spec = Spec {
+        name: "plugin.install",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Install a plugin from a git repository or a folder onto a machine",
+        guidance: "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. \
+                   Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. \
+                   A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. \
+                   Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = InstallIn;
+    type Out = InstallOut;
+}
+
+/// One source a machine knows: one it trusts, or one an install named.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceRow {
+    pub machine: String,
+    /// The source: a git URL or a folder on the machine.
+    pub source: String,
+    /// The key trust is recorded under: one per repository, whichever URL form named it.
+    pub key: String,
+    /// The source's collection name, once read. Installs may name the source by it.
+    #[serde(default)]
+    pub name: Option<String>,
+    pub trusted: bool,
+    /// Ids waiting for the person to trust the source on the machine.
+    pub pending: Vec<String>,
+    /// Ids installed from it.
+    pub installed: Vec<String>,
+    /// Ids removed from the machine on purpose with plugin.remove and not installed since.
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SourceListIn {
+    /// Only this machine's sources. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for SourceListIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SourceListOut {
+    pub sources: Vec<SourceRow>,
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct PluginSourceList;
+
+impl Op for PluginSourceList {
+    const SPEC: Spec = Spec {
+        name: "plugin_source.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the plugin sources each machine trusts or has installs waiting on",
+        guidance: "Each machine trusts sources for itself. A row is a source the machine trusts, installed from, or has an install waiting on: pending names the ids that wait for the person to trust it there. \
+                   The list merges every linked machine; machine narrows it.",
+    };
+    type In = SourceListIn;
+    type Out = SourceListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SourceRef {
+    /// The machine whose trust changes. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.
+    #[arg(index = 1)]
+    pub source: String,
+}
+
+impl Validate for SourceRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "source", &self.source)
+    }
+}
+
+/// An install a trust released that did not go through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FailedInstall {
+    /// The plugin's id on the machine.
+    pub plugin: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TrustOut {
+    pub source: SourceRow,
+    /// The pending installs the trust released, installed now.
+    #[serde(default)]
+    pub installed: Vec<PluginRow>,
+    /// Released installs that failed; they stay pending.
+    #[serde(default)]
+    pub failed: Vec<FailedInstall>,
+}
+
+pub struct PluginSourceTrust;
+
+impl Op for PluginSourceTrust {
+    const SPEC: Spec = Spec {
+        name: "plugin_source.trust",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Trust a plugin source on a machine and run the installs that waited for it",
+        guidance: "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. \
+                   Later installs and updates from the source run without asking. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = SourceRef;
+    type Out = TrustOut;
+}
+
+pub struct PluginSourceUntrust;
+
+impl Op for PluginSourceUntrust {
+    const SPEC: Spec = Spec {
+        name: "plugin_source.untrust",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop trusting a plugin source on a machine",
+        guidance: "Removes the source's trust on that machine and drops the installs waiting on it. Plugins already installed from it stay and keep running; installing or updating from it asks for trust again. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = SourceRef;
+    type Out = SourceRow;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogRow {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// The id it is installed as on the machine, if it is.
+    #[serde(default)]
+    pub installed: Option<String>,
+    /// Why it cannot be installed: an outside path or a bad entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CatalogOut {
+    pub machine: String,
+    pub source: String,
+    /// The source's collection name.
+    pub name: String,
+    /// The commit of the default branch it was read at. None for a folder that is not a git repository.
+    #[serde(default)]
+    pub commit: Option<String>,
+    pub trusted: bool,
+    pub plugins: Vec<CatalogRow>,
+}
+
+pub struct PluginCatalog;
+
+impl Op for PluginCatalog {
+    const SPEC: Spec = Spec {
+        name: "plugin.catalog",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the plugins a source offers, read from its index on its default branch",
+        guidance: "The machine reads the source's ktrlr-plugins.yaml (for git, at the default branch's newest commit) and answers each plugin with its description and version, the id it is installed as there, and a problem for one that cannot be installed (an outside path). \
+                   Nothing is installed or trusted.",
+    };
+    type In = SourceRef;
+    type Out = CatalogOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct VersionsIn {
+    /// The machine that asks the source. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// An installed plugin's id, or `<plugin>@<source>`.
+    #[arg(index = 1)]
+    pub plugin: String,
+}
+
+impl Validate for VersionsIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "installed plugin's id, or <plugin>@<source>", &self.plugin)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionsOut {
+    pub machine: String,
+    /// The plugin's name in the source.
+    pub plugin: String,
+    pub source: String,
+    /// The versions with a `<plugin>-v<version>` tag, oldest first.
+    pub versions: Vec<String>,
+    /// The version installed on the machine, if it is installed.
+    #[serde(default)]
+    pub installed: Option<String>,
+}
+
+pub struct PluginVersions;
+
+impl Op for PluginVersions {
+    const SPEC: Spec = Spec {
+        name: "plugin.versions",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the tagged versions of a plugin in its source",
+        guidance: "Answers the versions of the plugin's `<plugin>-v<semver>` tags in its source, oldest first, and the one installed on the machine. A folder that is not a git repository has none.",
+    };
+    type In = VersionsIn;
+    type Out = VersionsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct UpdateIn {
+    /// The machine that holds the plugin. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The installed plugin's id.
+    #[arg(index = 1)]
+    pub plugin: String,
+    /// Fetch this version's tag instead, older or newer, and pin it there. Default: the newest tag for a pinned plugin, the default
+    /// branch for one that follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Replace a copy that was edited by hand. Without it the update is refused and names the edited files.
+    #[serde(default)]
+    #[arg(long)]
+    pub force: bool,
+    /// Stop the plugin's live chats first. Without it the update is refused while any runs, and names them.
+    #[serde(default)]
+    #[arg(long)]
+    pub stop: bool,
+}
+
+impl Validate for UpdateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "installed plugin's id", &self.plugin)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateOut {
+    pub plugin: PluginRow,
+    /// The version or commit before and after.
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    /// Whether the copy changed: false when the source had nothing new.
+    pub changed: bool,
+    /// The chats --stop ended.
+    #[serde(default)]
+    pub stopped: Vec<String>,
+}
+
+pub struct PluginUpdate;
+
+impl Op for PluginUpdate {
+    const SPEC: Spec = Spec {
+        name: "plugin.update",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Update an installed plugin, or move it to another version",
+        guidance: "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. \
+                   Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. \
+                   Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = UpdateIn;
+    type Out = UpdateOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PinIn {
+    /// The machine that holds the plugin. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The installed plugin's id.
+    #[arg(index = 1)]
+    pub plugin: String,
+    /// false lets it follow the source's default branch again on the next update.
+    #[serde(default = "pinned")]
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+    pub on: bool,
+}
+
+fn pinned() -> bool {
+    true
+}
+
+impl Validate for PinIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "installed plugin's id", &self.plugin)
+    }
+}
+
+pub struct PluginPin;
+
+impl Op for PluginPin {
+    const SPEC: Spec = Spec {
+        name: "plugin.pin",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Pin an installed plugin to what it has now, or let it follow its source's default branch",
+        guidance: "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = PinIn;
+    type Out = PluginRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RemoveIn {
+    /// The machine that holds the plugin. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The installed plugin's id.
+    #[arg(index = 1)]
+    pub plugin: String,
+    /// Stop the plugin's live chats first. Without it the removal is refused while any runs, and names them.
+    #[serde(default)]
+    #[arg(long)]
+    pub stop: bool,
+    /// Also delete its state and run folders on the machine. Its inboxes, items and Drive folders stay either way.
+    #[serde(default)]
+    #[arg(long)]
+    pub purge: bool,
+}
+
+impl Validate for RemoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "installed plugin's id", &self.plugin)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveOut {
+    pub machine: String,
+    /// The removed plugin's id.
+    pub plugin: String,
+    /// The chats --stop ended.
+    #[serde(default)]
+    pub stopped: Vec<String>,
+    /// Whether its state and run folders were deleted.
+    pub purged: bool,
+}
+
+pub struct PluginRemove;
+
+impl Op for PluginRemove {
+    const SPEC: Spec = Spec {
+        name: "plugin.remove",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Remove an installed plugin from a machine",
+        guidance: "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. \
+                   Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = RemoveIn;
+    type Out = RemoveOut;
+}

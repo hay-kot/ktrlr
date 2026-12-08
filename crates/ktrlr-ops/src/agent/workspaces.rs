@@ -87,6 +87,10 @@ pub struct WorkspaceRow {
     pub plugin: Option<String>,
     /// The workspace folder, on its machine.
     pub path: String,
+    /// For a workspace of an installed plugin, whose folder is a read-only copy: the folder on that machine where its chats start and its
+    /// generated and agent files go. It stays the same across updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_path: Option<String>,
     /// The agent command template. An external workspace shows this machine's override when daemon.json sets one.
     pub command: String,
     pub mcps: Vec<String>,

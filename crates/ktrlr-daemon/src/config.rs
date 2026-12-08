@@ -123,6 +123,9 @@ pub struct PluginsConfig {
     /// Absent: the daemon makes a default collection and writes it here. `[]`: no collections. An entry that is empty, not absolute or
     /// listed twice is not refused here: it shows as a problem on its own row and the rest load, so one bad entry never rejects the file.
     pub collections: Option<Vec<String>>,
+    /// Where `plugin.install` puts the copies it fetches, one folder per source collection. `~` expands. Default: `plugins` in the data
+    /// home. A copy keeps the folder it was installed into, so a change here applies to the next install or update.
+    pub installed: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -549,6 +552,11 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         && !crate::paths::expand_home(root).is_absolute()
     {
         return Err(format!("{}: drive.root {root:?} must be an absolute path or start with ~", path.display()));
+    }
+    if let Some(dir) = &config.plugins.installed
+        && !crate::paths::expand_home(dir.trim()).is_absolute()
+    {
+        return Err(format!("{}: plugins.installed {dir:?} must be an absolute path or start with ~", path.display()));
     }
     crate::rules::validate(&config.rules, &config.agents).map_err(|reason| format!("{}: {reason}", path.display()))?;
     for (agent, wiring) in &config.agent_wiring {

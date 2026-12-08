@@ -11,6 +11,7 @@ pub mod drive;
 pub mod memory;
 pub mod pieces;
 pub mod plugin_bindings;
+pub mod plugin_installs;
 pub mod plugin_secrets;
 pub mod plugins;
 pub mod repos;

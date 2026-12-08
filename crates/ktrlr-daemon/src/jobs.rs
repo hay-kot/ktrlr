@@ -51,6 +51,13 @@ fn all_jobs(inner: &Arc<Inner>) -> Vec<Job> {
     jobs
 }
 
+/// Switches on every job of `plugin` that has no switch here yet: an install or update through this machine's op is the person's act.
+pub(crate) fn switch_on_jobs_of(inner: &Arc<Inner>, plugin: &str) {
+    let jobs = all_jobs(inner);
+    let pieces: Vec<Piece> = jobs.iter().map(Job::piece).filter(|piece| plugins::owner_of(inner, *piece).as_deref() == Some(plugin)).collect();
+    plugins::made_here(inner, &pieces);
+}
+
 fn row(inner: &Inner, job: &Job) -> JobRow {
     let piece = job.piece();
     let state = plugins::job_state(inner, piece);

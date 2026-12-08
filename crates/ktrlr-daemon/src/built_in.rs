@@ -89,7 +89,7 @@ pub(crate) fn folder(inner: &Arc<Inner>, root: &Path) -> Option<PluginFolder> {
     };
     let removed = crate::plugins::built_in_removed(inner).unwrap_or_else(|| adopt_seed_marker(inner, root));
     let removed = removed.iter().filter_map(|piece| piece.strip_prefix("workspace:")).map(str::to_owned).collect();
-    Some(PluginFolder { plugin: BUILT_IN_PLUGIN.to_owned(), folder, default: false, outside: false, mcps: None, removed })
+    Some(PluginFolder { plugin: BUILT_IN_PLUGIN.to_owned(), folder, default: false, outside: false, mcps: None, removed, run_root: None })
 }
 
 /// The pieces an old root's seed marker says this machine has had. A root that lists the Ktrlr workspace has its own copy of it, or

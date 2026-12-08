@@ -49,6 +49,11 @@ pub struct WorkspaceStatus {
     /// The plugin whose folder holds it; `None` for the root's own workspaces.
     pub plugin: Option<String>,
     pub path: PathBuf,
+    /// Where its chats start and its files are generated: `path`, or for an installed plugin's workspace its run folder, so the
+    /// installed copy stays as it was fetched.
+    pub run_path: PathBuf,
+    /// In an installed plugin: ktrlr reads it and never writes `path`.
+    pub installed: bool,
     pub workspace: Option<Workspace>,
     pub error: Option<String>,
 }
@@ -180,6 +185,9 @@ pub struct PluginFolder {
     /// Names under its `workspaces/` that this machine removed: they do not load. Only the built-in plugin has any, since its
     /// folder is rewritten from the binary and a delete there would not stick.
     pub removed: Vec<String>,
+    /// Set for an installed plugin, whose folder is a read-only copy: each workspace `<name>` runs in `<run_root>/<name>`, where its
+    /// generated files and its agents' files go.
+    pub run_root: Option<PathBuf>,
 }
 
 /// The built-in plugin's name. `<this>:<name>` and a bare name nothing else holds select its skill packages, then a shipped skill.
@@ -277,6 +285,11 @@ impl Store {
         if let Some(mut status) = load_status(key.clone(), path, true) {
             status.external = external;
             status.plugin = Some(plugin.plugin.clone());
+            if let Some(run_root) = &plugin.run_root {
+                let name = status.path.file_name().map(PathBuf::from).unwrap_or_default();
+                status.run_path = run_root.join(name);
+                status.installed = true;
+            }
             self.statuses.insert(key, status);
         }
     }
@@ -375,8 +388,11 @@ impl Store {
         let skills = self.resolve_skills(status, workspace, shipped)?;
         let servers = self.resolve_servers(status, workspace);
         self.refuse_leaks(dir, workspace, &servers.servers, &skills.skills)?;
+        if status.installed {
+            prepare_run_folder(&status.path, &status.run_path)?;
+        }
         let mut outcome = generate(&GenerateInput {
-            dir: &status.path,
+            dir: &status.run_path,
             workspace,
             servers: &servers.servers,
             skills: &skills.skills,
@@ -786,8 +802,23 @@ fn load_entry(root: &Path, entry: &fs::DirEntry, statuses: &mut BTreeMap<String,
         Ok(_) => {}
         Err(e) => {
             let error = format!("cannot read {}: {e}", path.display());
-            statuses.insert(name.clone(), WorkspaceStatus { dir: name, external: false, plugin: None, path, workspace: None, error: Some(error) });
+            statuses.insert(name.clone(), WorkspaceStatus { dir: name, external: false, plugin: None, run_path: path.clone(), path, installed: false, workspace: None, error: Some(error) });
         }
+    }
+}
+
+/// Makes the run folder of an installed workspace and gives it the copy's `AGENTS.md`, which the generator then imports
+/// `AGENTS.gen.md` into there. The copy itself is never written.
+fn prepare_run_folder(copy: &Path, run: &Path) -> Result<(), Error> {
+    crate::fsx::create_dir_all_private(run).map_err(|e| Error::io(format!("create run folder {}", run.display()), e))?;
+    let (authored, there) = (copy.join(crate::agents::AGENTS_FILE), run.join(crate::agents::AGENTS_FILE));
+    match fs::read(&authored) {
+        Ok(text) => crate::fsx::write_if_different(&there, &text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::remove_file(&there) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::io(format!("remove {}", there.display()), e)),
+            _ => Ok(()),
+        },
+        Err(e) => Err(Error::io(format!("read {}", authored.display()), e)),
     }
 }
 
@@ -808,7 +839,9 @@ fn load_status(key: String, path: PathBuf, required: bool) -> Option<WorkspaceSt
         dir: key,
         external: false,
         plugin: None,
+        run_path: path.clone(),
         path,
+        installed: false,
         workspace,
         error,
     })
@@ -965,7 +998,7 @@ mod tests {
         write_workspace(&root, "a", "Alpha");
         let elsewhere = tempfile::tempdir().unwrap();
         write_workspace(elsewhere.path(), "outside", "Outside");
-        let plugins = [PluginFolder { plugin: "out".into(), folder: elsewhere.path().join("outside"), default: false, outside: true, mcps: None, removed: Vec::new() }];
+        let plugins = [PluginFolder { plugin: "out".into(), folder: elsewhere.path().join("outside"), default: false, outside: true, mcps: None, removed: Vec::new(), run_root: None }];
         let good = Store::load(&root).with_plugins(&plugins);
         assert!(good.root_error().is_none());
 
@@ -1170,11 +1203,11 @@ mod tests {
         let folder_plugin_with_top = plugins.path().join("top");
         write_workspace(plugins.path(), "top", "Not a workspace");
         let folders = [
-            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false, mcps: None, removed: Vec::new() },
-            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false, mcps: None, removed: Vec::new() },
-            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true, mcps: None, removed: Vec::new() },
-            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false, mcps: None, removed: Vec::new() },
-            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true, mcps: None, removed: Vec::new() },
+            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false, mcps: None, removed: Vec::new(), run_root: None },
+            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false, mcps: None, removed: Vec::new(), run_root: None },
+            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true, mcps: None, removed: Vec::new(), run_root: None },
+            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false, mcps: None, removed: Vec::new(), run_root: None },
+            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true, mcps: None, removed: Vec::new(), run_root: None },
         ];
         let store = Store::load(root.path()).with_plugins(&folders);
 
@@ -1215,7 +1248,7 @@ mod tests {
 
     fn plugin_folder(plugin: &str, folder: &Path, mcps: &str) -> PluginFolder {
         let mcps: Option<serde_json::Value> = serde_yaml::from_str(mcps).unwrap();
-        PluginFolder { plugin: plugin.into(), folder: folder.to_owned(), default: false, outside: false, mcps, removed: Vec::new() }
+        PluginFolder { plugin: plugin.into(), folder: folder.to_owned(), default: false, outside: false, mcps, removed: Vec::new(), run_root: None }
     }
 
     #[test]

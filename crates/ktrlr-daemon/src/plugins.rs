@@ -15,7 +15,7 @@ use std::time::Duration;
 use ::plugins::index::{self, BUILT_IN};
 use ::plugins::scan::Plugin;
 use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
-use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState};
+use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::config_file::{self, Watch};
 use crate::paths::expand_home;
-use crate::plugin_db::{Defaults, PluginDb, Seen};
+use crate::plugin_db::{Defaults, Install, PluginDb, Seen};
 use crate::config::Config;
 use crate::{Caller, Inner, Router, config, lock};
 
@@ -87,6 +87,8 @@ struct View {
     switches: StateFile,
     switches_error: Option<String>,
     defaults: Defaults,
+    /// What this machine installed, by id, as `plugins.db` has it.
+    installs: BTreeMap<String, Install>,
     /// A job that failed, by plugin and piece. Part of the rows, set by the part of the daemon that runs the job.
     job_problems: BTreeMap<(String, String), String>,
     /// A piece file that does not load, by plugin and piece. The loader of that kind of piece replaces all of its own at once.
@@ -207,8 +209,15 @@ pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::Plugi
             outside: plugin.entry.get("path").is_some(),
             mcps: plugin.manifest.as_ref().and_then(|manifest| manifest.get("mcps")).cloned(),
             removed: Vec::new(),
+            run_root: (plugin.origin == ::plugins::Origin::Installed).then(|| run_root(inner, &plugin.name)),
         })
         .collect()
+}
+
+/// Where the workspaces of installed plugin `id` run on this machine: `plugin-state/<id>/workspaces`. Its path stays the same across
+/// updates, so a chat that ended before an update still resumes in its folder.
+pub(crate) fn run_root(inner: &Inner, id: &str) -> PathBuf {
+    crate::plugin_bindings::state_folder(inner, id).join(::workspaces::store::PLUGIN_WORKSPACES)
 }
 
 /// A job the daemon runs on a timer, as the plugin that owns it sees it.
@@ -421,6 +430,10 @@ fn explicit(view: &View, name: &str) -> Option<bool> {
 }
 
 fn default_enabled(view: &View, plugin: &Plugin) -> Option<bool> {
+    // Installing is the person's act, so a copy with no switch of its own runs.
+    if plugin.origin == ::plugins::Origin::Installed {
+        return Some(true);
+    }
     view.defaults.get(&(path_text(&plugin.collection_path), plugin.name.clone())).copied()
 }
 
@@ -448,7 +461,11 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
         machine: LOCAL.to_owned(),
         name: plugin.name.clone(),
         collection: Some(plugin.collection.clone()),
-        origin: if plugin.origin == ::plugins::Origin::Mine { PluginOrigin::Mine } else { PluginOrigin::Collection },
+        origin: match plugin.origin {
+            ::plugins::Origin::Mine => PluginOrigin::Mine,
+            ::plugins::Origin::Collection => PluginOrigin::Collection,
+            ::plugins::Origin::Installed => PluginOrigin::Installed,
+        },
         version: plugin.version.clone(),
         description: plugin.description.clone(),
         path: if plugin.folder.as_os_str().is_empty() { String::new() } else { path_text(&plugin.folder) },
@@ -457,6 +474,13 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
         new: explicit(view, &plugin.name).is_none() && default_enabled(view, plugin) == Some(false),
         state,
         problems,
+        installed: (plugin.origin == ::plugins::Origin::Installed).then(|| view.installs.get(&plugin.name)).flatten().map(|install| InstalledFrom {
+            source: install.source.clone(),
+            plugin: install.plugin.clone(),
+            git_ref: install.git_ref.clone(),
+            commit: install.commit.clone(),
+            pinned: install.pinned,
+        }),
     }
 }
 
@@ -474,6 +498,7 @@ fn built_in_row() -> PluginRow {
         new: false,
         state: PluginState::Ok,
         problems: Vec::new(),
+        installed: None,
     }
 }
 
@@ -664,7 +689,11 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         (view.last_good.clone(), view.switches.clone())
     };
     let sources = sources(&raw_list, &mut last_good);
-    let registry = ::plugins::scan(&sources);
+    let installs: BTreeMap<String, Install> = lock(&runtime.db).installs().unwrap_or_else(|e| {
+        tracing::error!(error = %e, "cannot read the installs in plugins.db");
+        Vec::new()
+    }).into_iter().map(|install| (install.id.clone(), install)).collect();
+    let registry = ::plugins::scan::scan_all(&sources, &installs.values().map(installed_copy).collect::<Vec<_>>());
     let (switches, switches_error) = read_switches(&inner.options.paths.config_home, &previous_switches);
     let defaults = {
         let listed: Vec<(String, String, Vec<String>)> = sources
@@ -690,6 +719,7 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         view.switches = switches;
         view.switches_error = switches_error;
         view.defaults = defaults;
+        view.installs = installs;
         (note_view(&mut view), inputs_changed)
     };
     rewatch(inner, watched);
@@ -703,6 +733,23 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         // again only when its folders change.
         crate::inbox::reread(inner);
     }
+}
+
+fn installed_copy(install: &Install) -> ::plugins::scan::Installed {
+    ::plugins::scan::Installed {
+        name: install.id.clone(),
+        collection: install.collection.clone(),
+        folder: PathBuf::from(&install.path),
+        description: install.description.clone(),
+        version: install.version.clone(),
+        entry: serde_json::from_str(&install.entry).unwrap_or(Value::Null),
+    }
+}
+
+/// The folder `plugin.install` puts copies in: `plugins.installed` of daemon.json, else `plugins` in the data home.
+pub(crate) fn installed_dir(inner: &Inner) -> PathBuf {
+    let configured = lock(&inner.config).plugins.installed.clone();
+    configured.map_or_else(|| inner.options.paths.data_home.join("plugins"), |raw| expand_home(raw.trim()))
 }
 
 /// Remembers what the view shows now. True when a client that read it before would read something else.
@@ -872,6 +919,15 @@ pub(crate) fn write_input(config_home: &Path, plugin: &str, key: &str, value: Op
             if let Some(inputs) = document.get_mut("plugins").and_then(|plugins| plugins.get_mut(plugin)).and_then(|switch| switch.get_mut("inputs")).and_then(Value::as_object_mut) {
                 inputs.remove(key);
             }
+        }
+    })
+}
+
+/// Drops everything `plugins.json` keeps for a plugin: its switch, its jobs' switches and its inputs.
+pub(crate) fn forget_plugin(config_home: &Path, name: &str) -> Result<(), RpcError> {
+    edit_state_file(config_home, |document| {
+        if let Some(plugins) = document.get_mut("plugins").and_then(Value::as_object_mut) {
+            plugins.remove(name);
         }
     })
 }

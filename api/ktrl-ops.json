@@ -20274,6 +20274,44 @@
       "name": "plugin.add",
       "output_schema": {
         "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
           "PluginOrigin": {
             "oneOf": [
               {
@@ -20284,6 +20322,11 @@
               {
                 "const": "collection",
                 "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
                 "type": "string"
               },
               {
@@ -20358,6 +20401,17 @@
             "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
             "type": "boolean"
           },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InstalledFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+          },
           "machine": {
             "type": "string"
           },
@@ -20409,6 +20463,113 @@
         "type": "object"
       },
       "summary": "List a folder outside the collection as a plugin",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "The machine reads the source's ktrlr-plugins.yaml (for git, at the default branch's newest commit) and answers each plugin with its description and version, the id it is installed as there, and a problem for one that cannot be installed (an outside path). Nothing is installed or trusted.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose trust changes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "SourceRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.catalog",
+      "output_schema": {
+        "$defs": {
+          "CatalogRow": {
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "installed": {
+                "default": null,
+                "description": "The id it is installed as on the machine, if it is.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "problem": {
+                "description": "Why it cannot be installed: an outside path or a bad entry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "description"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "commit": {
+            "default": null,
+            "description": "The commit of the default branch it was read at. None for a folder that is not a git repository.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The source's collection name.",
+            "type": "string"
+          },
+          "plugins": {
+            "items": {
+              "$ref": "#/$defs/CatalogRow"
+            },
+            "type": "array"
+          },
+          "source": {
+            "type": "string"
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "source",
+          "name",
+          "trusted",
+          "plugins"
+        ],
+        "title": "CatalogOut",
+        "type": "object"
+      },
+      "summary": "List the plugins a source offers, read from its index on its default branch",
       "toolset": "plugins"
     },
     {
@@ -20577,6 +20738,44 @@
       "name": "plugin.disable",
       "output_schema": {
         "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
           "PluginOrigin": {
             "oneOf": [
               {
@@ -20587,6 +20786,11 @@
               {
                 "const": "collection",
                 "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
                 "type": "string"
               },
               {
@@ -20660,6 +20864,17 @@
           "enabled": {
             "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
             "type": "boolean"
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InstalledFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
           },
           "machine": {
             "type": "string"
@@ -20740,6 +20955,44 @@
       "name": "plugin.enable",
       "output_schema": {
         "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
           "PluginOrigin": {
             "oneOf": [
               {
@@ -20750,6 +21003,11 @@
               {
                 "const": "collection",
                 "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
                 "type": "string"
               },
               {
@@ -20824,6 +21082,17 @@
             "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
             "type": "boolean"
           },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InstalledFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+          },
           "machine": {
             "type": "string"
           },
@@ -20878,6 +21147,391 @@
       "toolset": "plugins"
     },
     {
+      "effect": "write",
+      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "as": {
+            "description": "The id it gets on the machine, when another plugin there holds its name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that installs it. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "spec": {
+            "description": "`<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.\nThe source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec"
+        ],
+        "title": "InstallIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.install",
+      "output_schema": {
+        "$defs": {
+          "AddedWorkflow": {
+            "description": "A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nodes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "AddedWorkspace": {
+            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "command"
+            ],
+            "type": "object"
+          },
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
+          "PluginAdds": {
+            "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
+            "properties": {
+              "bin": {
+                "description": "Executables its plugin.yaml puts on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mcps": {
+                "description": "MCP servers its plugin.yaml defines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workflows": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkflow"
+                },
+                "type": "array"
+              },
+              "workspaces": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkspace"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workspaces",
+              "workflows",
+              "schedules",
+              "mcps",
+              "mods",
+              "skills",
+              "bin"
+            ],
+            "type": "object"
+          },
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginRow": {
+            "properties": {
+              "can_toggle": {
+                "description": "False for the built-in plugin.",
+                "type": "boolean"
+              },
+              "collection": {
+                "default": null,
+                "description": "The collection's name. None for the built-in plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enabled": {
+                "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+                "type": "boolean"
+              },
+              "installed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InstalledFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+                "type": "string"
+              },
+              "new": {
+                "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+                "type": "boolean"
+              },
+              "origin": {
+                "$ref": "#/$defs/PluginOrigin"
+              },
+              "path": {
+                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "type": "string"
+              },
+              "problems": {
+                "items": {
+                  "$ref": "#/$defs/PluginProblem"
+                },
+                "type": "array"
+              },
+              "state": {
+                "$ref": "#/$defs/PluginState"
+              },
+              "version": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "machine",
+              "name",
+              "origin",
+              "description",
+              "path",
+              "enabled",
+              "can_toggle",
+              "new",
+              "state",
+              "problems"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          },
+          "TrustRequest": {
+            "description": "An install that waits for the person to trust its source on the machine.",
+            "properties": {
+              "adds": {
+                "$ref": "#/$defs/PluginAdds"
+              },
+              "collection": {
+                "description": "The source's collection name.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source as resolved: a git URL or a folder on the machine.",
+                "type": "string"
+              },
+              "source_key": {
+                "description": "The key trust is recorded under.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "source_key",
+              "collection",
+              "adds"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "needs_trust": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TrustRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the machine does not trust the source yet: nothing is installed, and the request waits as a pending row of\nplugin_source.list until the person trusts the source there."
+          },
+          "plugin": {
+            "description": "The plugin's id on the machine.",
+            "type": "string"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PluginRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The plugin's row once installed. None while it waits for trust."
+          }
+        },
+        "required": [
+          "machine",
+          "plugin"
+        ],
+        "title": "InstallOut",
+        "type": "object"
+      },
+      "summary": "Install a plugin from a git repository or a folder onto a machine",
+      "toolset": "plugins"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with each plugin the machine's collections (`plugins.collections` in daemon.json) list, in collection and index order, then the built-in `ktrlr` plugin. A bad index entry, a missing or unreadable folder, a broken plugin.yaml, an outside path in a collection that is not the first, and an id taken twice each show as a problem on that row; the other plugins load. state is ok, disabled or problem. new is true for a plugin that appeared in a known collection and has not been enabled yet. The list merges every linked machine: machines says how each answered, and a machine that does not answer has no rows. machine narrows the list to one machine.",
       "input_schema": {
@@ -20898,6 +21552,44 @@
       "name": "plugin.list",
       "output_schema": {
         "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
           "LinkState": {
             "description": "The state of the daemon's link to a machine.",
             "oneOf": [
@@ -20995,6 +21687,11 @@
                 "type": "string"
               },
               {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
+                "type": "string"
+              },
+              {
                 "const": "built-in",
                 "description": "`ktrlr`, the plugin of the daemon itself.",
                 "type": "string"
@@ -21045,6 +21742,17 @@
               "enabled": {
                 "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
                 "type": "boolean"
+              },
+              "installed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InstalledFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
               },
               "machine": {
                 "type": "string"
@@ -21395,6 +22103,44 @@
       "name": "plugin.new",
       "output_schema": {
         "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
           "PluginOrigin": {
             "oneOf": [
               {
@@ -21405,6 +22151,11 @@
               {
                 "const": "collection",
                 "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
                 "type": "string"
               },
               {
@@ -21479,6 +22230,17 @@
             "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
             "type": "boolean"
           },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InstalledFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+          },
           "machine": {
             "type": "string"
           },
@@ -21533,6 +22295,296 @@
       "toolset": "plugins"
     },
     {
+      "effect": "write",
+      "guidance": "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "on": {
+            "default": true,
+            "description": "false lets it follow the source's default branch again on the next update.",
+            "type": "boolean"
+          },
+          "plugin": {
+            "description": "The installed plugin's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "PinIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.pin",
+      "output_schema": {
+        "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "can_toggle": {
+            "description": "False for the built-in plugin.",
+            "type": "boolean"
+          },
+          "collection": {
+            "default": null,
+            "description": "The collection's name. None for the built-in plugin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+            "type": "boolean"
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InstalledFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+            "type": "string"
+          },
+          "new": {
+            "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+            "type": "boolean"
+          },
+          "origin": {
+            "$ref": "#/$defs/PluginOrigin"
+          },
+          "path": {
+            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/$defs/PluginProblem"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/$defs/PluginState"
+          },
+          "version": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "origin",
+          "description",
+          "path",
+          "enabled",
+          "can_toggle",
+          "new",
+          "state",
+          "problems"
+        ],
+        "title": "PluginRow",
+        "type": "object"
+      },
+      "summary": "Pin an installed plugin to what it has now, or let it follow its source's default branch",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The installed plugin's id.",
+            "type": "string"
+          },
+          "purge": {
+            "default": false,
+            "description": "Also delete its state and run folders on the machine. Its inboxes, items and Drive folders stay either way.",
+            "type": "boolean"
+          },
+          "stop": {
+            "default": false,
+            "description": "Stop the plugin's live chats first. Without it the removal is refused while any runs, and names them.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "RemoveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.remove",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The removed plugin's id.",
+            "type": "string"
+          },
+          "purged": {
+            "description": "Whether its state and run folders were deleted.",
+            "type": "boolean"
+          },
+          "stopped": {
+            "default": [],
+            "description": "The chats --stop ended.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "plugin",
+          "purged"
+        ],
+        "title": "RemoveOut",
+        "type": "object"
+      },
+      "summary": "Remove an installed plugin from a machine",
+      "toolset": "plugins"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the plugin as plugin.list shows it, plus index_entry (the entry as its collection's index wrote it) and manifest (plugin.yaml as data, null when there is none or it has a problem). Nothing is written. An id that two collections list answers the first holder.",
       "input_schema": {
@@ -21558,6 +22610,44 @@
       "name": "plugin.show",
       "output_schema": {
         "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
           "PluginOrigin": {
             "oneOf": [
               {
@@ -21568,6 +22658,11 @@
               {
                 "const": "collection",
                 "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
                 "type": "string"
               },
               {
@@ -21645,6 +22740,17 @@
           "index_entry": {
             "description": "The plugin's entry in its collection's index, as written. Null for the built-in plugin."
           },
+          "installed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InstalledFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+          },
           "machine": {
             "type": "string"
           },
@@ -21701,6 +22807,344 @@
         "type": "object"
       },
       "summary": "Read one plugin with its index entry and plugin.yaml",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "default": false,
+            "description": "Replace a copy that was edited by hand. Without it the update is refused and names the edited files.",
+            "type": "boolean"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The installed plugin's id.",
+            "type": "string"
+          },
+          "stop": {
+            "default": false,
+            "description": "Stop the plugin's live chats first. Without it the update is refused while any runs, and names them.",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Fetch this version's tag instead, older or newer, and pin it there. Default: the newest tag for a pinned plugin, the default\nbranch for one that follows it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "UpdateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.update",
+      "output_schema": {
+        "$defs": {
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginRow": {
+            "properties": {
+              "can_toggle": {
+                "description": "False for the built-in plugin.",
+                "type": "boolean"
+              },
+              "collection": {
+                "default": null,
+                "description": "The collection's name. None for the built-in plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enabled": {
+                "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+                "type": "boolean"
+              },
+              "installed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InstalledFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+                "type": "string"
+              },
+              "new": {
+                "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+                "type": "boolean"
+              },
+              "origin": {
+                "$ref": "#/$defs/PluginOrigin"
+              },
+              "path": {
+                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "type": "string"
+              },
+              "problems": {
+                "items": {
+                  "$ref": "#/$defs/PluginProblem"
+                },
+                "type": "array"
+              },
+              "state": {
+                "$ref": "#/$defs/PluginState"
+              },
+              "version": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "machine",
+              "name",
+              "origin",
+              "description",
+              "path",
+              "enabled",
+              "can_toggle",
+              "new",
+              "state",
+              "problems"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "changed": {
+            "description": "Whether the copy changed: false when the source had nothing new.",
+            "type": "boolean"
+          },
+          "from": {
+            "default": null,
+            "description": "The version or commit before and after.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plugin": {
+            "$ref": "#/$defs/PluginRow"
+          },
+          "stopped": {
+            "default": [],
+            "description": "The chats --stop ended.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "plugin",
+          "changed"
+        ],
+        "title": "UpdateOut",
+        "type": "object"
+      },
+      "summary": "Update an installed plugin, or move it to another version",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answers the versions of the plugin's `<plugin>-v<semver>` tags in its source, oldest first, and the one installed on the machine. A folder that is not a git repository has none.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that asks the source. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "An installed plugin's id, or `<plugin>@<source>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "VersionsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.versions",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "installed": {
+            "default": null,
+            "description": "The version installed on the machine, if it is installed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's name in the source.",
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "versions": {
+            "description": "The versions with a `<plugin>-v<version>` tag, oldest first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "plugin",
+          "source",
+          "versions"
+        ],
+        "title": "VersionsOut",
+        "type": "object"
+      },
+      "summary": "List the tagged versions of a plugin in its source",
       "toolset": "plugins"
     },
     {
@@ -23211,6 +24655,605 @@
         "type": "object"
       },
       "summary": "Remove a plugin's secret input from a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "Each machine trusts sources for itself. A row is a source the machine trusts, installed from, or has an install waiting on: pending names the ids that wait for the person to trust it there. The list merges every linked machine; machine narrows it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's sources. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SourceListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_source.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "SourceRow": {
+            "description": "One source a machine knows: one it trusts, or one an install named.",
+            "properties": {
+              "installed": {
+                "description": "Ids installed from it.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "The key trust is recorded under: one per repository, whichever URL form named it.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "default": null,
+                "description": "The source's collection name, once read. Installs may name the source by it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pending": {
+                "description": "Ids waiting for the person to trust the source on the machine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "removed": {
+                "default": [],
+                "description": "Ids removed from the machine on purpose with plugin.remove and not installed since.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "source": {
+                "description": "The source: a git URL or a folder on the machine.",
+                "type": "string"
+              },
+              "trusted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "machine",
+              "source",
+              "key",
+              "trusted",
+              "pending",
+              "installed"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/SourceRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "title": "SourceListOut",
+        "type": "object"
+      },
+      "summary": "List the plugin sources each machine trusts or has installs waiting on",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. Later installs and updates from the source run without asking. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose trust changes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "SourceRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_source.trust",
+      "output_schema": {
+        "$defs": {
+          "FailedInstall": {
+            "description": "An install a trust released that did not go through.",
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "plugin": {
+                "description": "The plugin's id on the machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin",
+              "error"
+            ],
+            "type": "object"
+          },
+          "InstalledFrom": {
+            "properties": {
+              "commit": {
+                "default": null,
+                "description": "The commit it was fetched at. None for a folder that is not a git repository.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_ref": {
+                "default": null,
+                "description": "The tag or ref it was fetched at. None when it follows the source's default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pinned": {
+                "description": "An update keeps this version or ref; an unpinned install follows the default branch.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "description": "The plugin's name in the source, which differs from the id when it was installed under another one.",
+                "type": "string"
+              },
+              "source": {
+                "description": "The source: a git URL, or a folder on the plugin's machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "plugin",
+              "pinned"
+            ],
+            "type": "object"
+          },
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "installed",
+                "description": "A read-only copy that plugin.install fetched from a source.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginRow": {
+            "properties": {
+              "can_toggle": {
+                "description": "False for the built-in plugin.",
+                "type": "boolean"
+              },
+              "collection": {
+                "default": null,
+                "description": "The collection's name. None for the built-in plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enabled": {
+                "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+                "type": "boolean"
+              },
+              "installed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InstalledFrom"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an installed plugin came from and what it follows. Absent for the other origins."
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+                "type": "string"
+              },
+              "new": {
+                "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+                "type": "boolean"
+              },
+              "origin": {
+                "$ref": "#/$defs/PluginOrigin"
+              },
+              "path": {
+                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "type": "string"
+              },
+              "problems": {
+                "items": {
+                  "$ref": "#/$defs/PluginProblem"
+                },
+                "type": "array"
+              },
+              "state": {
+                "$ref": "#/$defs/PluginState"
+              },
+              "version": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "machine",
+              "name",
+              "origin",
+              "description",
+              "path",
+              "enabled",
+              "can_toggle",
+              "new",
+              "state",
+              "problems"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          },
+          "SourceRow": {
+            "description": "One source a machine knows: one it trusts, or one an install named.",
+            "properties": {
+              "installed": {
+                "description": "Ids installed from it.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "The key trust is recorded under: one per repository, whichever URL form named it.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "default": null,
+                "description": "The source's collection name, once read. Installs may name the source by it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pending": {
+                "description": "Ids waiting for the person to trust the source on the machine.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "removed": {
+                "default": [],
+                "description": "Ids removed from the machine on purpose with plugin.remove and not installed since.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "source": {
+                "description": "The source: a git URL or a folder on the machine.",
+                "type": "string"
+              },
+              "trusted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "machine",
+              "source",
+              "key",
+              "trusted",
+              "pending",
+              "installed"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "failed": {
+            "default": [],
+            "description": "Released installs that failed; they stay pending.",
+            "items": {
+              "$ref": "#/$defs/FailedInstall"
+            },
+            "type": "array"
+          },
+          "installed": {
+            "default": [],
+            "description": "The pending installs the trust released, installed now.",
+            "items": {
+              "$ref": "#/$defs/PluginRow"
+            },
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/$defs/SourceRow"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "TrustOut",
+        "type": "object"
+      },
+      "summary": "Trust a plugin source on a machine and run the installs that waited for it",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Removes the source's trust on that machine and drops the installs waiting on it. Plugins already installed from it stay and keep running; installing or updating from it asks for trust again. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose trust changes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "SourceRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_source.untrust",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One source a machine knows: one it trusts, or one an install named.",
+        "properties": {
+          "installed": {
+            "description": "Ids installed from it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key": {
+            "description": "The key trust is recorded under: one per repository, whichever URL form named it.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "default": null,
+            "description": "The source's collection name, once read. Installs may name the source by it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "description": "Ids waiting for the person to trust the source on the machine.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "removed": {
+            "default": [],
+            "description": "Ids removed from the machine on purpose with plugin.remove and not installed since.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "The source: a git URL or a folder on the machine.",
+            "type": "string"
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "source",
+          "key",
+          "trusted",
+          "pending",
+          "installed"
+        ],
+        "title": "SourceRow",
+        "type": "object"
+      },
+      "summary": "Stop trusting a plugin source on a machine",
       "toolset": "plugins"
     },
     {
@@ -44544,6 +46587,13 @@
             },
             "type": "array"
           },
+          "run_path": {
+            "description": "For a workspace of an installed plugin, whose folder is a read-only copy: the folder on that machine where its chats start and its\ngenerated and agent files go. It stays the same across updates.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "schedules": {
             "items": {
               "$ref": "#/$defs/ScheduleRow"
@@ -44962,6 +47012,13 @@
                 },
                 "type": "array"
               },
+              "run_path": {
+                "description": "For a workspace of an installed plugin, whose folder is a read-only copy: the folder on that machine where its chats start and its\ngenerated and agent files go. It stays the same across updates.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "schedules": {
                 "items": {
                   "$ref": "#/$defs/ScheduleRow"
@@ -45162,6 +47219,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "run_path": {
+            "description": "For a workspace of an installed plugin, whose folder is a read-only copy: the folder on that machine where its chats start and its\ngenerated and agent files go. It stays the same across updates.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "schedules": {
             "items": {
@@ -45415,6 +47479,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "run_path": {
+            "description": "For a workspace of an installed plugin, whose folder is a read-only copy: the folder on that machine where its chats start and its\ngenerated and agent files go. It stays the same across updates.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "schedules": {
             "items": {

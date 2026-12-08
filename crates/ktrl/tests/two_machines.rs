@@ -5997,3 +5997,195 @@ fn two_machines_cloud_resolve() {
     assert!(box_cloud_reviews(&machines, "open").is_empty());
     assert_eq!(box_cloud_reviews(&machines, "dismissed")[0]["cloud"]["resolved_by"], "ada");
 }
+
+const GRAVEYARD_SWEEP: &str = "name: Graveyard sweep\nnodes:\n  - { id: weekly, type: cron, schedule: \"0 7 * * 1\" }\n  - id: sweep\n    type: chat\n    workspace: $workspace.graveyard\n    prompt: Sweep stale sessions\nwires:\n  - { from: weekly, to: sweep }\n";
+
+fn fixture_git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A git collection both daemons reach by one URL, with graveyard tagged at 0.1.0 and 0.2.0.
+struct Graveyard {
+    f: Plugins,
+    _repo: tempfile::TempDir,
+    url: String,
+}
+
+impl Graveyard {
+    fn new() -> Graveyard {
+        let f = Plugins::new();
+        for scratch in [&f.machines.local, &f.machines.remote] {
+            scratch.write_file("allow-run", "");
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let workspace = root.join("graveyard/workspaces/graveyard");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(root.join("graveyard/workflows")).unwrap();
+        std::fs::write(workspace.join("agent-workspace.yaml"), "version: 6\nname: Graveyard\ncommand: claude\n").unwrap();
+        std::fs::write(workspace.join("AGENTS.md"), "# Graveyard\n").unwrap();
+        std::fs::write(root.join("graveyard/workflows/sweep.yaml"), GRAVEYARD_SWEEP).unwrap();
+        let index = |version: &str| format!("schema: 1\nname: hay-kot\nplugins:\n  - {{name: graveyard, folder: graveyard, description: Sweeps stale sessions., version: {version}}}\n");
+        std::fs::write(root.join("ktrlr-plugins.yaml"), index("0.1.0")).unwrap();
+        fixture_git(root, &["init", "-q", "-b", "main"]);
+        fixture_git(root, &["add", "-A"]);
+        fixture_git(root, &["commit", "-q", "-m", "0.1.0"]);
+        fixture_git(root, &["tag", "graveyard-v0.1.0"]);
+        std::fs::write(workspace.join("AGENTS.md"), "# Graveyard, second edition\n").unwrap();
+        std::fs::write(root.join("ktrlr-plugins.yaml"), index("0.2.0")).unwrap();
+        fixture_git(root, &["commit", "-q", "-am", "0.2.0"]);
+        fixture_git(root, &["tag", "graveyard-v0.2.0"]);
+        let url = format!("file://{}", root.display());
+        Graveyard { f, _repo: repo, url }
+    }
+
+    /// Installs graveyard at `version` on box and trusts the source there.
+    fn on_box(&self, version: &str) {
+        let local = &self.f.machines.local;
+        local.json(&["plugin", "install", &format!("graveyard@{}:{version}", self.url), "--machine", REMOTE]);
+        local.json(&["plugin", "source", "trust", &self.url, "--machine", REMOTE]);
+    }
+
+    fn remote_copy(&self) -> std::path::PathBuf {
+        self.f.machines.remote.path("data/plugins/hay-kot/graveyard")
+    }
+}
+
+fn graveyard_row(listed: &Value, machine: &str) -> Option<Value> {
+    listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == "graveyard" && row["machine"] == machine).cloned()
+}
+
+/// Done-when of plugins slice 13: graveyard installs on box from this computer, asks for trust once, has its cron on there only, and
+/// updates and rolls back with a live chat handled.
+#[test]
+fn two_machines_plugin_install() {
+    let g = Graveyard::new();
+    let (local, remote) = (&g.f.machines.local, &g.f.machines.remote);
+    let asked = local.json(&["plugin", "install", &format!("graveyard@{}:0.1.0", g.url), "--machine", REMOTE]);
+    assert_eq!((asked["machine"].as_str(), asked["plugin"].as_str(), asked["row"].clone()), (Some(REMOTE), Some("graveyard"), Value::Null), "{asked}");
+    assert_eq!(asked["needs_trust"]["adds"]["workflows"][0]["nodes"], json!(["chat", "cron"]), "the request says what it adds: {asked}");
+    assert!(!g.remote_copy().exists(), "nothing is installed before box trusts the source");
+    let pending = local.json(&["plugin", "source", "list"]);
+    let rows: Vec<(&str, bool, Value)> = pending["sources"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["trusted"].as_bool().unwrap(), r["pending"].clone())).collect();
+    assert_eq!(rows, [(REMOTE, false, json!(["graveyard"]))], "the pending row is box's, and the hub merges it: {pending}");
+
+    let trusted = local.json(&["plugin", "source", "trust", &g.url, "--machine", REMOTE]);
+    assert_eq!((trusted["source"]["machine"].as_str(), trusted["installed"][0]["machine"].as_str(), trusted["installed"][0]["version"].as_str()), (Some(REMOTE), Some(REMOTE), Some("0.1.0")), "{trusted}");
+    assert!(g.remote_copy().join("workflows/sweep.yaml").is_file() && !local.path("data/plugins/hay-kot").exists());
+    let listed = local.json(&["plugin", "list"]);
+    assert!(graveyard_row(&listed, "local").is_none() && graveyard_row(&listed, REMOTE).is_some_and(|row| row["origin"] == "installed"), "{listed}");
+    let jobs = local.json(&["plugin", "job", "list", "--plugin", "graveyard"]);
+    let on: Vec<(&str, bool)> = jobs["jobs"].as_array().unwrap().iter().map(|j| (j["machine"].as_str().unwrap(), j["on"].as_bool().unwrap())).collect();
+    assert_eq!(on, [(REMOTE, true)], "its cron runs on box only: {jobs}");
+    let again = local.json(&["plugin", "install", &format!("graveyard@{}", g.url), "--as", "graveyard-two", "--machine", REMOTE]);
+    assert!(again["needs_trust"].is_null() && again["row"]["name"] == "graveyard-two", "a trusted source asks once: {again}");
+
+    let chat = local.json(&["session", "create", "Sweep", "--workspace", "box/workspace/graveyard:graveyard"]);
+    let chat_id = chat["id"].as_str().unwrap().to_owned();
+    assert!(remote.path("data/plugin-state/graveyard/workspaces/graveyard/CLAUDE.md").is_file(), "the chat runs in box's run folder");
+    let refused = local.run(&["plugin", "update", "graveyard", "--machine", REMOTE]);
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(stderr(&refused).contains("live chats"), "{}", stderr(&refused));
+    let updated = local.json(&["plugin", "update", "graveyard", "--stop", "--machine", REMOTE]);
+    assert_eq!((updated["from"].as_str(), updated["to"].as_str(), updated["stopped"].clone()), (Some("0.1.0"), Some("0.2.0"), json!([chat_id])), "{updated}");
+    let back = local.json(&["plugin", "update", "graveyard", "--version", "0.1.0", "--machine", REMOTE]);
+    assert_eq!((back["plugin"]["machine"].as_str(), back["to"].as_str()), (Some(REMOTE), Some("0.1.0")), "{back}");
+    assert_eq!(std::fs::read_to_string(g.remote_copy().join("workspaces/graveyard/AGENTS.md")).unwrap(), "# Graveyard\n");
+    let nowhere = local.run(&["plugin", "install", &format!("graveyard@{}", g.url), "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
+#[test]
+fn two_machines_plugin_source_trust() {
+    let g = Graveyard::new();
+    let local = &g.f.machines.local;
+    local.json(&["plugin", "install", &format!("graveyard@{}", g.url), "--machine", REMOTE]);
+    local.json(&["plugin", "install", &format!("graveyard@{}", g.url)]);
+    let trusted = local.json(&["plugin", "source", "trust", &g.url, "--machine", REMOTE]);
+    assert_eq!((trusted["source"]["trusted"].as_bool(), trusted["source"]["name"].as_str()), (Some(true), Some("hay-kot")), "{trusted}");
+    let sources = local.json(&["plugin", "source", "list"]);
+    let rows: Vec<(&str, bool, Value)> = sources["sources"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["trusted"].as_bool().unwrap(), r["pending"].clone())).collect();
+    assert_eq!(rows, [("local", false, json!(["graveyard"])), (REMOTE, true, json!([]))], "trust on box leaves this computer's request waiting: {sources}");
+}
+
+#[test]
+fn two_machines_plugin_source_list() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let listed = g.f.machines.local.json(&["plugin", "source", "list", "--machine", REMOTE]);
+    assert_eq!((listed["sources"][0]["machine"].as_str(), listed["sources"][0]["installed"].clone()), (Some(REMOTE), json!(["graveyard"])), "{listed}");
+    assert_eq!(g.f.machines.local.json(&["plugin", "source", "list", "--machine", "local"])["sources"], json!([]));
+}
+
+#[test]
+fn two_machines_plugin_source_untrust() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let local = &g.f.machines.local;
+    let row = local.json(&["plugin", "source", "untrust", "hay-kot", "--machine", REMOTE]);
+    assert_eq!((row["machine"].as_str(), row["trusted"].as_bool(), row["installed"].clone()), (Some(REMOTE), Some(false), json!(["graveyard"])), "the installed plugin stays: {row}");
+    let refused = local.run(&["plugin", "update", "graveyard", "--machine", REMOTE]);
+    assert!(stderr(&refused).contains("no longer trusts"), "{}", stderr(&refused));
+}
+
+#[test]
+fn two_machines_plugin_catalog() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let offered = g.f.machines.local.json(&["plugin", "catalog", &g.url, "--machine", REMOTE]);
+    assert_eq!((offered["machine"].as_str(), offered["name"].as_str(), offered["trusted"].as_bool()), (Some(REMOTE), Some("hay-kot"), Some(true)), "{offered}");
+    assert_eq!((offered["plugins"][0]["version"].as_str(), offered["plugins"][0]["installed"].as_str()), (Some("0.2.0"), Some("graveyard")));
+    let here = g.f.machines.local.json(&["plugin", "catalog", &g.url]);
+    assert_eq!((here["trusted"].as_bool(), here["plugins"][0]["installed"].clone()), (Some(false), Value::Null), "this computer has none of box's state: {here}");
+}
+
+#[test]
+fn two_machines_plugin_versions() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let versions = g.f.machines.local.json(&["plugin", "versions", "graveyard", "--machine", REMOTE]);
+    assert_eq!((versions["machine"].as_str(), versions["versions"].clone(), versions["installed"].as_str()), (Some(REMOTE), json!(["0.1.0", "0.2.0"]), Some("0.1.0")), "{versions}");
+    let unknown = g.f.machines.local.run(&["plugin", "versions", "graveyard"]);
+    assert_ne!(unknown.status.code(), Some(0), "graveyard is installed on box, not here");
+}
+
+#[test]
+fn two_machines_plugin_update() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    std::fs::write(g.remote_copy().join("workflows/sweep.yaml"), "# edited\n").unwrap();
+    let refused = g.f.machines.local.run(&["plugin", "update", "graveyard", "--machine", REMOTE]);
+    assert!(stderr(&refused).contains("workflows/sweep.yaml"), "{}", stderr(&refused));
+    let updated = g.f.machines.local.json(&["plugin", "update", "graveyard", "--force", "--machine", REMOTE]);
+    assert_eq!((updated["plugin"]["machine"].as_str(), updated["to"].as_str(), updated["changed"].as_bool()), (Some(REMOTE), Some("0.2.0"), Some(true)), "{updated}");
+    assert_eq!(std::fs::read_to_string(g.remote_copy().join("workflows/sweep.yaml")).unwrap(), GRAVEYARD_SWEEP);
+}
+
+#[test]
+fn two_machines_plugin_pin() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let row = g.f.machines.local.json(&["plugin", "pin", "graveyard", "--on", "false", "--machine", REMOTE]);
+    assert_eq!((row["machine"].as_str(), row["installed"]["pinned"].as_bool()), (Some(REMOTE), Some(false)), "{row}");
+    let pinned = g.f.machines.remote.json(&["plugin", "show", "graveyard"]);
+    assert_eq!(pinned["installed"]["pinned"], false, "box keeps the change");
+}
+
+#[test]
+fn two_machines_plugin_remove() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let removed = g.f.machines.local.json(&["plugin", "remove", "graveyard", "--purge", "--machine", REMOTE]);
+    assert_eq!((removed["machine"].as_str(), removed["plugin"].as_str(), removed["purged"].as_bool()), (Some(REMOTE), Some("graveyard"), Some(true)), "{removed}");
+    assert!(!g.remote_copy().exists() && !g.f.machines.remote.path("data/plugin-state/graveyard").exists());
+    let sources = g.f.machines.local.json(&["plugin", "source", "list", "--machine", REMOTE]);
+    assert_eq!(sources["sources"][0]["removed"], json!(["graveyard"]), "{sources}");
+}

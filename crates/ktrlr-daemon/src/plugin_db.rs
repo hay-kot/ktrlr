@@ -26,7 +26,98 @@ CREATE TABLE bindings (
   machine TEXT NOT NULL, plugin TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, target TEXT NOT NULL,
   adopted INTEGER NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (machine, plugin, kind, key));
+", "
+CREATE TABLE installs (
+  machine TEXT NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, source_key TEXT NOT NULL, collection TEXT NOT NULL,
+  plugin TEXT NOT NULL, folder TEXT NOT NULL, want TEXT NOT NULL, version TEXT, git_ref TEXT, commit_sha TEXT, pinned INTEGER NOT NULL,
+  digest TEXT NOT NULL, path TEXT NOT NULL, description TEXT NOT NULL, entry TEXT NOT NULL, installed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, id));
+CREATE TABLE trusted_sources (
+  machine TEXT NOT NULL, source_key TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL, trusted_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, source_key));
+CREATE TABLE pending_installs (
+  machine TEXT NOT NULL, id TEXT NOT NULL, spec TEXT NOT NULL, source TEXT NOT NULL, source_key TEXT NOT NULL, requested_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, id));
+CREATE TABLE tombstones (
+  machine TEXT NOT NULL, source_key TEXT NOT NULL, id TEXT NOT NULL, removed_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, source_key, id));
 "];
+
+/// One plugin this machine installed from a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Install {
+    /// The plugin's id here.
+    pub id: String,
+    /// The source as it was resolved: a git URL or a folder on this machine.
+    pub source: String,
+    /// What trust is recorded under (`plugins::fetch::source_key`).
+    pub source_key: String,
+    /// The source's collection name.
+    pub collection: String,
+    /// The plugin's name in the source, and its folder there.
+    pub plugin: String,
+    pub folder: String,
+    /// What the install follows: `default` (the default branch), `version:<semver>` or `ref:<ref>`.
+    pub want: String,
+    pub version: Option<String>,
+    pub git_ref: Option<String>,
+    pub commit: Option<String>,
+    /// An update keeps the version or ref instead of following the default branch.
+    pub pinned: bool,
+    /// The copy's tree digest at install, to see a hand edit.
+    pub digest: String,
+    /// The copy's folder on this machine.
+    pub path: String,
+    pub description: String,
+    /// The source's index entry, as JSON.
+    pub entry: String,
+    pub installed_at: i64,
+    pub updated_at: i64,
+}
+
+/// A source this machine trusts, by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trusted {
+    pub source_key: String,
+    pub source: String,
+    /// The source's collection name, which an install spec may use in place of the source.
+    pub name: String,
+    pub trusted_at: i64,
+}
+
+/// An install that waits for the person to trust its source on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub id: String,
+    pub spec: String,
+    pub source: String,
+    pub source_key: String,
+    pub requested_at: i64,
+}
+
+const INSTALL_COLUMNS: &str = "id, source, source_key, collection, plugin, folder, want, version, git_ref, commit_sha, pinned, digest, path, description, entry, installed_at, updated_at";
+
+fn install_of(row: &rusqlite::Row) -> rusqlite::Result<Install> {
+    Ok(Install {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        source_key: row.get(2)?,
+        collection: row.get(3)?,
+        plugin: row.get(4)?,
+        folder: row.get(5)?,
+        want: row.get(6)?,
+        version: row.get(7)?,
+        git_ref: row.get(8)?,
+        commit: row.get(9)?,
+        pinned: row.get::<_, i64>(10)? != 0,
+        digest: row.get(11)?,
+        path: row.get(12)?,
+        description: row.get(13)?,
+        entry: row.get(14)?,
+        installed_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
+}
 
 /// What a key of a plugin's `plugin.yaml` is bound to on this machine: an inbox id for `inbox`, a Drive folder (`<project>/<path>`)
 /// for `drive`.
@@ -138,6 +229,109 @@ impl PluginDb {
             .map(drop)
     }
 
+    /// Every plugin this machine installed, by id.
+    pub fn installs(&self) -> rusqlite::Result<Vec<Install>> {
+        let mut statement = self.conn.prepare(&format!("SELECT {INSTALL_COLUMNS} FROM installs WHERE machine = ? ORDER BY id"))?;
+        let rows = statement.query_map(params![LOCAL], install_of)?;
+        rows.collect()
+    }
+
+    pub fn install(&self, id: &str) -> rusqlite::Result<Option<Install>> {
+        match self.conn.query_row(&format!("SELECT {INSTALL_COLUMNS} FROM installs WHERE machine = ? AND id = ?"), params![LOCAL, id], install_of) {
+            Ok(found) => Ok(Some(found)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Records an install, or replaces the record of the same id (an update keeps its `installed_at`), and clears the source's tombstone
+    /// and pending row for that id.
+    pub fn put_install(&mut self, install: &Install) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            &format!(
+                "INSERT INTO installs (machine, {INSTALL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (machine, id) DO UPDATE SET source = excluded.source, source_key = excluded.source_key, collection = excluded.collection, \
+                 plugin = excluded.plugin, folder = excluded.folder, want = excluded.want, version = excluded.version, git_ref = excluded.git_ref, \
+                 commit_sha = excluded.commit_sha, pinned = excluded.pinned, digest = excluded.digest, path = excluded.path, description = excluded.description, \
+                 entry = excluded.entry, updated_at = excluded.updated_at"
+            ),
+            params![
+                LOCAL, install.id, install.source, install.source_key, install.collection, install.plugin, install.folder, install.want, install.version, install.git_ref, install.commit, install.pinned, install.digest,
+                install.path, install.description, install.entry, install.installed_at, install.updated_at
+            ],
+        )?;
+        tx.execute("DELETE FROM tombstones WHERE machine = ? AND source_key = ? AND id = ?", params![LOCAL, install.source_key, install.id])?;
+        tx.execute("DELETE FROM pending_installs WHERE machine = ? AND id = ?", params![LOCAL, install.id])?;
+        tx.commit()
+    }
+
+    /// Forgets an install and leaves a tombstone for its (source, id), so the record says it was removed on purpose.
+    pub fn remove_install(&mut self, id: &str) -> rusqlite::Result<Option<Install>> {
+        let Some(found) = self.install(id)? else { return Ok(None) };
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM installs WHERE machine = ? AND id = ?", params![LOCAL, id])?;
+        tx.execute(
+            "INSERT INTO tombstones (machine, source_key, id, removed_at) VALUES (?, ?, ?, ?) ON CONFLICT (machine, source_key, id) DO UPDATE SET removed_at = excluded.removed_at",
+            params![LOCAL, found.source_key, id, Timestamp::now().0],
+        )?;
+        tx.commit()?;
+        Ok(Some(found))
+    }
+
+    /// The (source key, id) of every install removed on purpose and not installed since.
+    pub fn tombstones(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut statement = self.conn.prepare("SELECT source_key, id FROM tombstones WHERE machine = ? ORDER BY source_key, id")?;
+        let rows = statement.query_map(params![LOCAL], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn trusted(&self) -> rusqlite::Result<Vec<Trusted>> {
+        let mut statement = self.conn.prepare("SELECT source_key, source, name, trusted_at FROM trusted_sources WHERE machine = ? ORDER BY source_key")?;
+        let rows = statement.query_map(params![LOCAL], |row| Ok(Trusted { source_key: row.get(0)?, source: row.get(1)?, name: row.get(2)?, trusted_at: row.get(3)? }))?;
+        rows.collect()
+    }
+
+    pub fn is_trusted(&self, source_key: &str) -> rusqlite::Result<bool> {
+        self.conn.query_row("SELECT COUNT(*) FROM trusted_sources WHERE machine = ? AND source_key = ?", params![LOCAL, source_key], |row| row.get::<_, i64>(0)).map(|n| n > 0)
+    }
+
+    /// Trusts a source. Trusting it again keeps the first time and takes the newer name.
+    pub fn trust(&self, source_key: &str, source: &str, name: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO trusted_sources (machine, source_key, source, name, trusted_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (machine, source_key) DO UPDATE SET name = excluded.name",
+                params![LOCAL, source_key, source, name, Timestamp::now().0],
+            )
+            .map(drop)
+    }
+
+    /// Stops trusting a source. True when it was trusted.
+    pub fn untrust(&self, source_key: &str) -> rusqlite::Result<bool> {
+        self.conn.execute("DELETE FROM trusted_sources WHERE machine = ? AND source_key = ?", params![LOCAL, source_key]).map(|n| n > 0)
+    }
+
+    pub fn pending(&self) -> rusqlite::Result<Vec<Pending>> {
+        let mut statement = self.conn.prepare("SELECT id, spec, source, source_key, requested_at FROM pending_installs WHERE machine = ? ORDER BY requested_at, id")?;
+        let rows = statement.query_map(params![LOCAL], |row| Ok(Pending { id: row.get(0)?, spec: row.get(1)?, source: row.get(2)?, source_key: row.get(3)?, requested_at: row.get(4)? }))?;
+        rows.collect()
+    }
+
+    /// Leaves an install for the person to release by trusting its source. A second request for the same id replaces the first.
+    pub fn put_pending(&self, pending: &Pending) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO pending_installs (machine, id, spec, source, source_key, requested_at) VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (machine, id) DO UPDATE SET spec = excluded.spec, source = excluded.source, source_key = excluded.source_key, requested_at = excluded.requested_at",
+                params![LOCAL, pending.id, pending.spec, pending.source, pending.source_key, pending.requested_at],
+            )
+            .map(drop)
+    }
+
+    pub fn drop_pending(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM pending_installs WHERE machine = ? AND id = ?", params![LOCAL, id]).map(drop)
+    }
+
     /// Sets a meta value, or with `None` removes it.
     pub fn set_meta(&self, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
         match value {
@@ -187,6 +381,55 @@ mod tests {
         db.set_binding("lab", "inbox", "alerts", "in-2", false).unwrap();
         let found: Vec<(String, String, bool)> = db.bindings().unwrap().into_iter().map(|b| (b.kind, b.target, b.adopted)).collect();
         assert_eq!(found, [("drive".to_owned(), "shared/lab".to_owned(), false), ("inbox".to_owned(), "in-2".to_owned(), false)]);
+    }
+
+    fn install(id: &str) -> Install {
+        Install {
+            id: id.into(),
+            source: "https://github.com/o/r".into(),
+            source_key: "github.com/o/r".into(),
+            collection: "o".into(),
+            plugin: id.into(),
+            folder: id.into(),
+            want: "version:0.1.0".into(),
+            version: Some("0.1.0".into()),
+            git_ref: Some(format!("{id}-v0.1.0")),
+            commit: Some("abc".into()),
+            pinned: true,
+            digest: "d1".into(),
+            path: format!("/data/plugins/o/{id}"),
+            description: "d".into(),
+            entry: "{}".into(),
+            installed_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn an_install_is_replaced_by_its_update_and_a_removal_leaves_a_tombstone_until_it_comes_back() {
+        let mut db = PluginDb::open_in_memory().unwrap();
+        db.put_pending(&Pending { id: "graveyard".into(), spec: "graveyard@o".into(), source: "https://github.com/o/r".into(), source_key: "github.com/o/r".into(), requested_at: 1 }).unwrap();
+        db.put_install(&install("graveyard")).unwrap();
+        assert!(db.pending().unwrap().is_empty(), "the install released its pending row");
+        db.put_install(&Install { version: Some("0.2.0".into()), updated_at: 5, installed_at: 5, ..install("graveyard") }).unwrap();
+        let found = db.install("graveyard").unwrap().unwrap();
+        assert_eq!((found.version.as_deref(), found.installed_at, found.updated_at), (Some("0.2.0"), 1, 5));
+        assert_eq!(db.remove_install("graveyard").unwrap().map(|i| i.id), Some("graveyard".to_owned()));
+        assert_eq!(db.tombstones().unwrap(), [("github.com/o/r".to_owned(), "graveyard".to_owned())]);
+        assert!(db.installs().unwrap().is_empty());
+        db.put_install(&install("graveyard")).unwrap();
+        assert!(db.tombstones().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_source_is_trusted_once_and_untrusting_says_whether_it_was() {
+        let db = PluginDb::open_in_memory().unwrap();
+        db.trust("github.com/o/r", "https://github.com/o/r", "o").unwrap();
+        db.trust("github.com/o/r", "git@github.com:o/r.git", "o").unwrap();
+        assert_eq!(db.trusted().unwrap().len(), 1);
+        assert!(db.is_trusted("github.com/o/r").unwrap());
+        assert!(db.untrust("github.com/o/r").unwrap());
+        assert!(!db.untrust("github.com/o/r").unwrap());
     }
 
     #[test]

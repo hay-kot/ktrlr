@@ -37,6 +37,8 @@ pub enum Origin {
     Mine,
     /// In another collection the machine loads live.
     Collection,
+    /// A pinned, read-only copy fetched from a source into the machine's `plugins.installed` folder.
+    Installed,
 }
 
 impl Origin {
@@ -44,6 +46,7 @@ impl Origin {
         match self {
             Origin::Mine => "mine",
             Origin::Collection => "collection",
+            Origin::Installed => "installed",
         }
     }
 }
@@ -85,6 +88,21 @@ impl Registry {
     }
 }
 
+/// A plugin this machine installed from a source: its own copy of one plugin folder. The caller reads these from its records.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Installed {
+    /// The plugin's id on this machine: its name in the source, or the one it was installed as.
+    pub name: String,
+    /// The source's collection name, as its index had it at install.
+    pub collection: String,
+    /// The copy's folder.
+    pub folder: PathBuf,
+    pub description: String,
+    pub version: Option<String>,
+    /// The source's index entry as it was at install, for `plugin.show`.
+    pub entry: Value,
+}
+
 /// Checks a plugin's folder: where it should be, and that it is there and can be read. A `path` in a collection that is not the
 /// person's own is refused: a fetched collection cannot reach outside its clone.
 pub fn resolve(collection: &Path, entry: &Entry, own: bool) -> Result<PathBuf, Problem> {
@@ -111,6 +129,12 @@ fn collection_name(source: &Source) -> String {
 /// Reads every collection's plugins against the disk. The first source is the person's own. A plugin id taken twice belongs to the
 /// first holder, in collection order and then entry order; the later one gets a problem and does not load.
 pub fn scan(sources: &[Source]) -> Registry {
+    scan_all(sources, &[])
+}
+
+/// [`scan`], then the installed plugins after every collection's. An installed plugin whose id a collection took gets the duplicate
+/// problem, as a later collection's would.
+pub fn scan_all(sources: &[Source], installed: &[Installed]) -> Registry {
     let mut registry = Registry::default();
     let mut holders: BTreeMap<String, String> = BTreeMap::new();
     let mut collection_names: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -147,7 +171,61 @@ pub fn scan(sources: &[Source]) -> Registry {
             });
         }
     }
+    for copy in installed {
+        registry.plugins.push(installed_plugin(copy, &mut holders));
+    }
     registry
+}
+
+fn installed_plugin(copy: &Installed, holders: &mut BTreeMap<String, String>) -> Plugin {
+    let mut plugin = Plugin {
+        name: copy.name.clone(),
+        collection: copy.collection.clone(),
+        collection_path: copy.folder.parent().map(Path::to_path_buf).unwrap_or_default(),
+        origin: Origin::Installed,
+        folder: copy.folder.clone(),
+        description: copy.description.clone(),
+        version: copy.version.clone(),
+        problems: Vec::new(),
+        loadable: true,
+        entry: copy.entry.clone(),
+        manifest: None,
+        provides: Provides::default(),
+    };
+    if let Some(holder) = holders.get(&copy.name) {
+        plugin.problems.push(Problem::new(kind::DUPLICATE, format!("id taken by {holder}")));
+    } else {
+        holders.insert(copy.name.clone(), format!("{}/{} (installed)", copy.collection, copy.name));
+        let resolved = if copy.folder.is_dir() { Ok(copy.folder.clone()) } else { Err(Problem::new(kind::FOLDER_MISSING, format!("the installed copy is missing: {}; install it again", copy.folder.display()))) };
+        read_folder(&mut plugin, resolved);
+    }
+    plugin.loadable = !plugin.problems.iter().any(Problem::blocks);
+    plugin
+}
+
+fn read_folder(plugin: &mut Plugin, resolved: Result<PathBuf, Problem>) {
+    let folder = match resolved {
+        Ok(folder) => folder,
+        Err(problem) => return plugin.problems.push(problem),
+    };
+    match manifest::read(&folder) {
+        Ok(manifest) => {
+            if let Some(manifest) = &manifest {
+                let (mut provides, problems) = provides::read(manifest);
+                plugin.problems.extend(problems);
+                provides.bin.retain(|entry| match runnable(&folder.join(entry)) {
+                    Ok(()) => true,
+                    Err(why) => {
+                        plugin.problems.push(Problem::new(kind::PLUGIN_YAML, format!("{}: bin: {entry} {why}", crate::MANIFEST_FILE)));
+                        false
+                    }
+                });
+                plugin.provides = provides;
+            }
+            plugin.manifest = manifest;
+        }
+        Err(problem) => plugin.problems.push(problem),
+    }
 }
 
 fn origin(own: bool) -> Origin {
@@ -173,27 +251,7 @@ fn good_plugin(collection_path: &Path, collection: &str, own: bool, entry: &Entr
         plugin.problems.push(Problem::new(kind::DUPLICATE, format!("id taken by {holder}")));
     } else {
         holders.insert(entry.name.clone(), format!("{collection}/{}", entry.name));
-        match resolve(collection_path, entry, own) {
-            Ok(folder) => match manifest::read(&folder) {
-                Ok(manifest) => {
-                    if let Some(manifest) = &manifest {
-                        let (mut provides, problems) = provides::read(manifest);
-                        plugin.problems.extend(problems);
-                        provides.bin.retain(|entry| match runnable(&folder.join(entry)) {
-                            Ok(()) => true,
-                            Err(why) => {
-                                plugin.problems.push(Problem::new(kind::PLUGIN_YAML, format!("{}: bin: {entry} {why}", crate::MANIFEST_FILE)));
-                                false
-                            }
-                        });
-                        plugin.provides = provides;
-                    }
-                    plugin.manifest = manifest;
-                }
-                Err(problem) => plugin.problems.push(problem),
-            },
-            Err(problem) => plugin.problems.push(problem),
-        }
+        read_folder(&mut plugin, resolve(collection_path, entry, own));
     }
     plugin.loadable = !plugin.problems.iter().any(Problem::blocks);
     plugin
@@ -344,6 +402,29 @@ mod tests {
         let registry = scan(&[broken, source(dir.path(), "schema: 1\nname: c\nplugins:\n  - {name: Bad_Name, folder: x, description: d}\n  - {folder: x, description: d}\n")]);
         assert_eq!(registry.collections.iter().map(|c| (c.name.as_str(), c.own, c.problems.len())).collect::<Vec<_>>(), [("lost", true, 1), ("c", false, 0)]);
         assert_eq!(registry.plugins.iter().map(|p| (p.name.as_str(), p.loadable, p.description.as_str())).collect::<Vec<_>>(), [("Bad_Name", false, "d"), ("plugins[1]", false, "d")]);
+    }
+
+    #[test]
+    fn an_installed_copy_loads_after_the_collections_and_loses_an_id_a_collection_holds() {
+        let (mine, installed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(mine.path().join("lab")).unwrap();
+        for name in ["graveyard", "lab"] {
+            std::fs::create_dir_all(installed.path().join("hay-kot").join(name)).unwrap();
+        }
+        std::fs::write(installed.path().join("hay-kot/graveyard/plugin.yaml"), "schema: 1\ninboxes:\n  - { key: log, title: Graveyard }\n").unwrap();
+        let copy = |name: &str| Installed { name: name.into(), collection: "hay-kot".into(), folder: installed.path().join("hay-kot").join(name), description: "d".into(), version: Some("0.1.0".into()), entry: serde_json::json!({"name": name}) };
+        let gone = Installed { folder: installed.path().join("nowhere"), ..copy("gone") };
+        let registry = scan_all(&[source(mine.path(), "schema: 1\nname: mine\nplugins:\n  - {name: lab, folder: lab, description: d}\n")], &[copy("graveyard"), copy("lab"), gone]);
+        let graveyard = plugin(&registry, "hay-kot", "graveyard");
+        assert_eq!((graveyard.origin, graveyard.loadable, graveyard.provides.inboxes.len()), (Origin::Installed, true, 1));
+        assert_eq!(graveyard.collection_path, installed.path().join("hay-kot"));
+        let lab = plugin(&registry, "hay-kot", "lab");
+        assert_eq!((kinds(lab), lab.loadable), (vec!["duplicate"], false));
+        assert_eq!(lab.problems[0].message, "id taken by mine/lab");
+        assert_eq!(registry.plugin("lab").unwrap().origin, Origin::Mine);
+        let gone = plugin(&registry, "hay-kot", "gone");
+        assert_eq!(kinds(gone), ["folder_missing"]);
+        assert!(gone.problems[0].message.contains("install it again"));
     }
 
     #[test]

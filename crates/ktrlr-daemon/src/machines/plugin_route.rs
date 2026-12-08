@@ -24,6 +24,11 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
             Ok(()) => by_machine(inner, method, params),
             Err(e) => Routed::Done(Err(e)),
         },
+        "plugin_source.list" => merged_list(inner, caller, "plugin_source.list", "sources", params),
+        "plugin.install" | "plugin.update" | "plugin.pin" | "plugin.remove" | "plugin_source.trust" | "plugin_source.untrust" => match crate::plugin_installs::refuse_agent(caller) {
+            Ok(()) => by_machine(inner, method, params),
+            Err(e) => Routed::Done(Err(e)),
+        },
         // The app runs mods from this computer's files only (A1), so the hub never forwards this one.
         "plugin.mod_roots" => match params.get("machine").and_then(Value::as_str) {
             Some(machine) if machine != LOCAL => Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("mods and layouts load only from this computer's plugins, not {machine:?}"))

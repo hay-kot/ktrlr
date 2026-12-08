@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::fsx::{exists_lstat, file_mode, write_atomic, write_if_different};
 use crate::gocompat::go_quote;
 
-const AGENTS_FILE: &str = "AGENTS.md";
+pub(crate) const AGENTS_FILE: &str = "AGENTS.md";
 const AGENTS_GEN_FILE: &str = "AGENTS.gen.md";
 const CLAUDE_FILE: &str = "CLAUDE.md";
 const AGENTS_GEN_IMPORT: &str = "@AGENTS.gen.md";

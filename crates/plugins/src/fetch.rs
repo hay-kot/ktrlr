@@ -74,7 +74,8 @@ pub enum Location {
 }
 
 impl Location {
-    fn describe(&self) -> String {
+    /// The source as a person reads it: the URL, or the folder.
+    pub fn describe(&self) -> String {
         match self {
             Location::Git(url) => url.clone(),
             Location::Folder(dir) => dir.display().to_string(),
@@ -242,6 +243,9 @@ pub struct Fetched {
     /// The plugin's folder in the collection, with '/' separators.
     pub folder: String,
     pub digest: String,
+    /// The source's collection name and the plugin's description, as the fetched index has them.
+    pub collection: String,
+    pub description: String,
 }
 
 /// Fetches `spec_plugin` into `dest`, which must not exist. A failure leaves nothing at `dest`.
@@ -264,11 +268,12 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
         Want::Version(version) => Some(tag_name(plugin, version)),
         Want::Ref(r) => Some(r.clone()),
     };
-    let (commit, entry_folder, entry_version) = match remote_url(location, want)? {
+    let (commit, (entry_folder, entry_version, description), collection) = match remote_url(location, want)? {
         Some(url) => with_checkout(&url, plugin, want, scratch, |tmp, commit| {
             let text = show_index(tmp, &url)?;
             let index = parse_index(&text, &url, home)?;
-            let (folder, version) = pick(&index, plugin, &url, want, git_ref.as_deref())?;
+            let picked = pick(&index, plugin, &url, want, git_ref.as_deref())?;
+            let folder = picked.0.clone();
             let spec = format!("/{}/", folder_text(&folder));
             git(Some(tmp), &["sparse-checkout", "set", "--no-cone", &spec], "limit the checkout to the plugin folder")?;
             git(Some(tmp), &["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folder")?;
@@ -277,22 +282,22 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
                 return Err(format!("{url} has no folder {} for {plugin} at {}", folder_text(&folder), short(commit)));
             }
             copy_tree(&from, dest).map_err(|e| format!("cannot copy {plugin} from {url}: {e}"))?;
-            Ok((Some(commit.to_owned()), folder, version))
+            Ok((Some(commit.to_owned()), picked, index.name.clone()))
         })?,
         None => {
             let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
             let (index, _) = read_folder_index(dir, home)?;
-            let (folder, version) = pick(&index, plugin, &source, want, None)?;
-            let from = dir.join(&folder);
+            let picked = pick(&index, plugin, &source, want, None)?;
+            let from = dir.join(&picked.0);
             if !from.is_dir() {
-                return Err(format!("{source} has no folder {} for {plugin}", folder_text(&folder)));
+                return Err(format!("{source} has no folder {} for {plugin}", folder_text(&picked.0)));
             }
             copy_tree(&from, dest).map_err(|e| format!("cannot copy {plugin} from {source}: {e}"))?;
-            (folder_commit(dir), folder, version)
+            (folder_commit(dir), picked, index.name.clone())
         }
     };
     let digest = tree_digest(dest).map_err(|e| format!("cannot read {} back: {e}", dest.display()))?;
-    Ok(Fetched { commit, version: entry_version, git_ref, folder: folder_text(&entry_folder), digest })
+    Ok(Fetched { commit, version: entry_version, git_ref, folder: folder_text(&entry_folder), digest, collection, description })
 }
 
 fn short(commit: &str) -> &str {
@@ -303,8 +308,8 @@ fn folder_text(folder: &Path) -> String {
     folder.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
 }
 
-/// The entry's folder and version. An installed plugin must live inside its collection, so an outside `path:` is refused.
-fn pick(index: &Index, plugin: &str, source: &str, want: &Want, tag: Option<&str>) -> Result<(PathBuf, Option<String>), String> {
+/// The entry's folder, version and description. An installed plugin must live inside its collection, so an outside `path:` is refused.
+fn pick(index: &Index, plugin: &str, source: &str, want: &Want, tag: Option<&str>) -> Result<(PathBuf, Option<String>, String), String> {
     let found = index.entries.iter().find_map(|parsed| match parsed {
         Parsed::Good(entry) if entry.name == plugin => Some(Ok(entry)),
         Parsed::Bad(bad) if bad.label == plugin => Some(Err(bad)),
@@ -330,7 +335,7 @@ fn pick(index: &Index, plugin: &str, source: &str, want: &Want, tag: Option<&str
     {
         return Err(format!("tag {} has {plugin} at version {} in its index", tag.unwrap_or_default(), entry.version.as_deref().unwrap_or("(none)")));
     }
-    Ok((folder, entry.version.clone()))
+    Ok((folder, entry.version.clone(), entry.description.clone()))
 }
 
 fn parse_index(text: &str, source: &str, home: &Path) -> Result<Index, String> {

@@ -121,7 +121,7 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
 
 fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
-    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, plugin: status.plugin.clone(), path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
+    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, plugin: status.plugin.clone(), path: status.path.to_string_lossy().into_owned(), run_path: status.installed.then(|| status.run_path.to_string_lossy().into_owned()), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
     row.problems.extend(status.error.clone());
     let list_error = if status.plugin.is_some() { None } else { store.root_error().map(|e| format!("{e}; this is the last copy read")) };
     row.problems.extend(list_error);
@@ -452,15 +452,18 @@ pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, generate: bool) -> R
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not usable: {why}")));
     };
     let command = settings.command(status, workspace);
-    let dir = status.path.clone();
-    if !dir.is_dir() {
-        return Err(RpcError::new(ErrorKind::NotFound, format!("the folder of workspace {id} is gone: {}", dir.display())));
+    if !status.path.is_dir() {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("the folder of workspace {id} is gone: {}", status.path.display())));
     }
+    let dir = status.run_path.clone();
     if generate {
         let outcome = store.open(key, &inner.workspaces.shipped).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("workspace {id} cannot be opened: {e}")))?;
         for problem in &outcome.problems {
             tracing::warn!(workspace = %id, %problem, "workspace opened with a problem");
         }
+    }
+    if !dir.is_dir() {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("the run folder of workspace {id} is gone: {}", dir.display())).hint("open the workspace to make it again"));
     }
     Ok(ChatWorkspace { dir, command })
 }
@@ -714,6 +717,7 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
     let (external, path, current, plugin) = {
         let service = lock(&inner.workspaces.service);
         let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
+        refuse_installed(status, &id)?;
         (status.external, status.path.clone(), status.workspace.clone().ok_or_else(|| status.error.clone()), status.plugin.clone())
     };
     if plugin.as_deref() == Some(BUILT_IN_PLUGIN) {
@@ -766,6 +770,16 @@ fn schedules_written(inner: &Arc<Inner>, key: &str, before: &[String], workspace
     crate::plugins::made_here(inner, &made);
 }
 
+/// An installed plugin's copy stays as it was fetched: its workspaces change with the plugin, through its inputs or an update.
+fn refuse_installed(status: &WorkspaceStatus, id: &WorkspaceId) -> Result<(), RpcError> {
+    if !status.installed {
+        return Ok(());
+    }
+    let plugin = status.plugin.as_deref().unwrap_or_default();
+    Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} belongs to installed plugin {plugin}, which ktrlr does not edit; nothing changed"))
+        .hint(format!("copy it into one of your plugins (ktrl plugin copy workspace {} --to <plugin>), change the plugin's inputs, or remove the plugin with ktrl plugin remove {plugin}", id.key)))
+}
+
 fn workspace_chats(inner: &Arc<Inner>, key: &str) -> Vec<sessions::Session> {
     let all = inner.state().sessions.list().unwrap_or_default();
     all.into_iter().filter(|s| s.kind == sessions::Kind::Chat && s.workspace.as_deref() == Some(key)).collect()
@@ -777,6 +791,7 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
     let (external, path, plugin) = {
         let service = lock(&inner.workspaces.service);
         let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
+        refuse_installed(status, &id)?;
         (status.external, status.path.clone(), status.plugin.clone())
     };
     let chats = workspace_chats(inner, &id.key);
@@ -1043,7 +1058,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
         write_workspace(outside.path(), "gtm", "");
-        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true, mcps: None, removed: Vec::new() }];
+        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true, mcps: None, removed: Vec::new(), run_root: None }];
         let store = Store::load(root.path()).with_plugins(&plugins);
         let config = AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..Default::default() };
         let settings = Settings::from_config(&config, Path::new("/unused"), plugins, BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]));

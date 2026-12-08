@@ -10214,3 +10214,144 @@ fn an_old_path_id_still_names_the_moved_workspace() {
     std::fs::create_dir_all(&other).unwrap();
     assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": format!("local/workspace/{}", other.display())})).unwrap_err()), "not_found", "only a moved folder has an alias");
 }
+
+const SWEEP: &str = "name: Graveyard sweep\nnodes:\n  - { id: weekly, type: cron, schedule: \"0 7 * * 1\" }\n  - id: sweep\n    type: chat\n    workspace: $workspace.graveyard\n    prompt: Sweep stale sessions\nwires:\n  - { from: weekly, to: sweep }\n";
+
+fn fixture_git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A collection in git with the plugin graveyard released at 0.1.0 and 0.2.0, tagged as `graveyard-v<version>`, and a plugin at an
+/// outside path that cannot be installed.
+fn graveyard_repo(dir: &Path) -> PathBuf {
+    let repo = dir.join("hay-kot-plugins");
+    let workspace = repo.join("graveyard/workspaces/graveyard");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(repo.join("graveyard/workflows")).unwrap();
+    std::fs::write(workspace.join("agent-workspace.yaml"), format!("version: 6\nname: Graveyard\ncommand: {CHAT_COMMAND:?}\n")).unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "# Graveyard\n").unwrap();
+    std::fs::write(repo.join("graveyard/workflows/sweep.yaml"), SWEEP).unwrap();
+    std::fs::write(repo.join("graveyard/plugin.yaml"), "schema: 1\ninboxes:\n  - { key: log, title: Graveyard }\n").unwrap();
+    let index = |version: &str| format!("schema: 1\nname: hay-kot\nplugins:\n  - {{name: graveyard, folder: graveyard, description: Sweeps stale sessions., version: {version}}}\n  - {{name: elsewhere, path: /tmp, description: Outside.}}\n");
+    std::fs::write(repo.join("ktrlr-plugins.yaml"), index("0.1.0")).unwrap();
+    fixture_git(&repo, &["init", "-q", "-b", "main"]);
+    fixture_git(&repo, &["add", "-A"]);
+    fixture_git(&repo, &["commit", "-q", "-m", "graveyard 0.1.0"]);
+    fixture_git(&repo, &["tag", "graveyard-v0.1.0"]);
+    std::fs::write(workspace.join("AGENTS.md"), "# Graveyard, second edition\n").unwrap();
+    std::fs::write(repo.join("ktrlr-plugins.yaml"), index("0.2.0")).unwrap();
+    fixture_git(&repo, &["commit", "-q", "-am", "graveyard 0.2.0"]);
+    fixture_git(&repo, &["tag", "graveyard-v0.2.0"]);
+    repo
+}
+
+fn plugin_row(conn: &mut Conn, name: &str) -> Value {
+    let listed = conn.call("plugin.list", json!({})).unwrap();
+    listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap_or_else(|| panic!("no plugin {name} in {listed}")).clone()
+}
+
+/// Done-when of plugins slice 13 on one machine: an install asks for trust once, runs read-only from its copy with its workspace in a run
+/// folder, switches its cron on, and updates and rolls back around a live chat.
+#[test]
+fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_updates_and_rolls_back_around_a_live_chat() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let url = format!("file://{}", repo.display());
+
+    let asked = conn.call("plugin.install", json!({"spec": format!("graveyard@{url}:0.1.0")})).unwrap();
+    let request = &asked["needs_trust"];
+    assert_eq!((asked["plugin"].as_str(), asked["row"].clone(), request["collection"].as_str()), (Some("graveyard"), Value::Null, Some("hay-kot")), "{asked}");
+    assert_eq!(request["adds"]["workflows"], json!([{"name": "sweep", "nodes": ["chat", "cron"]}]), "{asked}");
+    assert_eq!(request["adds"]["workspaces"][0]["name"], "graveyard");
+    let installed_root = h.paths.data_home.join("plugins");
+    assert!(!installed_root.join("hay-kot").exists(), "nothing is installed before trust");
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    assert_eq!((sources["sources"][0]["trusted"].as_bool(), sources["sources"][0]["pending"].clone()), (Some(false), json!(["graveyard"])), "{sources}");
+
+    let trusted = conn.call("plugin_source.trust", json!({"source": url})).unwrap();
+    assert_eq!((trusted["installed"][0]["name"].as_str(), trusted["failed"].clone(), trusted["source"]["trusted"].as_bool()), (Some("graveyard"), json!([]), Some(true)), "{trusted}");
+    assert_eq!(trusted["source"]["name"], "hay-kot");
+    let row = plugin_row(&mut conn, "graveyard");
+    assert_eq!((row["origin"].as_str(), row["version"].as_str(), row["enabled"].as_bool(), row["installed"]["pinned"].as_bool()), (Some("installed"), Some("0.1.0"), Some(true), Some(true)), "{row}");
+    assert_eq!(row["installed"]["git_ref"], "graveyard-v0.1.0");
+    let copy = installed_root.join("hay-kot/graveyard");
+    assert!(copy.join("workflows/sweep.yaml").is_file() && !installed_root.join("hay-kot/elsewhere").exists());
+    assert_eq!(job_row(&mut conn, "workflow:graveyard:sweep")["on"], true, "an install through this machine's op switches its cron on here");
+    let again = conn.call("plugin.install", json!({"spec": "graveyard@hay-kot"})).unwrap_err();
+    assert!(again["message"].as_str().unwrap().contains("already installed"), "{again}");
+
+    let workspace = conn.call("workspace.show", json!({"workspace": "local/workspace/graveyard:graveyard"})).unwrap();
+    let run = h.paths.data_home.join("plugin-state/graveyard/workspaces/graveyard");
+    assert_eq!(workspace["run_path"].as_str(), Some(run.to_str().unwrap()), "{workspace}");
+    let digest_before = std::fs::read_dir(copy.join("workspaces/graveyard")).unwrap().count();
+    let chat = conn.call("session.create", json!({"name": "Sweep", "workspace": "local/workspace/graveyard:graveyard"})).unwrap()["id"].as_str().unwrap().to_owned();
+    assert!(run.join("AGENTS.gen.md").is_file() && run.join("CLAUDE.md").is_file(), "the chat's files are generated in the run folder");
+    assert_eq!(std::fs::read_dir(copy.join("workspaces/graveyard")).unwrap().count(), digest_before, "the copy stays as fetched");
+    assert_eq!(std::fs::read_to_string(run.join("AGENTS.md")).unwrap().lines().next(), Some("# Graveyard"));
+    let edit = conn.call("workspace.update", json!({"workspace": "local/workspace/graveyard:graveyard", "name": "Mine"})).unwrap_err();
+    assert!(edit["message"].as_str().unwrap().contains("installed plugin graveyard"), "{edit}");
+    let put = conn.call("workflow.put", json!({"workflow": "graveyard:sweep", "text": SWEEP})).unwrap_err();
+    assert!(put["message"].as_str().unwrap().contains("installed"), "{put}");
+
+    let versions = conn.call("plugin.versions", json!({"plugin": "graveyard"})).unwrap();
+    assert_eq!((versions["versions"].clone(), versions["installed"].as_str()), (json!(["0.1.0", "0.2.0"]), Some("0.1.0")), "{versions}");
+    let catalog = conn.call("plugin.catalog", json!({"source": "hay-kot"})).unwrap();
+    let offered: Vec<(Value, Value, bool)> = catalog["plugins"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["installed"].clone(), p["problem"].is_string())).collect();
+    assert_eq!(offered, [(json!("graveyard"), json!("graveyard"), false), (json!("elsewhere"), Value::Null, true)], "{catalog}");
+
+    let live = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap_err();
+    assert!(live["message"].as_str().unwrap().contains("live chats") && live["message"].as_str().unwrap().contains(&chat), "{live}");
+    std::fs::write(copy.join("workflows/sweep.yaml"), "# mine\n").unwrap();
+    let edited = conn.call("plugin.update", json!({"plugin": "graveyard", "stop": true})).unwrap_err();
+    assert!(edited["message"].as_str().unwrap().contains("workflows/sweep.yaml"), "a hand edit is named: {edited}");
+    let updated = conn.call("plugin.update", json!({"plugin": "graveyard", "stop": true, "force": true})).unwrap();
+    assert_eq!((updated["from"].as_str(), updated["to"].as_str(), updated["changed"].as_bool(), updated["stopped"].clone()), (Some("0.1.0"), Some("0.2.0"), Some(true), json!([chat])), "{updated}");
+    assert_eq!(std::fs::read_to_string(copy.join("workflows/sweep.yaml")).unwrap(), SWEEP);
+    assert!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"));
+    assert!(run.join("CLAUDE.md").is_file(), "the run folder stays across an update");
+
+    let back = conn.call("plugin.update", json!({"plugin": "graveyard", "version": "0.1.0"})).unwrap();
+    assert_eq!((back["to"].as_str(), back["plugin"]["installed"]["pinned"].as_bool()), (Some("0.1.0"), Some(true)), "{back}");
+    let unpinned = conn.call("plugin.pin", json!({"plugin": "graveyard", "on": false})).unwrap();
+    assert_eq!(unpinned["installed"]["pinned"], false);
+    let followed = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap();
+    assert_eq!((followed["to"].as_str(), followed["plugin"]["installed"]["git_ref"].clone()), (Some("0.2.0"), Value::Null), "an unpinned plugin follows the default branch: {followed}");
+
+    let removed = conn.call("plugin.remove", json!({"plugin": "graveyard", "purge": true})).unwrap();
+    assert_eq!((removed["plugin"].as_str(), removed["purged"].as_bool()), (Some("graveyard"), Some(true)));
+    assert!(!copy.exists() && !h.paths.data_home.join("plugin-state/graveyard").exists());
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    assert_eq!((sources["sources"][0]["removed"].clone(), sources["sources"][0]["installed"].clone()), (json!(["graveyard"]), json!([])), "{sources}");
+}
+
+/// `plugins.installed` reloads live: once daemon.json names another folder, the next install goes there.
+#[test]
+fn the_installed_folder_follows_a_live_daemon_json_edit() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = graveyard_repo(h.dir.path());
+    let spec = format!("graveyard@{}", repo.display());
+    conn.call("plugin_source.trust", json!({"source": repo})).unwrap();
+    let first = conn.call("plugin.install", json!({"spec": spec})).unwrap();
+    assert_eq!(first["row"]["installed"]["pinned"], false, "a folder source with no version follows the folder as it is: {first}");
+    assert!(h.paths.data_home.join("plugins/hay-kot/graveyard/plugin.yaml").is_file());
+    let elsewhere = h.dir.path().join("elsewhere");
+    let config = h.paths.config_home.join("daemon.json");
+    let mut document: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap_or_else(|_| "{}".into())).unwrap();
+    document["plugins"]["installed"] = json!(elsewhere);
+    std::fs::write(&config, document.to_string()).unwrap();
+    wait_until("an install to land in the new folder", || {
+        conn.call("plugin.remove", json!({"plugin": "graveyard"})).unwrap();
+        conn.call("plugin.install", json!({"spec": spec})).unwrap();
+        elsewhere.join("hay-kot/graveyard/plugin.yaml").is_file()
+    });
+}

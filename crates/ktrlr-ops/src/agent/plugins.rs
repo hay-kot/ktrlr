@@ -39,6 +39,8 @@ pub enum PluginOrigin {
     Mine,
     /// In another collection the machine loads live.
     Collection,
+    /// A read-only copy that plugin.install fetched from a source.
+    Installed,
     /// `ktrlr`, the plugin of the daemon itself.
     BuiltIn,
 }
@@ -87,6 +89,25 @@ pub struct PluginRow {
     pub new: bool,
     pub state: PluginState,
     pub problems: Vec<PluginProblem>,
+    /// Where an installed plugin came from and what it follows. Absent for the other origins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<InstalledFrom>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InstalledFrom {
+    /// The source: a git URL, or a folder on the plugin's machine.
+    pub source: String,
+    /// The plugin's name in the source, which differs from the id when it was installed under another one.
+    pub plugin: String,
+    /// The tag or ref it was fetched at. None when it follows the source's default branch.
+    #[serde(default)]
+    pub git_ref: Option<String>,
+    /// The commit it was fetched at. None for a folder that is not a git repository.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// An update keeps this version or ref; an unpinned install follows the default branch.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

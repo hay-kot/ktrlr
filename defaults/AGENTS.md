@@ -3264,7 +3264,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   format) under a root, plus the workspaces of enabled plugins (see Plugins).
   `ktrl workspace list` merges every machine: each row has an `id` like
   `box/workspace/homelab` (`box/workspace/gtm:gtm` for a plugin's), `name`, `external`,
-  `plugin`, `path`, `command`, `mcps`, `skills`, `schedules`, `problems` (why a manifest
+  `plugin`, `path`, `run_path` (only for a workspace of an installed plugin, see Plugins), `command`, `mcps`, `skills`, `schedules`, `problems` (why a manifest
   is broken) and `chats`. One bad piece never hides the rest: a root that cannot be
   listed keeps the last copy read, and says so in `problems`.
   `ktrl workspace show <id>` adds `context`, `missing_mcps` and `missing_packages`
@@ -3304,7 +3304,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is not the first and an id listed twice are each a problem on that row; the other
   plugins load, and an index that does not read keeps its last good copy.
   `ktrl plugin list [--machine box]` lists the plugins of every machine (or one) with
-  `origin` (`mine`, `collection`, `built-in`), `enabled`, `new`, `state` (`ok`,
+  `origin` (`mine`, `collection`, `installed`, `built-in`), `enabled`, `new`, `state` (`ok`,
   `disabled`, `problem`) and `problems` (`kind` and `message`); the built-in `ktrlr`
   plugin is always on. `ktrl plugin show <plugin> [--machine box]` adds the index
   entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
@@ -3380,6 +3380,57 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   add collections yet. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
+- **Installed plugins** are read-only copies of one plugin folder from a git
+  repository or a folder, fetched onto one machine. `ktrl plugin install
+  <plugin>@<source>[:<version>|#<ref>] [--as <id>] [--machine box]` does it. The source
+  is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name or
+  key of a source that machine already knows. `:<version>` fetches the tag
+  `<plugin>-v<semver>` (one repo holds many plugins, each with its own tags), `#<ref>`
+  a branch or commit, and neither follows the default branch. Only that plugin's folder
+  is fetched, into `<plugins.installed>/<collection>/<id>/`, and the install switches
+  the plugin and its jobs (workflows, workspace schedules) on for that machine only.
+  The row has `origin: installed` and `installed: { source, plugin, git_ref, commit,
+  pinned }`. An id a collection already holds is refused (pass `--as`); an installed
+  copy whose id a collection later takes shows a `duplicate` problem. A source entry
+  with an outside `path:` cannot be installed. Try it:
+  `ktrl plugin install lab@github.com/acme/plugins:1.2.0 --machine box`.
+  `ktrl plugin catalog <source> [--machine box]` lists what a source offers (name,
+  description, version, the id it has on the machine, a `problem` when it cannot be
+  installed) and `ktrl plugin versions <id | plugin@source> [--machine box]` lists the
+  plugin's tagged versions, oldest first, and the installed one. Neither installs or
+  trusts anything.
+  The copy is never written. A workspace of an installed plugin runs in
+  `<data home>/plugin-state/<id>/workspaces/<name>/`: its row's `run_path`. The generated
+  agent files, the `AGENTS.md` copy and the agent's output go there, chats start there,
+  and the folder stays across updates. `KTRLR_PLUGIN_PATH` still points at the copy.
+  Editing a workspace of an installed plugin (`workspace update`, `workspace delete`)
+  and its workflows is refused with the way out: copy it into one of your plugins with
+  `ktrl plugin copy`, change its inputs, or remove the plugin.
+  Trust is per machine and per source (the normalized URL or the folder). A machine
+  that has not trusted the source installs nothing: `plugin install` answers
+  `needs_trust` with what the plugin adds (workspaces and their commands, workflows and
+  their node types, schedules, MCP servers, mods, skills, bin) and keeps a pending row.
+  `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
+  pending installs (`failed` lists any that did not go through, and they stay pending).
+  `ktrl plugin source untrust <source>` drops the trust and the pending installs;
+  installed plugins stay. `ktrl plugin source list [--machine box]` shows each source
+  with `trusted`, `pending`, `installed` and `removed` ids.
+  `ktrl plugin update <id> [--version X] [--force] [--stop] [--machine box]` fetches
+  again: a pinned plugin moves to the newest tag, an unpinned one to the default branch.
+  `--version` moves to any version, older too (that is how to roll back), and pins it.
+  It is refused while the plugin's chats are live (the error lists them; `--stop` stops
+  them first) and when the copy was edited by hand (the error names the files; `--force`
+  replaces them). Switches, inputs, secrets, bindings, state and run folders stay, so
+  ended chats resume. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
+  or lets it follow the default branch again; nothing is fetched.
+  `ktrl plugin remove <id> [--stop] [--purge] [--machine box]` deletes the copy and its
+  switches, inputs and secrets, and keeps inboxes, items, runs and Drive folders.
+  `--purge` also deletes `plugin-state/<id>`. The id then shows under `removed` in
+  `plugin source list`. `plugins.installed` in `daemon.json` sets where the copies go
+  (default `plugins` in the data home, `~` expands, absolute; applies on the next
+  install or update).
+  Install, update, pin, remove and `source trust|untrust` are the person's call: an
+  agent's session is refused (at the hub too), and asks the person to run it.
 - **Plugin inputs, inboxes and Drive folders** are what a plugin's `plugin.yaml`
   declares for each machine to fill in, so its files hold no inbox id and no path:
   ```yaml
@@ -3724,7 +3775,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   gets one item per pull that brings comments by other people, `box/in-...` for a
   linked machine's inbox, absent for none),
   `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
-  the plugin collections this machine loads, in order, `~` expands; absent, the
+  the plugin collections this machine loads, in order, `~` expands; `installed` is the
+  folder for installed plugins' copies, default `plugins` in the data home, `~` expands; absent, the
   daemon makes `plugins/personal` in this folder (or beside the workspace root when it
   is in iCloud Drive) with a `scratch` plugin and writes it here; `[]` loads none; an
   entry that is empty, not absolute or listed twice is a problem on its own row and the

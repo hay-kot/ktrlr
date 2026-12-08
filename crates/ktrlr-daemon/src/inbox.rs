@@ -1119,8 +1119,8 @@ fn writable_file(inner: &Inner, id: &str) -> Result<WorkflowFile, RpcError> {
     let file = locate(inner, id).ok_or_else(|| no_workflow(id))?;
     if !file.writable {
         let plugin = file.plugin.as_deref().unwrap_or("another collection");
-        return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id} belongs to plugin {plugin}, which ktrlr does not edit: it is in another collection or at an outside path; nothing changed"))
-            .hint("edit the file in the plugin's own folder"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id} belongs to plugin {plugin}, which ktrlr does not edit: it is installed, in another collection or at an outside path; nothing changed"))
+            .hint("copy it into one of your plugins (ktrl plugin copy workflow), change the plugin's inputs, or edit the file in the plugin's own folder"));
     }
     Ok(file)
 }

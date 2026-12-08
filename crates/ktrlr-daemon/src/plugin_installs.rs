@@ -1,0 +1,677 @@
+//! Installed plugins: `plugin.install`, `update`, `pin` and `remove`, the sources this machine trusts, and what a source offers.
+//!
+//! An install fetches one plugin folder of a source's collection (`plugins::fetch`) into `plugins.installed/<collection>/<id>`, a copy
+//! nobody writes: its workspaces run in `plugin-state/<id>/workspaces/<name>`. Trust is per machine and per source (its normalized URL
+//! or canonical folder), so a source is trusted once for all its plugins. An install from a source this machine does not trust fetches
+//! the folder only to say what it adds, keeps nothing, and waits as a pending row until the person trusts the source here.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ::plugins::fetch::{self, Location, Spec, Want};
+use ::plugins::index::{BUILT_IN, SCRATCH, valid_name, valid_version};
+use ::plugins::{Parsed, Registry};
+use ktrlr_kernel::Timestamp;
+use ktrlr_ops::agent::plugin_installs::{
+    AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PERSON_ONLY, PERSON_ONLY_HINT, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList, PluginSourceTrust,
+    PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut, VersionsIn, VersionsOut,
+};
+use ktrlr_ops::agent::plugins::PluginRow;
+use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
+use serde_json::{Value, json};
+
+use crate::plugin_db::{Install, Pending};
+use crate::plugins::{installed_dir, reload, row_of, with_db, with_registry};
+use crate::{Caller, Inner, Router, lock};
+
+/// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
+static INSTALLING: Mutex<()> = Mutex::new(());
+
+pub fn handlers(router: &mut Router) {
+    router.bind_free::<PluginInstall>(|inner, caller, input| install(inner, caller, &input));
+    router.bind_free::<PluginUpdate>(|inner, caller, input| update(inner, caller, &input));
+    router.bind_free::<PluginPin>(|inner, caller, input| pin(inner, caller, &input));
+    router.bind_free::<PluginRemove>(|inner, caller, input| remove(inner, caller, &input));
+    router.bind_free::<PluginCatalog>(|inner, _caller, input| catalog(inner, &input));
+    router.bind_free::<PluginVersions>(|inner, _caller, input| versions(inner, &input));
+    router.bind_free::<PluginSourceList>(|inner, _caller, input| source_list(inner, &input));
+    router.bind_free::<PluginSourceTrust>(|inner, caller, input| trust(inner, caller, &input));
+    router.bind_free::<PluginSourceUntrust>(|inner, caller, input| untrust(inner, caller, &input));
+}
+
+/// Installing, updating and removing decide what code a machine runs, so they are the person's call, and so is trusting a source. The
+/// hub checks this before it forwards, because a forwarded call has no caller on the other machine.
+pub(crate) fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
+    if caller.is_some_and(|caller| caller.verified) {
+        return Err(RpcError::new(ErrorKind::Invalid, PERSON_ONLY).hint(PERSON_ONLY_HINT));
+    }
+    Ok(())
+}
+
+fn this_machine(machine: &str) -> Result<(), RpcError> {
+    if machine == LOCAL {
+        return Ok(());
+    }
+    Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"))
+}
+
+fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, format!("{}; nothing changed", message.into()))
+}
+
+fn unavailable(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Unavailable, format!("{}; nothing changed", message.into()))
+}
+
+fn db_error(e: rusqlite::Error) -> RpcError {
+    RpcError::new(ErrorKind::Internal, format!("cannot read or write plugins.db: {e}"))
+}
+
+fn now() -> i64 {
+    Timestamp::now().0
+}
+
+fn unique() -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}", std::process::id())
+}
+
+/// Where fetches make their scratch repositories, on this machine.
+fn scratch(inner: &Inner) -> Result<PathBuf, RpcError> {
+    let dir = inner.options.paths.data_home.join("plugin-fetch");
+    std::fs::create_dir_all(&dir).map_err(|e| unavailable(format!("cannot make {}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+fn want_text(want: &Want) -> String {
+    match want {
+        Want::Default => "default".to_owned(),
+        Want::Version(version) => format!("version:{version}"),
+        Want::Ref(r) => format!("ref:{r}"),
+    }
+}
+
+fn want_of(text: &str) -> Want {
+    if let Some(version) = text.strip_prefix("version:") {
+        Want::Version(version.to_owned())
+    } else if let Some(r) = text.strip_prefix("ref:") {
+        Want::Ref(r.to_owned())
+    } else {
+        Want::Default
+    }
+}
+
+/// What a person reads for an install's state: its version, else its commit.
+fn label(install: &Install) -> Option<String> {
+    install.version.clone().or_else(|| install.commit.as_deref().map(|commit| commit.chars().take(10).collect()))
+}
+
+// ---- Sources ------------------------------------------------------------------------------------------------------------------
+
+/// A source as the person named it, resolved on this machine.
+struct Resolved {
+    location: Location,
+    source: String,
+    key: String,
+}
+
+/// A source this machine knows: one it trusts, installed from, or has an install waiting on.
+struct Known {
+    key: String,
+    source: String,
+    name: String,
+}
+
+fn known_sources(inner: &Inner) -> Result<Vec<Known>, RpcError> {
+    with_db(inner, |db| {
+        let mut known: Vec<Known> = db.trusted()?.into_iter().map(|t| Known { key: t.source_key, source: t.source, name: t.name }).collect();
+        known.extend(db.installs()?.into_iter().map(|i| Known { key: i.source_key, source: i.source, name: i.collection }));
+        known.extend(db.pending()?.into_iter().map(|p| Known { key: p.source_key, source: p.source, name: String::new() }));
+        Ok(known)
+    })
+    .map_err(db_error)
+}
+
+/// A URL, `github.com/<owner>/<repo>` or folder as given; else the key or the collection name of a source this machine knows.
+fn resolve(inner: &Inner, text: &str) -> Result<Resolved, RpcError> {
+    let text = text.trim();
+    let home = home();
+    let located = fetch::locate(text, &home).or_else(|reason| {
+        let known = known_sources(inner).map_err(|e| e.message)?;
+        let found = known.iter().find(|k| k.key == text).or_else(|| known.iter().find(|k| !k.name.is_empty() && k.name == text)).ok_or(reason)?;
+        fetch::locate(&found.source, &home)
+    });
+    let location = located.map_err(|reason| {
+        RpcError::new(ErrorKind::Invalid, format!("{text:?} is not a source this machine knows ({reason})")).hint("give a git URL, github.com/<owner>/<repo> or a folder; ktrl plugin source list shows the sources it knows")
+    })?;
+    if let Location::Folder(dir) = &location
+        && !dir.is_dir()
+    {
+        return Err(invalid(format!("{} is not a folder on this machine", dir.display())));
+    }
+    Ok(Resolved { key: fetch::source_key(&location), source: location.describe(), location })
+}
+
+fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
+    let (trusted, installs, pending, tombstones) = with_db(inner, |db| Ok::<_, rusqlite::Error>((db.trusted()?, db.installs()?, db.pending()?, db.tombstones()?))).map_err(db_error)?;
+    let mut rows: Vec<SourceRow> = Vec::new();
+    fn row_for(rows: &mut Vec<SourceRow>, key: &str, source: &str) -> usize {
+        if let Some(at) = rows.iter().position(|row| row.key == key) {
+            return at;
+        }
+        rows.push(SourceRow { machine: LOCAL.to_owned(), source: source.to_owned(), key: key.to_owned(), name: None, trusted: false, pending: Vec::new(), installed: Vec::new(), removed: Vec::new() });
+        rows.len() - 1
+    }
+    for t in &trusted {
+        let at = row_for(&mut rows, &t.source_key, &t.source);
+        rows[at].trusted = true;
+        if !t.name.is_empty() {
+            rows[at].name = Some(t.name.clone());
+        }
+    }
+    for i in &installs {
+        let at = row_for(&mut rows, &i.source_key, &i.source);
+        rows[at].installed.push(i.id.clone());
+        rows[at].name.get_or_insert_with(|| i.collection.clone());
+    }
+    for p in &pending {
+        let at = row_for(&mut rows, &p.source_key, &p.source);
+        rows[at].pending.push(p.id.clone());
+    }
+    for (key, id) in tombstones {
+        if let Some(row) = rows.iter_mut().find(|row| row.key == key) {
+            row.removed.push(id);
+        }
+    }
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(rows)
+}
+
+fn source_row(inner: &Inner, resolved: &Resolved) -> Result<SourceRow, RpcError> {
+    let found = source_rows(inner)?.into_iter().find(|row| row.key == resolved.key);
+    Ok(found.unwrap_or_else(|| SourceRow { machine: LOCAL.to_owned(), source: resolved.source.clone(), key: resolved.key.clone(), name: None, trusted: false, pending: Vec::new(), installed: Vec::new(), removed: Vec::new() }))
+}
+
+fn source_list(inner: &Arc<Inner>, input: &SourceListIn) -> Result<SourceListOut, RpcError> {
+    if let Some(machine) = input.machine.as_deref() {
+        this_machine(machine)?;
+    }
+    Ok(SourceListOut { sources: source_rows(inner)?, machines: Vec::new() })
+}
+
+fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Result<TrustOut, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let resolved = resolve(inner, &input.source)?;
+    let name = source_row(inner, &resolved)?.name.unwrap_or_default();
+    with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name)).map_err(db_error)?;
+    let waiting: Vec<Pending> = with_db(inner, |db| db.pending()).map_err(db_error)?.into_iter().filter(|p| p.source_key == resolved.key).collect();
+    let (mut installed, mut failed) = (Vec::new(), Vec::new());
+    let _one = lock(&INSTALLING);
+    for pending in waiting {
+        let done = fetch::parse_spec(&pending.spec).map_err(invalid).and_then(|spec| {
+            usable_id(inner, &pending.id)?;
+            install_now(inner, &spec, &pending.id, &resolved)
+        });
+        match done {
+            Ok(row) => installed.push(row),
+            Err(e) => failed.push(FailedInstall { plugin: pending.id, error: e.message }),
+        }
+    }
+    if name.is_empty()
+        && let Some(collection) = with_db(inner, |db| db.installs()).map_err(db_error)?.into_iter().find(|i| i.source_key == resolved.key).map(|i| i.collection)
+    {
+        with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &collection)).map_err(db_error)?;
+    }
+    Ok(TrustOut { source: source_row(inner, &resolved)?, installed, failed })
+}
+
+fn untrust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Result<SourceRow, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let resolved = resolve(inner, &input.source)?;
+    with_db(inner, |db| {
+        db.untrust(&resolved.key)?;
+        for pending in db.pending()?.into_iter().filter(|p| p.source_key == resolved.key) {
+            db.drop_pending(&pending.id)?;
+        }
+        Ok(())
+    })
+    .map_err(db_error)?;
+    source_row(inner, &resolved)
+}
+
+fn catalog(inner: &Arc<Inner>, input: &SourceRef) -> Result<CatalogOut, RpcError> {
+    this_machine(&input.machine)?;
+    let resolved = resolve(inner, &input.source)?;
+    let read = fetch::read_index(&resolved.location, "", &Want::Default, &scratch(inner)?, &home()).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
+    let (installs, trusted) = with_db(inner, |db| Ok::<_, rusqlite::Error>((db.installs()?, db.is_trusted(&resolved.key)?))).map_err(db_error)?;
+    let installed_as = |name: &str| installs.iter().find(|i| i.source_key == resolved.key && i.plugin == name).map(|i| i.id.clone());
+    let plugins = read
+        .index
+        .entries
+        .iter()
+        .map(|parsed| match parsed {
+            Parsed::Good(entry) => CatalogRow {
+                name: entry.name.clone(),
+                description: entry.description.clone(),
+                version: entry.version.clone(),
+                installed: installed_as(&entry.name),
+                problem: matches!(entry.location, ::plugins::Location::Path(_)).then(|| "an outside path: only a folder of the collection can be installed".to_owned()),
+            },
+            Parsed::Bad(bad) => CatalogRow { name: bad.label.clone(), description: bad.description.clone().unwrap_or_default(), version: None, installed: None, problem: Some(bad.problem.message.clone()) },
+        })
+        .collect();
+    Ok(CatalogOut { machine: LOCAL.to_owned(), source: resolved.source, name: read.index.name, commit: read.commit, trusted, plugins })
+}
+
+fn versions(inner: &Arc<Inner>, input: &VersionsIn) -> Result<VersionsOut, RpcError> {
+    this_machine(&input.machine)?;
+    let text = input.plugin.trim();
+    let (plugin, resolved, installed) = if text.contains('@') {
+        let spec = fetch::parse_spec(text).map_err(invalid)?;
+        let resolved = resolve(inner, &spec.source)?;
+        let installed = with_db(inner, |db| db.installs()).map_err(db_error)?.into_iter().find(|i| i.source_key == resolved.key && i.plugin == spec.plugin).and_then(|i| i.version);
+        (spec.plugin, resolved, installed)
+    } else {
+        let install = installed(inner, text)?;
+        let location = fetch::locate(&install.source, &home()).map_err(invalid)?;
+        (install.plugin.clone(), Resolved { key: install.source_key.clone(), source: install.source.clone(), location }, install.version)
+    };
+    let versions = fetch::versions(&resolved.location, &plugin).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
+    Ok(VersionsOut { machine: LOCAL.to_owned(), plugin, source: resolved.source, versions, installed })
+}
+
+// ---- Install ------------------------------------------------------------------------------------------------------------------
+
+/// The record of installed plugin `id`, or why there is none.
+fn installed(inner: &Inner, id: &str) -> Result<Install, RpcError> {
+    if let Some(found) = with_db(inner, |db| db.install(id)).map_err(db_error)? {
+        return Ok(found);
+    }
+    let elsewhere = with_registry(inner, |registry| registry.plugin(id).map(|plugin| plugin.collection.clone()));
+    Err(match elsewhere {
+        Some(collection) => RpcError::new(ErrorKind::Invalid, format!("plugin {id} is not installed: it comes from collection {collection}, which changes by its own folder; nothing changed")),
+        None => RpcError::new(ErrorKind::NotFound, format!("no installed plugin {id:?} on this machine")).hint("ktrl plugin list shows the plugins"),
+    })
+}
+
+/// Checks that `id` can be a new installed plugin's id here.
+fn usable_id(inner: &Inner, id: &str) -> Result<(), RpcError> {
+    if !valid_name(id) {
+        return Err(invalid(format!("{id:?} is not a plugin id: use lowercase letters, digits and single '-'")));
+    }
+    let taken = with_registry(inner, |registry: &Registry| {
+        if id == BUILT_IN || id == SCRATCH || registry.collections.iter().any(|c| c.default.as_deref() == Some(id)) {
+            return Some(Err(invalid(format!("{id:?} is reserved")).hint("pass --as with another id")));
+        }
+        registry.plugin(id).map(|holder| match holder.origin {
+            ::plugins::Origin::Installed => Err(RpcError::new(ErrorKind::Conflict, format!("plugin {id} is already installed; nothing changed")).hint(format!("ktrl plugin update {id}"))),
+            _ => Err(RpcError::new(ErrorKind::Conflict, format!("plugin id {id:?} is taken by collection {}; nothing changed", holder.collection)).hint("pass --as with another id")),
+        })
+    });
+    taken.unwrap_or(Ok(()))
+}
+
+fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Result<InstallOut, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let spec = fetch::parse_spec(input.spec.trim()).map_err(invalid)?;
+    let id = input.as_id.as_deref().map(str::trim).filter(|id| !id.is_empty()).unwrap_or(&spec.plugin).to_owned();
+    let _one = lock(&INSTALLING);
+    usable_id(inner, &id)?;
+    let resolved = resolve(inner, &spec.source)?;
+    if with_db(inner, |db| db.is_trusted(&resolved.key)).map_err(db_error)? {
+        let row = install_now(inner, &spec, &id, &resolved)?;
+        return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });
+    }
+    let probe = scratch(inner)?.join(format!("probe-{id}-{}", unique()));
+    let fetched = fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &probe, &scratch(inner)?, &home()).map_err(unavailable);
+    let adds = adds_of(&probe);
+    let _ = std::fs::remove_dir_all(&probe);
+    let fetched = fetched?;
+    let pending = Pending { id: id.clone(), spec: format!("{}@{}{}", spec.plugin, resolved.source, spec_suffix(&spec.want)), source: resolved.source.clone(), source_key: resolved.key.clone(), requested_at: now() };
+    with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
+    let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds };
+    Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: None, needs_trust: Some(request) })
+}
+
+fn spec_suffix(want: &Want) -> String {
+    match want {
+        Want::Default => String::new(),
+        Want::Version(version) => format!(":{version}"),
+        Want::Ref(r) => format!("#{r}"),
+    }
+}
+
+/// Fetches the plugin into its folder, records it, and switches it and its jobs on. The caller holds `INSTALLING` and checked the id
+/// and the trust.
+fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -> Result<PluginRow, RpcError> {
+    let root = installed_dir(inner);
+    std::fs::create_dir_all(&root).map_err(|e| unavailable(format!("cannot make {}: {e}", root.display())))?;
+    let staging = root.join(format!(".staging-{id}-{}", unique()));
+    let fetched = fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &staging, &scratch(inner)?, &home()).map_err(unavailable)?;
+    let folder = root.join(&fetched.collection).join(id);
+    let placed = if folder.exists() {
+        Err(invalid(format!("{} exists already", folder.display())).hint("remove the folder, or install with --as"))
+    } else {
+        folder.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&staging, &folder)).map_err(|e| unavailable(format!("cannot put the copy at {}: {e}", folder.display())))
+    };
+    if let Err(e) = placed {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    let entry = json!({ "name": spec.plugin, "folder": fetched.folder, "description": fetched.description, "version": fetched.version });
+    let at = now();
+    let install = Install {
+        id: id.to_owned(),
+        source: resolved.source.clone(),
+        source_key: resolved.key.clone(),
+        collection: fetched.collection,
+        plugin: spec.plugin.clone(),
+        folder: fetched.folder,
+        want: want_text(&spec.want),
+        version: fetched.version,
+        git_ref: fetched.git_ref,
+        commit: fetched.commit,
+        pinned: spec.want != Want::Default,
+        digest: fetched.digest,
+        path: folder.to_string_lossy().into_owned(),
+        description: fetched.description,
+        entry: entry.to_string(),
+        installed_at: at,
+        updated_at: at,
+    };
+    if let Err(e) = with_db(inner, |db| db.put_install(&install)) {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(db_error(e));
+    }
+    let switched = crate::plugins::write_switch(&inner.options.paths.config_home, id, true);
+    settle(inner);
+    crate::jobs::switch_on_jobs_of(inner, id);
+    switched.map_err(|e| e.hint(format!("the plugin is installed but not switched on: ktrl plugin enable {id}")))?;
+    row_of(inner, id)
+}
+
+/// Reads the plugins, the workflows and the workspaces again now, so the next step sees the copy as it is.
+fn settle(inner: &Arc<Inner>) {
+    reload(inner);
+    crate::inbox::reread(inner);
+    crate::agent_workspaces::reload(inner);
+}
+
+/// What the plugin in `folder` adds to a machine, for the trust prompt.
+fn adds_of(folder: &Path) -> PluginAdds {
+    let mut adds = PluginAdds::default();
+    let manifest = ::plugins::manifest::read(folder).ok().flatten().unwrap_or(Value::Null);
+    for name in dir_names(&folder.join(::workspaces::store::PLUGIN_WORKSPACES)) {
+        let file = folder.join(::workspaces::store::PLUGIN_WORKSPACES).join(&name).join(::workspaces::store::MANIFEST_FILE);
+        let Some(doc) = read_yaml(&file) else { continue };
+        let command = doc.get("command").and_then(Value::as_str).unwrap_or("claude").to_owned();
+        let schedules = doc.get("schedules").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        adds.schedules.extend(schedules.iter().filter_map(|s| s.get("id").and_then(Value::as_str)).map(|s| format!("{name}#{s}")));
+        if let Some(servers) = doc.get("mcp_servers").and_then(Value::as_object) {
+            adds.mcps.extend(servers.keys().map(|server| format!("{name}/{server}")));
+        }
+        adds.workspaces.push(AddedWorkspace { name, command });
+    }
+    if let Ok(entries) = std::fs::read_dir(folder.join(crate::plugins::PLUGIN_WORKFLOWS)) {
+        let mut files: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "yaml")).collect();
+        files.sort();
+        for file in files {
+            let name = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut nodes: Vec<String> = read_yaml(&file).and_then(|doc| doc.get("nodes").and_then(Value::as_array).cloned()).unwrap_or_default().iter().filter_map(|node| node.get("type").and_then(Value::as_str).map(str::to_owned)).collect();
+            nodes.sort();
+            nodes.dedup();
+            adds.workflows.push(AddedWorkflow { name, nodes });
+        }
+    }
+    if let Some(servers) = manifest.get("mcps").and_then(Value::as_object) {
+        adds.mcps.extend(servers.keys().cloned());
+    }
+    adds.mods = dir_names(&folder.join("mods"));
+    adds.skills = dir_names(&folder.join("skills"));
+    adds.bin = manifest.get("bin").and_then(Value::as_array).map(|bin| bin.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+    adds
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).map(|entries| entries.flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn read_yaml(file: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(file).ok()?;
+    serde_yaml::from_str::<Value>(&text).ok()
+}
+
+// ---- Update, pin, remove -----------------------------------------------------------------------------------------------------
+
+/// The chats of an installed plugin that are live on this machine: in one of its workspaces, or started by one of its workflows.
+fn live_chats(inner: &Inner, id: &str) -> Vec<sessions::Session> {
+    let prefix = format!("{id}:");
+    let mine = |text: Option<&str>| text.is_some_and(|text| text.starts_with(&prefix));
+    let all = inner.state().sessions.list().unwrap_or_default();
+    all.into_iter()
+        .filter(|s| matches!(s.state, sessions::State::Active | sessions::State::Creating))
+        .filter(|s| mine(s.workspace.as_deref()) || mine(s.props.get(crate::workflow_starts::NODE_PROP).and_then(Value::as_str)))
+        .collect()
+}
+
+/// Refuses while chats of the plugin are live, or with `stop` ends them. Answers the ids it stopped.
+fn handle_live_chats(inner: &Arc<Inner>, id: &str, what: &str, stop: bool) -> Result<Vec<String>, RpcError> {
+    let live = live_chats(inner, id);
+    if live.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !stop {
+        let names: Vec<String> = live.iter().map(|s| format!("{} ({LOCAL}/{})", s.name, s.id)).collect();
+        return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {id} has live chats: {}; nothing changed", names.join(", "))).hint(format!("let them finish, or {what} with --stop to end them first")));
+    }
+    let mut stopped = Vec::new();
+    for session in live {
+        crate::call(inner, None, "session.stop", json!({ "session": session.id })).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot stop chat {}: {}; the plugin did not change", session.id, e.message)))?;
+        stopped.push(session.id);
+    }
+    Ok(stopped)
+}
+
+/// The files of the copy that differ from what was installed, or why that cannot be said. Empty when the copy is as installed.
+fn hand_edits(inner: &Inner, install: &Install, copy: &Path) -> Result<Vec<String>, RpcError> {
+    let now = fetch::tree_digest(copy).map_err(|e| unavailable(format!("cannot read {}: {e}", copy.display())))?;
+    if now == install.digest {
+        return Ok(Vec::new());
+    }
+    let named = install.commit.as_ref().and_then(|commit| {
+        let location = fetch::locate(&install.source, &home()).ok()?;
+        let original = scratch(inner).ok()?.join(format!("original-{}-{}", install.id, unique()));
+        let fetched = fetch::fetch(&location, &install.plugin, &Want::Ref(commit.clone()), &original, &scratch(inner).ok()?, &home());
+        let files = fetched.ok().and_then(|_| fetch::changed_files(&original, copy).ok());
+        let _ = std::fs::remove_dir_all(&original);
+        files
+    });
+    Ok(named.filter(|files| !files.is_empty()).unwrap_or_else(|| vec!["(the copy differs from what was installed)".to_owned()]))
+}
+
+fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let _one = lock(&INSTALLING);
+    let install = installed(inner, input.plugin.trim())?;
+    let id = install.id.clone();
+    let location = fetch::locate(&install.source, &home()).map_err(invalid)?;
+    if !with_db(inner, |db| db.is_trusted(&install.source_key)).map_err(db_error)? {
+        return Err(invalid(format!("this machine no longer trusts {}", install.source)).hint(format!("ktrl plugin source trust {}", install.source)));
+    }
+    let want = match input.version.as_deref().map(str::trim) {
+        Some(version) if !valid_version(version) => return Err(invalid(format!("{version:?} is not a version: use MAJOR.MINOR.PATCH"))),
+        Some(version) => Want::Version(version.to_owned()),
+        None if install.pinned => match fetch::versions(&location, &install.plugin).map_err(unavailable)?.pop() {
+            Some(newest) => Want::Version(newest),
+            None => want_of(&install.want),
+        },
+        None => Want::Default,
+    };
+    let copy = PathBuf::from(&install.path);
+    if !input.force && copy.is_dir() {
+        let edited = hand_edits(inner, &install, &copy)?;
+        if !edited.is_empty() {
+            return Err(invalid(format!("the copy of {id} was edited by hand: {}", edited.join(", "))).hint("copy what you need into one of your plugins, then update with --force to replace the copy"));
+        }
+    }
+    let live = live_chats(inner, &id);
+    if !live.is_empty() && !input.stop {
+        handle_live_chats(inner, &id, "update", false)?;
+    }
+    let staging = copy.with_file_name(format!(".staging-{id}-{}", unique()));
+    let fetched = fetch::fetch(&location, &install.plugin, &want, &staging, &scratch(inner)?, &home()).map_err(unavailable)?;
+    let changed = fetched.digest != install.digest || !copy.is_dir();
+    let stopped = if changed { handle_live_chats(inner, &id, "update", input.stop)? } else { Vec::new() };
+    if changed {
+        let old = copy.with_file_name(format!(".old-{id}-{}", unique()));
+        let had_copy = copy.is_dir();
+        if had_copy && let Err(e) = std::fs::rename(&copy, &old) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(unavailable(format!("cannot move the old copy aside: {e}")));
+        }
+        if let Err(e) = std::fs::rename(&staging, &copy) {
+            let _ = std::fs::remove_dir_all(&staging);
+            if had_copy {
+                let _ = std::fs::rename(&old, &copy);
+            }
+            return Err(unavailable(format!("cannot put the new copy at {}: {e}", copy.display())));
+        }
+        let _ = std::fs::remove_dir_all(&old);
+    } else {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    let entry = json!({ "name": install.plugin, "folder": fetched.folder, "description": fetched.description, "version": fetched.version }).to_string();
+    let updated = Install {
+        want: want_text(&want),
+        version: fetched.version,
+        git_ref: fetched.git_ref,
+        commit: fetched.commit,
+        pinned: install.pinned || input.version.is_some(),
+        digest: fetched.digest,
+        description: fetched.description,
+        entry,
+        updated_at: now(),
+        ..install.clone()
+    };
+    with_db(inner, |db| db.put_install(&updated)).map_err(db_error)?;
+    settle(inner);
+    crate::jobs::switch_on_jobs_of(inner, &id);
+    Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to: label(&updated), changed, stopped })
+}
+
+fn pin(inner: &Arc<Inner>, caller: Option<&Caller>, input: &PinIn) -> Result<PluginRow, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let _one = lock(&INSTALLING);
+    let install = installed(inner, input.plugin.trim())?;
+    let want = match (input.on, want_of(&install.want)) {
+        (false, _) => Want::Default,
+        (true, Want::Default) => match (&install.version, &install.commit) {
+            (Some(version), _) if install.git_ref.is_some() => Want::Version(version.clone()),
+            (_, Some(commit)) => Want::Ref(commit.clone()),
+            _ => return Err(invalid(format!("{} is a folder with no versions, so plugin {} cannot be pinned", install.source, install.id))),
+        },
+        (true, kept) => kept,
+    };
+    let changed = Install { want: want_text(&want), pinned: input.on, updated_at: now(), ..install.clone() };
+    with_db(inner, |db| db.put_install(&changed)).map_err(db_error)?;
+    reload(inner);
+    row_of(inner, &install.id)
+}
+
+fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let _one = lock(&INSTALLING);
+    let install = installed(inner, input.plugin.trim())?;
+    let id = install.id.clone();
+    let stopped = handle_live_chats(inner, &id, "remove it", input.stop)?;
+    let copy = PathBuf::from(&install.path);
+    if copy.exists() {
+        std::fs::remove_dir_all(&copy).map_err(|e| unavailable(format!("cannot delete {}: {e}", copy.display())))?;
+    }
+    with_db(inner, |db| db.remove_install(&id)).map_err(db_error)?;
+    let forgot = crate::plugins::forget_plugin(&inner.options.paths.config_home, &id);
+    if let Err(e) = ::plugins::secrets::Secrets::new(&inner.options.paths.data_home).remove_plugin(&id) {
+        tracing::warn!(plugin = %id, error = %e, "cannot delete a removed plugin's secrets");
+    }
+    if input.purge {
+        let state = crate::plugin_bindings::state_folder(inner, &id);
+        if state.exists() {
+            std::fs::remove_dir_all(&state).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("the plugin is removed, but its state at {} could not be deleted: {e}", state.display())))?;
+        }
+    }
+    settle(inner);
+    forgot.map_err(|e| e.hint("the plugin is removed; its switches stay in plugins.json"))?;
+    Ok(RemoveOut { machine: LOCAL.to_owned(), plugin: id, stopped, purged: input.purge })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn an_agent_is_refused_at_the_hub_and_on_the_machine_and_nothing_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ktrlr_proto::Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        let mut options = crate::DaemonOptions::new(paths);
+        options.built_in_plugin = false;
+        let daemon = crate::Daemon::open(options).unwrap();
+        let inner = &daemon.inner;
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
+        let calls = |machine: &str| {
+            [
+                ("plugin.install", json!({"machine": machine, "spec": format!("x@{}", source.display())})),
+                ("plugin.update", json!({"machine": machine, "plugin": "x"})),
+                ("plugin.pin", json!({"machine": machine, "plugin": "x"})),
+                ("plugin.remove", json!({"machine": machine, "plugin": "x"})),
+                ("plugin_source.trust", json!({"machine": machine, "source": source})),
+                ("plugin_source.untrust", json!({"machine": machine, "source": source})),
+            ]
+        };
+        for machine in ["local", "box"] {
+            for (method, params) in calls(machine) {
+                let refused = crate::call(inner, Some(&agent), method, params).unwrap_err();
+                assert_eq!(refused.message, PERSON_ONLY, "{machine} {method}: the hub refuses before it forwards");
+            }
+        }
+        for (method, params) in calls("local") {
+            assert_eq!(crate::call_here(inner, Some(&agent), method, params).unwrap_err().message, PERSON_ONLY, "{method} on the machine");
+        }
+        let listed = crate::call(inner, Some(&agent), "plugin_source.list", json!({"machine": "local"})).unwrap();
+        assert_eq!(listed["sources"], json!([]), "a refused install leaves no pending row and trusts nothing");
+        daemon.stop();
+    }
+
+    #[test]
+    fn what_a_plugin_adds_lists_its_workspaces_workflows_servers_mods_skills_and_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path();
+        for folder in ["workspaces/ops", "workflows", "mods/board", "skills/sweep"] {
+            std::fs::create_dir_all(plugin.join(folder)).unwrap();
+        }
+        std::fs::write(plugin.join("workspaces/ops/agent-workspace.yaml"), "version: 6\nname: Ops\ncommand: codex\nschedules:\n  - { id: daily, cron: \"0 9 * * *\", prompt: hi }\nmcp_servers:\n  grafana: { command: uvx }\n").unwrap();
+        std::fs::write(plugin.join("workflows/sweep.yaml"), "nodes:\n  - { id: a, type: exec }\n  - { id: b, type: chat }\n  - { id: c, type: exec }\n").unwrap();
+        std::fs::write(plugin.join("plugin.yaml"), "schema: 1\nbin: [bin/lab-ctl]\nmcps:\n  loki: { command: uvx }\n").unwrap();
+        let adds = adds_of(plugin);
+        assert_eq!(adds.workspaces, [AddedWorkspace { name: "ops".into(), command: "codex".into() }]);
+        assert_eq!(adds.workflows, [AddedWorkflow { name: "sweep".into(), nodes: vec!["chat".into(), "exec".into()] }]);
+        assert_eq!((adds.schedules, adds.mcps, adds.mods, adds.skills, adds.bin), (vec!["ops#daily".to_owned()], vec!["ops/grafana".to_owned(), "loki".to_owned()], vec!["board".to_owned()], vec!["sweep".to_owned()], vec!["bin/lab-ctl".to_owned()]));
+    }
+}
