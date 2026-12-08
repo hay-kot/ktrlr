@@ -176,13 +176,13 @@ install:
 
 # Ktrlr Cloud's web app (web/cloud): Solid on Vite, installed with bun from its own lockfile.
 [working-directory: 'web/cloud']
-cloud-web:
+cloud-web: site-sync
     bun install --frozen-lockfile
     bun run build
 
 # Lint, format check and type check for the Ktrlr Cloud web app.
 [working-directory: 'web/cloud']
-cloud-web-check:
+cloud-web-check: site-sync
     bun install --frozen-lockfile
     bun run check
 
@@ -193,15 +193,18 @@ cloud-web-licenses:
     bun ../../scripts/cloud-web-licenses.ts
 
 [working-directory: 'web/cloud']
-cloud-web-dev:
+cloud-web-dev: site-sync
     bun install --frozen-lockfile
     bun run dev
 
-# The website and docs (site/). Copies the repo's docs in, then builds or serves with Zensical.
-site-build:
+# Copies the repo's docs and assets into site/docs. The cloud web app imports the logo and fonts from there, so its
+# recipes run this first and a fresh checkout builds.
+site-sync:
     bun site/sync.mts
+
+# The website and docs (site/). Copies the repo's docs in, then builds or serves with Zensical.
+site-build: site-sync
     cd site && uv run zensical build --clean
 
-site-serve:
-    bun site/sync.mts
+site-serve: site-sync
     cd site && uv run zensical serve
