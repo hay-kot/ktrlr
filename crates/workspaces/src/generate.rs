@@ -9,7 +9,7 @@ use crate::agents::generate_agents_files;
 use crate::catalog::Server;
 use crate::env_refs::express;
 use crate::error::Error;
-use crate::fsx::{create_dir_all_private, valid_slug, write_if_different};
+use crate::fsx::{create_dir_all_private, exists_lstat, valid_slug, write_if_different};
 use crate::gocompat::go_quote;
 use crate::manifest::Workspace;
 use crate::skills::{RenderedSkill, SKILL_FILE};
@@ -67,8 +67,9 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
     outcome.problems.extend(generate_mcp_files(input.dir, input.servers)?);
 
     let skill_files = skill_tree(input.skills)?;
-    reconcile_skills(&input.dir.join(".claude").join("skills"), &skill_files)?;
-    reconcile_skills(&input.dir.join(".agents").join("skills"), &skill_files)?;
+    for skills in [input.dir.join(".claude").join("skills"), input.dir.join(".agents").join("skills")] {
+        outcome.problems.extend(reconcile_skills(&skills, &skill_files)?);
+    }
 
     let docs = input.dir.join("docs");
     create_dir_all_private(&docs)
@@ -133,14 +134,33 @@ fn skill_tree(enabled: &[RenderedSkill]) -> Result<BTreeMap<String, &[u8]>, Erro
 /// removes nothing, because it cannot tell its own skills from an agent's. A
 /// target slug an agent also used is overwritten: the package wins a name
 /// both claim.
-fn reconcile_skills(dir: &Path, target: &BTreeMap<String, &[u8]>) -> Result<(), Error> {
-    for slug in read_installed_skills(dir)? {
-        if target.contains_key(&slug) || !valid_slug(&slug) {
+/// Installs `target` into `dir` and answers the skills it left out. A slug on the installed list is ktrlr's whatever is at its
+/// path now, so a symlink, a file or a broken link left there is removed before the write: a check that followed the link would
+/// see nothing and the create would then fail with "File exists". A slug off the list whose path holds anything is the
+/// person's and is left alone.
+fn reconcile_skills(dir: &Path, target: &BTreeMap<String, &[u8]>) -> Result<Vec<String>, Error> {
+    let installed = read_installed_skills(dir)?;
+    for slug in &installed {
+        if !valid_slug(slug) {
             continue;
         }
-        let path = dir.join(&slug);
-        remove_all(&path).map_err(|e| Error::io(format!("remove skill {slug}"), e))?;
+        let path = dir.join(slug);
+        let keep = target.contains_key(slug) && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        if !keep {
+            remove_all(&path).map_err(|e| Error::io(format!("remove skill {slug}"), e))?;
+        }
     }
+
+    let mut problems = Vec::new();
+    let mut target = target.clone();
+    target.retain(|slug, _| {
+        let theirs = !installed.contains(slug) && exists_lstat(&dir.join(slug)).unwrap_or(true);
+        if theirs {
+            problems.push(format!("skill {} is left out: {} is not ktrlr's", go_quote(slug), dir.join(slug).display()));
+        }
+        !theirs
+    });
+    let target = &target;
 
     // The list is written before the skills so that a write failing partway
     // cannot leave a skill the generator wrote off the list, where it would
@@ -165,7 +185,7 @@ fn reconcile_skills(dir: &Path, target: &BTreeMap<String, &[u8]>) -> Result<(), 
         let files = BTreeMap::from([(SKILL_FILE.to_owned(), body.to_vec())]);
         reconcile_tree(&dir.join(slug), &files)?;
     }
-    Ok(())
+    Ok(problems)
 }
 
 fn read_installed_skills(dir: &Path) -> Result<Vec<String>, Error> {
@@ -530,6 +550,32 @@ mod tests {
         run(d, &workspace(), &empty, &[]).unwrap();
         assert!(d.join(".claude/skills/weekly-report/SKILL.md").is_file());
         assert!(!d.join(".claude/skills/.ktrlr-installed").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_ktrlr_installed_is_replaced_and_the_persons_own_entry_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let skills = d.join(".claude/skills");
+        let gone = d.join("trashed/agent-feed");
+        let elsewhere = d.join("elsewhere");
+        write(&elsewhere.join("SKILL.md"), "# theirs\n");
+        fs::create_dir_all(&skills).unwrap();
+        std::os::unix::fs::symlink(&gone, skills.join("agent-feed")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, skills.join("live")).unwrap();
+        std::os::unix::fs::symlink(&gone, skills.join("mine")).unwrap();
+        write(&skills.join(INSTALLED_LIST_FILE), "agent-feed\nlive\n");
+
+        let outcome = run(d, &workspace(), &BTreeMap::new(), &[skill("agent-feed", "# Feed\n"), skill("live", "# Live\n"), skill("mine", "# Mine\n")]).unwrap();
+
+        assert_eq!(read(skills.join("agent-feed/SKILL.md")), "# Feed\n", "a broken link on the list is replaced");
+        assert_eq!(read(skills.join("live/SKILL.md")), "# Live\n", "a live link on the list is replaced");
+        assert!(!fs::symlink_metadata(skills.join("live")).unwrap().file_type().is_symlink());
+        assert_eq!(read(elsewhere.join("SKILL.md")), "# theirs\n", "the link's target is never written through");
+        assert!(fs::symlink_metadata(skills.join("mine")).unwrap().file_type().is_symlink(), "an entry off the list is the person's");
+        assert_eq!(read(skills.join(INSTALLED_LIST_FILE)), "agent-feed\nlive\n");
+        assert!(outcome.problems.iter().any(|p| p.contains("\"mine\"")), "{:?}", outcome.problems);
     }
 
     #[test]

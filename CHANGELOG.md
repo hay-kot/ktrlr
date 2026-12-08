@@ -8,6 +8,12 @@
 
 - A session whose agent command holds `--continue`, `-c` or `--resume` no longer fails to start ("--session-id cannot be combined with --continue"). Ktrlr drops them, and Settings > Agents flags the profile.
 
+### Chats
+
+#### Fixes
+
+- A chat opens again in a workspace whose skill folder held a broken link that ktrlr had installed. It failed with "File exists (os error 17)". ktrlr now replaces any link, file or folder at a skill path it installed, and leaves an entry it did not install alone, with a problem that says so.
+
 ### Plugins
 
 #### Features
