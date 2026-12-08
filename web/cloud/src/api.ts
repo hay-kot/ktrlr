@@ -71,7 +71,16 @@ export type SearchHit = {
 };
 
 /** 1-based source lines (front matter included) and the rendered text the reader selected. */
-export type Anchor = { start_line: number; end_line: number; quote: string };
+export type Anchor = {
+  start_line: number;
+  end_line: number;
+  quote: string;
+  /** For an HTML document: text around the quote, and the element that holds it. Omitted when empty. */
+  prefix?: string;
+  suffix?: string;
+  selector?: string;
+  tag?: string;
+};
 
 /** `agent` is the API token's name when an agent wrote through one. `id` is absent for an anonymous reader. */
 export type Author = { name: string; agent?: string; id?: string };

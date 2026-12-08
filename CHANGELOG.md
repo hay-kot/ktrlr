@@ -4,6 +4,7 @@
 
 ### Features
 
+- Comment on text in Ktrlr Cloud HTML documents. Select text in a shared HTML page and press Comment (or `c`), as in a Markdown document: the thread's highlight is drawn in the page, a click on it opens the thread, and a click on the thread scrolls the page to it. Threads follow their text through a push, and go to Outdated when it is gone. `ktrl cloud pull_comments` brings them back with their lines like any other thread.
 - Ktrlr Cloud shows HTML documents. The reader runs a pushed HTML page in a sandboxed frame from a second domain (`usercontent_url` in `cloud.json`), so its scripts work but cannot read your cookies or storage, reach the app, or use the network. A push reloads the frame, for the owner and for readers of a share link.
 
 ## [0.1.163] - 2026-12-08

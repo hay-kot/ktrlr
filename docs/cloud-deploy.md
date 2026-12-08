@@ -56,6 +56,8 @@ Open `https://cloud.example.com` and sign in with an email a policy admits.
 
 An HTML document opens in the reader inside a sandboxed frame from `usercontent_url`. The page runs its own inline scripts and styles, with data: images and fonts, but it has no cookies or storage, cannot reach its parent page, and cannot load anything from the network: no fetches, external scripts, images, fonts or forms. Pages that load a library from a CDN do not work there; inline it before you push. Without `usercontent_url` the reader says HTML documents need it.
 
+Comments work on HTML documents as on Markdown: select text in the page and press Comment. The server adds one script to each page it serves, `/bridge.js` from `usercontent_url`, which reports selections and draws the highlights. Text that only the page's scripts write has no place in the document's source, so it takes no comments; comment on the whole document instead.
+
 ## Change settings
 
 The server reloads `data/cloud.json` while it runs: edit the file and the change applies at once. A bad edit keeps the last good settings and writes the reason into `data/cloud.error`. `docker compose logs -f cloud` shows both.

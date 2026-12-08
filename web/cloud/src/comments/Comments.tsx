@@ -11,13 +11,17 @@ import {
 } from "../api";
 import { follow } from "../router";
 import { quoteRects, selectionAnchor } from "./anchor";
+import { callFrame, parseFrameMessage, showInFrame } from "./frame";
 import { ThreadCard, composerKeys } from "./ThreadCard";
 
 const CARD_GAP = 8;
 
 type Composer = { anchor?: Anchor; top: number; left: number };
 
-function byPlace(a: Thread, b: Thread) {
+function byPlace(a: Thread, b: Thread, placedY: Map<string, number>) {
+  const ay = placedY.get(a.id);
+  const by = placedY.get(b.id);
+  if (ay !== undefined && by !== undefined && ay !== by) return ay - by;
   return (
     (a.anchor?.start_line ?? 0) - (b.anchor?.start_line ?? 0) ||
     a.created_at.localeCompare(b.created_at)
@@ -46,17 +50,27 @@ export function Commented(props: {
   const [sending, setSending] = createSignal(false);
   const [composeError, setComposeError] = createSignal("");
   const [showResolved, setShowResolved] = createSignal(false);
+  // What the frame of an HTML document reported: where each mark is, and the threads whose text it cannot find.
+  const [placedY, setPlacedY] = createSignal(new Map<string, number>());
+  const [frameOutdated, setFrameOutdated] = createSignal(new Set<string>());
 
   let frame = undefined as unknown as HTMLDivElement;
   let doc = undefined as unknown as HTMLDivElement;
   let openBox = undefined as unknown as HTMLDivElement;
   const cards = new Map<string, HTMLElement>();
 
-  const threads = () => list()?.threads ?? [];
+  const rawThreads = () => list()?.threads ?? [];
+  const threads = createMemo(() =>
+    rawThreads().map((t) => (t.anchor && frameOutdated().has(t.id) ? { ...t, outdated: true } : t)),
+  );
+  /** What the frame is asked to draw: the frame decides itself which of these it cannot find. */
+  const framed = createMemo(() =>
+    rawThreads().filter((t) => t.anchor && !t.outdated && !t.resolved_at),
+  );
   const open = createMemo(() =>
     threads()
       .filter((t) => t.anchor && !t.outdated && !t.resolved_at)
-      .toSorted(byPlace),
+      .toSorted((a, b) => byPlace(a, b, placedY())),
   );
   const general = createMemo(() => threads().filter((t) => !t.anchor && !t.resolved_at));
   const outdated = createMemo(() =>
@@ -108,6 +122,13 @@ export function Commented(props: {
     },
   );
 
+  const htmlFrame = () => doc?.querySelector<HTMLIFrameElement>("iframe.html-frame") ?? null;
+  const showFrame = () => showInFrame(htmlFrame(), framed(), active());
+  createEffect(
+    () => [framed(), active()] as const,
+    () => showFrame(),
+  );
+
   const markdown = () => doc?.querySelector<HTMLElement>(".markdown") ?? null;
 
   /** Paints the highlights and, when the rail stands beside the document, lines each open thread up with its text. */
@@ -155,6 +176,7 @@ export function Commented(props: {
     sizes.observe(openBox);
     const onSelection = () => {
       const root = markdown();
+      if (!root && htmlFrame()) return;
       const anchor = root ? selectionAnchor(root) : null;
       if (!anchor || "error" in anchor || composer()) {
         setOffer(null);
@@ -178,7 +200,57 @@ export function Commented(props: {
       selectionTimer = setTimeout(onSelection, 120);
     };
     document.addEventListener("selectionchange", onSelectionChange);
+
+    // A reload of the frame (a push changes its src) posts `ready` again, so one listener serves every load.
+    const onFrameMessage = (event: MessageEvent) => {
+      const iframe = htmlFrame();
+      if (!iframe || !iframe.contentWindow || event.source !== iframe.contentWindow) return;
+      const message = parseFrameMessage(event.data, new Set(framed().map((t) => t.id)));
+      if (!message) return;
+      switch (message.type) {
+        case "ready":
+          setPlacedY(new Map());
+          setFrameOutdated(new Set<string>());
+          setOffer(null);
+          showFrame();
+          break;
+        case "selection": {
+          const { selection } = message;
+          if (!selection || composer()) {
+            setOffer(null);
+            break;
+          }
+          setComposeError("");
+          const origin = frame.getBoundingClientRect();
+          const box = iframe.getBoundingClientRect();
+          const top = box.top - origin.top + selection.rect.y;
+          setOffer({
+            anchor: selection.anchor,
+            top: Math.max(0, selection.up ? top - 34 : top + selection.rect.h + 6),
+            left: Math.min(
+              box.left - origin.left + selection.rect.x + selection.rect.w,
+              frame.clientWidth - 120,
+            ),
+          });
+          break;
+        }
+        case "placed":
+          setPlacedY(message.placed);
+          setFrameOutdated(message.outdated);
+          break;
+        case "mark":
+          activate(message.id);
+          break;
+        case "key": {
+          const at = offer();
+          if (at && !composer()) startComposer(at);
+          break;
+        }
+      }
+    };
+    window.addEventListener("message", onFrameMessage);
     return () => {
+      window.removeEventListener("message", onFrameMessage);
       mutations.disconnect();
       sizes.disconnect();
       cancelAnimationFrame(pending);
@@ -246,7 +318,10 @@ export function Commented(props: {
       at={props.at}
       viewer={viewer()}
       active={active() === thread().id}
-      onActivate={() => activate(thread().id)}
+      onActivate={() => {
+        activate(thread().id);
+        callFrame(htmlFrame(), "scrollTo", thread().id);
+      }}
       onChanged={() => void reload()}
       ref={(el) => cards.set(thread().id, el)}
     />
