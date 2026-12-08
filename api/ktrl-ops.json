@@ -15298,6 +15298,32 @@
             "format": "date-time",
             "type": "string"
           },
+          "UseCounts": {
+            "description": "How often calls returned a memory. The counts outlive the use rows, which are pruned.",
+            "properties": {
+              "recall": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "search": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "show": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "object"
+          },
           "Visibility": {
             "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
             "oneOf": [
@@ -15323,6 +15349,16 @@
             },
             "type": "array"
           },
+          "last_recalled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "links": {
             "description": "Oldest first.",
             "items": {
@@ -15332,6 +15368,12 @@
           },
           "memory": {
             "$ref": "#/$defs/Memory"
+          },
+          "recalled_count": {
+            "description": "Every recall, search and show that returned it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "revisions": {
             "description": "How many revisions `memory.revisions` lists.",
@@ -15346,13 +15388,18 @@
               "boolean",
               "null"
             ]
+          },
+          "uses": {
+            "$ref": "#/$defs/UseCounts"
           }
         },
         "required": [
           "memory",
           "links",
           "feedback",
-          "revisions"
+          "revisions",
+          "recalled_count",
+          "uses"
         ],
         "title": "MemoryShowOut",
         "type": "object"
@@ -16541,6 +16588,32 @@
             "format": "date-time",
             "type": "string"
           },
+          "UseCounts": {
+            "description": "How often calls returned a memory. The counts outlive the use rows, which are pruned.",
+            "properties": {
+              "recall": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "search": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "show": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "object"
+          },
           "Visibility": {
             "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
             "oneOf": [
@@ -16566,6 +16639,16 @@
             },
             "type": "array"
           },
+          "last_recalled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "links": {
             "description": "Oldest first.",
             "items": {
@@ -16575,6 +16658,12 @@
           },
           "memory": {
             "$ref": "#/$defs/Memory"
+          },
+          "recalled_count": {
+            "description": "Every recall, search and show that returned it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "revisions": {
             "description": "How many revisions `memory.revisions` lists.",
@@ -16589,13 +16678,18 @@
               "boolean",
               "null"
             ]
+          },
+          "uses": {
+            "$ref": "#/$defs/UseCounts"
           }
         },
         "required": [
           "memory",
           "links",
           "feedback",
-          "revisions"
+          "revisions",
+          "recalled_count",
+          "uses"
         ],
         "title": "MemoryShowOut",
         "type": "object"
@@ -17286,6 +17380,16 @@
               "kind": {
                 "type": "string"
               },
+              "last_recalled_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "links": {
                 "description": "The memory's links, when the list asked for them.",
                 "items": {
@@ -17304,6 +17408,12 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "recalled_count": {
+                "description": "Every recall, search and show that returned it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "scope": {
                 "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
@@ -17345,6 +17455,9 @@
                 "description": "The user the memory belongs to: its author's.",
                 "type": "string"
               },
+              "uses": {
+                "$ref": "#/$defs/UseCounts"
+              },
               "visibility": {
                 "$ref": "#/$defs/Visibility"
               }
@@ -17361,13 +17474,41 @@
               "author_kind",
               "visibility",
               "score",
-              "updated_at"
+              "updated_at",
+              "recalled_count",
+              "uses"
             ],
             "type": "object"
           },
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "UseCounts": {
+            "description": "How often calls returned a memory. The counts outlive the use rows, which are pruned.",
+            "properties": {
+              "recall": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "search": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "show": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "object"
           },
           "Visibility": {
             "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
@@ -17694,6 +17835,16 @@
               "kind": {
                 "type": "string"
               },
+              "last_recalled_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "links": {
                 "description": "The memory's links, when the list asked for them.",
                 "items": {
@@ -17716,6 +17867,12 @@
               "rank": {
                 "description": "Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,\nmatching words 10, a person's approval 100, plus 6 for the narrowest scope, 5 for the next and so on, plus the feedback score, minus 50 when stale.",
                 "format": "int64",
+                "type": "integer"
+              },
+              "recalled_count": {
+                "description": "Every recall, search and show that returned it.",
+                "format": "uint64",
+                "minimum": 0,
                 "type": "integer"
               },
               "scope": {
@@ -17758,6 +17915,9 @@
                 "description": "The user the memory belongs to: its author's.",
                 "type": "string"
               },
+              "uses": {
+                "$ref": "#/$defs/UseCounts"
+              },
               "visibility": {
                 "$ref": "#/$defs/Visibility"
               }
@@ -17775,6 +17935,8 @@
               "visibility",
               "score",
               "updated_at",
+              "recalled_count",
+              "uses",
               "rank",
               "hits"
             ],
@@ -17783,6 +17945,32 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "UseCounts": {
+            "description": "How often calls returned a memory. The counts outlive the use rows, which are pruned.",
+            "properties": {
+              "recall": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "search": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "show": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "object"
           },
           "Visibility": {
             "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
@@ -18804,6 +18992,16 @@
               "kind": {
                 "type": "string"
               },
+              "last_recalled_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "links": {
                 "description": "The memory's links, when the list asked for them.",
                 "items": {
@@ -18822,6 +19020,12 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "recalled_count": {
+                "description": "Every recall, search and show that returned it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "scope": {
                 "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
@@ -18863,6 +19067,9 @@
                 "description": "The user the memory belongs to: its author's.",
                 "type": "string"
               },
+              "uses": {
+                "$ref": "#/$defs/UseCounts"
+              },
               "visibility": {
                 "$ref": "#/$defs/Visibility"
               }
@@ -18879,13 +19086,41 @@
               "author_kind",
               "visibility",
               "score",
-              "updated_at"
+              "updated_at",
+              "recalled_count",
+              "uses"
             ],
             "type": "object"
           },
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "UseCounts": {
+            "description": "How often calls returned a memory. The counts outlive the use rows, which are pruned.",
+            "properties": {
+              "recall": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "search": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "show": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "object"
           },
           "Visibility": {
             "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
@@ -19249,6 +19484,32 @@
             "format": "date-time",
             "type": "string"
           },
+          "UseCounts": {
+            "description": "How often calls returned a memory. The counts outlive the use rows, which are pruned.",
+            "properties": {
+              "recall": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "search": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "show": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "object"
+          },
           "Visibility": {
             "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
             "oneOf": [
@@ -19274,6 +19535,16 @@
             },
             "type": "array"
           },
+          "last_recalled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "links": {
             "description": "Oldest first.",
             "items": {
@@ -19283,6 +19554,12 @@
           },
           "memory": {
             "$ref": "#/$defs/Memory"
+          },
+          "recalled_count": {
+            "description": "Every recall, search and show that returned it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "revisions": {
             "description": "How many revisions `memory.revisions` lists.",
@@ -19297,13 +19574,18 @@
               "boolean",
               "null"
             ]
+          },
+          "uses": {
+            "$ref": "#/$defs/UseCounts"
           }
         },
         "required": [
           "memory",
           "links",
           "feedback",
-          "revisions"
+          "revisions",
+          "recalled_count",
+          "uses"
         ],
         "title": "MemoryShowOut",
         "type": "object"

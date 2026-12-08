@@ -6,19 +6,32 @@ use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
-use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval};
+use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval, NewUse, UseOp, Usage};
 use crate::secrets;
 
 
 pub const MEMORY_PREFIX: &str = "mem-";
 const LINK_PREFIX: &str = "ml-";
 const FEEDBACK_PREFIX: &str = "mf-";
+const USE_PREFIX: &str = "mu-";
 
 const ACTIVE: &str = "active";
 const RETIRED: &str = "retired";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA, APPROVAL];
+const MIGRATIONS: &[&str] = &[SCHEMA, APPROVAL, USES];
+
+/// One row per memory a call returned, and the counts per op that outlive the rows.
+const USES: &str = "
+CREATE TABLE memory_uses (
+  id TEXT PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  op TEXT NOT NULL, session TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', workspace TEXT NOT NULL DEFAULT '',
+  context TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
+CREATE INDEX memory_uses_memory ON memory_uses(memory_id, created_at);
+CREATE TABLE memory_use_totals (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, op TEXT NOT NULL,
+  count INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (memory_id, op));
+";
 
 const APPROVAL: &str = "
 ALTER TABLE memories ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0;
@@ -147,6 +160,64 @@ impl MemoryStore {
 
     pub fn get(&self, id: &str) -> Result<Memory, MemoryError> {
         get(&self.conn, id)
+    }
+
+    /// Records that calls returned these memories, and answers each use's id in order. A show of a memory that the same session
+    /// showed within `show_window` records nothing and answers None, so a client that reads one memory again and again counts
+    /// once. A memory gone since the call records nothing either.
+    pub fn record_uses(&mut self, uses: &[NewUse], show_window: Duration) -> Result<Vec<Option<String>>, MemoryError> {
+        let now = (self.clock)();
+        let since = now.0.saturating_sub(i64::try_from(show_window.as_nanos()).unwrap_or(i64::MAX));
+        let tx = self.conn.transaction()?;
+        let mut ids = Vec::with_capacity(uses.len());
+        for one in uses {
+            let repeat = one.op == UseOp::Show
+                && !one.session.is_empty()
+                && tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM memory_uses WHERE memory_id = ?1 AND op = 'show' AND session = ?2 AND created_at > ?3)",
+                    params![one.memory_id, one.session, since],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            if repeat || !exists(&tx, &one.memory_id)? {
+                ids.push(None);
+                continue;
+            }
+            let id = (self.ids)(USE_PREFIX);
+            tx.execute(
+                "INSERT INTO memory_uses (id, memory_id, op, session, repo, workspace, context, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, one.memory_id, one.op.as_str(), one.session, one.repo, one.workspace, one.context.to_string(), now.0],
+            )?;
+            tx.execute(
+                "INSERT INTO memory_use_totals (memory_id, op, count, last_at) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT (memory_id, op) DO UPDATE SET count = count + 1, last_at = excluded.last_at",
+                params![one.memory_id, one.op.as_str(), now.0],
+            )?;
+            ids.push(Some(id));
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    /// How often calls returned the memory. A memory no call returned has zero counts.
+    pub fn usage(&self, id: &str) -> Result<Usage, MemoryError> {
+        let mut stmt = self.conn.prepare_cached("SELECT op, count, last_at FROM memory_use_totals WHERE memory_id = ?1")?;
+        let rows = stmt.query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?;
+        let mut usage = Usage::default();
+        for row in rows {
+            let (op, count, last_at) = row?;
+            let count = u64::try_from(count).unwrap_or(0);
+            match op.as_str() {
+                "recall" => usage.uses.recall = count,
+                "search" => usage.uses.search = count,
+                "show" => usage.uses.show = count,
+                _ => continue,
+            }
+            usage.recalled_count += count;
+            if usage.last_recalled_at.as_ref().is_none_or(|at| at.0 < last_at) {
+                usage.last_recalled_at = Some(Timestamp(last_at));
+            }
+        }
+        Ok(usage)
     }
 
     /// The memory's links, oldest first.

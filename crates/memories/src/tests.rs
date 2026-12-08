@@ -422,3 +422,38 @@ fn renaming_a_scope_moves_its_memories_with_a_revision_each_and_leaves_other_sco
     assert!(matches!(store.rename_scope("workspace/lab", "workspace/", "ktrl"), Err(MemoryError::Invalid(_))));
     assert_eq!(store.get(&lab.id).unwrap().scope, "workspace/lab", "a refused rename changes nothing");
 }
+
+fn used(memory: &str, op: UseOp, session: &str) -> NewUse {
+    NewUse { memory_id: memory.into(), op, session: session.into(), repo: "hay-kot/ktrlr".into(), workspace: String::new(), context: json!({"rank": 3}) }
+}
+
+#[test]
+fn a_use_counts_per_op_and_keeps_the_newest_time() {
+    let mut s = store();
+    let (memory, _) = s.add(new("Relay path"), None).unwrap();
+    assert_eq!(s.usage(&memory.id).unwrap(), Usage::default(), "a memory no call returned has no uses");
+    let window = std::time::Duration::from_secs(600);
+    let ids = s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1"), used(&memory.id, UseOp::Search, ""), used("mem-gone", UseOp::Recall, "s-1")], window).unwrap();
+    assert!(ids[0].as_deref().is_some_and(|id| id.starts_with("mu-")) && ids[1].is_some(), "{ids:?}");
+    assert_eq!(ids[2], None, "a memory gone since the call records nothing");
+    s.record_uses(&[used(&memory.id, UseOp::Recall, "s-2")], window).unwrap();
+    let usage = s.usage(&memory.id).unwrap();
+    assert_eq!((usage.recalled_count, usage.uses.clone()), (3, UseCounts { recall: 2, search: 1, show: 0 }));
+    let newest: i64 = s.conn_for_test().query_row("SELECT MAX(created_at) FROM memory_uses", [], |row| row.get(0)).unwrap();
+    assert_eq!(usage.last_recalled_at, Some(Timestamp(newest)));
+}
+
+#[test]
+fn a_show_by_the_same_session_inside_the_window_counts_once() {
+    let mut s = store();
+    let (memory, _) = s.add(new("Relay path"), None).unwrap();
+    // The test clock moves 1000 ns each time a write reads it, so a 5000 ns window holds the next four calls and not the sixth.
+    let window = std::time::Duration::from_nanos(5_000);
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap()[0].is_some());
+    assert_eq!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap(), [None], "the same session again, inside the window");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-2")], window).unwrap()[0].is_some(), "another session counts");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1")], window).unwrap()[0].is_some(), "a recall always counts");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "")], window).unwrap()[0].is_some() && s.record_uses(&[used(&memory.id, UseOp::Show, "")], window).unwrap()[0].is_some(), "a caller that is no session cannot be told apart, so each show counts");
+    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap()[0].is_some(), "after the window it counts again");
+    assert_eq!(s.usage(&memory.id).unwrap().uses.show, 5);
+}

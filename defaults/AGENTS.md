@@ -2927,7 +2927,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   machine); `stale: true` means a
   quote it cites is gone, so check it and give feedback. `memory list`,
   `search` and `show` mark it too, checked against the repository's main
-  folder on the memory's machine (`null`: no cites or no folder there). `ktrl memory graph
+  folder on the memory's machine (`null`: no cites or no folder there). Each recall,
+  search and show that returns a memory records a use on its machine (the calling
+  session, its repo or workspace, and for a recall the query, paths, tags, rank and
+  hits; a session's repeat show within 10 minutes counts once), and list, search,
+  show and recall rows answer `recalled_count`, `last_recalled_at` and `uses`
+  (`recall`, `search`, `show`). `ktrl memory graph
   --from <id> [--depth 2] [--rel see_also]` walks links across machines (tasks,
   PRs and other records come back as leaf nodes), and `ktrl memory copy <id>
   --to <machine>` copies a memory with a `source` link back to it. Each memory

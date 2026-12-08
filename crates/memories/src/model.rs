@@ -431,3 +431,53 @@ pub enum MemoryError {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }
+
+/// The op that returned a memory to someone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UseOp {
+    Recall,
+    Search,
+    Show,
+}
+
+impl UseOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UseOp::Recall => "recall",
+            UseOp::Search => "search",
+            UseOp::Show => "show",
+        }
+    }
+}
+
+/// One memory that one call returned, to record.
+#[derive(Clone, Debug)]
+pub struct NewUse {
+    pub memory_id: String,
+    pub op: UseOp,
+    /// The calling session as this machine names it: a bare id for its own, `<machine>/<id>` for another machine's. Empty for a
+    /// caller that is no session.
+    pub session: String,
+    pub repo: String,
+    pub workspace: String,
+    /// What the call asked and how the memory placed: query, paths, tags, rank, hits.
+    pub context: Value,
+}
+
+/// How often calls returned a memory. The counts outlive the use rows, which are pruned.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UseCounts {
+    pub recall: u64,
+    pub search: u64,
+    pub show: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Usage {
+    /// Every recall, search and show that returned it.
+    pub recalled_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recalled_at: Option<Timestamp>,
+    pub uses: UseCounts,
+}

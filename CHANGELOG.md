@@ -27,6 +27,12 @@
 - A workflow whose `cron` source feeds a `chat` or `session` node no longer starts a chat for a due time that came while the workflow or its plugin was switched off, when you switch it on again.
 - A `cron` due time that finds a `chat` or `session` node at its `max_live` is skipped, as a workspace schedule's fire is. It used to start late once a chat ended, or be lost to the next due time.
 
+### Memory
+
+#### Features
+
+- Memories count how often a recall, search or show returns them. `ktrl memory show` and `ktrl memory list` answer `recalled_count`, `last_recalled_at` and the count for each op.
+
 ### Settings
 
 #### Improvements

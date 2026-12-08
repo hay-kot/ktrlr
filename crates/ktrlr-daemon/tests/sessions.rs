@@ -8716,6 +8716,29 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     assert_eq!((nothing["memories"].as_array().unwrap().len(), nothing["repo"].as_str(), nothing["scopes"].clone()), (0, Some(""), json!(["global"])), "recall with no repo is no error: {nothing}");
 }
 
+/// Each recall, search and show that returns a memory records a use on its machine, and show and list answer the counts. A session
+/// that shows one memory again within the window counts once.
+#[test]
+fn recall_search_and_show_record_uses_and_show_and_list_answer_the_counts() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let session = reviewed_session(&h, &mut conn);
+    let id = conn.call("memory.add", json!({"title": "keep.txt shouts TWO", "scope": "repo/hay-kot/ktrlr", "paths": ["keep.txt"]})).unwrap()["id"].as_str().unwrap().to_owned();
+    let counts = |row: &Value| (row["recalled_count"].as_u64(), row["uses"].clone());
+    assert_eq!(counts(&conn.call("memory.list", json!({})).unwrap()["memories"][0]), (Some(0), json!({"recall": 0, "search": 0, "show": 0})), "nothing returned it yet");
+
+    let recalled = conn.call("memory.recall", json!({"session": session})).unwrap();
+    assert_eq!(counts(&recalled["memories"][0]), (Some(1), json!({"recall": 1, "search": 0, "show": 0})), "a recall answers the counts with its own use: {recalled}");
+    conn.call("memory.search", json!({"query": "shouts"})).unwrap();
+    let mut agent = conn_as(&h, Some(&h.caller_token(&session)), None);
+    agent.call("memory.show", json!({"id": id})).unwrap();
+    let shown = agent.call("memory.show", json!({"id": id})).unwrap();
+    assert_eq!(counts(&shown), (Some(3), json!({"recall": 1, "search": 1, "show": 1})), "the same session's second show counts once: {shown}");
+    assert!(shown["last_recalled_at"].is_string(), "{shown}");
+    assert_eq!(counts(&conn.call("memory.list", json!({})).unwrap()["memories"][0]).0, Some(3));
+    assert_eq!(kind(&conn.call("memory.show", json!({"id": "mem-none"})).unwrap_err()), "not_found", "a memory that is not there records nothing and says so");
+}
+
 /// The Memories page shows a memory whose cited quote left its file: list and show check the cites against the
 /// repository's main folder on the memory's machine, as recall checks the session's checkout.
 #[test]

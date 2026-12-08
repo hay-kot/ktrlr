@@ -202,6 +202,8 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("memory_paths", "a memory's path globs"),
     ("memory_revisions", "the history of a memory's changes"),
     ("memory_tags", "a memory's tags"),
+    ("memory_use_totals", "how often calls returned a memory"),
+    ("memory_uses", "the calls that returned a memory"),
     (
         "node_kv",
         "what a script node of a workflow remembers between calls",

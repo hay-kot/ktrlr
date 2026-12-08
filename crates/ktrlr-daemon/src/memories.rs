@@ -7,7 +7,7 @@ use ktrlr_ops::agent::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, Re
 use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryApprove, MemoryApproveIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ::memories::{Author, AuthorKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory};
+use ::memories::{Author, AuthorKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, UseOp};
 use serde_json::{Value, json};
 
 use crate::agent_sessions::{agent_name, resolve};
@@ -147,12 +147,54 @@ pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
 
 fn row(store: &MemoryStore, memory: Memory, snippet: String, with_links: bool) -> Result<MemoryRow, RpcError> {
     let links = if with_links { Some(store.links(&memory.id).map_err(memory_error)?) } else { None };
-    Ok(MemoryRow { snippet, links, ..MemoryRow::of(memory) })
+    let usage = store.usage(&memory.id).map_err(memory_error)?;
+    Ok(MemoryRow { snippet, links, usage, ..MemoryRow::of(memory) })
 }
 
 fn show(store: &MemoryStore, id: &str) -> Result<MemoryShowOut, RpcError> {
     let memory = store.get(id).map_err(memory_error)?;
-    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory, stale: None })
+    let usage = store.usage(id).map_err(memory_error)?;
+    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory, stale: None, usage })
+}
+
+/// A client that shows one memory again and again (a view that redraws, an agent that rereads) counts once in this window.
+const SHOW_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Who a call that returned memories was for: the session, and its repo or chat workspace.
+#[derive(Default)]
+struct UseCaller {
+    session: String,
+    repo: String,
+    workspace: String,
+}
+
+impl UseCaller {
+    fn of(session: Option<&sessions::Session>) -> Self {
+        let Some(session) = session else { return UseCaller::default() };
+        let workspace = session.workspace.clone().filter(|w| session.kind == Kind::Chat && !w.is_empty()).unwrap_or_default();
+        UseCaller { session: session.id.clone(), repo: session.repo.trim().to_owned(), workspace }
+    }
+
+    /// The calling session when it is one of this machine's.
+    fn calling(state: &State, caller: Option<&Caller>) -> Self {
+        Self::of(caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| state.sessions.get(&c.id).ok()).as_ref())
+    }
+
+    fn uses(&self, op: UseOp, each: impl IntoIterator<Item = (String, Value)>) -> Vec<NewUse> {
+        each.into_iter()
+            .map(|(memory_id, context)| NewUse { memory_id, op, session: self.session.clone(), repo: self.repo.clone(), workspace: self.workspace.clone(), context })
+            .collect()
+    }
+}
+
+/// Records the uses. A failure is logged and never fails the read that returned the memories.
+fn record(state: &mut State, uses: &[NewUse]) {
+    if uses.is_empty() {
+        return;
+    }
+    if let Err(e) = state.memories.record_uses(uses, SHOW_WINDOW) {
+        tracing::warn!(error = %e, "cannot record which memories a call returned");
+    }
 }
 
 /// The main folders of the repositories a call's memories cite, looked up once per repository: a lookup may scan the
@@ -174,8 +216,8 @@ impl Folders {
 }
 
 /// `memory.list` or `memory.search` with each row's stale: rows read under the lock, cites checked after it.
-fn listed(inner: &Arc<Inner>, read: impl FnOnce(&State) -> Result<Vec<(Memory, MemoryRow)>, RpcError>) -> Result<MemoryListOut, RpcError> {
-    let rows = read(&inner.state())?;
+fn listed(inner: &Arc<Inner>, read: impl FnOnce(&mut State) -> Result<Vec<(Memory, MemoryRow)>, RpcError>) -> Result<MemoryListOut, RpcError> {
+    let rows = read(&mut inner.state())?;
     let mut folders = Folders::default();
     let memories = rows.into_iter().map(|(memory, row)| MemoryRow { stale: folders.stale(inner, &memory), ..row }).collect();
     Ok(MemoryListOut { memories, machines: Vec::new() })
@@ -277,8 +319,14 @@ fn approve(ctx: &mut Ctx, input: MemoryApproveIn) -> Result<MemoryShowOut, RpcEr
 
 pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryAdd>(add);
-    router.bind_free::<MemoryShow>(|inner, _, input| {
-        let shown = show(&inner.state().memories, &input.id)?;
+    router.bind_free::<MemoryShow>(|inner, caller, input| {
+        let shown = {
+            let mut state = inner.state();
+            state.memories.get(&input.id).map_err(memory_error)?;
+            let uses = UseCaller::calling(&state, caller).uses(UseOp::Show, [(input.id.clone(), json!({}))]);
+            record(&mut state, &uses);
+            show(&state.memories, &input.id)?
+        };
         let stale = Folders::default().stale(inner, &shown.memory);
         Ok(MemoryShowOut { stale, ..shown })
     });
@@ -288,10 +336,13 @@ pub fn memory_handlers(router: &mut Router) {
             store.list(&list_filter(state, &input)).map_err(memory_error)?.into_iter().map(|m| Ok((m.clone(), row(store, m, String::new(), input.links)?))).collect()
         })
     });
-    router.bind_free::<MemorySearch>(|inner, _, input| {
+    router.bind_free::<MemorySearch>(|inner, caller, input| {
         listed(inner, |state| {
+            let found = state.memories.search(&input.query, &list_filter(state, &input.filter)).map_err(memory_error)?;
+            let uses = UseCaller::calling(state, caller).uses(UseOp::Search, found.iter().map(|(m, _)| (m.id.clone(), json!({ "query": input.query }))));
+            record(state, &uses);
             let store = &state.memories;
-            store.search(&input.query, &list_filter(state, &input.filter)).map_err(memory_error)?.into_iter().map(|(m, snippet)| Ok((m.clone(), row(store, m, snippet, input.filter.links)?))).collect()
+            found.into_iter().map(|(m, snippet)| Ok((m.clone(), row(store, m, snippet, input.filter.links)?))).collect()
         })
     });
     router.bind::<MemoryEdit>(edit);
@@ -328,6 +379,7 @@ const FIRST_SCOPE: i64 = 6;
 
 /// What a recall ranks against, read under the state lock.
 struct Ask {
+    by: UseCaller,
     repo: String,
     chain: Vec<String>,
     checkout: Option<PathBuf>,
@@ -461,7 +513,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
                 text_hits.extend(state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id));
             }
         }
-        Ask { repo, chain, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
+        Ask { by: UseCaller::of(session.as_ref()), repo, chain, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
     };
     let mut paths = ask.checkout.as_deref().map(changed_files).unwrap_or_default();
     for path in &input.paths {
@@ -483,6 +535,15 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
     rows.sort_by(|(a, a_at), (b, b_at)| b.rank.cmp(&a.rank).then_with(|| b_at.cmp(a_at)));
     let mut memories: Vec<RecallRow> = rows.into_iter().map(|(row, _)| row).collect();
     let truncated = cut(&mut memories, input.limit(), input.budget(), |row| row.row.title.chars().count());
+    {
+        let mut state = inner.state();
+        let asked = |row: &RecallRow| json!({ "query": input.query, "paths": paths, "tags": input.tags, "rank": row.rank, "hits": row.hits });
+        let uses = ask.by.uses(UseOp::Recall, memories.iter().map(|row| (row.row.id.clone(), asked(row))));
+        record(&mut state, &uses);
+        for row in &mut memories {
+            row.row.usage = state.memories.usage(&row.row.id).unwrap_or_default();
+        }
+    }
     Ok(MemoryRecallOut { memories, repo: ask.repo, scopes: ask.chain, paths, machines: Vec::new(), truncated })
 }
 

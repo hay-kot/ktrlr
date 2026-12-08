@@ -4,7 +4,7 @@
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
-use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, Revision, Timestamp, Visibility};
+use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, Revision, Timestamp, Usage, Visibility};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -100,6 +100,9 @@ pub struct MemoryRow {
     /// repository's main folder on the memory's machine. Null when nothing was checked: no cites, or no folder.
     #[serde(default)]
     pub stale: Option<bool>,
+    /// How often a recall, search or show returned it on its machine, and when last. Zero on a row a hub keeps for a machine that is offline.
+    #[serde(default, flatten)]
+    pub usage: Usage,
 }
 
 impl MemoryRow {
@@ -122,6 +125,7 @@ impl MemoryRow {
             snippet: String::new(),
             links: None,
             stale: None,
+            usage: Usage::default(),
         }
     }
 }
@@ -254,6 +258,9 @@ pub struct MemoryShowOut {
     /// was checked: no cites, not a repository's memory, or no folder of it there.
     #[serde(default)]
     pub stale: Option<bool>,
+    /// How often a recall, search or show returned it on its machine, and when last.
+    #[serde(default, flatten)]
+    pub usage: Usage,
 }
 
 pub struct MemoryShow;
