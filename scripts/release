@@ -196,14 +196,15 @@ else
   fi
   [[ $(sed -n 's/^## \[\(.*\)\] - .*/\1/p' CHANGELOG.md | head -1) == "$version" ]] || fail "CHANGELOG.md's top entry must be $version"
   check_notes
-  # THIRD-PARTY-NOTICES records the Cargo.toml hash and the workspace
-  # version, so a bump without it leaves the notices test red on main.
+  # Both notices files (THIRD-PARTY-NOTICES and deploy/cloud/) record the
+  # Cargo.toml hash and the workspace version, so a bump without them leaves
+  # the notices test red on main.
   bun scripts/notices.ts >/dev/null
   if [[ -n $landed && -n $(git status --porcelain) ]]; then
     fail "the version commit on main is not complete (THIRD-PARTY-NOTICES or CHANGELOG.md differ): fix it on main and rerun"
   fi
-  if [[ -n $(git status --porcelain Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES) ]]; then
-    git add Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES
+  if [[ -n $(git status --porcelain Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES deploy/cloud/THIRD-PARTY-NOTICES) ]]; then
+    git add Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES deploy/cloud/THIRD-PARTY-NOTICES
     git commit --quiet -m "chore: release $tag"
   fi
   [[ -n $landed ]] || push_to_main
