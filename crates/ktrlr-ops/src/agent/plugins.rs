@@ -285,13 +285,13 @@ impl Op for PluginShow {
 pub struct PluginPiecesOut {
     pub machine: String,
     pub plugin: String,
-    /// Workspaces, then workflows, skills, MCP servers, mods, layouts and bin commands, each kind sorted by id.
+    /// Workspaces, then workflows, skills, skill packages, MCP servers, mods, layouts and bin commands, each kind sorted by id.
     pub pieces: Vec<PluginPiece>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginPiece {
-    /// workspace, workflow, skill, mcp, mod, layout or bin.
+    /// workspace, workflow, skill, package (a skill package of its skills.yml), mcp, mod, layout or bin.
     pub kind: String,
     /// The name the piece goes by elsewhere: a workspace key, a workflow id, a skill, mod or layout name, an MCP server, a bin path.
     /// Names of the default plugin's pieces have no `<plugin>:` in front.
@@ -302,6 +302,9 @@ pub struct PluginPiece {
     /// Why a piece that could open does not: the plugin is switched off here, or mods and layouts load only on the app's own computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// For a package: the skills it selects, its plugin's own and shipped ones, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -319,7 +322,7 @@ impl Op for PluginPieces {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List what one plugin adds: workspaces, workflows, skills, MCP servers, mods, layouts and bin commands",
+        summary: "List what one plugin adds: workspaces, workflows, skills, skill packages, MCP servers, mods, layouts and bin commands",
         guidance: "Reads the plugin's folder on its machine and answers each piece with its kind, its id and, where the app can open it, `open` (a command and args for `ktrlr do`). \
                    A switched-off plugin still lists its pieces; its workspaces, mods and layouts have no `open` until it is on. Mods and layouts open only on the app's own computer. \
                    A plugin that does not load (a missing folder, a bad entry) adds nothing. Nothing is written.",

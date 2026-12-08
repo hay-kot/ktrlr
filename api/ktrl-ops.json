@@ -22628,7 +22628,7 @@
                 "type": "string"
               },
               "kind": {
-                "description": "workspace, workflow, skill, mcp, mod, layout or bin.",
+                "description": "workspace, workflow, skill, package (a skill package of its skills.yml), mcp, mod, layout or bin.",
                 "type": "string"
               },
               "note": {
@@ -22648,6 +22648,13 @@
                   }
                 ],
                 "description": "What opens it in the app, as `ktrlr do <name> <args>` takes it. Null when nothing opens this kind, or not here and now (see `note`)."
+              },
+              "skills": {
+                "description": "For a package: the skills it selects, its plugin's own and shipped ones, sorted.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -22664,7 +22671,7 @@
             "type": "string"
           },
           "pieces": {
-            "description": "Workspaces, then workflows, skills, MCP servers, mods, layouts and bin commands, each kind sorted by id.",
+            "description": "Workspaces, then workflows, skills, skill packages, MCP servers, mods, layouts and bin commands, each kind sorted by id.",
             "items": {
               "$ref": "#/$defs/PluginPiece"
             },
@@ -22682,7 +22689,7 @@
         "title": "PluginPiecesOut",
         "type": "object"
       },
-      "summary": "List what one plugin adds: workspaces, workflows, skills, MCP servers, mods, layouts and bin commands",
+      "summary": "List what one plugin adds: workspaces, workflows, skills, skill packages, MCP servers, mods, layouts and bin commands",
       "toolset": "plugins"
     },
     {

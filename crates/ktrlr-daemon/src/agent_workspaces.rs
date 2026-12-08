@@ -605,6 +605,16 @@ fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, Rpc
     Ok(WorkspaceDetail { row, context, missing_mcps: missing.mcps, missing_packages: missing.packages })
 }
 
+/// The skill packages of the plugin in `folder` (its `skills.yml`), each with the skills it selects there: the plugin's own `skills/`
+/// and the shipped ones. Read from the folder, so a plugin that is off lists them too. A missing or broken file selects nothing; the
+/// store reports a broken one when the plugin loads.
+pub(crate) fn plugin_packages(inner: &Inner, folder: &Path) -> Vec<(String, Vec<String>)> {
+    use ::workspaces::skills::{SKILLS_DIR, load_shared_skills, load_skill_library, skill_library_path, skill_names};
+    let Ok(library) = load_skill_library(&skill_library_path(folder)) else { return Vec::new() };
+    let names = skill_names(&inner.workspaces.shipped, &load_shared_skills(&folder.join(SKILLS_DIR)).unwrap_or_default());
+    library.packages.iter().map(|(name, package)| (name.clone(), package.members(&names).into_iter().map(|skill| skill.slug).collect())).collect()
+}
+
 fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, RpcError> {
     if machine != LOCAL {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a library read to its machine"));

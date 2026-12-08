@@ -41,7 +41,7 @@ const PLUGIN_ANCHORS = ["problems", "machine", "inputs", "bindings", "jobs", "ad
 const PLUGIN_SECTION_TITLES = { machine: "On this machine", inputs: "Inputs", bindings: "Inboxes and Drive", jobs: "Jobs", adds: "What it adds", source: "Version and source" };
 // plugin.pieces kinds, in the daemon's order, as a row's chip reads them.
 const PIECE_KIND_COLUMN = 96;
-const PIECE_KINDS = { workspace: "Workspace", workflow: "Workflow", skill: "Skill", mcp: "MCP server", mod: "Mod", layout: "Layout", bin: "Command" };
+const PIECE_KINDS = { workspace: "Workspace", workflow: "Workflow", skill: "Skill", package: "Skill package", mcp: "MCP server", mod: "Mod", layout: "Layout", bin: "Command" };
 // One machine's dot in an Installed row, and its name in the band above.
 const DOT_COLUMN = 52;
 const LEVEL = shell().status.level;
@@ -2247,7 +2247,10 @@ export default class Settings extends View {
       return h_flex().id(rowId).w_full().min_w(0).px(SETTING.padX).py(SETTING.padY).gap(10).items_center()
         // One column for the chips, so the ids start at one x.
         .child(h_flex().flex_none().w(PIECE_KIND_COLUMN).child(Chip.new(`${rowId}-kind`, { label: PIECE_KINDS[p.kind] ?? p.kind })))
-        .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(TEXT.body).text_color(t.foreground).child(p.id))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().truncate().font_family(mono()).text_size(TEXT.body).text_color(t.foreground).child(p.id))
+          .when(Boolean(p.skills?.length), (el) => el.child(div().id(`${rowId}-skills`).text_size(TEXT.body).line_height("17px").text_color(t.muted)
+            .child(p.skills.length ? `Selects ${p.skills.join(", ")}` : ""))))
         .child(control);
     });
     return v_flex().id("st-ppage-adds").w_full()

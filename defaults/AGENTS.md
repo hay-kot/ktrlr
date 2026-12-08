@@ -4512,8 +4512,9 @@ use as a release.
   opens its plugin's Settings page at the section that fixes it, on its machine:
   `ktrlr do app.settings:plugin:<id>#<section>@<machine>`. `ktrl plugin show <plugin> [--machine box]` adds the index
   entry and the `plugin.yaml` as data. `ktrl plugin pieces <plugin> [--machine box]` lists
-  what it adds there (`kind`: workspace, workflow, skill, mcp, mod, layout, bin; `id`; `open`,
-  the `ktrlr do` command and args that open it, with a `note` when it can't open now), which
+  what it adds there (`kind`: workspace, workflow, skill, package, mcp, mod, layout, bin; `id`;
+  for a `skills.yml` package, `skills` it selects; `open`, the `ktrlr do` command and args
+  that open it, with a `note` when it can't open now), which
   the plugin's Settings page shows under What it adds (`#adds`). `ktrl plugin enable <plugin>` and
   `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
   machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this

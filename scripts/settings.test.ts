@@ -1728,6 +1728,7 @@ test("What it adds lists each piece of the picked machine with its kind, opens w
     { kind: "workspace", id: "standup:ops", open: { name: "workspace.open", args: { id: "box/workspace/standup:ops" } } },
     { kind: "skill", id: "standup:deploy" },
     { kind: "mod", id: "standup:panel", note: "Mods and layouts load only from this computer" },
+    { kind: "package", id: "standup:infra", skills: ["deploy", "ship-mcp"] },
   ] } };
   record = true;
   commands.length = 0;
@@ -1755,6 +1756,7 @@ test("What it adds lists each piece of the picked machine with its kind, opens w
     expect(texts(control(adds, "st-piece-workspace-0")!)).toEqual(["Workspace", "standup:ops", "Open"]);
     expect(texts(control(adds, "st-piece-skill-1")!), "a skill opens nowhere, so it has no Open").toEqual(["Skill", "standup:deploy"]);
     expect(control(adds, "st-piece-mod-2-slot"), "a mod that can't open here keeps a faded Open with the reason").toBeDefined();
+    expect(texts(control(adds, "st-piece-package-3")!), "a skill package names the skills it selects").toEqual(["Skill package", "standup:infra", "Selects deploy, ship-mcp"]);
     control(adds, "st-piece-workspace-0-open")!.click!(null, cx);
     expect(commands.at(-1)).toBe("workspace.open");
     control(adds, "st-piece-mod-2-open")!.click?.(null, cx);

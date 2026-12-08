@@ -46,6 +46,9 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
             out.push(piece("skill", name(&skill), None, None));
         }
     }
+    for (package, skills) in crate::agent_workspaces::plugin_packages(inner, &source.folder) {
+        out.push(PluginPiece { skills, ..piece("package", name(&package), None, None) });
+    }
     if let Some(servers) = source.manifest.get("mcps").and_then(Value::as_object) {
         for server in sorted(servers.keys().cloned().collect()) {
             out.push(piece("mcp", server, None, None));
@@ -75,7 +78,7 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
 }
 
 fn piece(kind: &str, id: String, open: Option<PieceOpen>, note: Option<String>) -> PluginPiece {
-    PluginPiece { kind: kind.to_owned(), id, open, note }
+    PluginPiece { kind: kind.to_owned(), id, open, note, skills: Vec::new() }
 }
 
 fn opener(name: &str, args: Value) -> PieceOpen {

@@ -3981,6 +3981,7 @@ fn two_machines_plugin_pieces() {
     write("bin/orc", "#!/bin/sh\n");
     write("workspaces/ops/agent-workspace.yaml", "version: 6\nname: Ops\ncommand: claude\n");
     write("skills/deploy/SKILL.md", "---\nname: deploy\ndescription: Ship it\n---\n# Deploy\n");
+    write("skills.yml", "version: 1\npackages:\n  infra:\n    include: [\"deploy\"]\n");
     write("mods/panel/main.js", "export default class Panel {}\n");
     write("layouts/wide.json", "{}\n");
 
@@ -3992,7 +3993,7 @@ fn two_machines_plugin_pieces() {
     let there = ask();
     assert_eq!(there["machine"], REMOTE, "{there}");
     let kinds: Vec<(String, String)> = pieces(&there).into_iter().map(|(kind, id, _)| (kind, id)).collect();
-    let want: Vec<(String, String)> = [("workspace", "lab:ops"), ("workflow", "lab:sweep"), ("skill", "lab:deploy"), ("mcp", "grafana"), ("mod", "lab:panel"), ("layout", "lab:wide"), ("bin", "bin/orc")]
+    let want: Vec<(String, String)> = [("workspace", "lab:ops"), ("workflow", "lab:sweep"), ("skill", "lab:deploy"), ("package", "lab:infra"), ("mcp", "grafana"), ("mod", "lab:panel"), ("layout", "lab:wide"), ("bin", "bin/orc")]
         .into_iter()
         .map(|(kind, id)| (kind.to_owned(), id.to_owned()))
         .collect();
@@ -4004,6 +4005,7 @@ fn two_machines_plugin_pieces() {
         assert!(open(kind)["open"].is_null() && open(kind)["note"].as_str().is_some_and(|note| note.contains("this computer")), "{kind}: {there}");
     }
     assert!(open("skill")["open"].is_null() && open("mcp")["open"].is_null() && open("bin")["open"].is_null());
+    assert_eq!((open("package")["skills"].clone(), open("package")["open"].clone()), (json!(["deploy"]), Value::Null), "a package lists the skills it selects: {there}");
 
     let own = remote.json(&["plugin", "pieces", "lab"]);
     let own_mod = own["pieces"].as_array().unwrap().iter().find(|p| p["kind"] == "mod").unwrap().clone();
