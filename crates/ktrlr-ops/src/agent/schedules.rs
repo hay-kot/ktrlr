@@ -25,7 +25,7 @@ pub struct ScheduleLast {
     /// The chat the fire started, as the machine names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// The `chat.schedule` run of the fire.
+    /// The `unattended.start` run of the fire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     /// Why a fire failed.
@@ -157,7 +157,7 @@ impl Op for ScheduleResume {
 pub struct ScheduleRunOut {
     /// The chat the run started, as the machine names it.
     pub session: String,
-    /// The `chat.schedule` run that records the fire.
+    /// The `unattended.start` run that records the fire.
     pub run_id: String,
 }
 
@@ -171,7 +171,7 @@ impl Op for ScheduleRun {
         toolset: TOOLSET,
         summary: "Run a schedule now: start its chat with its prompt",
         guidance: "Starts the schedule's chat at once on the machine that holds the workspace, whether the schedule is paused, disabled in its manifest, switched off on the machine, or has a chat that is still active. \
-                   Answer with the chat and the chat.schedule run. A second call in the same minute fails with kind conflict, so a double click starts one chat. \
+                   Answer with the chat and the unattended.start run. A second call in the same minute fails with kind conflict, so a double click starts one chat. \
                    It does not move the schedule's next due time.",
     };
     type In = ScheduleRef;

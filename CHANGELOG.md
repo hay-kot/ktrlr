@@ -36,6 +36,10 @@
 
 - Run now for a workflow's `chat` or `session` node that a `cron` source feeds: Run now in the workflow row's menu, or `ktrl workflow run <workflow> <node>`, starts it at once with the cron's message for this minute, even when the workflow is off or the node is at `max_live`. The row's tooltip says when its cron is next due, and `ktrl workflow list` shows each cron's next three due times.
 
+#### Improvements
+
+- A schedule's fire and a workflow node's start record the same run kind, `unattended.start`, so the Runs page and `ktrl run list --kind unattended.start` show every unattended chat and session together. Runs recorded before keep their old kinds, `chat.schedule` and `workflow.start`.
+
 #### Fixes
 
 - A workflow whose `cron` source feeds a `chat` or `session` node no longer starts a chat for a due time that came while the workflow or its plugin was switched off, when you switch it on again.

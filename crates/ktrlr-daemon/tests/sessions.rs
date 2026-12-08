@@ -3475,7 +3475,7 @@ fn a_due_schedule_starts_one_framed_chat_and_a_run_linked_to_it() {
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("scheduled task") && line.contains("Daily check") && line.contains("\"Home\" workspace") && line.contains("do the thing") && line.contains("ktrl session end"), "{line}");
 
-    let runs = conn.call("run.list", json!({"kind": "chat.schedule"})).unwrap();
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     let run = &runs["runs"][0];
     assert_eq!((runs["runs"].as_array().unwrap().len(), run["status"].as_str(), run["links"]["session_id"].as_str()), (1, Some("succeeded"), chat["id"].as_str()), "{runs}");
     let retry = conn.call("run.retry", json!({"run": run["id"]})).unwrap_err();
@@ -3783,7 +3783,7 @@ fn run_now_starts_the_chat_at_once_once_a_minute_and_ignores_pause_and_an_active
     let chat = conn.call("session.show", json!({"session": &session})).unwrap();
     assert_eq!((chat["kind"].as_str(), chat["state"].as_str(), chat["props"]["ktrlr.schedule"].as_str()), (Some("chat"), Some("active"), Some("daily")), "{chat}");
     let run = conn.call("run.show", json!({"run": started["run_id"]})).unwrap();
-    assert_eq!((run["run"]["kind"].as_str(), run["run"]["links"]["session_id"].as_str()), (Some("chat.schedule"), Some(session.as_str())), "{run}");
+    assert_eq!((run["run"]["kind"].as_str(), run["run"]["links"]["session_id"].as_str()), (Some("unattended.start"), Some(session.as_str())), "{run}");
 
     let again = conn.call("schedule.run", schedule_ref("daily")).unwrap_err();
     assert_eq!(kind(&again), "conflict", "a double click starts one chat: {again}");
@@ -3824,7 +3824,7 @@ fn a_fire_that_cannot_start_a_chat_is_recorded_as_failed_with_its_run_and_not_re
     assert_eq!(row["last"]["status"], "failed", "{row}");
     assert!(row["last"]["error"].as_str().unwrap().contains("Daily check 2026-12-05 09:00"), "{row}");
     assert!(row["last"].get("session").is_none());
-    let runs = conn.call("run.list", json!({"kind": "chat.schedule"})).unwrap();
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!((runs["runs"][0]["status"].as_str(), runs["runs"][0]["error"].as_str().is_some()), (Some("failed"), true), "{runs}");
     assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the due time was dealt with; Run now is the retry");
 }
@@ -8148,8 +8148,8 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("\"triage\" node of the workflow \"Ci\"") && line.contains("Look at Build 2: https://ci.example/b/2") && line.contains("ktrl session end"), "{line}");
     // The run is recorded once the chat exists, so the chat can show first.
-    wait_until("the start run to finish", || conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"][0]["status"] == "succeeded");
-    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    wait_until("the start run to finish", || conn.call("run.list", json!({"kind": "unattended.start"})).unwrap()["runs"][0]["status"] == "succeeded");
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (1, Some("succeeded"), chat["id"].as_str()), "{runs}");
 
     refresh_exec(&h, &mut conn, &ci);
@@ -8178,11 +8178,11 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}]"#);
     refresh_exec(&h, &mut conn, &ci);
     wait_until("the failed start to show on the node", || node_error(&mut conn).is_some_and(|error| error.as_str().is_some_and(|text| text.contains("nowhere"))));
-    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str()), (1, Some("failed")), "{runs}");
     refresh_exec(&h, &mut conn, &ci);
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"].as_array().unwrap().len(), 1, "a failed start is not retried");
+    assert_eq!(conn.call("run.list", json!({"kind": "unattended.start"})).unwrap()["runs"].as_array().unwrap().len(), 1, "a failed start is not retried");
 }
 
 const MORNING_CHAT: &str = "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: triage\n    type: chat\n    workspace: home\n    prompt: good morning\nwires:\n  - { from: morning, to: triage }\n";
@@ -8272,7 +8272,7 @@ fn run_now_starts_a_cron_fed_chat_node_off_or_at_its_cap_once_a_minute_and_the_l
     assert_eq!(morning_chats(&mut conn), ["2026-12-07T10:15:00Z"], "a run takes the current minute, with the workflow off: {ran}");
     let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
     assert_eq!((ran["session"].as_str(), ran["node"].as_str()), (chat["id"].as_str(), Some("triage")), "{ran}");
-    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!(runs["runs"][0]["id"], ran["run_id"], "{runs}");
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("good morning") && line.contains("ktrl session end"), "{line}");
@@ -8331,8 +8331,8 @@ fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_tas
     let session = started(&mut conn)[0].clone();
     assert_eq!((session["kind"].as_str(), session["props"]["ktrlr.workflow_item"].as_str(), session["tags"][0].as_str()), (Some("code"), Some("b1"), Some("ci")), "{session}");
     assert!(session["name"].as_str().unwrap().starts_with("Build 1"), "{session}");
-    wait_until("the start run", || conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"].as_array().is_some_and(|runs| runs.len() == 1));
-    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    wait_until("the start run", || conn.call("run.list", json!({"kind": "unattended.start"})).unwrap()["runs"].as_array().is_some_and(|runs| runs.len() == 1));
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!((runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (Some("succeeded"), session["id"].as_str()), "{runs}");
     let shown = conn.call("task.show", json!({"id": task})).unwrap();
     assert_eq!(shown["task"]["session_id"].as_str(), session["id"].as_str(), "{shown}");

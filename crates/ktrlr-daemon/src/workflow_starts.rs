@@ -5,7 +5,7 @@
 //! take turns, so the count of its live sessions is right when the next poll's thread reads it.
 //!
 //! Each start claims the message id in `inbox.db` before it calls `session.create`: a start is at most once, as a schedule's fire
-//! is, and a failed one is not retried. It records a `workflow.start` run, linked to the session when one started.
+//! is, and a failed one is not retried. It records an `unattended.start` run, linked to the session when one started.
 
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +18,6 @@ use serde_json::{Map, Value, json};
 use crate::unattended::{self, StartRun};
 use crate::Inner;
 
-pub(crate) const RUN_KIND: &str = "workflow.start";
 /// The session prop that names the start node a session came from, as `<workflow>/<node>`. The live count reads it.
 pub(crate) const NODE_PROP: &str = "ktrlr.workflow";
 /// The session prop that holds the id of the message a session was started for.
@@ -165,7 +164,7 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
 /// A run per start, linked to the session when one started. A run that cannot be recorded is logged: the session started anyway.
 fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, session: Option<&str>, outcome: Result<(), String>) -> Option<String> {
     let kind = job.start.type_name();
-    let run = StartRun { kind: RUN_KIND, title: format!("{kind} in workflow {}: {title}", job.workflow_name), step: format!("Start {kind} for {id}"), session };
+    let run = StartRun { title: format!("{kind} in workflow {}: {title}", job.workflow_name), step: format!("Start {kind} for {id}"), session };
     unattended::record_run(inner, run, outcome).map_err(|error| tracing::warn!(node = %job.address(), error = %error.message, "cannot record a workflow start run")).ok()
 }
 

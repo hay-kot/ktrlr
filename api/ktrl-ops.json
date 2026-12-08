@@ -37329,7 +37329,7 @@
                 ]
               },
               "run_id": {
-                "description": "The `chat.schedule` run of the fire.",
+                "description": "The `unattended.start` run of the fire.",
                 "type": [
                   "string",
                   "null"
@@ -37514,7 +37514,7 @@
                 ]
               },
               "run_id": {
-                "description": "The `chat.schedule` run of the fire.",
+                "description": "The `unattended.start` run of the fire.",
                 "type": [
                   "string",
                   "null"
@@ -37677,7 +37677,7 @@
                 ]
               },
               "run_id": {
-                "description": "The `chat.schedule` run of the fire.",
+                "description": "The `unattended.start` run of the fire.",
                 "type": [
                   "string",
                   "null"
@@ -37802,7 +37802,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Starts the schedule's chat at once on the machine that holds the workspace, whether the schedule is paused, disabled in its manifest, switched off on the machine, or has a chat that is still active. Answer with the chat and the chat.schedule run. A second call in the same minute fails with kind conflict, so a double click starts one chat. It does not move the schedule's next due time.",
+      "guidance": "Starts the schedule's chat at once on the machine that holds the workspace, whether the schedule is paused, disabled in its manifest, switched off on the machine, or has a chat that is still active. Answer with the chat and the unattended.start run. A second call in the same minute fails with kind conflict, so a double click starts one chat. It does not move the schedule's next due time.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -37828,7 +37828,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "run_id": {
-            "description": "The `chat.schedule` run that records the fire.",
+            "description": "The `unattended.start` run that records the fire.",
             "type": "string"
           },
           "session": {
@@ -47893,7 +47893,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Takes a chat or session node that a cron source feeds. The cron source makes its message for the current minute, the workflow's scripts route it as a poll would, and the node starts one chat or session for what reaches it, on the machine that holds the workflow. It starts whether the workflow is switched off, the node is at max_live, or the due time is not now. Script state that the route writes is not kept. Answer with the session and the workflow.start run. A second call for the same node in the same minute fails with kind conflict, so a double click starts one; so does a call in a minute the cron already started. It does not move the cron's next due time. A node no cron source feeds, or whose message a script drops, fails with kind invalid: workflow.refresh polls the other sources.",
+      "guidance": "Takes a chat or session node that a cron source feeds. The cron source makes its message for the current minute, the workflow's scripts route it as a poll would, and the node starts one chat or session for what reaches it, on the machine that holds the workflow. It starts whether the workflow is switched off, the node is at max_live, or the due time is not now. Script state that the route writes is not kept. Answer with the session and the unattended.start run. A second call for the same node in the same minute fails with kind conflict, so a double click starts one; so does a call in a minute the cron already started. It does not move the cron's next due time. A node no cron source feeds, or whose message a script drops, fails with kind invalid: workflow.refresh polls the other sources.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -47932,7 +47932,7 @@
             "type": "string"
           },
           "run_id": {
-            "description": "The `workflow.start` run that records the start.",
+            "description": "The `unattended.start` run that records the start.",
             "type": "string"
           },
           "session": {

@@ -34,8 +34,6 @@ use crate::plugins::{self, Piece};
 use crate::unattended::{self, StartRun};
 use crate::{Inner, Router, lock};
 
-/// The run kind of a fire. It has no retry: Run now is the retry.
-pub(crate) const RUN_KIND: &str = "chat.schedule";
 /// The session prop that names the schedule a chat was started by.
 pub(crate) const SCHEDULE_PROP: &str = "ktrlr.schedule";
 
@@ -245,7 +243,8 @@ fn framed_prompt(source: &ScheduleSource, schedule: &Schedule) -> String {
     unattended::prompt(&format!("the scheduled task \"{}\"", schedule.display_name()), &source.name, &schedule.prompt, "A chat left active blocks this schedule's next run.")
 }
 
-/// Starts the chat of a fire and records it: a `chat.schedule` run linked to the chat, and the schedule's last fire.
+/// Starts the chat of a fire and records it: an `unattended.start` run linked to the chat, and the schedule's last fire. The run has
+/// no retry: Run now is the retry.
 fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stamp: &ZonedDateTime, now: &ZonedDateTime) -> Result<ScheduleRunOut, RpcError> {
     let mut props = Map::new();
     props.insert(SCHEDULE_PROP.to_owned(), Value::String(schedule.id.clone()));
@@ -286,7 +285,7 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
 }
 
 fn record_run(inner: &Arc<Inner>, title: String, session: Option<&str>, outcome: Result<(), String>) -> Result<String, RpcError> {
-    unattended::record_run(inner, StartRun { kind: RUN_KIND, title, step: "Start chat".to_owned(), session }, outcome)
+    unattended::record_run(inner, StartRun { title, step: "Start chat".to_owned(), session }, outcome)
 }
 
 fn publish_changed(inner: &Arc<Inner>, key: &str, schedule: &str) {

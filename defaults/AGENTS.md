@@ -3395,7 +3395,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `prompt`, `disabled`, `on_missed: run|skip`). Each machine's daemon fires the
   schedules of the workspaces it serves: when one comes due it starts a chat in
   the workspace with the prompt, framed as a scheduled task that ends with
-  `ktrl session end`, and records a `chat.schedule` run linked to the chat (it
+  `ktrl session end`, and records an `unattended.start` run linked to the chat (it
   has no retry; run now is the retry). A due time is skipped while the schedule
   is paused or `disabled`, while the chat of its previous fire is still active,
   and while its job switch is off on the machine (see Jobs under Plugins). After any downtime it fires once for the newest
@@ -3896,8 +3896,9 @@ wires:
   ends. A `cron` source's due time over the cap is skipped instead, as a
   schedule's fire is while its last chat is active. The count reads the sessions' `ktrlr.workflow` prop (`<workflow>/<node>`);
   `ktrlr.workflow_item` holds the message `id`.
-- The node does not wait for the chat to end. Each start is a `workflow.start`
-  run linked to the chat. A start that fails is a failed run and shows on the
+- The node does not wait for the chat to end. Each start is an `unattended.start`
+  run linked to the chat, the kind a schedule's fire records too, so
+  `ktrl run list --kind unattended.start` lists every chat nobody started by hand. A start that fails is a failed run and shows on the
   node's row in `workflow list` sources, and it is not tried again.
 - `workflow preview` lists what would reach the node and starts nothing.
 - `ktrl workflow run <workflow> <node>` starts a node that a `cron` feeds now,
@@ -3905,7 +3906,7 @@ wires:
   command, does the same and lists only the nodes a cron feeds.
 
 A `session` node starts a code session the same way: once per message `id`,
-nothing at its first poll, at most `max_live` live, a `workflow.start` run per
+nothing at its first poll, at most `max_live` live, an `unattended.start` run per
 start, and the same two props on the session.
 
 ```yaml
@@ -4034,7 +4035,7 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   current minute, the scripts route it as a poll would (their `kv` writes are
   not kept), and the node starts one chat or session on the workflow's machine,
   even when the workflow is switched off or the node is at `max_live`. It
-  answers the `session` and its `workflow.start` `run_id`. A second run of the
+  answers the `session` and its `unattended.start` `run_id`. A second run of the
   node in the same minute, or one in a minute the cron already started, is
   `conflict`. A node no cron feeds, or whose message a script drops, is
   `invalid`. It does not move the cron's next due time.

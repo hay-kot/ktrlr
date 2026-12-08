@@ -580,7 +580,7 @@ pub struct WorkflowRunOut {
     pub node: String,
     /// The chat or session the run started, as the machine names it.
     pub session: String,
-    /// The `workflow.start` run that records the start.
+    /// The `unattended.start` run that records the start.
     pub run_id: String,
 }
 
@@ -595,7 +595,7 @@ impl Op for WorkflowRun {
         summary: "Run a workflow's chat or session node now, as if its cron came due",
         guidance: "Takes a chat or session node that a cron source feeds. The cron source makes its message for the current minute, the workflow's scripts route it as a poll would, and the node starts one chat or session for what reaches it, \
                    on the machine that holds the workflow. It starts whether the workflow is switched off, the node is at max_live, or the due time is not now. \
-                   Script state that the route writes is not kept. Answer with the session and the workflow.start run. \
+                   Script state that the route writes is not kept. Answer with the session and the unattended.start run. \
                    A second call for the same node in the same minute fails with kind conflict, so a double click starts one; so does a call in a minute the cron already started. \
                    It does not move the cron's next due time. A node no cron source feeds, or whose message a script drops, fails with kind invalid: workflow.refresh polls the other sources.",
     };

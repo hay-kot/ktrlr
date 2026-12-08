@@ -1,5 +1,6 @@
 //! Chats nobody watches: the ones a workspace schedule fires and the ones a workflow's `chat` node starts. Both frame the prompt the
-//! same way, start the chat through `session.create`, and record the start as a run linked to the chat.
+//! same way, start the chat through `session.create`, and record the start as a run linked to the chat. A workflow's `session` node
+//! records its start the same way.
 
 use std::sync::Arc;
 
@@ -41,9 +42,11 @@ pub(crate) fn start_chat(inner: &Arc<Inner>, chat: Chat) -> Result<String, RpcEr
     created["id"].as_str().map(str::to_owned).ok_or_else(|| RpcError::new(ErrorKind::Internal, "session.create answered without a session id"))
 }
 
-/// What one start records: a run of `kind` with one step, linked to the session when one started.
+/// The run kind of every start nobody asked for at that moment: a schedule's fire and a workflow node's start, Run now included.
+pub(crate) const RUN_KIND: &str = "unattended.start";
+
+/// What one start records: a run with one step, linked to the session when one started.
 pub(crate) struct StartRun<'a> {
-    pub(crate) kind: &'a str,
     pub(crate) title: String,
     pub(crate) step: String,
     pub(crate) session: Option<&'a str>,
@@ -52,7 +55,7 @@ pub(crate) struct StartRun<'a> {
 /// Records a start as a finished run and returns its id.
 pub(crate) fn record_run(inner: &Arc<Inner>, run: StartRun, outcome: Result<(), String>) -> Result<String, RpcError> {
     let links = Links { session_id: run.session.map(str::to_owned), ..Links::default() };
-    let handle = run_service::start(inner, RunSpec { kind: run.kind.to_owned(), title: run.title, links })?;
+    let handle = run_service::start(inner, RunSpec { kind: RUN_KIND.to_owned(), title: run.title, links })?;
     let id = handle.run().id.clone();
     let step = handle.step(&run.step);
     match (&outcome, run.session) {
