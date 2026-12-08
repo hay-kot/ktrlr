@@ -275,6 +275,9 @@ impl Op for PluginSourceUntrust {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CatalogRow {
     pub name: String,
+    /// The entry's `title`: the name to show. None: show `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub description: String,
     #[serde(default)]
     pub version: Option<String>,

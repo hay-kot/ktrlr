@@ -1159,7 +1159,7 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "offline", error: "ssh timed out" }];
   pluginLists([
     pluginRow({ name: "standup", enabled: true }),
-    pluginRow({ name: "scratch", origin: "mine", enabled: true }),
+    pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
     pluginRow({ name: "quiet", enabled: false }),
     pluginRow({ name: "only-far", machine: "far", enabled: true }),
     pluginRow({ name: "broken", enabled: false, problems: [{ kind: "plugin_yaml", message: "bad yaml" }] }),
@@ -1184,7 +1184,7 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     expect(view.section).toBe("plugin:standup");
 
     // Switched off everywhere: the entry stays, faded, until Settings opens again.
-    pluginLists([pluginRow({ name: "standup", enabled: false }), pluginRow({ name: "scratch", origin: "mine", enabled: true })], undefined, machines);
+    pluginLists([pluginRow({ name: "standup", enabled: false }), pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true })], undefined, machines);
     view.loadPlugins(plainCx);
     await drain();
     expect(view.pluginEntries().map((e) => [e.id, e.faded])).toEqual([["scratch", false], ["broken", true], ["fresh", true], ["standup", true]]);
@@ -1213,7 +1213,7 @@ test("the nav filter keeps the pages whose title or plugin id matches, and a gro
   pluginLists([
     pluginRow({ name: "standup", enabled: true }),
     pluginRow({ name: "graveyard", enabled: true }),
-    pluginRow({ name: "scratch", origin: "mine", enabled: true }),
+    pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
   ], undefined, machines);
   record = true;
   try {
@@ -1247,8 +1247,55 @@ test("the nav filter keeps the pages whose title or plugin id matches, and a gro
   }
 });
 
+test("a plugin shows its title everywhere, sorts and filters by it, and adds its id where two titles read the same", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([
+    pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true }),
+    pluginRow({ name: "recipinned-gtm", title: "GTM", enabled: true }),
+    pluginRow({ name: "ktrlr-gtm", machine: "box", title: "gtm", enabled: true }),
+    pluginRow({ name: "zebra", title: "Animals", enabled: true }),
+    pluginRow({ name: "apple", enabled: true }),
+    pluginRow({ name: "mixed", machine: "box", title: "Elsewhere", enabled: true }),
+    pluginRow({ name: "mixed", title: "Here", enabled: true }),
+  ], undefined, machines);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    expect(view.pluginEntries().map((e) => [e.id, e.label]), "Scratch, then by title, then by id").toEqual([
+      ["scratch", "Scratch"], ["zebra", "Animals"], ["apple", "apple"], ["ktrlr-gtm", "gtm"], ["recipinned-gtm", "GTM"], ["mixed", "Here"],
+    ]);
+    expect(view.pluginLabel("mixed"), "this computer's title wins").toBe("Here");
+
+    const nav = view.navList({}, false);
+    const navRow = (id: string) => texts(control(nav, `st-s-plugin:${id}`)!);
+    expect(navRow("ktrlr-gtm"), "a shared title, case aside, adds the id").toEqual(["gtm", "ktrlr-gtm"]);
+    expect(navRow("recipinned-gtm")).toEqual(["GTM", "recipinned-gtm"]);
+    expect(navRow("zebra"), "a title no other plugin has stands alone").toEqual(["Animals"]);
+    expect([view.pluginTip("zebra"), view.pluginTip("apple")], "the tooltip names the id behind a title").toEqual(["Animals (zebra)", "apple"]);
+
+    const overview = view.pluginsSection({}, plainCx);
+    expect(texts(control(overview, "st-plugin-open-recipinned-gtm")!).slice(0, 2)).toEqual(["GTM", "recipinned-gtm"]);
+    expect(texts(control(overview, "st-plugin-open-zebra")!)[0]).toBe("Animals");
+
+    const page = pageOf(view.pluginPage({}, "zebra", plainCx));
+    expect(texts(page)).toContain("Animals");
+    expect(texts(control(page, "st-ppage-id-zebra")!), "the header names the id behind the title").toEqual(["zebra"]);
+    expect(control(pageOf(view.pluginPage({}, "apple", plainCx)), "st-ppage-id-apple"), "no id twice when there is no title").toBeUndefined();
+
+    view.setNavQuery("anim", plainCx);
+    expect(view.navIds(), "the filter matches the title").toEqual(["plugin:zebra"]);
+    view.setNavQuery("zeb", plainCx);
+    expect(view.navIds(), "and still the id").toEqual(["plugin:zebra"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 test("Up and Down walk only the pages the filter shows", async () => {
-  pluginLists([pluginRow({ name: "standup", enabled: true }), pluginRow({ name: "scratch", origin: "mine", enabled: true })]);
+  pluginLists([pluginRow({ name: "standup", enabled: true }), pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true })]);
   try {
     const view = pluginsView();
     view.readShownSection(plainCx);

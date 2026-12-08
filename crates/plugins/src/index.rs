@@ -14,7 +14,7 @@ pub const BUILT_IN: &str = "ktrlr";
 /// The default plugin's usual name. An entry may take it only when the collection's `default` names it.
 pub const SCRATCH: &str = "scratch";
 
-const ENTRY_KEYS: [&str; 6] = ["name", "folder", "path", "description", "version", "renamed_from"];
+const ENTRY_KEYS: [&str; 7] = ["name", "title", "folder", "path", "description", "version", "renamed_from"];
 
 /// A plugin or collection name: `[a-z0-9-]`, no `--`, no leading or trailing `-`.
 pub fn valid_name(name: &str) -> bool {
@@ -66,6 +66,8 @@ pub enum Parsed {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub name: String,
+    /// The name people read. The id stays `name`: state is keyed by it.
+    pub title: Option<String>,
     pub location: Location,
     pub description: String,
     pub version: Option<String>,
@@ -79,6 +81,8 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadEntry {
     pub label: String,
+    /// The entry's `title` when it reads as one, so a broken entry still shows its name.
+    pub title: Option<String>,
     pub description: Option<String>,
     pub problem: Problem,
     pub raw: Value,
@@ -159,7 +163,7 @@ fn parse_entry(at: usize, value: &Yaml, default: Option<&str>, home: &Path) -> P
     let label = named.map_or_else(|| format!("plugins[{at}]"), str::to_owned);
     match check_entry(value, named, default, home, raw.clone()) {
         Ok(entry) => Parsed::Good(entry),
-        Err(problem) => Parsed::Bad(BadEntry { label, description: value.get("description").and_then(Yaml::as_str).map(str::to_owned), problem, raw }),
+        Err(problem) => Parsed::Bad(BadEntry { label, title: value.get("title").and_then(Yaml::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned), description: value.get("description").and_then(Yaml::as_str).map(str::to_owned), problem, raw }),
     }
 }
 
@@ -193,7 +197,12 @@ fn check_entry(value: &Yaml, named: Option<&str>, default: Option<&str>, home: &
         Some(Yaml::String(version)) if valid_version(version) => Some(version.clone()),
         Some(other) => return Err(entry_problem(format!("version {} is not MAJOR.MINOR.PATCH, for example \"0.2.0\" (quote it)", describe(other)))),
     };
-    Ok(Entry { name: name.to_owned(), location, description, version, renamed_from: renamed_from(map)?, raw })
+    let title = match map.get("title") {
+        None | Some(Yaml::Null) => None,
+        Some(Yaml::String(title)) if !title.trim().is_empty() => Some(title.trim().to_owned()),
+        Some(other) => return Err(entry_problem(format!("title must be a name to show, not {}", describe(other)))),
+    };
+    Ok(Entry { name: name.to_owned(), title, location, description, version, renamed_from: renamed_from(map)?, raw })
 }
 
 fn location(map: &Mapping, home: &Path) -> Result<Location, Problem> {
@@ -277,7 +286,7 @@ mod tests {
     #[test]
     fn a_good_index_parses_with_its_entries_in_order() {
         let index = parse_ok(
-            "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces.\n  - name: lab\n    path: ~/lab\n    description: Lab.\n    version: 0.2.0\n    renamed_from: [old-lab]\n",
+            "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces.\n  - name: lab\n    title: Home Lab\n    path: ~/lab\n    description: Lab.\n    version: 0.2.0\n    renamed_from: [old-lab]\n",
         );
         assert_eq!((index.name.as_str(), index.default.as_deref()), ("personal", Some("scratch")));
         let Parsed::Good(scratch) = &index.entries[0] else { panic!("{:?}", index.entries[0]) };
@@ -285,6 +294,7 @@ mod tests {
         let Parsed::Good(lab) = &index.entries[1] else { panic!("{:?}", index.entries[1]) };
         assert_eq!((lab.location.clone(), lab.version.as_deref(), lab.renamed_from.clone()), (Location::Path("/home/me/lab".into()), Some("0.2.0"), vec!["old-lab".to_owned()]));
         assert_eq!(lab.raw["name"], "lab");
+        assert_eq!((scratch.title.as_deref(), lab.title.as_deref()), (None, Some("Home Lab")));
     }
 
     #[test]
@@ -310,7 +320,7 @@ mod tests {
     #[test]
     fn a_bad_entry_is_a_problem_on_it_and_the_others_load() {
         let index = parse_ok(
-            "schema: 1\nname: c\nplugins:\n  - name: good\n    folder: good\n    description: Fine.\n  - name: Bad_Name\n    folder: x\n    description: d\n  - name: nodesc\n    folder: nodesc\n  - folder: noname\n    description: d\n  - just a string\n  - name: both\n    folder: a\n    path: /b\n    description: d\n  - name: neither\n    description: d\n  - name: dots\n    folder: ../out\n    description: d\n  - name: rooted\n    folder: /abs\n    description: d\n  - name: relpath\n    path: rel/dir\n    description: d\n  - name: extra\n    folder: e\n    description: d\n    colour: red\n  - name: badver\n    folder: v\n    description: d\n    version: 1.0\n  - name: badrename\n    folder: r\n    description: d\n    renamed_from: [Not Ok]\n  - name: last\n    folder: last\n    description: Fine too.\n",
+            "schema: 1\nname: c\nplugins:\n  - name: good\n    folder: good\n    description: Fine.\n  - name: Bad_Name\n    folder: x\n    description: d\n  - name: nodesc\n    folder: nodesc\n  - folder: noname\n    description: d\n  - just a string\n  - name: both\n    folder: a\n    path: /b\n    description: d\n  - name: neither\n    description: d\n  - name: dots\n    folder: ../out\n    description: d\n  - name: rooted\n    folder: /abs\n    description: d\n  - name: relpath\n    path: rel/dir\n    description: d\n  - name: extra\n    folder: e\n    description: d\n    colour: red\n  - name: badver\n    folder: v\n    description: d\n    version: 1.0\n  - name: badrename\n    folder: r\n    description: d\n    renamed_from: [Not Ok]\n  - name: badtitle\n    title: [x]\n    folder: t\n    description: d\n  - name: blanktitle\n    title: \"  \"\n    folder: t\n    description: d\n  - name: last\n    folder: last\n    description: Fine too.\n",
         );
         let outcome: Vec<(String, bool)> = index.entries.iter().map(|e| match e {
             Parsed::Good(entry) => (entry.name.clone(), true),
@@ -319,7 +329,7 @@ mod tests {
         let names: Vec<(&str, bool)> = outcome.iter().map(|(n, ok)| (n.as_str(), *ok)).collect();
         assert_eq!(
             names,
-            [("good", true), ("Bad_Name", false), ("nodesc", false), ("plugins[3]", false), ("plugins[4]", false), ("both", false), ("neither", false), ("dots", false), ("rooted", false), ("relpath", false), ("extra", false), ("badver", false), ("badrename", false), ("last", true)]
+            [("good", true), ("Bad_Name", false), ("nodesc", false), ("plugins[3]", false), ("plugins[4]", false), ("both", false), ("neither", false), ("dots", false), ("rooted", false), ("relpath", false), ("extra", false), ("badver", false), ("badrename", false), ("badtitle", false), ("blanktitle", false), ("last", true)]
         );
         assert!(bad(&index, 1).problem.message.contains("not a plugin name"));
         assert!(bad(&index, 2).problem.message.contains("description is missing"));
@@ -332,6 +342,8 @@ mod tests {
         assert!(bad(&index, 10).problem.message.contains("unknown key \"colour\""));
         assert!(bad(&index, 11).problem.message.contains("MAJOR.MINOR.PATCH"));
         assert!(bad(&index, 12).problem.message.contains("renamed_from"));
+        assert!(bad(&index, 13).problem.message.contains("title must be"));
+        assert!(bad(&index, 14).problem.message.contains("title must be"));
         assert!(index.entries.iter().all(|e| match e { Parsed::Bad(bad) => bad.problem.kind == "entry", _ => true }));
     }
 

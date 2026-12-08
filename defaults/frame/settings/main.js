@@ -1190,7 +1190,8 @@ export default class Settings extends View {
       const rows = this.pluginRowsOf(data, id);
       return rows.some((r) => r.origin !== "built-in" && r.enabled && !down.has(r.machine)) || rows.some((r) => r.problems.length || r.new);
     });
-    return ids.sort((a, b) => (a === "scratch" ? -1 : b === "scratch" ? 1 : a.localeCompare(b)));
+    const label = (id) => this.pluginLabel(id, data);
+    return ids.sort((a, b) => (a === "scratch" ? -1 : b === "scratch" ? 1 : label(a).localeCompare(label(b)) || a.localeCompare(b)));
   }
 
   // The nav's plugin entries. The set is fixed at the first good read after Settings opens, so a switch flipped on a page
@@ -1200,7 +1201,7 @@ export default class Settings extends View {
     if (!data) return [];
     const live = this.pluginEntryIds(data);
     if (!this.navPlugins && !data.error) this.navPlugins = live;
-    return (this.navPlugins ?? live).map((id) => ({ id, label: id === "scratch" ? "Scratch" : id, faded: !live.includes(id) }));
+    return (this.navPlugins ?? live).map((id) => ({ id, label: this.pluginLabel(id), faded: !live.includes(id) }));
   }
 
   // Read again once when the daemon says something changed, or a secret was saved; no timer.
@@ -1647,8 +1648,33 @@ export default class Settings extends View {
     ].filter(Boolean).join(" ");
   }
 
-  pluginLabel(id) {
-    return id === "scratch" ? "Scratch" : id;
+  // The name people read: the daemon's title for the id (this machine's row first), else the id itself.
+  pluginLabel(id, data = this.pluginData) {
+    const rows = this.pluginRowsOf(data, id);
+    return (rows.find((r) => r.machine === "local" && r.title) ?? rows.find((r) => r.title))?.title ?? id;
+  }
+
+  // Another plugin on any machine reads the same, so both rows add their id.
+  pluginLabelShared(id) {
+    const label = this.pluginLabel(id).toLowerCase();
+    const ids = new Set((this.pluginData?.plugins ?? []).map((p) => p.name));
+    return [...ids].some((other) => other !== id && this.pluginLabel(other).toLowerCase() === label);
+  }
+
+  // A plugin's name in a row: its title, then its id in dim mono when another plugin has the same title.
+  pluginName(t, id) {
+    const label = this.pluginLabel(id);
+    if (!this.pluginLabelShared(id)) return label;
+    // The title is what people look for, so a narrow row cuts the id first.
+    return h_flex().min_w(0).gap(6).items_center()
+      .child(div().flex_none().child(label))
+      .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(id));
+  }
+
+  // The nav row's tooltip: the whole label, with the id when the title hides it.
+  pluginTip(id) {
+    const label = this.pluginLabel(id);
+    return label === id ? label : `${label} (${id})`;
   }
 
   dot(t, color, hollow = false) {
@@ -1705,14 +1731,14 @@ export default class Settings extends View {
     const key = `${r.machine}/${r.name}`;
     if (need.kind === "plugin") {
       return div().id(`st-need-n-${key}`).w_full().when(down.has(r.machine), (el) => el.opacity(FADE.inactive)).child(this.row(t,
-        this.needTitle(t, t[LEVEL.needs.token], this.pluginLabel(r.name), `st-need-n-m-${key}`, r.machine),
+        this.needTitle(t, t[LEVEL.needs.token], this.pluginName(t, r.name), `st-need-n-m-${key}`, r.machine),
         line(`st-need-n-about-${key}`, "New plugin: it arrived by sync and stays off until you turn it on."),
         this.pluginSwitch(t, r, down.has(r.machine))));
     }
     const first = r.problems[0];
     const more = r.problems.length - 1;
     return div().id(`st-need-p-${key}`).w_full().child(this.row(t,
-      this.needTitle(t, t[LEVEL.error.token], this.pluginLabel(r.name), `st-need-p-m-${key}`, r.machine),
+      this.needTitle(t, t[LEVEL.error.token], this.pluginName(t, r.name), `st-need-p-m-${key}`, r.machine),
       v_flex().gap(2)
         .child(line(`st-need-p-about-${key}`, first.piece ? `${first.piece}: ${first.message}` : first.message))
         .when(more > 0, (el) => el.child(line(`st-need-p-more-${key}`, more === 1 ? "1 more problem" : `${more} more problems`, t.dim))),
@@ -1747,7 +1773,7 @@ export default class Settings extends View {
     const about = [first.description, first.version].filter(Boolean).join(" · ");
     return div().id(`st-plugin-open-${entry.id}`).w_full().cursor_pointer().hover((st) => st.bg(t.row_step))
       .on_click((_e, cx) => this.open(`plugin:${entry.id}`, cx))
-      .child(this.row(t, this.pluginLabel(entry.id), about || null, h_flex().items_center().gap(4)
+      .child(this.row(t, this.pluginName(t, entry.id), about || null, h_flex().items_center().gap(4)
         .child(this.machineDots(t, entry, machines, down))
         .child(svg("icons/ui/chevron-right.svg").size(14).text_color(t.dim))));
   }
@@ -1787,7 +1813,7 @@ export default class Settings extends View {
     const machines = data.machines.map((m) => m.name);
     const ids = [...jobs.keys()].filter((id) => id !== null).sort((a, b) => (a === "scratch" ? -1 : b === "scratch" ? 1 : a.localeCompare(b)));
     const tables = [...ids, ...(jobs.has(null) ? [null] : [])].map((id) => v_flex().id(`st-pjobs-group-${id ?? "none"}`).w_full().gap(6)
-      .child(div().px(2).text_size(TEXT.body).font_semibold().text_color(t.muted).child(id === null ? "No plugin" : this.pluginLabel(id)))
+      .child(div().px(2).text_size(TEXT.body).font_semibold().text_color(t.muted).child(id === null ? "No plugin" : this.pluginName(t, id)))
       .child(this.jobsTable(t, `st-pjobs-${id ?? "none"}`, jobs.get(id), machines, down)));
     return v_flex().id("st-pblock-jobs").w_full()
       .child(this.heading(t, "Jobs by machine"))
@@ -1891,9 +1917,10 @@ export default class Settings extends View {
       .child(div().id("st-ppage-back").cursor_pointer().text_color(t.muted).hover((st) => st.text_color(t.foreground))
         .on_click((_e, cx) => this.open("plugins", cx)).child("All plugins"))
       .child("/")
-      .child(id);
+      .child(this.pluginLabel(id));
     const title = h_flex().gap(8).items_center().flex_wrap()
-      .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(id === "scratch" ? "Scratch" : id))
+      .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(this.pluginLabel(id)))
+      .when(this.pluginLabel(id) !== id, (el) => el.child(div().id(`st-ppage-id-${id}`).font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(id)))
       .child(Chip.new(`st-ppage-origin-${id}`, { label: origin }))
       .when(Boolean(row.version), (el) => el.child(Chip.new(`st-ppage-version-${id}`, { label: row.version })));
     return v_flex().w_full().gap(6).px(2)
@@ -2889,7 +2916,7 @@ export default class Settings extends View {
         .children(g.items.map((item) => {
           if (item.entry) {
             const e = item.entry;
-            return this.navRow(t, item.id, e.id === page, e.label, null, e.label)
+            return this.navRow(t, item.id, e.id === page, this.pluginName(t, e.id), null, this.pluginTip(e.id))
               .pr(16)
               .child(this.countBadges(t, `st-nav-count-${e.id}`, this.pluginCounts(e.id)))
               .when(e.faded, (el) => el.opacity(FADE.inactive).tooltip("Off on every machine now. It leaves this list the next time Settings opens."));

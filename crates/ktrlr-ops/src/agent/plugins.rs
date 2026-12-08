@@ -99,6 +99,10 @@ pub struct PluginRow {
     pub machine: String,
     /// The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.
     pub name: String,
+    /// The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.
+    /// Two plugins may share a title; the id tells them apart, and every op takes the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The collection's name. None for the built-in plugin.
     #[serde(default)]
     pub collection: Option<String>,

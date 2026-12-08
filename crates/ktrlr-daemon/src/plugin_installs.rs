@@ -264,12 +264,13 @@ fn catalog(inner: &Arc<Inner>, input: &SourceRef) -> Result<CatalogOut, RpcError
         .map(|parsed| match parsed {
             Parsed::Good(entry) => CatalogRow {
                 name: entry.name.clone(),
+                title: entry.title.clone(),
                 description: entry.description.clone(),
                 version: entry.version.clone(),
                 installed: installed_as(&entry.name),
                 problem: matches!(entry.location, ::plugins::Location::Path(_)).then(|| "an outside path: only a folder of the collection can be installed".to_owned()),
             },
-            Parsed::Bad(bad) => CatalogRow { name: bad.label.clone(), description: bad.description.clone().unwrap_or_default(), version: None, installed: None, problem: Some(bad.problem.message.clone()) },
+            Parsed::Bad(bad) => CatalogRow { name: bad.label.clone(), title: bad.title.clone(), description: bad.description.clone().unwrap_or_default(), version: None, installed: None, problem: Some(bad.problem.message.clone()) },
         })
         .collect();
     Ok(CatalogOut { machine: LOCAL.to_owned(), source: resolved.source, name: read.index.name, commit: read.commit, trusted, plugins })
@@ -385,7 +386,7 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
-    let entry = json!({ "name": spec.plugin, "folder": fetched.folder, "description": fetched.description, "version": fetched.version });
+    let entry = install_entry(&spec.plugin, &fetched);
     let at = now();
     let install = Install {
         id: id.to_owned(),
@@ -418,6 +419,15 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
 }
 
 /// Refuses a fetched copy whose `requires.ktrlr` leaves out this daemon, before it replaces anything.
+/// The source's index entry as the copy keeps it. The scan reads the copy's `title` from it.
+fn install_entry(plugin: &str, fetched: &fetch::Fetched) -> Value {
+    let mut entry = json!({ "name": plugin, "folder": fetched.folder, "description": fetched.description, "version": fetched.version });
+    if let Some(title) = &fetched.title {
+        entry["title"] = json!(title);
+    }
+    entry
+}
+
 fn too_new(folder: &Path) -> Result<(), RpcError> {
     match ::plugins::requires::folder_refusal(folder, env!("CARGO_PKG_VERSION")) {
         Some(why) => Err(invalid(why)),
@@ -592,7 +602,7 @@ fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Resu
     } else {
         let _ = std::fs::remove_dir_all(&staging);
     }
-    let entry = json!({ "name": install.plugin, "folder": fetched.folder, "description": fetched.description, "version": fetched.version }).to_string();
+    let entry = install_entry(&install.plugin, &fetched).to_string();
     let updated = Install {
         want: want_text(&want),
         version: fetched.version,

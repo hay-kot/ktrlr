@@ -388,6 +388,43 @@ fn plugins_collections_in_daemon_json_reload_live_and_a_bad_entry_does_not_rejec
 }
 
 #[test]
+fn an_index_title_edit_under_a_running_daemon_changes_the_row_title_live_and_keeps_the_id() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = h.dir("team");
+    for folder in ["ktrlr-gtm", "recipinned-gtm"] {
+        std::fs::create_dir_all(collection.join(folder)).unwrap();
+    }
+    write_index(&collection, &index("team", &(entry("ktrlr-gtm", "ktrlr-gtm") + &entry("recipinned-gtm", "recipinned-gtm"))));
+    let mut conn = h.conn();
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["plugins"]})).unwrap();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    assert!(row(&mut conn, "team", "ktrlr-gtm").get("title").is_none(), "no title: the row leaves it out and shows the id");
+
+    let titled = |name: &str, title: &str| format!("  - {{name: {name}, title: {title}, folder: {name}, description: \"{name} plugin\"}}\n");
+    write_index(&collection, &index("team", &(titled("ktrlr-gtm", "GTM") + &titled("recipinned-gtm", "GTM"))));
+    loop {
+        events.event_until("plugin.changed");
+        if row(&mut conn, "team", "ktrlr-gtm")["title"] == "GTM" {
+            break;
+        }
+    }
+    let shown: Vec<(Value, Value, Value)> = plugins(&mut conn).into_iter().filter(|p| p["collection"] == "team").map(|p| (p["name"].clone(), p["title"].clone(), p["state"].clone())).collect();
+    assert_eq!(shown, [(json!("ktrlr-gtm"), json!("GTM"), json!("ok")), (json!("recipinned-gtm"), json!("GTM"), json!("ok"))], "a shared title is no problem: the ids stay apart");
+    assert_eq!(conn.call("plugin.disable", json!({"plugin": "recipinned-gtm"})).unwrap()["title"], "GTM", "ops still take the id");
+
+    write_index(&collection, &index("team", &(titled("ktrlr-gtm", "Ktrlr GTM") + &entry("recipinned-gtm", "recipinned-gtm"))));
+    wait_for("the renamed and dropped titles", || {
+        let (a, b) = (row(&mut conn, "team", "ktrlr-gtm"), row(&mut conn, "team", "recipinned-gtm"));
+        a["title"] == "Ktrlr GTM" && b.get("title").is_none()
+    });
+
+    write_index(&collection, &index("team", &format!("  - {{name: ktrlr-gtm, title: [GTM], folder: ktrlr-gtm, description: d}}\n")));
+    wait_for("the bad title to show as a problem", || row(&mut conn, "team", "ktrlr-gtm")["state"] == "problem");
+    assert!(messages(&row(&mut conn, "team", "ktrlr-gtm")).contains("title must be"));
+}
+
+#[test]
 fn without_plugins_collections_the_daemon_makes_a_default_collection_and_remembers_it() {
     let h = Harness::start(None);
     let mut conn = h.conn();
@@ -400,6 +437,7 @@ fn without_plugins_collections_the_daemon_makes_a_default_collection_and_remembe
     let scratch = row(&mut conn, "personal", "scratch");
     assert_eq!((scratch["origin"].clone(), scratch["enabled"].clone(), scratch["state"].clone(), scratch["new"].clone()), (json!("mine"), json!(true), json!("ok"), json!(false)), "{scratch}");
     assert_eq!(scratch["description"], "Loose pieces that belong to no plugin yet.");
+    assert_eq!(scratch["title"], "Scratch", "the default plugin reads as Scratch without a title of its own");
     let own = collection_named(&mut conn, "personal").unwrap();
     assert_eq!((own["own"].clone(), own["plugins"].clone(), own["path"].clone()), (json!(true), json!(1), json!(personal.to_str().unwrap())));
 }

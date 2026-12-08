@@ -54,6 +54,8 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plugin {
     pub name: String,
+    /// The index entry's `title`: the name people read.
+    pub title: Option<String>,
     pub collection: String,
     pub collection_path: PathBuf,
     pub origin: Origin,
@@ -155,6 +157,7 @@ pub fn scan_all(sources: &[Source], installed: &[Installed]) -> Registry {
             registry.plugins.push(match parsed {
                 Parsed::Bad(bad) => Plugin {
                     name: bad.label.clone(),
+                    title: bad.title.clone(),
                     collection: name.clone(),
                     collection_path: source.path.clone(),
                     origin: origin(own),
@@ -180,6 +183,7 @@ pub fn scan_all(sources: &[Source], installed: &[Installed]) -> Registry {
 fn installed_plugin(copy: &Installed, holders: &mut BTreeMap<String, String>) -> Plugin {
     let mut plugin = Plugin {
         name: copy.name.clone(),
+        title: copy.entry.get("title").and_then(Value::as_str).map(str::to_owned),
         collection: copy.collection.clone(),
         collection_path: copy.folder.parent().map(Path::to_path_buf).unwrap_or_default(),
         origin: Origin::Installed,
@@ -235,6 +239,7 @@ fn origin(own: bool) -> Origin {
 fn good_plugin(collection_path: &Path, collection: &str, own: bool, entry: &Entry, holders: &mut BTreeMap<String, String>) -> Plugin {
     let mut plugin = Plugin {
         name: entry.name.clone(),
+        title: entry.title.clone(),
         collection: collection.to_owned(),
         collection_path: collection_path.to_owned(),
         origin: origin(own),

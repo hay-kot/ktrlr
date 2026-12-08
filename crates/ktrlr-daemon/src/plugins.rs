@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::plugins::index::{self, BUILT_IN};
+use ::plugins::index::{self, BUILT_IN, SCRATCH};
 use ::plugins::scan::Plugin;
 use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
 use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target};
@@ -34,6 +34,8 @@ const STATE_ERROR_FILE: &str = "plugins.error";
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const DEFAULT_INDEX: &str = "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces that belong to no plugin yet.\n";
 const BUILT_IN_DESCRIPTION: &str = "The daemon's own pieces.";
+/// The default plugin's name when its entry gives no `title`.
+const SCRATCH_TITLE: &str = "Scratch";
 
 /// `plugins.json`: what this machine switched on or off. A key that this build does not know is refused, so a typo shows at once.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -485,6 +487,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     PluginRow {
         machine: LOCAL.to_owned(),
         name: plugin.name.clone(),
+        title: plugin.title.clone().or_else(|| (plugin.name == SCRATCH).then(|| SCRATCH_TITLE.to_owned())),
         collection: Some(plugin.collection.clone()),
         origin: match plugin.origin {
             ::plugins::Origin::Mine => PluginOrigin::Mine,
@@ -514,6 +517,7 @@ fn built_in_row(view: &View) -> PluginRow {
     PluginRow {
         machine: LOCAL.to_owned(),
         name: BUILT_IN.to_owned(),
+        title: None,
         collection: None,
         origin: PluginOrigin::BuiltIn,
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
@@ -1342,6 +1346,7 @@ mod tests {
     fn one_plugin(loadable: bool) -> Plugin {
         Plugin {
             name: "lab".into(),
+            title: None,
             collection: "c".into(),
             collection_path: "/c".into(),
             origin: ::plugins::Origin::Mine,

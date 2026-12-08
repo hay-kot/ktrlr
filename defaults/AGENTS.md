@@ -4313,6 +4313,7 @@ live, and nothing here needs a restart.
    default: scratch
    plugins:
      - name: lab                    # the id
+       title: Home Lab              # optional, the name Settings shows
        folder: lab                  # or path: ~/code/lab for a folder elsewhere
        description: Homelab agents and alerts.
        version: 0.1.0               # optional semver
@@ -4322,8 +4323,12 @@ live, and nothing here needs a restart.
    plugin id and keeps it on the entry, and nothing reads it yet: renaming an
    id moves none of the state keyed by the old one, so the plugin comes back
    switched off, with new keys and without its inputs, secrets, bindings or
-   job switches. Keep the id and change `description` instead. To rename a
-   single workflow or workspace with its state, use `ktrl piece rename`.
+   job switches. Keep the id and change `title` or `description` instead: a
+   `title` renames the plugin everywhere people read it (Settings, toasts,
+   `ktrl plugin list`) and moves nothing, since every op and key still takes
+   the id. Two plugins may share a title; Settings then adds each one's id.
+   To rename a single workflow or workspace with its state, use
+   `ktrl piece rename`.
 3. `plugin.yaml` in the plugin's folder is optional. It says what each machine
    fills in for the plugin, so its files hold no inbox id, path or token:
    ```yaml
@@ -4427,7 +4432,7 @@ install it with `ktrl plugin install <id>@github.com/<owner>/<repo>:<semver>`.
 - **Plugins** are bundles of workspaces, workflows and the rest, listed in
   collections. A collection is a folder with a `ktrlr-plugins.yaml` (`schema: 1`,
   `name`, an optional `default` plugin, and `plugins`: entries of `name`, one of
-  `folder` or `path`, `description`, and optional `version` and `renamed_from`) and
+  `folder` or `path`, `description`, and optional `title`, `version` and `renamed_from`) and
   the plugins as folders. A folder may hold a `plugin.yaml` (`schema: 1`, `requires`,
   `inputs`, `inboxes`, `drive`, `bin`, `mcps`, `workspaces`; `name`, `description` and
   `version` belong to the index). Each machine reads its own collections, in the order

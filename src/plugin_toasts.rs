@@ -53,7 +53,7 @@ fn key(row: &Value, problem: &Value) -> Key {
 
 fn toast(row: &Value, problem: &Value) -> Value {
     let (machine, plugin) = (text(&row["machine"]), text(&row["name"]));
-    let label = if plugin == "scratch" { "Scratch".to_owned() } else { plugin.clone() };
+    let label = row["title"].as_str().map_or_else(|| plugin.clone(), str::to_owned);
     let title = if machine == "local" { format!("{label} has a problem") } else { format!("{label} has a problem on {machine}") };
     let message = text(&problem["message"]);
     let body = match problem["piece"].as_str() {
@@ -111,7 +111,7 @@ mod tests {
         let only_local = json!({ "plugins": [], "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "unreachable" }] });
         assert!(seen.toasts(&only_local).is_empty());
         assert!(seen.toasts(&listed(json!([row("box", "homelab", json!([job("old")]))]))).is_empty(), "box's first answer");
-        let back = seen.toasts(&listed(json!([row("box", "homelab", json!([job("old")])), row("local", "scratch", json!([{ "kind": "folder_missing", "message": "folder missing", "section": "source" }]))])));
+        let back = seen.toasts(&listed(json!([row("box", "homelab", json!([job("old")])), json!({ "machine": "local", "name": "scratch", "title": "Scratch", "problems": [{ "kind": "folder_missing", "message": "folder missing", "section": "source" }] })])));
         assert_eq!(back.len(), 1, "{back:?}");
         assert_eq!((back[0]["title"].as_str(), back[0]["actions"][0]["args"]["anchor"].as_str()), (Some("Scratch has a problem"), Some("source")));
     }

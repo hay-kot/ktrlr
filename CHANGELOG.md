@@ -5,6 +5,7 @@
 ### Improvements
 
 - In Ktrlr Cloud the documents list and the comments column resize from their edge: drag it, use Left and Right on the focused edge, or double-click it (or press Home) to go back to the default width. Each keeps its width in the browser.
+- A plugin can have a `title` in `ktrlr-plugins.yaml` (`title: GTM`). Settings shows it in the page list, All plugins and the plugin's page, the page list sorts and filters by it, and toasts and `ktrl plugin list` carry it. The id stays the same, so nothing keyed by it moves. When two plugins have the same title, Settings adds each one's id after it. Scratch reads as Scratch without a title of its own.
 
 ## [0.1.170] - 2026-12-08
 

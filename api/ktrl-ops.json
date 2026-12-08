@@ -20471,6 +20471,13 @@
           "state": {
             "$ref": "#/$defs/PluginState"
           },
+          "title": {
+            "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "default": null,
             "type": [
@@ -20541,6 +20548,13 @@
               },
               "problem": {
                 "description": "Why it cannot be installed: an outside path or a bad entry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "The entry's `title`: the name to show. None: show `name`.",
                 "type": [
                   "string",
                   "null"
@@ -20955,6 +20969,13 @@
           "state": {
             "$ref": "#/$defs/PluginState"
           },
+          "title": {
+            "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "default": null,
             "type": [
@@ -21191,6 +21212,13 @@
           },
           "state": {
             "$ref": "#/$defs/PluginState"
+          },
+          "title": {
+            "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "default": null,
@@ -21518,6 +21546,13 @@
               },
               "state": {
                 "$ref": "#/$defs/PluginState"
+              },
+              "title": {
+                "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "version": {
                 "default": null,
@@ -21900,6 +21935,13 @@
               },
               "state": {
                 "$ref": "#/$defs/PluginState"
+              },
+              "title": {
+                "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "version": {
                 "default": null,
@@ -22408,6 +22450,13 @@
           "state": {
             "$ref": "#/$defs/PluginState"
           },
+          "title": {
+            "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "default": null,
             "type": [
@@ -22649,6 +22698,13 @@
           },
           "state": {
             "$ref": "#/$defs/PluginState"
+          },
+          "title": {
+            "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "default": null,
@@ -22961,6 +23017,13 @@
           "state": {
             "$ref": "#/$defs/PluginState"
           },
+          "title": {
+            "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "default": null,
             "type": [
@@ -23196,6 +23259,13 @@
               },
               "state": {
                 "$ref": "#/$defs/PluginState"
+              },
+              "title": {
+                "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "version": {
                 "default": null,
@@ -25517,6 +25587,13 @@
               },
               "state": {
                 "$ref": "#/$defs/PluginState"
+              },
+              "title": {
+                "description": "The name to show: the index entry's `title`, or `Scratch` for the default plugin `scratch` without one. None: show `name`.\nTwo plugins may share a title; the id tells them apart, and every op takes the id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "version": {
                 "default": null,
