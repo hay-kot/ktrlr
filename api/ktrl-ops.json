@@ -11173,6 +11173,93 @@
       "toolset": "inbox"
     },
     {
+      "effect": "write",
+      "guidance": "For a line an agent or a script reports, such as a summary it wrote. Give key to post the same thing again without a second item: a post with a key the inbox holds replaces that item's title, url and body, and the item shows as unread when one of them changed. A key names the item in that inbox only. Without key every post adds an item. The item is open, has kind post, and leaves like any item: archive it, or it goes 90 days after it is archived.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "body": {
+            "description": "More text, as Markdown.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inbox": {
+            "description": "The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Names the item within the inbox: a post with a key the inbox holds updates that item instead of adding one. Default: a new key, so every post adds an item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose inbox to post to. Default: the machine the inbox id names, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "The item's title: one line.",
+            "type": "string"
+          },
+          "url": {
+            "description": "A link the item opens: http or https.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "inbox",
+          "title"
+        ],
+        "title": "InboxItemPostIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.post",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "created": {
+            "description": "True when the post added the item, false when it updated the item with this key.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The item's id.",
+            "type": "string"
+          },
+          "inbox": {
+            "type": "string"
+          },
+          "key": {
+            "description": "The key the item has in the inbox: the one given, or the generated one.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "inbox",
+          "key",
+          "created"
+        ],
+        "title": "InboxItemPostOut",
+        "type": "object"
+      },
+      "summary": "Post an item to an inbox",
+      "toolset": "inbox"
+    },
+    {
       "effect": "read",
       "guidance": "The item must be a GitHub pull request (key_kind github, kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; an answer is kept for 60 seconds per pull request. A GitHub failure, or a rate limit pause, is an error that carries GitHub's words.",
       "input_schema": {

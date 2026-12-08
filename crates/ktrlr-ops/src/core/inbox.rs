@@ -747,6 +747,95 @@ fn archive_default() -> bool {
     true
 }
 
+/// The longest title `inbox_item.post` takes, in characters.
+pub const MAX_POST_TITLE: usize = 500;
+/// The longest body `inbox_item.post` takes, in bytes.
+pub const MAX_POST_BODY: usize = 64 * 1024;
+/// The longest key `inbox_item.post` takes, in bytes.
+pub const MAX_POST_KEY: usize = 512;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxItemPostIn {
+    /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
+    #[arg(index = 1)]
+    pub inbox: String,
+    /// The item's title: one line.
+    #[arg(index = 2)]
+    pub title: String,
+    /// A link the item opens: http or https.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub url: Option<String>,
+    /// More text, as Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub body: Option<String>,
+    /// Names the item within the inbox: a post with a key the inbox holds updates that item instead of adding one. Default: a new key, so every post adds an item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub key: Option<String>,
+    /// The machine whose inbox to post to. Default: the machine the inbox id names, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxItemPostIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_inbox(&self.inbox)?;
+        check_machine(&self.machine)?;
+        let title = self.title.trim();
+        if title.is_empty() {
+            return Err(invalid("give the item a title"));
+        }
+        if title.chars().count() > MAX_POST_TITLE || title.contains('\n') {
+            return Err(invalid(format!("the title is one line of at most {MAX_POST_TITLE} characters")));
+        }
+        if let Some(url) = self.url.as_deref().map(str::trim).filter(|url| !url.is_empty())
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Err(invalid(format!("url {url:?} is an http or https address")));
+        }
+        if self.body.as_ref().is_some_and(|body| body.len() > MAX_POST_BODY) {
+            return Err(invalid(format!("the body is at most {} KiB", MAX_POST_BODY / 1024)));
+        }
+        if let Some(key) = &self.key
+            && (key.trim().is_empty() || key.len() > MAX_POST_KEY)
+        {
+            return Err(invalid(format!("a key is text of 1 to {MAX_POST_KEY} bytes")));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemPostOut {
+    /// The item's id.
+    pub id: String,
+    pub machine: String,
+    pub inbox: String,
+    /// The key the item has in the inbox: the one given, or the generated one.
+    pub key: String,
+    /// True when the post added the item, false when it updated the item with this key.
+    pub created: bool,
+}
+
+pub struct InboxItemPost;
+
+impl Op for InboxItemPost {
+    const SPEC: Spec = Spec {
+        name: "inbox_item.post",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Post an item to an inbox",
+        guidance: "For a line an agent or a script reports, such as a summary it wrote. Give key to post the same thing again without a second item: a post with a key the inbox holds replaces that item's title, url and body, and the item shows as unread when one of them changed. \
+                   A key names the item in that inbox only. Without key every post adds an item. The item is open, has kind post, and leaves like any item: archive it, or it goes 90 days after it is archived.",
+    };
+    type In = InboxItemPostIn;
+    type Out = InboxItemPostOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxItemArchiveIn {
     /// The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.

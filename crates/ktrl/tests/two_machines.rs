@@ -4201,6 +4201,20 @@ fn two_machines_inbox_item_pr() {
 }
 
 #[test]
+fn two_machines_inbox_item_post() {
+    let machines = inbox_machines();
+    let post = |title: &str| machines.local.json(&["inbox", "item", "post", "box/in-same0001", title, "--key", "swept-1"]);
+    let first = post("Swept a session");
+    let again = post("Swept a session, again");
+    assert_eq!((first["machine"].as_str(), first["inbox"].as_str(), first["created"].as_bool(), again["created"].as_bool()), (Some(REMOTE), Some("box/in-same0001"), Some(true), Some(false)), "{first} {again}");
+    assert!(first["id"].as_str().is_some_and(|id| id.starts_with("box/i-")) && first["id"] == again["id"], "{first} {again}");
+    let mut on_box = item_titles(&machines.remote.json(&["inbox", "item", "list", "in-same0001"])).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    on_box.sort();
+    assert_eq!(on_box, ["Box PR", "Swept a session, again"], "one item for one key, on box");
+    assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "in-same0001"])), ["Local PR"], "the local inbox with the same id is untouched");
+}
+
+#[test]
 fn two_machines_inbox_item_archive() {
     let machines = inbox_machines();
     let archived = machines.local.json(&["inbox", "item", "archive", "box/i-same0001"]);

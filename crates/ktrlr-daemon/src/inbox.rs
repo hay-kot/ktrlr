@@ -30,7 +30,7 @@ use ktrlr_ops::core::inbox::{
     DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete,
     InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
     InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate,
-    InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent,
+    InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemPost, InboxItemPostIn, InboxItemPostOut,
     InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemPr, InboxItemPrCheck,
     InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn,
     InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn,
@@ -76,6 +76,7 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxItemList>(|ctx: &mut Ctx, input| item_list(ctx.state, &input));
     router.bind::<InboxItemShow>(|ctx: &mut Ctx, input| item_show(ctx.state, &input));
     router.bind::<InboxItemArchive>(|ctx: &mut Ctx, input| archive(ctx.state, &input));
+    router.bind::<InboxItemPost>(|ctx: &mut Ctx, input| post(ctx.state, &input));
     // Free: it waits for GitHub, and the state lock must not be held meanwhile.
     router.bind_free::<InboxItemPr>(|inner, _, input| item_pr(inner, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
@@ -639,6 +640,29 @@ fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArc
     }
     let item = done.item;
     Ok(InboxItemArchiveOut { id: item.id, machine: LOCAL.to_owned(), archived: item.archived_at.is_some(), archived_at: item.archived_at, archived_actor: item.archived_actor, archived_reason: item.archived_reason })
+}
+
+/// The membership source of posted items. It has no `/`, so it never matches a workflow source (`<workflow>/<node>`), whose polls
+/// replace only their own memberships.
+const POST_SOURCE: &str = "post";
+
+/// Posts one item to an inbox. The item's key is (`post`, the inbox's id, the key), so a key dedupes within its inbox.
+fn post(state: &mut State, input: &InboxItemPostIn) -> Result<InboxItemPostOut, RpcError> {
+    if !state.inbox.has_inbox(&input.inbox) {
+        return Err(no_inbox(&input.inbox));
+    }
+    let key = input.key.clone().unwrap_or_else(|| ktrlr_kernel::random_id("post-"));
+    let url = input.url.as_deref().map(str::trim).unwrap_or_default().to_owned();
+    let title = input.title.trim().to_owned();
+    let mut payload = json!({ "id": key, "title": title, "url": url });
+    if let Some(body) = input.body.as_deref().filter(|body| !body.trim().is_empty()) {
+        payload["body"] = json!(body);
+    }
+    let observation = Observation { key_kind: POST_SOURCE.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), title, url, kind: "post".to_owned(), state: "open".to_owned(), updated_at: 0, payload };
+    let (id, outcome) = state.inbox.store.upsert(&observation, now_ms()).map_err(store_error)?;
+    state.inbox.store.add_member(&input.inbox, &id, POST_SOURCE).map_err(store_error)?;
+    announce_item(state, &id).map_err(store_error)?;
+    Ok(InboxItemPostOut { id, machine: LOCAL.to_owned(), inbox: input.inbox.clone(), key, created: outcome == Outcome::Created })
 }
 
 /// Tells subscribers an item changed and what the counts of its inboxes are now. Published under the state lock, like every

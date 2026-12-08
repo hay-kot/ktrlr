@@ -405,6 +405,13 @@ impl InboxStore {
         Ok(result)
     }
 
+    /// Puts `item` in `inbox` for `source`, and takes nothing out: for a source that adds one item at a time, as `inbox_item.post`
+    /// does, where `replace_source` would drop the rest.
+    pub fn add_member(&mut self, inbox: &str, item: &str, source: &str) -> Result<(), InboxError> {
+        self.conn.execute("INSERT OR IGNORE INTO memberships (inbox, item_id, source) VALUES (?, ?, ?)", params![inbox, item, source])?;
+        Ok(())
+    }
+
     /// Feeds a state learned by asking the source about one item, as an observation of the item with that state and the time `now`.
     /// An item that already has the state writes nothing.
     pub fn confirm_state(&mut self, id: &str, state: &str, now: i64) -> Result<Outcome, InboxError> {

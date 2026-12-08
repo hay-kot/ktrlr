@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- [CLI only] An agent can post an item to an inbox with `ktrl inbox item post <inbox> <title>`, with an optional url, Markdown body and key. Posting again with the same key updates that item instead of adding another. Try it: `ktrl inbox item post <inbox> "Swept old sessions" --key weekly-sweep`
+
 ### Improvements
 
 - The conversation composer is one box with its controls inside: the `+`, the model and mode chips, and a send button with an up arrow. A quiet line under it shows the repo or workspace, the machine, the branch, the changes, the subagents and the folder. It replaces the side card, so the conversation takes the pane's full width.

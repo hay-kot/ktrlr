@@ -195,6 +195,7 @@ impl Catalog {
                 info::<core::inbox::InboxItemList>(),
                 info::<core::inbox::InboxItemShow>(),
                 info::<core::inbox::InboxItemArchive>(),
+                info::<core::inbox::InboxItemPost>(),
                 info::<core::inbox::InboxItemPr>(),
                 info::<core::inbox::InboxSeen>(),
                 info::<agent::actions::ActionList>(),

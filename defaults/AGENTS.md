@@ -3831,6 +3831,15 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
   or with `--archived false` brings it back and clears any archive.
+- `ktrl inbox item post <machine>/<inbox> <title> [--url ..] [--body ..]
+  [--key ..]` posts an item to an inbox: for a line you report, such as a
+  summary you wrote. A post with a `--key` the inbox already holds replaces that
+  item's title, url and body instead of adding a second item, and the item
+  shows as unread when one of them changed. A key names an item in its own
+  inbox only. Without `--key` every post adds an item. The answer has the item's
+  `id`, its `key` and `created` (false for an update). The title is one line of
+  at most 500 characters, `--url` is http or https, and the body is Markdown of
+  at most 64 KiB. Posted items have kind `post` and leave like any item.
 - `ktrl inbox item pr <item>` asks GitHub for a pull request item's reviewers
   (`approved`, `changes_requested`, `commented`, `dismissed`, `requested`) and
   each check (`failing`, `pending`, `passing`, `skipped`, failing first, each

@@ -7149,6 +7149,40 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     );
 }
 
+// ---- posted items ---------------------------------------------------------------
+
+#[test]
+fn a_post_twice_with_one_key_leaves_one_item_and_a_post_without_a_key_adds_one_each_time() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let log = new_inbox(&mut conn, "Graveyard");
+    let other = new_inbox(&mut conn, "Other");
+    let post = |conn: &mut Conn, params: Value| conn.call("inbox_item.post", params).unwrap();
+
+    let first = post(&mut conn, json!({"inbox": log, "title": "Swept fix-menu", "key": "s-1", "url": "https://example.com/s-1"}));
+    let again = post(&mut conn, json!({"inbox": log, "title": "Swept fix-menu again", "key": "s-1", "body": "It was **stale**."}));
+    assert_eq!((first["created"].as_bool(), again["created"].as_bool(), first["key"].as_str()), (Some(true), Some(false), Some("s-1")), "{first} {again}");
+    assert_eq!(first["id"], again["id"], "one key is one item");
+    assert_eq!(item_titles(&mut conn, &log), ["Swept fix-menu again"], "the repost updates the item");
+    let shown = conn.call("inbox_item.show", json!({"item": first["id"]})).unwrap();
+    assert_eq!((shown["kind"].as_str(), shown["payload"]["body"].as_str(), shown["url"].as_str()), (Some("post"), Some("It was **stale**."), Some("")), "a repost replaces title, url and body: {shown}");
+
+    let elsewhere = post(&mut conn, json!({"inbox": other, "title": "Swept fix-menu", "key": "s-1"}));
+    assert_ne!(elsewhere["id"], first["id"], "a key names an item in its own inbox");
+
+    let a = post(&mut conn, json!({"inbox": log, "title": "Note"}));
+    let b = post(&mut conn, json!({"inbox": log, "title": "Note"}));
+    assert_ne!(a["key"], b["key"]);
+    assert_eq!(item_titles(&mut conn, &log).len(), 3);
+
+    let missing = conn.call("inbox_item.post", json!({"inbox": "in-nothere1", "title": "x"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found", "{missing}");
+    for bad in [json!({"inbox": log, "title": " "}), json!({"inbox": log, "title": "x", "url": "ftp://a"}), json!({"inbox": log, "title": "x", "key": ""}), json!({"inbox": log, "title": "a\nb"})] {
+        let refused = conn.call("inbox_item.post", bad.clone()).unwrap_err();
+        assert!(matches!(kind(&refused), "invalid" | "invalid_params"), "{bad}: {refused}");
+    }
+}
+
 // ---- cron sources ---------------------------------------------------------------
 
 #[test]
