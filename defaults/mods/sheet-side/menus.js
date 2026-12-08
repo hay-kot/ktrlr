@@ -47,7 +47,7 @@ export class SidebarMenu {
     this.focus = cx.focus_handle();
     this.focus.focus();
     if (options.menu === "space" && options.state && options.chat !== true) this.loadActions(cx);
-    if (["sections", "agent", "items", "space", "group"].includes(options.menu)) return;
+    if (["sections", "agent", "items", "space"].includes(options.menu)) return;
     this.scroll = ScrollHandle.new();
     cx.spawn(async cx => {
       try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
@@ -159,14 +159,6 @@ export class SidebarMenu {
     } }));
   }
 
-  // A repo or workspace group: the app's own entries (`items`, Delete last) above a Color row that sets the group's mark.
-  groupItems() {
-    const items = this.commandItems();
-    const color = { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } };
-    const last = items.length > 0 && items[items.length - 1].separated ? 1 : 0;
-    return [...items.slice(0, items.length - last), color, ...items.slice(items.length - last)];
-  }
-
   agentItems() {
     const { terminal } = this.options;
     const mode = agents().find(a => a.address === terminal)?.notify ?? "default";
@@ -200,10 +192,7 @@ export class SidebarMenu {
   }
 
   chooseColor(token) {
-    if (this.options.menu === "group") {
-      const { kind, id, machine } = this.options;
-      run("group.color", { kind, id, ...(machine ? { machine } : {}), color: token ?? "" });
-    } else run("session.color", { id: this.options.space, color: token });
+    run("session.color", { id: this.options.space, color: token });
     closeOverlay(props().overlay);
   }
 
@@ -211,9 +200,8 @@ export class SidebarMenu {
     const menu = this.options.menu === "space" ? this.fadeOffline(this.spaceItems())
       : this.options.menu === "agent" ? this.agentItems()
       : this.options.menu === "items" ? this.commandItems()
-      : this.options.menu === "group" ? this.groupItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
-    const selected = this.options.menu === "group" ? this.options.color ?? null : spaces().find(s => s.id === this.options.space)?.color ?? null;
+    const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(TEXT.field)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {

@@ -6983,24 +6983,6 @@ impl AppWindow {
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
-            "group.color" => {
-                let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("group.color needs kind and id") };
-                let color = Self::arg(a, "color").unwrap_or_default();
-                let (machine, key, color) = match crate::sessions::tree::group_color_target(kind, id, Self::arg(a, "machine"), color) {
-                    Ok(target) => target,
-                    Err(e) => return self.fail(e),
-                };
-                crate::daemon::note_group_color(machine.as_deref(), &key, color.as_deref());
-                let mut params = json!({ "ns": crate::daemon::GROUP_COLOR_NS, "key": key, "machine": machine.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE) });
-                let method = match color {
-                    Some(color) => {
-                        params["value"] = json!(color);
-                        "kv.set"
-                    }
-                    None => "kv.delete",
-                };
-                self.daemon_write(method, params, window, cx);
-            }
             "sound.set" => {
                 let dir = mods::app_dir();
                 let previous = self.person.sounds.file.clone();
@@ -12755,8 +12737,8 @@ mod tests {
         assert!(!at_bottom.contains(&0) && at_bottom.len() < rows.len() / 3, "and the first is not: {at_bottom:?}");
     }
 
-    /// t-5wkczafk: group and session names start on one edge, and a session's terminals hang one level under its name,
-    /// with or without a colour square ahead of it.
+    /// t-8bishrsw (Hayden's D1): a session's name sits `SESSION_LEAD` in from its group's label, its colour square at the
+    /// row's end, and its terminals hang from its name, with or without a colour.
     #[test]
     fn a_sessions_terminals_hang_from_its_name_with_or_without_a_colour() {
         in_own_process_with("terminals_hang_from_the_name", &[("KTRLR_APP_NO_SOUND", "1")]);
@@ -12786,7 +12768,11 @@ mod tests {
         for (i, row) in rows.iter().enumerate() {
             let NodeId::Session(_) = row.id else { continue };
             let name = left(cx, format!("sessions-label-{}", row.id.key()));
-            assert!((name - group_name).abs() < 0.5, "{:?}: aligned columns put the session name ({name}) on the group name's edge ({group_name})", row.id);
+            let lead = super::session_tree::SESSION_LEAD * crate::settings::zoom();
+            assert!((name - group_name - lead).abs() < 0.5, "{:?}: the session name ({name}) sits {lead} px in from the group label ({group_name})", row.id);
+            if row.color.is_some() {
+                assert!(left(cx, format!("sessions-color-{}", row.id.key())) > name, "{:?}: the colour square sits right of the name", row.id);
+            }
             for terminal in rows[i + 1..].iter().take_while(|r| matches!(r.id, NodeId::Terminal { .. })) {
                 let stem = left(cx, format!("sessions-stem-{}", terminal.id.key()));
                 assert!((stem - name).abs() < 0.5, "{:?}: the connector starts at {stem}, the session name at {name}", terminal.id);

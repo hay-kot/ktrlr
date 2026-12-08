@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Sessions and Chats read more calmly. A repo or workspace is a quiet muted label, without a letter tile or count, and each group keeps its space above it. Sessions sit a little in from their group's label, and a session's colour square moves to the end of its row. Group colours and the group Color row are gone.
+
 ## [0.1.160] - 2026-12-08
 
 ### Improvements

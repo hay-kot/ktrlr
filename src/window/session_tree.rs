@@ -38,19 +38,11 @@ const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
-/// Puts the colours people picked for groups on their rows, for their letter tiles.
-fn stored_group_colors(rows: &mut [Row]) {
-    crate::daemon::with_group_colors(|colors| crate::sessions::tree::apply_stored_colors(rows, &|machine, key| colors.get(machine, key).map(str::to_owned)));
-}
-
-/// Hayden's aligned columns (option 4 of `design-docs/sidebar-hierarchy-v3-2026-12-07.html`, t-5wkczafk): every repo,
-/// workspace and session row starts with this slot. A group's letter tile fills it and a session's colour square sits
-/// centred in it, or it stays empty, so group and session names start on one edge.
-const LEAD_SLOT: f32 = 16.0;
+/// Hayden's D1 (`design-docs/sidebar-hierarchy-v5-2026-12-07.html`, t-8bishrsw): a session's name sits this far in from
+/// its group's label, 24 px from the sidebar's edge. A terminal under a session moves right by as much, so its
+/// connector hangs from the session's name.
+pub(super) const SESSION_LEAD: f32 = 10.0;
 const SESSION_SQUARE: f32 = 8.0;
-/// How far a name sits right of its row's start: the slot and the gap after it. A terminal under a session moves
-/// right by as much, so its connector hangs from the session's name.
-const SESSION_LEAD: f32 = LEAD_SLOT + tree::SESSIONS.part_gap();
 /// The gap between the parts of a terminal row; group and session rows take the tree's.
 const TERMINAL_GAP: f32 = 6.0;
 
@@ -59,18 +51,6 @@ pub(super) fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
     json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
 }
-/// The popup of a repo or workspace group: `items` and a Color row. `id` and `machine` say which group `group.color` marks.
-fn group_menu(kind: &str, id: &str, machine: Option<&str>, color: Option<&str>, items: &[(String, &str, &str, Value, bool)]) -> Value {
-    let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
-    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "group", "kind": kind, "id": id, "machine": machine, "color": color, "items": rows } })
-}
-
-/// The colour picked for a repo or workspace group, for the check in its menu's Color row.
-fn picked_group_color(node: &NodeId) -> Option<String> {
-    let (machine, key) = crate::sessions::tree::group_kv_key(node)?;
-    crate::daemon::with_group_colors(|colors| colors.get(machine.as_deref(), &key).map(str::to_owned))
-}
-
 /// What Pinned says while nothing is pinned, so the feature can be found.
 const PINNED_EMPTY: &str = "Pin sessions and terminals here.";
 /// A session or terminal row: its X shows while it is hovered.
@@ -334,8 +314,7 @@ impl AppWindow {
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
         let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let mut rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
-        stored_group_colors(&mut rows);
+        let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
         (chats, rows)
     }
 
@@ -384,8 +363,7 @@ impl AppWindow {
         } else {
             self.sync_code_filter_fields(cx);
             let sessions = self.tree_sessions();
-            let mut rows = self.session_tree.rows(&sessions);
-            stored_group_colors(&mut rows);
+            let rows = self.session_tree.rows(&sessions);
             (sessions, rows, &self.session_tree)
         };
         let (place, focus, keys, scroll) = if chats {
@@ -1136,9 +1114,8 @@ impl AppWindow {
                     ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false),
                     (strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true),
                 ];
-                Some(group_menu("workspace", id, crate::sessions::tree::workspace_place(id)?.0, picked_group_color(node).as_deref(), &items))
+                Some(items_menu(&items))
             }
-            NodeId::Repo { machine, repo: Some(repo) } => Some(group_menu("repo", repo, machine.as_deref(), picked_group_color(node).as_deref(), &[])),
             _ => None,
         }
     }
@@ -1434,9 +1411,9 @@ impl AppWindow {
     /// A machine or tag heading: a quiet label, with the count, what needs the person and a chevron only while it
     /// is folded. Its box is a row's (`session_row`, sheet-side/rows.js): square, full bleed, the same height and inset.
     ///
-    /// A repo or workspace group in Hayden's aligned columns (t-5wkczafk): its letter tile in the lead slot, the name in
-    /// one tone, bold, at the session names' size, no count, and extra room above it (`spaced`) instead of a rule
-    /// (Hayden: "I don't like the line dividers there").
+    /// A repo or workspace group is Hayden's D1 label (t-8bishrsw): the name as typed, in one muted tone, semibold, a
+    /// step under the session names, with no tile, colour or count, on a shorter row (`row_window::GROUP_ROW`), and room
+    /// above it (`spaced`) instead of a rule (Hayden: "I don't like the line dividers there").
     fn group_row(&self, el: Stateful<Div>, row: &Row, spaced: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let marked = matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_));
         let open = row.expanded == Some(true);
@@ -1460,8 +1437,8 @@ impl AppWindow {
             .flex_none()
             .text_color(c("dim"))
             .text_size(z(tokens::text::DETAIL))
-            .when(spaced, |d| d.mt(z(tree::SESSIONS.gap_above() + row_window::GROUP_SPACE)))
-            .when(marked, |d| d.text_size(z(tokens::text::BODY)))
+            .when(marked, |d| d.h(z(row_window::GROUP_ROW)))
+            .when(spaced, |d| d.mt(z(row_window::GROUP_SPACE)))
             .hover(|s| s.bg(c("row_step")))
             .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(menu, |d, node| {
@@ -1470,7 +1447,6 @@ impl AppWindow {
                     this.open_row_menu(&node, window, cx);
                 }))
             })
-            .when(marked, |d| d.child(group_mark(row)))
             .child(self.group_label(row, cx))
             .when(!marked && !open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
@@ -1483,9 +1459,8 @@ impl AppWindow {
     fn group_label(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
         let key = row.id.key();
         let label = div().debug_selector(move || format!("sessions-group-label-{key}")).min_w_0().truncate().font_weight(FontWeight::MEDIUM);
-        // One tone: a picked colour goes on the tile, never on the name (Hayden, t-5wkczafk).
         let label = match &row.id {
-            NodeId::Repo { .. } | NodeId::Workspace(_) => label.font_weight(FontWeight::BOLD).text_color(c("foreground")).child(row.label.clone()),
+            NodeId::Repo { .. } | NodeId::Workspace(_) => label.font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child(row.label.clone()),
             _ => label.child(row.label.clone()),
         };
         let NodeId::Workspace(id) = &row.id else { return label.into_any_element() };
@@ -1542,8 +1517,8 @@ impl AppWindow {
             }))
     }
 
-    /// A session's colour is a small square ahead of its name. Its slot stays when there is no colour, so every name
-    /// in a group starts on one edge (Hayden, t-qerkojzh).
+    /// A session's name sits `SESSION_LEAD` in from its group's label, and its colour is a small square at the row's end,
+    /// after the zzz of a stopped one (Hayden's D1, t-8bishrsw).
     fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
         let closes = self.has_actions(&row.id);
@@ -1551,11 +1526,11 @@ impl AppWindow {
         let offline = row.offline.as_ref().map(Offline::reason);
         let dim = row.stopped || busy || offline.is_some();
         tree_shape(el, row.depth.saturating_sub(1))
+            .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(1)) + SESSION_LEAD))
             .text_color(if dim { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
-            .child(div().flex_none().w(z(LEAD_SLOT)).flex().justify_center().children(row.color.clone().map(|color| div().size(z(SESSION_SQUARE)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE)))))
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
@@ -1607,6 +1582,11 @@ impl AppWindow {
             .when_some(age_badge(row), |d, badge| d.child(if closes { ui::hidden_on_hover(badge, ROW) } else { badge }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
             .when(row.stopped, |d| d.child(asleep_mark(row)))
+            .when_some(row.color.clone(), |d, color| {
+                let key = row.id.key();
+                let square = div().debug_selector(move || format!("sessions-color-{key}")).flex_none().size(z(SESSION_SQUARE)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE));
+                d.child(if closes { ui::hidden_on_hover(square, ROW) } else { square })
+            })
     }
 
     /// A stopped session's Start, first among the row's hover actions, so it keeps their even 2 px spacing (Hayden,
@@ -1885,29 +1865,6 @@ fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
         .pl(z(tree::SESSIONS.indent(depth)))
         .pr(z(tree::SESSIONS.right()))
         .gap(z(tree::SESSIONS.part_gap()))
-}
-
-/// A repo's or workspace's letter tile in the row's lead slot: the colour picked for the group, else the same neutral
-/// `group_tile` for every group (Hayden, t-5wkczafk: no automatic colours).
-fn group_mark(row: &Row) -> Div {
-    let (fill, ink) = match row.color.as_deref() {
-        Some(color) => (c(color), ui::button::ink_on(c(color))),
-        None => (c("group_tile"), c("group_tile_foreground")),
-    };
-    let name = row.label.rsplit('/').next().unwrap_or(&row.label);
-    let letter = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-    div()
-        .size(z(LEAD_SLOT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(z(tokens::radius::SM))
-        .bg(fill)
-        .text_color(ink)
-        .text_size(z(tokens::text::CAPTION))
-        .font_weight(FontWeight::BOLD)
-        .child(letter)
 }
 
 /// A stopped session's or chat's zzz in the status column, dim like its row, with "Stopped" on hover.

@@ -294,40 +294,6 @@ impl Machines {
     }
 }
 
-/// The `kv` namespace that holds the colour a person gave a repo or workspace group in the sidebar.
-pub const GROUP_COLOR_NS: &str = "ktrlr.group_color";
-
-/// Group colours by machine and key (`repo:acme/api`, `workspace:homelab`), mirrored from each machine's `kv` records.
-/// The value is a theme token or `#rrggbb`.
-#[derive(Default)]
-pub struct GroupColors {
-    entries: HashMap<(String, String), String>,
-}
-
-impl GroupColors {
-    /// `machine` is `None` for this machine.
-    pub fn get(&self, machine: Option<&str>, key: &str) -> Option<&str> {
-        self.entries.get(&(machine.unwrap_or(LOCAL_MACHINE).to_owned(), key.to_owned())).map(String::as_str)
-    }
-
-    fn replace_machine(&mut self, machine: &str, entries: impl IntoIterator<Item = (String, String)>) {
-        self.entries.retain(|(name, _), _| name != machine);
-        self.entries.extend(entries.into_iter().map(|(key, color)| ((machine.to_owned(), key), color)));
-    }
-
-    fn apply(&mut self, machine: &str, data: &Value) {
-        if data["ns"] != GROUP_COLOR_NS {
-            return;
-        }
-        let Some(key) = data["key"].as_str() else { return };
-        let slot = (machine.to_owned(), key.to_owned());
-        match data["value"].as_str() {
-            Some(color) => self.entries.insert(slot, color.to_owned()),
-            None => self.entries.remove(&slot),
-        };
-    }
-}
-
 /// The `kv` namespace that holds the order a person dragged a repo or workspace group's sessions into, under the group colour's key.
 /// The value is the group's session ids (bare, as the machine knows them), first to last.
 pub const SESSION_ORDER_NS: &str = "ktrlr.session_order";
@@ -375,17 +341,6 @@ pub fn with_session_orders<T>(f: impl FnOnce(&GroupOrders) -> T) -> T {
 pub fn note_session_order(machine: Option<&str>, key: &str, ids: &[String]) {
     let data = json!({ "ns": SESSION_ORDER_NS, "key": key, "value": ids });
     change(|s| s.session_orders.apply(machine.unwrap_or(LOCAL_MACHINE), &data));
-}
-
-/// Reads the group colours under the lock.
-pub fn with_group_colors<T>(f: impl FnOnce(&GroupColors) -> T) -> T {
-    f(&shared().group_colors)
-}
-
-/// Sets one colour in the cache without waiting for the daemon's `kv.changed`, so the row changes at once.
-pub fn note_group_color(machine: Option<&str>, key: &str, color: Option<&str>) {
-    let data = json!({ "ns": GROUP_COLOR_NS, "key": key, "value": color });
-    change(|s| s.group_colors.apply(machine.unwrap_or(LOCAL_MACHINE), &data));
 }
 
 /// What a pin points at, as the daemon names it.
@@ -794,7 +749,6 @@ struct Shared {
     workspaces: Workspaces,
     machines: Machines,
     pins: Pins,
-    group_colors: GroupColors,
     session_orders: GroupOrders,
     terminal_tags: TerminalTags,
     drive_tags: DriveTags,
@@ -900,7 +854,7 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), group_colors: GroupColors::default(), session_orders: GroupOrders::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), session_orders: GroupOrders::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -1007,7 +961,6 @@ impl Shared {
         } else if kind.starts_with("memory.") {
             self.memory_changes += 1;
         } else if kind == "kv.changed" {
-            self.group_colors.apply(&machine, &data);
             self.session_orders.apply(&machine, &data);
         } else if kind == "diff.changed" {
             if let Some(session) = data["session"].as_str() {
@@ -1808,7 +1761,7 @@ fn request_group_kv() {
     let _ = GROUP_KV_REFRESH.0.try_send(());
 }
 
-/// The snapshot does not carry `kv` records, so each connected machine's group colours and session orders are listed when the stream starts and
+/// The snapshot does not carry `kv` records, so each connected machine's session orders are listed when the stream starts and
 /// when a link changes. Its own connection keeps a slow machine from holding up `call`. A machine that cannot be read keeps what the app already has.
 fn group_kv_loop() {
     while GROUP_KV_REFRESH.1.recv_blocking().is_ok() {
@@ -1816,13 +1769,6 @@ fn group_kv_loop() {
         let mut names = vec![LOCAL_MACHINE.to_owned()];
         names.extend(with_machines(|m| m.items.iter().filter(|(_, row)| row["link"] == "connected").map(|(name, _)| name.clone()).collect::<Vec<_>>()));
         for name in names {
-            match client.call("kv.list", json!({ "ns": GROUP_COLOR_NS, "machine": name })) {
-                Ok(reply) => {
-                    let entries: Vec<(String, String)> = reply["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["key"].as_str()?.to_owned(), e["value"].as_str()?.to_owned()))).collect();
-                    change(|s| s.group_colors.replace_machine(&name, entries));
-                }
-                Err(e) => tracing::info!("kv.list of group colours on {name}: {}", e.message),
-            }
             match client.call("kv.list", json!({ "ns": SESSION_ORDER_NS, "machine": name })) {
                 Ok(reply) => {
                     let entries: Vec<(String, Vec<String>)> = reply["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["key"].as_str()?.to_owned(), order_ids(&e["value"])?))).collect();
