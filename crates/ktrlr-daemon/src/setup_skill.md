@@ -49,11 +49,9 @@ Do each step only if it is not done. Each one ends with a check that it worked.
    - a plugin, when the job has workflows, inboxes or several workspaces: read the `ktrlr-plugins` skill and follow "Writing a plugin" with them.
    Check what you made with `ktrl workspace show <id>` or `ktrl plugin list`.
 
-## What only the person can do
+## Tokens
 
-An agent's call is refused for this. Explain the step, give the exact command, and let them run it (in a terminal, or with `!` in front in this chat):
-
-- setting a plugin secret: `ktrl plugin secret set <plugin> <key>` (it reads the value from stdin; never ask for a secret in the chat)
+ktrlr keeps no plugin secrets. A plugin's MCP server or exec node reads its token from the environment the person provides (their shell, `op run`, sops/age), referenced as `${NAME}` in its `env`.
 
 You can run `ktrl cloud login --url <url>` yourself. It reads the token from stdin: never ask for a token in the chat or put one in a command line or a file.
 

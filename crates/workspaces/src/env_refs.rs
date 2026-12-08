@@ -1,8 +1,7 @@
 //! `${NAME}` references in an MCP server definition, and how each agent's config file carries them.
 //!
-//! A plugin's server takes secrets and per-machine paths as references to the chat's env (`${KTRLR_INPUT_GRAFANA_TOKEN}`,
-//! `${KTRLR_WORKSPACE_PATH}`), never as values, because the generated files sit in a folder other machines may share (plugin design
-//! doc, B2). Claude expands them itself. Codex and pi do not, so a stdio server that uses one starts through `sh -c`, where the shell
+//! A plugin's server takes tokens and per-machine paths as references to the chat's env (`${GRAFANA_TOKEN}`,
+//! `${KTRLR_WORKSPACE_PATH}`), never as values, because the generated files sit in a folder other machines may share. Claude expands them itself. Codex and pi do not, so a stdio server that uses one starts through `sh -c`, where the shell
 //! expands them from the env the agent hands its servers; Codex also needs those names in `env_vars`, or it hands over only a
 //! fixed few. A reference that an agent's file cannot carry leaves the server out of that file, with a problem.
 

@@ -18,6 +18,7 @@
 #### Improvements
 
 - Agents can now add and remove plugin collections, install, update, pin and remove plugins, trust sources and sign in to Ktrlr Cloud. These ops no longer refuse an agent's session.
+- Plugin secrets are gone: `type: secret` inputs, `ktrl plugin secret`, and the masked field in Settings. ktrlr keeps no secrets, and plugins read tokens from the environment the person provides (shell, `op run`, sops/age).
 
 ### Workflows
 

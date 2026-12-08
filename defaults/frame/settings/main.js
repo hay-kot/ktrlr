@@ -23,9 +23,6 @@ const PAGE_WIDTH = 820;
 const COLUMN = { column: true };
 const BELOW = { below: true };
 
-// The plugin-secret dialog moves this after a write; the secret ops send no event to read the inputs again on.
-const SECRET_SAVED = "settings.plugin-secret-saved";
-
 // A job table's machine column: wide enough for a machine's name over its switch.
 const JOB_COLUMN = 92;
 // The room between a plugin page's sections, each a child of the scrolling body.
@@ -289,7 +286,6 @@ export default class Settings extends View {
     this.inputField.on("submit", (_e, cx) => this.saveTypedInput(cx));
     this.inboxChoices = {}; // machine -> { inboxes, error } for a binding's picker
     this.versionChoices = {}; // "machine/plugin" -> { versions, installed, error } for an installed plugin's picker
-    this.secretsSeen = shared(SECRET_SAVED);
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -1027,7 +1023,6 @@ export default class Settings extends View {
   loadPlugins(cx) {
     const token = ++this.pluginToken;
     this.pluginsSeen = plugins().changed;
-    this.secretsSeen = shared(SECRET_SAVED);
     cx.spawn(async (cx) => {
       let next;
       try {
@@ -1243,9 +1238,9 @@ export default class Settings extends View {
     return (this.navPlugins ?? live).map((id) => ({ id, label: this.pluginLabel(id), faded: !live.includes(id) }));
   }
 
-  // Read again once when the daemon says something changed, or a secret was saved; no timer.
+  // Read again once when the daemon says something changed; no timer.
   keepPluginsFresh(cx) {
-    if (this.pluginsSeen !== plugins().changed || this.secretsSeen !== shared(SECRET_SAVED)) this.loadPlugins(cx);
+    if (this.pluginsSeen !== plugins().changed) this.loadPlugins(cx);
   }
 
   pluginSwitch(t, row, down) {
@@ -1393,9 +1388,8 @@ export default class Settings extends View {
     return typeof v === "string" ? v : JSON.stringify(v);
   }
 
-  // What the input holds on its machine, in words; a secret only says whether one is stored.
+  // What the input holds on its machine, in words.
   inputState(i) {
-    if (i.type === "secret") return i.set ? "Stored" : "Not set";
     if (i.value !== null && i.value !== undefined) return `Set here: ${this.shownValue(i.value)}`;
     if (i.default !== null && i.default !== undefined) return `Default: ${this.shownValue(i.default)}`;
     return "Not set";
@@ -1445,13 +1439,6 @@ export default class Settings extends View {
     this.writeInput(edit, text, cx);
   }
 
-  openSecret(i) {
-    openOverlay({
-      mod: "plugin-secret", kind: "dialog", modal: true, width: 440,
-      props: { machine: i.machine, plugin: i.plugin, key: i.key, title: i.title ?? null, env: i.env, set: i.set },
-    });
-  }
-
   inputControl(t, i, down) {
     const id = this.inputId(i);
     const busy = Boolean(this.inputBusy[id]);
@@ -1459,9 +1446,6 @@ export default class Settings extends View {
     const own = i.value !== null && i.value !== undefined;
     const reset = own ? [this.button(t, `st-input-reset-${id}`, i.default !== null && i.default !== undefined ? "Use default" : "Clear", (_e, cx) => this.writeInput(i, undefined, cx), off)] : [];
     const slot = h_flex().id(`st-input-ctl-${id}`).flex_none().gap(8).items_center().when(down, (el) => el.tooltip("This machine isn't reachable now"));
-    if (i.type === "secret") {
-      return slot.child(this.button(t, `st-input-secret-${id}`, i.set ? "Replace..." : "Set...", () => this.openSecret(i), off));
-    }
     if (i.type === "bool") {
       const on = Boolean(i.value ?? i.default);
       const sw = Switch.new(`st-input-sw-${id}`).checked(on).disabled(off)

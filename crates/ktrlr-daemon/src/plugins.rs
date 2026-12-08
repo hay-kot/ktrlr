@@ -78,7 +78,7 @@ struct Switch {
     /// Which of the plugin's jobs run on this machine, by job id. A job with no entry is off.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     jobs: BTreeMap<String, bool>,
-    /// This machine's values of the plugin's non-secret inputs, by key. A key with no value takes the default of `plugin.yaml`.
+    /// This machine's values of the plugin's inputs, by key. A key with no value takes the default of `plugin.yaml`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     inputs: BTreeMap<String, Value>,
 }
@@ -141,12 +141,6 @@ fn home() -> PathBuf {
 
 // ---- What the rest of the daemon asks ------------------------------------------------------------------------------------------
 
-/// The `plugin.yaml` of a plugin of this machine as data, `null` when it has none; `None` when there is no such plugin.
-pub(crate) fn manifest_of(inner: &Inner, plugin: &str) -> Option<Value> {
-    let view = lock(&inner.plugins.view);
-    view.registry.plugin(plugin).map(|found| found.manifest.clone().unwrap_or(Value::Null))
-}
-
 /// Reads this machine's registry: the collections, in order (the first is the person's own), and every plugin they list.
 pub(crate) fn with_registry<R>(inner: &Inner, read: impl FnOnce(&Registry) -> R) -> R {
     read(&lock(&inner.plugins.view).registry)
@@ -196,7 +190,7 @@ pub(crate) fn piece_problem(inner: &Inner, plugin: &str, piece: &str) -> Option<
     lock(&inner.plugins.view).piece_problems.get(&(plugin.to_owned(), piece.to_owned())).cloned()
 }
 
-/// This machine's values of a plugin's non-secret inputs, as `plugins.json` holds them.
+/// This machine's values of a plugin's inputs, as `plugins.json` holds them.
 pub(crate) fn input_values(inner: &Inner, plugin: &str) -> BTreeMap<String, Value> {
     lock(&inner.plugins.view).switches.plugins.get(plugin).map(|switch| switch.inputs.clone()).unwrap_or_default()
 }

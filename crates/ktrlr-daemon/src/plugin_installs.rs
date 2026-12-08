@@ -639,9 +639,6 @@ fn remove(inner: &Arc<Inner>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
     }
     with_db(inner, |db| db.remove_install(&id)).map_err(db_error)?;
     let forgot = crate::plugins::forget_plugin(inner, &id);
-    if let Err(e) = ::plugins::secrets::Secrets::new(&inner.options.paths.data_home).remove_plugin(&id) {
-        tracing::warn!(plugin = %id, error = %e, "cannot delete a removed plugin's secrets");
-    }
     if input.purge {
         let state = crate::plugin_bindings::state_folder(inner, &id);
         if state.exists() {

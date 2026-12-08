@@ -1,5 +1,5 @@
-//! Bindings: what the inbox and Drive keys of each plugin's `plugin.yaml` mean on this machine (plugin design doc, "Bindings, inputs and
-//! secrets"; review B2). A plugin's files name `$inbox.<key>`; each machine keeps its own key-to-inbox map in `plugins.db`, so nothing
+//! Bindings: what the inbox and Drive keys of each plugin's `plugin.yaml` mean on this machine (plugin design doc, "Bindings and
+//! inputs"; review B2). A plugin's files name `$inbox.<key>`; each machine keeps its own key-to-inbox map in `plugins.db`, so nothing
 //! per machine is ever written into a plugin folder that two machines share.
 //!
 //! A pass runs after every plugin reload. Each key of an enabled plugin that has no binding yet takes over the person's inbox with the
@@ -285,9 +285,8 @@ fn input_text(value: &Value) -> String {
 }
 
 /// What a process of a plugin gets on this machine: `KTRLR_PLUGIN_PATH`, `KTRLR_PLUGIN_STATE`, `KTRLR_INBOX_<KEY>` (the bound inbox's
-/// id), `KTRLR_DRIVE_<KEY>` (the bound folder), `KTRLR_INPUT_<KEY>` for each non-secret input that has a value here or a default, and
-/// `KTRLR_INPUT_<KEY>` for each declared secret stored on this machine. Answers the plugin's folder beside, None for a plugin that does
-/// not load. The result holds secret values: it goes to a process's env and nowhere else.
+/// id), `KTRLR_DRIVE_<KEY>` (the bound folder), `KTRLR_INPUT_<KEY>` for each input that has a value here or a default. Answers the plugin's folder beside, None for a plugin that does
+/// not load.
 pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, String)>, PathBuf)> {
     let found = plugins::bindable(inner).into_iter().find(|candidate| candidate.name == plugin)?;
     let state = state_folder(inner, plugin);
@@ -305,29 +304,13 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
     }
     env.extend(path_env(&bin_dirs(inner, &found)));
     let values = plugins::input_values(inner, plugin);
-    for input in found.provides.inputs.iter().filter(|input| input.kind != ::plugins::InputType::Secret) {
+    for input in found.provides.inputs.iter() {
         let value = values.get(&input.key).filter(|value| input.check(value).is_ok()).or(input.default.as_ref());
         if let Some(value) = value {
-            env.push((::plugins::secrets::env_name(&input.key), input_text(value)));
+            env.push((::plugins::provides::env_name(&input.key), input_text(value)));
         }
     }
-    env.extend(secret_env(inner, &found));
     Some((env, found.folder))
-}
-
-/// The stored secrets of the plugin's declared secret inputs. A value stored under a key the plugin no longer declares stays out.
-fn secret_env(inner: &Inner, plugin: &Bindable) -> Vec<(String, String)> {
-    let declared: Vec<String> = plugin.provides.inputs.iter().filter(|input| input.kind == InputType::Secret).map(|input| ::plugins::secrets::env_name(&input.key)).collect();
-    if declared.is_empty() {
-        return Vec::new();
-    }
-    match ::plugins::secrets::Secrets::new(&inner.options.paths.data_home).env(&plugin.name) {
-        Ok(env) => env.into_iter().filter(|(name, _)| declared.contains(name)).collect(),
-        Err(e) => {
-            tracing::warn!(error = %e, plugin = %plugin.name, "cannot read the plugin's secrets; its processes start without them");
-            Vec::new()
-        }
-    }
 }
 
 // ---- Ops ----------------------------------------------------------------------------------------------------------------------
@@ -479,16 +462,13 @@ fn unset_binding(inner: &Arc<Inner>, input: &BindingUnsetIn) -> Result<BindingRo
 }
 
 fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
-    let secrets = ::plugins::secrets::Secrets::new(&inner.options.paths.data_home);
     let mut rows = Vec::new();
     for plugin in plugins::bindable(inner).iter().filter(|plugin| wanted.is_none_or(|name| name == plugin.name)) {
         let values = plugins::input_values(inner, &plugin.name);
-        let stored = secrets.names(&plugin.name).unwrap_or_default();
         for input in plugin.provides.inputs.iter() {
-            let secret = input.kind == InputType::Secret;
-            let value = if secret { Value::Null } else { values.get(&input.key).cloned().unwrap_or(Value::Null) };
+            let value = values.get(&input.key).cloned().unwrap_or(Value::Null);
             let unused = if value.is_null() { None } else { input.check(&value).err() };
-            let set = if secret { stored.contains(&input.key) } else { (!value.is_null() && unused.is_none()) || input.default.is_some() };
+            let set = (!value.is_null() && unused.is_none()) || input.default.is_some();
             rows.push(InputRow {
                 machine: LOCAL.to_owned(),
                 plugin: plugin.name.clone(),
@@ -503,7 +483,7 @@ fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
                 value,
                 unused,
                 set,
-                env: ::plugins::secrets::env_name(&input.key),
+                env: ::plugins::provides::env_name(&input.key),
             });
         }
     }
@@ -542,9 +522,6 @@ fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcErro
         let keys: Vec<&str> = plugin.provides.inputs.iter().map(|input| input.key.as_str()).collect();
         RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has no input {key:?}; it has {}; nothing changed", if keys.is_empty() { "none".to_owned() } else { keys.join(", ") })).hint("plugin_input.list shows the inputs")
     })?;
-    if declared.kind == InputType::Secret {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("input {key:?} of plugin {name:?} is a secret; nothing changed")).hint("the person sets it: ktrl plugin secret set <plugin> <key> reads the value from stdin"));
-    }
     let value = input.value.clone().map(|value| typed(declared.kind, value).and_then(|value| declared.check(&value).map(|()| value))).transpose().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
     plugins::write_input(inner, name, key, value)?;
     plugins::reload(inner);
@@ -599,9 +576,6 @@ fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: boo
     match kind {
         "inputs" => {
             let input = plugin.provides.input(key).ok_or_else(|| format!("plugin {} has no input {key}", plugin.name))?;
-            if input.kind == InputType::Secret {
-                return Err(format!("{{{{inputs.{key}}}}} is a secret, and a secret never goes into a prompt: the chat has it as ${}", ::plugins::secrets::env_name(key)));
-            }
             let values = plugins::input_values(inner, &plugin.name);
             values.get(key).filter(|value| input.check(value).is_ok()).or(input.default.as_ref()).map(input_text).ok_or_else(|| format!("input {key} of plugin {} has no value on this machine: ktrl plugin input set {} {key} <value>", plugin.name, plugin.name))
         }
@@ -616,7 +590,7 @@ fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: boo
     }
 }
 
-/// Fills in the plugin references of a start node's prompt: `{{inputs.<key>}}` (never a secret), and on the machine that binds them
+/// Fills in the plugin references of a start node's prompt: `{{inputs.<key>}}` and on the machine that binds them
 /// `{{inbox.<key>}}` (the inbox id) and `{{drive.<key>}}` (the folder). Every other `{{...}}` stays for the message template.
 pub(crate) fn render_refs(inner: &Inner, plugin: Option<&str>, text: &str, here: bool) -> Result<String, String> {
     let mut out = String::new();

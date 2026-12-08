@@ -159,7 +159,6 @@ fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start:
     if let Some(prompt) = &start.prompt {
         let prompt = crate::plugin_bindings::render_refs(inner, plugin, prompt, machine == LOCAL)?;
         let prompt = template::render(&prompt, message);
-        unattended::refuse_leak(inner, "the prompt", &prompt).map_err(|e| e.message)?;
         params.insert("prompt".into(), json!(prompt));
     }
     if !start.tags.is_empty() {
@@ -175,6 +174,6 @@ fn start_chat(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, chat: &Ch
     let workspace = crate::plugin_bindings::workspace_key(inner, plugin, &chat.workspace)?;
     let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
     let prompt = unattended::prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
-    let chat = unattended::Chat { name: crate::actions::session_name(title, &job.node), machine, workspace: &workspace, prompt, props, prompt_label: "the prompt" };
+    let chat = unattended::Chat { name: crate::actions::session_name(title, &job.node), machine, workspace: &workspace, prompt, props };
     unattended::start_chat(inner, chat).map_err(|e| e.message)
 }

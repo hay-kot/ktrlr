@@ -249,7 +249,7 @@ fn framed_prompt(source: &ScheduleSource, schedule: &Schedule) -> String {
 fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stamp: &ZonedDateTime, now: &ZonedDateTime) -> Result<ScheduleRunOut, RpcError> {
     let mut props = Map::new();
     props.insert(SCHEDULE_PROP.to_owned(), Value::String(schedule.id.clone()));
-    let chat = unattended::Chat { name: chat_name(schedule, stamp), machine: LOCAL, workspace: &source.key, prompt: framed_prompt(source, schedule), props, prompt_label: "the schedule's prompt" };
+    let chat = unattended::Chat { name: chat_name(schedule, stamp), machine: LOCAL, workspace: &source.key, prompt: framed_prompt(source, schedule), props };
     let created = unattended::start_chat(inner, chat);
     let title = format!("Schedule {} in {}", schedule.display_name(), source.name);
     let at = Timestamp(now.timestamp().as_second().saturating_mul(1_000_000_000));

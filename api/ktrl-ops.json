@@ -23267,7 +23267,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index.",
+      "guidance": "Deletes the copy and the plugin's switches and inputs on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -23618,7 +23618,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
+      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -24760,7 +24760,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Inputs are what a plugin's plugin.yaml declares under `inputs`; processes of the plugin get them as `KTRLR_INPUT_<KEY>`. value is the machine's own (plugins.json), null when the default applies. A secret never shows a value: set says whether the machine stores one. The list merges every linked machine. machine and plugin narrow it.",
+      "guidance": "Inputs are what a plugin's plugin.yaml declares under `inputs`; processes of the plugin get them as `KTRLR_INPUT_<KEY>`. value is the machine's own (plugins.json), null when the default applies. The list merges every linked machine. machine and plugin narrow it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -24798,7 +24798,7 @@
               },
               "default": {
                 "default": null,
-                "description": "plugin.yaml's default. Null for a secret."
+                "description": "plugin.yaml's default."
               },
               "env": {
                 "description": "The env name processes of the plugin get it under.",
@@ -24834,7 +24834,7 @@
                 "type": "string"
               },
               "set": {
-                "description": "Whether the input has a value on the machine: its own, a default, or for a secret a stored one.",
+                "description": "Whether the input has a value on the machine: its own or a default.",
                 "type": "boolean"
               },
               "title": {
@@ -24845,7 +24845,7 @@
                 ]
               },
               "type": {
-                "description": "string, number, bool, cron or secret.",
+                "description": "string, number, bool or cron.",
                 "type": "string"
               },
               "unused": {
@@ -24857,7 +24857,7 @@
               },
               "value": {
                 "default": null,
-                "description": "The machine's own value, from its plugins.json. Null when it has none (the default applies) and always for a secret."
+                "description": "The machine's own value, from its plugins.json. Null when it has none (the default applies)."
               }
             },
             "required": [
@@ -24986,7 +24986,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, outside the input's options or min and max, and for a secret: the person sets those with ktrl plugin secret set.",
+      "guidance": "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, and outside the input's options or min and max.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -25029,7 +25029,7 @@
           },
           "default": {
             "default": null,
-            "description": "plugin.yaml's default. Null for a secret."
+            "description": "plugin.yaml's default."
           },
           "env": {
             "description": "The env name processes of the plugin get it under.",
@@ -25065,7 +25065,7 @@
             "type": "string"
           },
           "set": {
-            "description": "Whether the input has a value on the machine: its own, a default, or for a secret a stored one.",
+            "description": "Whether the input has a value on the machine: its own or a default.",
             "type": "boolean"
           },
           "title": {
@@ -25076,7 +25076,7 @@
             ]
           },
           "type": {
-            "description": "string, number, bool, cron or secret.",
+            "description": "string, number, bool or cron.",
             "type": "string"
           },
           "unused": {
@@ -25088,7 +25088,7 @@
           },
           "value": {
             "default": null,
-            "description": "The machine's own value, from its plugins.json. Null when it has none (the default applies) and always for a secret."
+            "description": "The machine's own value, from its plugins.json. Null when it has none (the default applies)."
           }
         },
         "required": [
@@ -25412,301 +25412,6 @@
         "type": "object"
       },
       "summary": "Switch a job on or off for a machine",
-      "toolset": "plugins"
-    },
-    {
-      "effect": "read",
-      "guidance": "Answers the keys that have a value, per plugin and machine, never the values. The list merges every linked machine; machine narrows it to one.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machine": {
-            "description": "Only this machine's secrets: local, or a machine's name from machine.list. Default: every machine.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "plugin": {
-            "description": "Only this plugin's secrets.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "title": "SecretListIn",
-        "type": "object"
-      },
-      "layer": "agent",
-      "name": "plugin_secret.list",
-      "output_schema": {
-        "$defs": {
-          "LinkState": {
-            "description": "The state of the daemon's link to a machine.",
-            "oneOf": [
-              {
-                "const": "connecting",
-                "description": "The relays are starting, or waiting for hello.",
-                "type": "string"
-              },
-              {
-                "const": "connected",
-                "description": "Hello matched and the events stream is alive.",
-                "type": "string"
-              },
-              {
-                "const": "offline",
-                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
-                "type": "string"
-              },
-              {
-                "const": "incompatible",
-                "description": "The machine speaks another protocol generation, or has no machine id.",
-                "type": "string"
-              },
-              {
-                "const": "identity_changed",
-                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
-                "type": "string"
-              },
-              {
-                "const": "needs_login",
-                "description": "Core says the machine's ssh login needs an answer.",
-                "type": "string"
-              },
-              {
-                "const": "host_key",
-                "description": "ssh refused the host key.",
-                "type": "string"
-              },
-              {
-                "const": "not_installed",
-                "description": "ktrl is not installed on the machine at the expected path.",
-                "type": "string"
-              }
-            ]
-          },
-          "MachineStatus": {
-            "description": "How one machine took part in a merged list.",
-            "properties": {
-              "as_of": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Timestamp"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
-              },
-              "error": {
-                "description": "Why the machine gave no live rows.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "name": {
-                "type": "string"
-              },
-              "stale": {
-                "description": "The rows of this machine come from the hub's cache, not from the machine.",
-                "type": "boolean"
-              },
-              "state": {
-                "$ref": "#/$defs/LinkState",
-                "description": "The link's state: connected, offline, and so on."
-              }
-            },
-            "required": [
-              "name",
-              "state"
-            ],
-            "type": "object"
-          },
-          "SecretRow": {
-            "properties": {
-              "keys": {
-                "description": "The keys with a value, sorted. Never the values.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "machine": {
-                "description": "The machine that keeps them.",
-                "type": "string"
-              },
-              "plugin": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "machine",
-              "plugin",
-              "keys"
-            ],
-            "type": "object"
-          },
-          "Timestamp": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machines": {
-            "default": [],
-            "description": "Every machine the list asked, so a machine that is missing never looks like no rows.",
-            "items": {
-              "$ref": "#/$defs/MachineStatus"
-            },
-            "type": "array"
-          },
-          "secrets": {
-            "description": "Local rows first, then each linked machine's. One row per plugin with secrets.",
-            "items": {
-              "$ref": "#/$defs/SecretRow"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "secrets"
-        ],
-        "title": "SecretListOut",
-        "type": "object"
-      },
-      "summary": "List which plugin secrets each machine holds",
-      "toolset": "plugins"
-    },
-    {
-      "effect": "write",
-      "guidance": "Keeps the value in the machine's secret store (`secrets/<plugin>.json` in its data home, mode 0600 on macOS and Linux). The plugin's processes on that machine (exec nodes, chats in its workspaces) get it as `KTRLR_INPUT_<KEY>` env. No reply, file in a plugin folder or prompt holds it. The key must be an input the plugin's plugin.yaml declares with `type: secret`. Give the value with `ktrl plugin secret set <plugin> <key>`, which reads stdin: a value passed as a tool argument stays in the caller's transcript. The person's call: a caller that is an agent's session is refused.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "key": {
-            "description": "The secret input's key, as the plugin's plugin.yaml declares it under `inputs` with `type: secret`.",
-            "type": "string"
-          },
-          "machine": {
-            "default": "local",
-            "description": "The machine that keeps the secret. Default: local, the daemon's own machine.",
-            "type": "string"
-          },
-          "plugin": {
-            "description": "The plugin's id, as plugin.list shows it.",
-            "type": "string"
-          },
-          "value": {
-            "description": "The secret's value. `ktrl plugin secret set` reads it from stdin, so it never shows in a command line or a shell's history.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "plugin",
-          "key",
-          "value"
-        ],
-        "title": "SecretSetIn",
-        "type": "object"
-      },
-      "layer": "agent",
-      "name": "plugin_secret.set",
-      "output_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "env": {
-            "description": "The env name the plugin's processes will get it under, once plugin inputs reach processes.",
-            "type": "string"
-          },
-          "key": {
-            "type": "string"
-          },
-          "machine": {
-            "description": "The machine that keeps the secret.",
-            "type": "string"
-          },
-          "plugin": {
-            "type": "string"
-          },
-          "replaced": {
-            "description": "Whether it replaced an earlier value.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "machine",
-          "plugin",
-          "key",
-          "env",
-          "replaced"
-        ],
-        "title": "SecretSetOut",
-        "type": "object"
-      },
-      "summary": "Store a plugin's secret input on a machine",
-      "toolset": "plugins"
-    },
-    {
-      "effect": "write",
-      "guidance": "Removes the value from the machine's secret store; `removed` is false when there was none. Processes started after it no longer get the env. The person's call: a caller that is an agent's session is refused.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "key": {
-            "description": "The secret input's key.",
-            "type": "string"
-          },
-          "machine": {
-            "default": "local",
-            "description": "The machine that keeps the secret. Default: local, the daemon's own machine.",
-            "type": "string"
-          },
-          "plugin": {
-            "description": "The plugin's id, as plugin.list shows it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "plugin",
-          "key"
-        ],
-        "title": "SecretRef",
-        "type": "object"
-      },
-      "layer": "agent",
-      "name": "plugin_secret.unset",
-      "output_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "machine": {
-            "type": "string"
-          },
-          "plugin": {
-            "type": "string"
-          },
-          "removed": {
-            "description": "Whether there was a value to remove.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "machine",
-          "plugin",
-          "key",
-          "removed"
-        ],
-        "title": "SecretUnsetOut",
-        "type": "object"
-      },
-      "summary": "Remove a plugin's secret input from a machine",
       "toolset": "plugins"
     },
     {

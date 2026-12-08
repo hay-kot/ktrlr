@@ -194,7 +194,7 @@ pub struct InputRow {
     pub machine: String,
     pub plugin: String,
     pub key: String,
-    /// string, number, bool, cron or secret.
+    /// string, number, bool or cron.
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -202,7 +202,7 @@ pub struct InputRow {
     /// plugin.yaml's line under the title: what the input is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
-    /// plugin.yaml's default. Null for a secret.
+    /// plugin.yaml's default.
     #[serde(default)]
     pub default: Value,
     /// The only values a string or number input takes, in plugin.yaml's order. Empty: any value of its type.
@@ -213,13 +213,13 @@ pub struct InputRow {
     pub min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
-    /// The machine's own value, from its plugins.json. Null when it has none (the default applies) and always for a secret.
+    /// The machine's own value, from its plugins.json. Null when it has none (the default applies).
     #[serde(default)]
     pub value: Value,
     /// Why the machine's own value is not used: it no longer fits the input's type, options or bounds, so the default applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unused: Option<String>,
-    /// Whether the input has a value on the machine: its own, a default, or for a secret a stored one.
+    /// Whether the input has a value on the machine: its own or a default.
     pub set: bool,
     /// The env name processes of the plugin get it under.
     pub env: String,
@@ -256,7 +256,7 @@ impl Op for PluginInputList {
         toolset: TOOLSET,
         summary: "List the inputs of each plugin with each machine's value",
         guidance: "Inputs are what a plugin's plugin.yaml declares under `inputs`; processes of the plugin get them as `KTRLR_INPUT_<KEY>`. \
-                   value is the machine's own (plugins.json), null when the default applies. A secret never shows a value: set says whether the machine stores one. \
+                   value is the machine's own (plugins.json), null when the default applies. \
                    The list merges every linked machine. machine and plugin narrow it.",
     };
     type In = InputListIn;
@@ -305,8 +305,7 @@ impl Op for PluginInputSet {
         toolset: TOOLSET,
         summary: "Set or clear a plugin's input on a machine",
         guidance: "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. \
-                   The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, outside the input's options or min and max, and for a secret: \
-                   the person sets those with ktrl plugin secret set.",
+                   The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, and outside the input's options or min and max.",
     };
     type In = InputSetIn;
     type Out = InputRow;

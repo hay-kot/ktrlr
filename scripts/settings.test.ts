@@ -1226,7 +1226,6 @@ test("a plugin's inputs show each machine's value, and edits go to that machine"
     inputRow(),
     inputRow({ machine: "box", value: "box.lan" }),
     inputRow({ key: "quiet", type: "bool", title: null, default: false, env: "KTRLR_INPUT_QUIET" }),
-    inputRow({ key: "token", type: "secret", title: "API token", default: null, set: false, env: "KTRLR_INPUT_TOKEN" }),
     inputRow({ key: "limit", type: "number", title: null, default: null, set: false, env: "KTRLR_INPUT_LIMIT" }),
   ] } };
   record = true;
@@ -1238,8 +1237,7 @@ test("a plugin's inputs show each machine's value, and edits go to that machine"
     const text = texts(tree);
     expect(text).toContain("string · Default: a.lan");
     expect(text, "the page shows one machine's values").not.toContain("string · Set here: box.lan");
-    expect(text).toContain("secret · Not set");
-    expect(text).toContain("KTRLR_INPUT_TOKEN");
+    expect(text).toContain("KTRLR_INPUT_LIMIT");
 
     control(tree, "st-input-edit-local/standup/host")!.click!(null, plainCx);
     expect(view.inputField.value()).toBe("a.lan");
@@ -1271,10 +1269,6 @@ test("a plugin's inputs show each machine's value, and edits go to that machine"
     view.saveTypedInput(plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "local", plugin: "standup", key: "limit", value: 10 }]);
-
-    control(pageOf(view.pluginPage({}, "standup", plainCx)), "st-input-secret-local/standup/token")!.click!(null, plainCx);
-    expect(overlays).toEqual([{ mod: "plugin-secret", kind: "dialog", modal: true, width: 440, props: { machine: "local", plugin: "standup", key: "token", title: "API token", env: "KTRLR_INPUT_TOKEN", set: false } }]);
-    expect(daemonCalls.filter(([m]) => m.startsWith("plugin_secret."))).toEqual([]);
   } finally {
     record = false;
     daemonAnswers = {};

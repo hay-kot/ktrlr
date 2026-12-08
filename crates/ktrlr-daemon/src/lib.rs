@@ -57,7 +57,6 @@ mod plugin_updates;
 mod plugins;
 mod plugin_installs;
 mod plugin_move;
-mod plugin_secrets;
 mod user;
 mod workflow_starts;
 mod unattended;
@@ -134,7 +133,6 @@ pub fn all_handlers(router: &mut Router) {
     plugins::plugin_handlers(router);
     plugin_index::plugin_index_handlers(router);
     jobs::job_handlers(router);
-    plugin_secrets::handlers(router);
     plugin_move::handlers(router);
     plugin_installs::handlers(router);
     plugin_updates::handlers(router);

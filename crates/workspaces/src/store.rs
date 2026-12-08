@@ -79,12 +79,7 @@ pub struct Store {
     /// The plugin bare ids point at, whose workspaces also see `mcps.yaml`, `skills.yml` and the shared skills.
     default_plugin: Option<String>,
     ktrl: Option<PathBuf>,
-    leak_guard: Option<LeakGuard>,
 }
-
-/// A check on text the store is about to generate into a workspace: `(what, text)` gives the reason to refuse `text`, or None. The
-/// daemon uses it to keep secret values out of generated files, which this crate knows nothing about.
-pub type LeakGuard = std::sync::Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
 /// A plugin's skills: `skills/<name>/SKILL.md` in its folder, and the packages of its `skills.yml` (none without one).
 struct PluginSkills {
@@ -239,7 +234,6 @@ impl Store {
             plugin_skills: BTreeMap::new(),
             default_plugin: None,
             ktrl: None,
-            leak_guard: None,
         }
     }
 
@@ -324,12 +318,6 @@ impl Store {
         self
     }
 
-    /// Sets the check [`Store::open`] runs on everything it would generate. A refusal writes nothing.
-    pub fn with_leak_guard(mut self, guard: LeakGuard) -> Store {
-        self.leak_guard = Some(guard);
-        self
-    }
-
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -387,7 +375,6 @@ impl Store {
 
         let skills = self.resolve_skills(status, workspace, shipped)?;
         let servers = self.resolve_servers(status, workspace);
-        self.refuse_leaks(dir, workspace, &servers.servers, &skills.skills)?;
         if status.installed {
             prepare_run_folder(&status.path, &status.run_path)?;
         }
@@ -494,42 +481,6 @@ impl Store {
             }
         }
         out
-    }
-
-    /// Runs the leak guard over every input [`generate`] writes from. The generator reads nothing else, so a value that is in none of
-    /// its inputs cannot be in its output, and checking the inputs refuses before any file is touched.
-    fn refuse_leaks(
-        &self,
-        dir: &str,
-        workspace: &Workspace,
-        servers: &BTreeMap<String, Server>,
-        skills: &[RenderedSkill],
-    ) -> Result<(), Error> {
-        let Some(guard) = &self.leak_guard else { return Ok(()) };
-        let mut texts: Vec<(String, std::borrow::Cow<'_, str>)> = vec![
-            ("the workspace name".to_owned(), workspace.name.as_str().into()),
-            ("the workspace context".to_owned(), workspace.context.as_str().into()),
-        ];
-        for (id, server) in servers {
-            let fields = [server.command.as_str(), server.url.as_str()]
-                .into_iter()
-                .chain(server.args.iter().map(String::as_str))
-                .chain(server.env.values().map(String::as_str))
-                .chain(server.headers.values().map(String::as_str));
-            texts.extend(fields.map(|text| (format!("MCP server {id}"), text.into())));
-        }
-        for skill in skills {
-            texts.push((format!("skill {}", skill.slug), String::from_utf8_lossy(&skill.body)));
-        }
-        for (what, text) in &texts {
-            if let Some(why) = guard(what, text) {
-                return Err(Error::invalid(format!(
-                    "workspace {}: the agent files are not written: {why}",
-                    go_quote(dir)
-                )));
-            }
-        }
-        Ok(())
     }
 
     /// Whether the workspace sees `mcps.yaml`: a root workspace does, and so does one of the default plugin, which the root's

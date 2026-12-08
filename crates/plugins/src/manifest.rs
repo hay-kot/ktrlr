@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn the_input_keys_keep_the_order_the_file_writes_them_in() {
-        let manifest = check("inputs:\n  zone: { type: string }\n  api_key: { type: secret }\n  days: { type: number }\n").unwrap();
+        let manifest = check("inputs:\n  zone: { type: string }\n  api_key: { type: string }\n  days: { type: number }\n").unwrap();
         assert_eq!(manifest.input_order, ["zone", "api_key", "days"]);
     }
 

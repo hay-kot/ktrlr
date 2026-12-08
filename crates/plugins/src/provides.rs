@@ -1,5 +1,5 @@
 //! What a plugin's `plugin.yaml` declares for each machine to bind: its inputs, its inboxes and its Drive folders (plugin design doc,
-//! "Bindings, inputs and secrets"). Each entry is read on its own: a bad one is a problem on the plugin and leaves the others in force.
+//! "Bindings and inputs"). Each entry is read on its own: a bad one is a problem on the plugin and leaves the others in force.
 
 
 use serde::Serialize;
@@ -8,7 +8,6 @@ use serde_json::Value;
 use crate::MANIFEST_FILE;
 use crate::manifest::Manifest;
 use crate::problem::{Problem, kind};
-use crate::secrets::valid_key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,21 +17,18 @@ pub enum InputType {
     Bool,
     /// A cron expression. The daemon checks it where a cron node reads it.
     Cron,
-    /// Kept in the machine's secret store and never written to a file or a prompt.
-    Secret,
 }
 
 impl InputType {
     /// The words `type` takes in `plugin.yaml`, in the order of the variants.
-    pub const NAMES: [&'static str; 5] = ["string", "number", "bool", "cron", "secret"];
+    pub const NAMES: [&'static str; 4] = ["string", "number", "bool", "cron"];
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
         Some(match Self::NAMES.iter().position(|name| *name == text)? {
             0 => InputType::String,
             1 => InputType::Number,
             2 => InputType::Bool,
-            3 => InputType::Cron,
-            _ => InputType::Secret,
+            _ => InputType::Cron,
         })
     }
 
@@ -42,17 +38,15 @@ impl InputType {
             InputType::Number => Self::NAMES[1],
             InputType::Bool => Self::NAMES[2],
             InputType::Cron => Self::NAMES[3],
-            InputType::Secret => Self::NAMES[4],
         }
     }
 
-    /// Whether `value` is a value of this type. A secret has no value outside the store.
+    /// Whether `value` is a value of this type.
     pub fn accepts(self, value: &Value) -> bool {
         match self {
             InputType::String | InputType::Cron => value.is_string(),
             InputType::Number => value.is_number(),
             InputType::Bool => value.is_boolean(),
-            InputType::Secret => false,
         }
     }
 }
@@ -140,6 +134,20 @@ fn problem(message: String) -> Problem {
     Problem::new(kind::PLUGIN_YAML, format!("{MANIFEST_FILE}: {message}"))
 }
 
+/// The env prefix an input reaches a process under.
+pub const ENV_PREFIX: &str = "KTRLR_INPUT_";
+
+/// An input key: `[a-z][a-z0-9_]*`, so its env name `KTRLR_INPUT_<KEY>` is a plain shell name.
+pub fn valid_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z')) && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The env name an input reaches a process under: `stale_days` is `KTRLR_INPUT_STALE_DAYS`.
+pub fn env_name(key: &str) -> String {
+    format!("{ENV_PREFIX}{}", key.to_ascii_uppercase())
+}
+
 fn text(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
 }
@@ -167,11 +175,10 @@ fn input(key: &str, value: &Value) -> Result<Input, String> {
         return Err(format!("inputs.{key}: unknown field {unknown:?}: an input has {}", FIELDS.join(", ")));
     }
     let Some(kind) = fields.get("type").and_then(Value::as_str).and_then(InputType::parse) else {
-        return Err(format!("inputs.{key}: type is string, number, bool, cron or secret"));
+        return Err(format!("inputs.{key}: type is string, number, bool or cron"));
     };
     let default = fields.get("default").filter(|value| !value.is_null()).cloned();
     match &default {
-        Some(_) if kind == InputType::Secret => return Err(format!("inputs.{key}: a secret has no default: set it with ktrl plugin secret set")),
         Some(value) if !kind.accepts(value) => return Err(format!("inputs.{key}: the default is not a {}", kind.name())),
         _ => {}
     }
@@ -316,12 +323,12 @@ mod tests {
     #[test]
     fn inputs_inboxes_and_drive_folders_are_read_with_their_defaults() {
         let (provides, problems) = read_yaml(
-            "schema: 1\ninputs:\n  gitea_repo: { type: string, default: hay-kot/infra }\n  stale_days: { type: number, default: 15, title: Days }\n  token: { type: secret, title: Token }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Homelab }\n  - { key: log, title: Log }\ndrive:\n  - { key: reports, project: shared, path: graveyard }\n",
+            "schema: 1\ninputs:\n  gitea_repo: { type: string, default: hay-kot/infra }\n  stale_days: { type: number, default: 15, title: Days }\n  token_url: { type: string, title: Token URL }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Homelab }\n  - { key: log, title: Log }\ndrive:\n  - { key: reports, project: shared, path: graveyard }\n",
         );
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(provides.input("gitea_repo").unwrap().default, Some(json!("hay-kot/infra")));
         assert_eq!((provides.input("stale_days").unwrap().kind, provides.input("stale_days").unwrap().title.as_deref()), (InputType::Number, Some("Days")));
-        assert_eq!(provides.input("token").unwrap().kind, InputType::Secret);
+        assert_eq!(provides.input("token_url").unwrap().kind, InputType::String);
         assert_eq!(provides.inbox("alerts"), Some(&InboxSpec { key: "alerts".into(), title: "Alerts".into(), folder: Some("Homelab".into()) }));
         assert_eq!(provides.inbox("log").unwrap().folder, None);
         assert_eq!(provides.drive("reports"), Some(&DriveSpec { key: "reports".into(), project: "shared".into(), path: Some("graveyard".into()) }));
@@ -330,12 +337,12 @@ mod tests {
     #[test]
     fn a_bad_entry_is_a_problem_and_the_good_ones_stay() {
         let (provides, problems) = read_yaml(
-            "inputs:\n  Bad-Key: { type: string }\n  when: { type: clock }\n  token: { type: secret, default: abc }\n  days: { type: number, default: soon }\n  repo: { type: string }\ninboxes:\n  - { key: a, title: A }\n  - { key: a, title: Again }\n  - { key: b }\n  - just text\ndrive:\n  - { key: d, project: ../etc }\n  - { key: e, project: shared, path: /abs }\n  - { key: f, project: workspaces/lab }\n",
+            "inputs:\n  Bad-Key: { type: string }\n  when: { type: clock }\n  token: { type: secret }\n  days: { type: number, default: soon }\n  repo: { type: string }\ninboxes:\n  - { key: a, title: A }\n  - { key: a, title: Again }\n  - { key: b }\n  - just text\ndrive:\n  - { key: d, project: ../etc }\n  - { key: e, project: shared, path: /abs }\n  - { key: f, project: workspaces/lab }\n",
         );
         assert_eq!(provides.inputs.iter().map(|input| input.key.as_str()).collect::<Vec<_>>(), ["repo"]);
         assert_eq!(provides.inboxes.iter().map(|inbox| inbox.key.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(provides.drive.iter().map(|drive| drive.key.as_str()).collect::<Vec<_>>(), ["f"]);
-        for reason in ["inputs.Bad-Key", "inputs.when: type", "a secret has no default", "inputs.days: the default is not a number", "inboxes.a: the key is listed twice", "inboxes.b: give the inbox a title", "inboxes: an entry must be a mapping", "drive.d: project", "drive.e: path"] {
+        for reason in ["inputs.Bad-Key", "inputs.when: type", "inputs.token: type", "inputs.days: the default is not a number", "inboxes.a: the key is listed twice", "inboxes.b: give the inbox a title", "inboxes: an entry must be a mapping", "drive.d: project", "drive.e: path"] {
             assert!(problems.iter().any(|problem| problem.contains(reason)), "{reason}: {problems:?}");
         }
         assert!(problems.iter().all(|problem| problem.starts_with("plugin.yaml: ")));

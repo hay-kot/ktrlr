@@ -27,13 +27,10 @@ pub(crate) struct Chat<'a> {
     pub(crate) workspace: &'a str,
     pub(crate) prompt: String,
     pub(crate) props: Map<String, Value>,
-    /// How a refusal names the prompt, such as `the schedule's prompt`.
-    pub(crate) prompt_label: &'a str,
 }
 
 /// Starts the chat and returns its session id.
 pub(crate) fn start_chat(inner: &Arc<Inner>, chat: Chat) -> Result<String, RpcError> {
-    refuse_leak(inner, chat.prompt_label, &chat.prompt)?;
     let params = json!({
         "name": chat.name,
         "workspace": format!("{}/workspace/{}", chat.machine, chat.workspace),
@@ -42,12 +39,6 @@ pub(crate) fn start_chat(inner: &Arc<Inner>, chat: Chat) -> Result<String, RpcEr
     });
     let created = crate::call(inner, None, "session.create", params)?;
     created["id"].as_str().map(str::to_owned).ok_or_else(|| RpcError::new(ErrorKind::Internal, "session.create answered without a session id"))
-}
-
-/// A prompt goes to an agent and into its transcript, so one that holds a stored secret's value starts nothing. The value can come
-/// from the node's own text or from the message it renders, such as a fetched item that echoes a token.
-pub(crate) fn refuse_leak(inner: &Inner, label: &str, prompt: &str) -> Result<(), RpcError> {
-    crate::plugin_secrets::leak(inner, label, prompt).map_or(Ok(()), |why| Err(RpcError::new(ErrorKind::Invalid, why)))
 }
 
 /// What one start records: a run of `kind` with one step, linked to the session when one started.

@@ -657,7 +657,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if method.starts_with("plugin.") || method.starts_with("plugin_collection.") || method.starts_with("plugin_job.") || method.starts_with("plugin_secret.") || method.starts_with("plugin_binding.") || method.starts_with("plugin_input.") || method.starts_with("plugin_source.") {
+    } else if method.starts_with("plugin.") || method.starts_with("plugin_collection.") || method.starts_with("plugin_job.") || method.starts_with("plugin_binding.") || method.starts_with("plugin_input.") || method.starts_with("plugin_source.") {
         plugin_reply(machine, reply);
     } else if matches!(method, "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.list" | "file.watch" | "piece.rename") {
         if let Some(slot) = reply.get_mut("machine") {

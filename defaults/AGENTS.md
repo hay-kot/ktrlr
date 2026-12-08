@@ -4354,7 +4354,7 @@ that does not exist): the daemon's problems in step 8 have the last word.
    plugin on here, so prefer it to writing the entry into the index by hand.
    The id is `[a-z0-9-]`, no `--`, not `scratch` or `ktrlr`,
    and it stays: workspace keys (`<id>:<name>`), workflow ids
-   (`<id>:<stem>`), job switches, inputs, secrets, inbox bindings and Drive
+   (`<id>:<stem>`), job switches, inputs, inbox bindings and Drive
    projects (`workspaces/<id>--<name>`) are all keyed by it.
 2. The index entry (in `ktrlr-plugins.yaml`) is the plugin's name card:
    ```yaml
@@ -4372,7 +4372,7 @@ that does not exist): the daemon's problems in step 8 have the last word.
    `renamed_from` lists ids the plugin had before. ktrlr checks that each is a
    plugin id and keeps it on the entry, and nothing reads it yet: renaming an
    id moves none of the state keyed by the old one, so the plugin comes back
-   switched off, with new keys and without its inputs, secrets, bindings or
+   switched off, with new keys and without its inputs, bindings or
    job switches. Keep the id and change `title` or `description` instead: a
    `title` renames the plugin everywhere people read it (Settings, toasts,
    `ktrl plugin list`) and moves nothing, since every op and key still takes
@@ -4387,7 +4387,6 @@ that does not exist): the daemon's problems in step 8 have the last word.
    inputs:
      repo: { type: string, default: me/infra }
      when: { type: cron, default: "0 8 * * 1-5" }
-     grafana_token: { type: secret, title: Grafana token }
    inboxes:
      - { key: alerts, title: Alerts, folder: Lab }
    drive:
@@ -4474,10 +4473,8 @@ that does not exist): the daemon's problems in step 8 have the last word.
    Then ask the person to open a chat in the workspace, or to open the
    plugin's page in Settings (`ktrlr do app.settings '{"section": "plugin:lab"}'`).
 
-What only the person runs (an agent's session is refused, so say the command
-and ask): `plugin secret set|unset`. Making a plugin
-(`plugin new`), switching plugins and jobs, setting inputs and bindings, and
-`plugin copy|move` are open to agents: say what you made or switched.
+Agents may make a plugin (`plugin new`), switch plugins and jobs, set inputs and
+bindings, and run `plugin copy|move`: say what you made or switched.
 
 To share a plugin, put its collection in git (a repo with
 `ktrlr-plugins.yaml` at the top) and tag a release `<id>-v<semver>`: others
@@ -4605,8 +4602,7 @@ use as a release.
   It reads and opens, and does not add collections yet. A plugin's page shows one
   machine at a time (a picker of the machines that have it; it opens on the first one
   with a problem, else this computer): its problems, its switch there and where it is
-  on elsewhere, Inputs (Edit, a switch for a bool, Use default; a secret opens a masked
-  dialog that sets, replaces or removes it and never shows the value), Inboxes and
+  on elsewhere, Inputs (Edit, a switch for a bool, Use default), Inboxes and
   Drive (each key with what it points at and its problem, with a picker that points an
   inbox key at another inbox of that machine or a new one), Jobs, and Version and
   source (its folder; an installed plugin's source, Version picker of the source's
@@ -4684,7 +4680,7 @@ use as a release.
   `--version` moves to any version, older too (that is how to roll back), and pins it.
   It is refused while the plugin's chats are live (the error lists them; `--stop` stops
   them first) and when the copy was edited by hand (the error names the files; `--force`
-  replaces them). Switches, inputs, secrets, bindings, state and run folders stay, so
+  replaces them). Switches, inputs, bindings, state and run folders stay, so
   ended chats resume. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
   or lets it follow the default branch again; nothing is fetched.
   `ktrl plugin check_updates [--machine box]` asks each installed plugin's source on that
@@ -4694,7 +4690,7 @@ use as a release.
   6 hours. A find shows on the row as `installed.update` (`version` or `commit`), and in
   Settings > All plugins as "0.2.0 available" with a Check for updates button.
   `ktrl plugin remove <id> [--stop] [--purge] [--machine box]` deletes the copy and its
-  switches, inputs and secrets, and keeps inboxes, items, runs and Drive folders.
+  switches and inputs, and keeps inboxes, items, runs and Drive folders.
   `--purge` also deletes `plugin-state/<id>`. The id then shows under `removed` in
   `plugin source list`. `plugins.installed` in `daemon.json` sets where the copies go
   (default `plugins` in the data home, `~` expands, absolute; applies on the next
@@ -4703,7 +4699,7 @@ use as a release.
   declares for each machine to fill in, so its files hold no inbox id and no path:
   ```yaml
   inputs:
-    gitea_repo: { type: string, default: hay-kot/infra }  # string, number, bool, cron, secret
+    gitea_repo: { type: string, default: hay-kot/infra }  # string, number, bool, cron
     region: { type: string, about: Where the lab runs, options: [eu, us], default: eu }
     stale_days: { type: number, title: Days, min: 1, max: 90, default: 15 }
   inboxes:
@@ -4729,15 +4725,14 @@ use as a release.
   `'"$KTRLR_PLUGIN_PATH/scripts/x.sh"'`), `KTRLR_PLUGIN_STATE`
   (`<data home>/plugin-state/<plugin>`, per machine), `KTRLR_INBOX_<KEY>` (the bound
   inbox id), `KTRLR_DRIVE_<KEY>` (the bound folder) and `KTRLR_INPUT_<KEY>` for each
-  non-secret input: this machine's value in `plugins.json`
+  input: this machine's value in `plugins.json`
   (`{ "plugins": { "homelab": { "inputs": { "gitea_repo": "me/infra" } } } }`, a hand
   edit applies live), else the default. The node's own `env` wins. Chats in the
   plugin's workspaces (from the app, a schedule or a chat node) get the same env plus
   `KTRLR_WORKSPACE_PATH`. A chat or session node of the plugin's workflow names a
   workspace of its plugin as `workspace: $workspace.<name>`, and its `prompt` may use
   `{{inputs.<key>}}`, and when the chat runs on this machine `{{inbox.<key>}}` (the
-  inbox id) and `{{drive.<key>}}` (the folder); a secret in a prompt fails the start
-  with the reason on the node (the chat has it as env). A `cron` node of the plugin
+  inbox id) and `{{drive.<key>}}` (the folder). A `cron` node of the plugin
   may take its schedule from an input (`schedule: $inputs.when`, an input of type
   `cron` or `string`): each machine's value applies, and a new value applies live;
   no value and no default refuses the workflow with the reason. `workflow put` refuses
@@ -4759,10 +4754,10 @@ use as a release.
   plugin still declares, since the machine would bind it again at once.
   `ktrl plugin input list [--machine box]
   [--plugin p]` shows each input with `type`, `default`, the machine's `value` and
-  `set` (for a secret only whether one is stored). `ktrl plugin input set <plugin>
+  `set`. `ktrl plugin input set <plugin>
   <key> [<value>] [--machine box]` writes the machine's value (a number or
   true/false reads as one, a string input takes it as text); without a value the
-  default applies again. Secrets are refused there.
+  default applies again.
 - **Moving a workflow into a plugin**: `ktrl plugin move workflow <id> --to <plugin>
   [--machine box]` puts it in the plugin's `workflows/` as `<plugin>:<stem>` (the
   plugin must be a folder of your own collection). Each deliver node's inbox id
@@ -4783,23 +4778,10 @@ use as a release.
   project follow. It is refused while a chat could be resumed (delete it first: the
   agent finds a conversation by its folder). `ktrl plugin copy workspace` copies
   the authored files, not the generated ones or `docs/`, and its schedules start off.
-- **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
-  (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
-  keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS
-  and Linux). The plugin's exec nodes and the chats in its workspaces get them as
-  env (`KTRLR_INPUT_GRAFANA_TOKEN`); refer to that, as `${KTRLR_INPUT_GRAFANA_TOKEN}`
-  in an MCP server's env. A stored value is refused wherever it would be written:
-  `workflow put` and `workspace create`/`update` refuse text that holds it, a
-  workspace whose manifest, MCP servers or skills hold it generates no agent files
-  and starts no chat, and a workflow or schedule prompt that holds it (from the file
-  or a fetched item) starts nothing. The refusal names the secret, never its value.
-  `ktrl plugin secret set <plugin> <key>` reads the
-  value from stdin (pipe it, or type it with echo off); never pass a value as an MCP
-  tool argument, which keeps it in the transcript. `ktrl plugin secret unset
-  <plugin> <key>` removes it (both take `--machine box`), and `ktrl plugin secret
-  list [--machine box] [--plugin <id>]` shows which keys have a value, never the
-  values. Setting and unsetting a secret is the person's call: an agent's session is
-  refused, and asks the person to run the command.
+- **ktrlr keeps no secrets.** A plugin's MCP server or exec node reads its token
+  from the environment the person provides: their shell, `op run`, or sops/age.
+  Refer to it as `${NAME}` in the server's `env`. Never put a token in a file, a
+  command line or a prompt, and never ask for one in the chat.
 - **MCP servers of plugins and workspaces.** A plugin defines servers under `mcps:`
   in its `plugin.yaml`, and a workspace defines its own under `mcp_servers:` in its
   `agent-workspace.yaml`, in the shape of `mcps.yaml` entries (`command`, `args`,
@@ -4809,8 +4791,8 @@ use as a release.
   only a root workspace or one of the default plugin also sees `mcps.yaml`.
   `<plugin>:<server>` loads another plugin's (`homelab:grafana`). Each agent file
   names a server by its own name, so a bare name wins over another plugin's server
-  of that name. Write secrets and paths as references, never values:
-  `env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }`,
+  of that name. Write tokens and paths as references, never values:
+  `env: { GRAFANA_TOKEN: "${GRAFANA_TOKEN}" }`,
   `args: [--allow-path, "${KTRLR_WORKSPACE_PATH}"]`. Claude's `.mcp.json` keeps
   them; Codex's `.codex/config.toml` and pi's `.pi/mcp.json` start such a server
   through `sh -c` so the shell expands them (Codex also gets `env_vars`, and a header

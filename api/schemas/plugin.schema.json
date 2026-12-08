@@ -196,37 +196,9 @@
               }
             }
           }
-        },
-        {
-          "if": {
-            "properties": {
-              "type": {
-                "const": "secret"
-              }
-            },
-            "required": [
-              "type"
-            ]
-          },
-          "then": {
-            "properties": {
-              "default": {
-                "type": "null"
-              },
-              "max": {
-                "type": "null"
-              },
-              "min": {
-                "type": "null"
-              },
-              "options": {
-                "type": "null"
-              }
-            }
-          }
         }
       ],
-      "description": "One value each machine sets. A secret takes no default and is kept in the machine's secret store: set it with `ktrl plugin secret set`. For the other types the default must match the type.",
+      "description": "One value each machine sets. The default must match the type.",
       "properties": {
         "about": {
           "description": "One line under the title in Settings: what the input is for.",
@@ -236,7 +208,7 @@
           ]
         },
         "default": {
-          "description": "The value when a machine sets none. Must match type, and options, min and max when given. A secret has none."
+          "description": "The value when a machine sets none. Must match type, and options, min and max when given."
         },
         "max": {
           "description": "The largest value a number input takes.",
@@ -269,13 +241,12 @@
           ]
         },
         "type": {
-          "description": "string, number, bool, cron (a cron expression) or secret.",
+          "description": "string, number, bool, or cron (a cron expression).",
           "enum": [
             "string",
             "number",
             "bool",
-            "cron",
-            "secret"
+            "cron"
           ]
         }
       },

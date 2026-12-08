@@ -469,7 +469,7 @@ impl Op for PluginUpdate {
         toolset: TOOLSET,
         summary: "Update an installed plugin, or move it to another version",
         guidance: "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. \
-                   Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. \
+                   Its switches, inputs, bindings, state and run folders stay, so ended chats still resume. \
                    Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
     };
     type In = UpdateIn;
@@ -562,7 +562,7 @@ impl Op for PluginRemove {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Remove an installed plugin from a machine",
-        guidance: "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. \
+        guidance: "Deletes the copy and the plugin's switches and inputs on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. \
                    Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index.",
     };
     type In = RemoveIn;

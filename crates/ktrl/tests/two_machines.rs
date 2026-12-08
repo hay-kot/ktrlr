@@ -5587,96 +5587,6 @@ fn two_machines_plugin_collection_remove() {
     assert_eq!(local.run(&["plugin", "collection", "remove", "personal", "--machine", "nowhere"]).status.code(), Some(3));
 }
 
-/// Both machines hold a plugin `same` whose plugin.yaml declares one secret input and one plain input.
-fn secret_machines() -> Machines {
-    let machines = Machines::new();
-    for scratch in [&machines.local, &machines.remote] {
-        std::fs::create_dir_all(scratch.path("config/plugins/personal/same")).unwrap();
-        scratch.write_file("config/plugins/personal/ktrlr-plugins.yaml", "schema: 1\nname: personal\nplugins:\n  - {name: same, folder: same, description: Has a token}\n");
-        scratch.write_file("config/plugins/personal/same/plugin.yaml", "schema: 1\ninputs:\n  token: { type: secret, title: Token }\n  repo: { type: string }\n");
-    }
-    machines.link(json!({}));
-    machines
-}
-
-/// `ktrl <args>` with `value` piped on stdin, as a person pipes a token.
-fn run_with_stdin(scratch: &Scratch, args: &[&str], value: &str) -> std::process::Output {
-    let mut child = scratch.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(value.as_bytes()).unwrap();
-    child.wait_with_output().unwrap()
-}
-
-fn secret_set(scratch: &Scratch, args: &[&str], value: &str) -> Value {
-    let output = run_with_stdin(scratch, args, value);
-    assert_eq!(output.status.code(), Some(0), "{args:?}: {}", stderr(&output));
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(!text.contains(value.trim_end()), "the reply holds the value: {text}");
-    serde_json::from_str(text.trim()).unwrap()
-}
-
-fn stored(scratch: &Scratch) -> Option<Value> {
-    let text = std::fs::read_to_string(scratch.path("data/secrets/same.json")).ok()?;
-    Some(serde_json::from_str(&text).unwrap())
-}
-
-#[test]
-fn two_machines_plugin_secret_set() {
-    let machines = secret_machines();
-    let (local, remote) = (&machines.local, &machines.remote);
-    let set = secret_set(local, &["plugin", "secret", "set", "same", "token", "--machine", REMOTE], "remote-token-0123\n");
-    assert_eq!((set["machine"].as_str(), set["env"].as_str(), set["replaced"].as_bool()), (Some(REMOTE), Some("KTRLR_INPUT_TOKEN"), Some(false)), "{set}");
-    assert_eq!(stored(remote).unwrap()["secrets"]["token"], "remote-token-0123", "one line ending comes off");
-    assert!(stored(local).is_none(), "the local machine keeps nothing");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(remote.path("data/secrets/same.json")).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-    let again = secret_set(local, &["plugin", "secret", "set", "same", "token", "--machine", REMOTE], "remote-token-4567");
-    assert_eq!(again["replaced"], true);
-
-    for (args, value, why) in [
-        (vec!["plugin", "secret", "set", "same", "repo", "--machine", REMOTE], "x-value-123", "a plain input"),
-        (vec!["plugin", "secret", "set", "same", "other", "--machine", REMOTE], "x-value-123", "an undeclared key"),
-        (vec!["plugin", "secret", "set", "nope", "token", "--machine", REMOTE], "x-value-123", "a missing plugin"),
-        (vec!["plugin", "secret", "set", "same", "token", "--machine", REMOTE], "\n", "an empty value"),
-    ] {
-        let refused = run_with_stdin(local, &args, value);
-        assert_ne!(refused.status.code(), Some(0), "{why}");
-        assert!(!stderr(&refused).contains("x-value-123"), "{why}: the error holds the value");
-    }
-    assert_eq!(stored(remote).unwrap()["secrets"], json!({"token": "remote-token-4567"}), "a refusal changes nothing");
-    assert_eq!(run_with_stdin(local, &["plugin", "secret", "set", "same", "token", "--machine", "nowhere"], "x-value-123").status.code(), Some(3));
-}
-
-#[test]
-fn two_machines_plugin_secret_unset() {
-    let machines = secret_machines();
-    let (local, remote) = (&machines.local, &machines.remote);
-    secret_set(local, &["plugin", "secret", "set", "same", "token"], "local-token-0123");
-    secret_set(remote, &["plugin", "secret", "set", "same", "token"], "remote-token-0123");
-    let gone = local.json(&["plugin", "secret", "unset", "same", "token", "--machine", REMOTE]);
-    assert_eq!((gone["machine"].as_str(), gone["removed"].as_bool()), (Some(REMOTE), Some(true)), "{gone}");
-    assert!(stored(remote).is_none());
-    assert_eq!(stored(local).unwrap()["secrets"]["token"], "local-token-0123", "the local secret of the same name stays");
-    assert_eq!(local.json(&["plugin", "secret", "unset", "same", "token", "--machine", REMOTE])["removed"], false);
-    assert_eq!(local.run(&["plugin", "secret", "unset", "same", "token", "--machine", "nowhere"]).status.code(), Some(3));
-}
-
-#[test]
-fn two_machines_plugin_secret_list() {
-    let machines = secret_machines();
-    let (local, remote) = (&machines.local, &machines.remote);
-    secret_set(local, &["plugin", "secret", "set", "same", "token"], "local-token-0123");
-    secret_set(remote, &["plugin", "secret", "set", "same", "token"], "remote-token-0123");
-    let rows = |listed: &Value| -> Vec<(String, String, Value)> { listed["secrets"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap().to_owned(), r["plugin"].as_str().unwrap().to_owned(), r["keys"].clone())).collect() };
-    let listed = local.json(&["plugin", "secret", "list"]);
-    assert_eq!(rows(&listed), [("local".to_owned(), "same".to_owned(), json!(["token"])), (REMOTE.to_owned(), "same".to_owned(), json!(["token"]))], "{listed}");
-    assert!(!listed.to_string().contains("token-0123"), "the list holds a value: {listed}");
-    assert_eq!(rows(&local.json(&["plugin", "secret", "list", "--machine", REMOTE])).len(), 1);
-    assert!(rows(&local.json(&["plugin", "secret", "list", "--plugin", "other"])).is_empty());
-}
-
 /// A `ktrlr-cloud` server in this process, with one account that may push.
 struct Cloud {
     runtime: tokio::runtime::Runtime,
@@ -5901,7 +5811,7 @@ fn binding_machines() -> Machines {
         scratch.write_file("config/plugins/personal/ktrlr-plugins.yaml", "schema: 1\nname: personal\nplugins:\n  - {name: lab, folder: lab, description: Lab}\n");
         scratch.write_file(
             "config/plugins/personal/lab/plugin.yaml",
-            "schema: 1\ninputs:\n  repo: { type: string, default: me/infra }\n  days: { type: number }\n  token: { type: secret }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Lab }\ndrive:\n  - { key: notes, project: shared, path: lab }\n",
+            "schema: 1\ninputs:\n  repo: { type: string, default: me/infra }\n  days: { type: number }\n  note: { type: string }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Lab }\ndrive:\n  - { key: notes, project: shared, path: lab }\n",
         );
     }
     machines.link(json!({}));
@@ -6041,8 +5951,8 @@ fn two_machines_plugin_input_list() {
     let here = input_row(&listed, "local", "repo");
     assert_eq!((here["value"].clone(), here["default"].clone(), here["set"].clone(), here["env"].clone()), (Value::Null, json!("me/infra"), json!(true), json!("KTRLR_INPUT_REPO")), "{listed}");
     assert_eq!(input_row(&listed, "local", "days")["set"], false, "no value and no default");
-    let token = input_row(&listed, REMOTE, "token");
-    assert_eq!((token["type"].as_str(), token["value"].clone(), token["set"].as_bool()), (Some("secret"), Value::Null, Some(false)), "{token}");
+    let note = input_row(&listed, REMOTE, "note");
+    assert_eq!((note["type"].as_str(), note["value"].clone(), note["set"].as_bool()), (Some("string"), Value::Null, Some(false)), "{note}");
     let only_box = local.json(&["plugin", "input", "list", "--machine", REMOTE]);
     assert!(only_box["inputs"].as_array().unwrap().iter().all(|row| row["machine"] == REMOTE), "{only_box}");
     assert_eq!(local.run(&["plugin", "input", "list", "--machine", "nowhere"]).status.code(), Some(3));
@@ -6062,7 +5972,6 @@ fn two_machines_plugin_input_set() {
 
     for (args, why) in [
         (vec!["plugin", "input", "set", "lab", "days", "soon", "--machine", REMOTE], "a value of another type"),
-        (vec!["plugin", "input", "set", "lab", "token", "abc", "--machine", REMOTE], "a secret"),
         (vec!["plugin", "input", "set", "lab", "nope", "x", "--machine", REMOTE], "an undeclared key"),
     ] {
         assert_ne!(local.run(&args).status.code(), Some(0), "{why}");

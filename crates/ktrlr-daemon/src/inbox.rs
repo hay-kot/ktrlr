@@ -1573,9 +1573,6 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
     let text = &input.text;
     let workflow = check_workflow(id, text).map_err(invalid_workflow)?;
     refuse_bound_ids(inner, &workflow)?;
-    if let Some(why) = crate::plugin_secrets::leak(inner, &format!("workflow {id}"), text) {
-        return Err(invalid_workflow(format!("{why}; nothing changed")));
-    }
     let path = writable_file(inner, id)?.path;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;

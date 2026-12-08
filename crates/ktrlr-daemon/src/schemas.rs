@@ -92,7 +92,7 @@ mod tests {
         let checked = ::plugins::manifest::check(&manifest).unwrap();
         let (provides, problems) = ::plugins::provides::read(&checked);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(provides.inputs.len(), 3);
+        assert_eq!(provides.inputs.len(), 2);
 
         let workspace = fixture("lab/workspaces/ops/agent-workspace.yaml");
         assert_valid("agent-workspace.schema.json", &workspace);
@@ -131,7 +131,7 @@ mod tests {
 
         let manifest = fixture("lab/plugin.yaml");
         assert_invalid("plugin.schema.json", &format!("name: lab\n{manifest}"));
-        assert_invalid("plugin.schema.json", &manifest.replace("type: secret, title: Grafana token", "type: secret, default: abc"));
+        assert_invalid("plugin.schema.json", &manifest.replace("type: cron", "type: secret"));
         assert_invalid("plugin.schema.json", &manifest.replace("bin/lab-status", "../lab-status"));
         assert_invalid("plugin.schema.json", &manifest.replace("repo:", "Repo:"));
 

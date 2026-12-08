@@ -1,5 +1,5 @@
-//! `ktrl plugin secret set` and `ktrl cloud login`: the secret comes from stdin, never from an argument, so it stays out of `ps`,
-//! shell history and agent transcripts. A pipe gives it whole (`op read ... | ktrl plugin secret set homelab grafana_token`); a
+//! `ktrl cloud login`: the token comes from stdin, never from an argument, so it stays out of `ps`,
+//! shell history and agent transcripts. A pipe gives it whole (`op read ... | ktrl cloud login`); a
 //! terminal asks for one line with echo off, which is how a person enters it over ssh on a headless machine.
 
 use std::io::{BufRead, IsTerminal, Read, Write};

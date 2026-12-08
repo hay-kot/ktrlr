@@ -3,7 +3,6 @@
 //! A collection is one folder with a `ktrlr-plugins.yaml` and the plugins as folders. This crate only reads collections: it parses the index
 //! entry by entry, checks each plugin's folder and `plugin.yaml` on disk, and says what is wrong where. A bad entry is a problem on
 //! that entry and never stops the others from loading (plugin design doc, "Failure isolation").
-//! It also keeps this machine's secret inputs ([`secrets`]).
 
 pub mod edit;
 pub mod fetch;
@@ -14,7 +13,6 @@ pub mod provides;
 pub mod requires;
 pub mod scan;
 pub mod schema;
-pub mod secrets;
 
 pub use index::{Entry, Index, Location, Parsed};
 pub use problem::Problem;

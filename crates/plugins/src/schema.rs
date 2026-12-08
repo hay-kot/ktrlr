@@ -110,12 +110,12 @@ fn input() -> Value {
         "type": "object",
         "additionalProperties": false,
         "required": ["type"],
-        "description": "One value each machine sets. A secret takes no default and is kept in the machine's secret store: set it with `ktrl plugin secret set`. For the other types the default must match the type.",
+        "description": "One value each machine sets. The default must match the type.",
         "properties": {
-            "type": {"enum": InputType::NAMES, "description": "string, number, bool, cron (a cron expression) or secret."},
+            "type": {"enum": InputType::NAMES, "description": "string, number, bool, or cron (a cron expression)."},
             "title": {"type": ["string", "null"], "description": "The name people see."},
             "about": {"type": ["string", "null"], "description": "One line under the title in Settings: what the input is for."},
-            "default": {"description": "The value when a machine sets none. Must match type, and options, min and max when given. A secret has none."},
+            "default": {"description": "The value when a machine sets none. Must match type, and options, min and max when given."},
             "options": {"type": ["array", "null"], "minItems": 1, "uniqueItems": true, "description": "The only values a string or number input takes, in the order Settings lists them."},
             "min": {"type": ["number", "null"], "description": "The smallest value a number input takes."},
             "max": {"type": ["number", "null"], "description": "The largest value a number input takes."}
@@ -124,8 +124,7 @@ fn input() -> Value {
             {"if": {"properties": {"type": {"const": "string"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["string", "null"]}, "options": {"items": {"type": "string"}}, "min": {"type": "null"}, "max": {"type": "null"}}}},
             {"if": {"properties": {"type": {"const": "cron"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["string", "null"]}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}},
             {"if": {"properties": {"type": {"const": "number"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["number", "null"]}, "options": {"items": {"type": "number"}}}}},
-            {"if": {"properties": {"type": {"const": "bool"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["boolean", "null"]}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}},
-            {"if": {"properties": {"type": {"const": "secret"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": "null"}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}}
+            {"if": {"properties": {"type": {"const": "bool"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["boolean", "null"]}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}}
         ]
     })
 }
