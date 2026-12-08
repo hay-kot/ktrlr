@@ -7384,6 +7384,105 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     assert!(source_row(&mut conn, "local/mornings/morning")["error"].is_null());
 }
 
+// ---- workflows of plugins ------------------------------------------------------
+
+/// Adds a collection `team` whose plugins each have a `workflows/` folder, and switches the plugins on: a collection added later
+/// starts its plugins off.
+fn team_collection(h: &Harness, conn: &mut Conn, plugins: &[&str]) -> std::path::PathBuf {
+    let collection = h.dir.path().join("team");
+    for plugin in plugins {
+        std::fs::create_dir_all(collection.join(plugin).join("workflows")).unwrap();
+    }
+    let entries: String = plugins.iter().map(|plugin| format!("  - {{name: {plugin}, folder: {plugin}, description: \"{plugin} plugin\"}}\n")).collect();
+    std::fs::write(collection.join("ktrlr-plugins.yaml"), format!("schema: 1\nname: team\nplugins:\n{entries}")).unwrap();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    for plugin in plugins {
+        conn.call("plugin.enable", json!({"plugin": plugin})).unwrap();
+    }
+    collection
+}
+
+fn plugin_problems(conn: &mut Conn, plugin: &str) -> Vec<(String, String)> {
+    let listed = conn.call("plugin.list", json!({})).unwrap();
+    let row = listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == plugin).unwrap_or_else(|| panic!("no plugin {plugin} in {listed}")).clone();
+    row["problems"].as_array().unwrap().iter().map(|p| (p["kind"].as_str().unwrap().to_owned(), p["piece"].as_str().unwrap_or_default().to_owned())).collect()
+}
+
+#[test]
+fn a_plugins_workflow_loads_as_plugin_stem_runs_once_switched_on_and_stays_its_owners_to_edit() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}]"#);
+    let team = team_collection(&h, &mut conn, &["lab"]);
+    std::fs::write(team.join("lab/workflows/sweep.yaml"), exec_workflow(&h, EXEC_LISTING, "5s", &ci)).unwrap();
+
+    wait_until("the plugin's workflow to load", || job_row_maybe(&mut conn, "workflow:lab:sweep").is_some());
+    let row = job_row(&mut conn, "workflow:lab:sweep");
+    assert_eq!((row["plugin"].as_str(), row["on"].as_bool(), row["new"].as_bool()), (Some("lab"), Some(false), Some(true)), "a workflow that arrived in a folder starts off: {row}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(exec_runs(&h), 0, "an off workflow runs nothing");
+
+    conn.call("plugin_job.set", json!({"job": "workflow:lab:sweep", "on": true})).unwrap();
+    wait_until("the plugin's workflow to deliver", || item_titles(&mut conn, &ci) == ["Build 1"]);
+    let listed = conn.call("workflow.list", json!({})).unwrap();
+    assert!(listed["workflows"].as_array().unwrap().iter().any(|w| w["id"] == "local/lab:sweep" && w["on"] == true), "{listed}");
+    let got = conn.call("workflow.get", json!({"workflow": "lab:sweep"})).unwrap();
+    assert!(got["path"].as_str().unwrap().ends_with("team/lab/workflows/sweep.yaml"), "{got}");
+
+    let text = got["text"].as_str().unwrap().to_owned();
+    for refused in [
+        conn.call("workflow.put", json!({"workflow": "lab:sweep", "text": text})).unwrap_err(),
+        conn.call("workflow.delete", json!({"workflow": "lab:sweep"})).unwrap_err(),
+        conn.call("piece.rename", json!({"kind": "workflow", "from": "lab:sweep", "to": "lab:other"})).unwrap_err(),
+    ] {
+        assert_eq!(kind(&refused), "invalid", "{refused}");
+    }
+    assert!(team.join("lab/workflows/sweep.yaml").is_file(), "another collection's file stays as its owner left it");
+
+    std::fs::write(team.join("lab/workflows/broken.yaml"), "name: [").unwrap();
+    wait_until("the broken file to show on its plugin", || plugin_problems(&mut conn, "lab").contains(&("piece".to_owned(), "workflow:lab:broken".to_owned())));
+    let in_plugin: Vec<String> = std::fs::read_dir(team.join("lab/workflows")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(in_plugin.iter().all(|name| name.ends_with(".yaml")), "nothing is written into a plugin folder: {in_plugin:?}");
+    std::fs::remove_file(team.join("lab/workflows/broken.yaml")).unwrap();
+    wait_until("the problem to clear", || !plugin_problems(&mut conn, "lab").iter().any(|(kind, _)| kind == "piece"));
+
+    conn.call("plugin.new", json!({"name": "mine"})).unwrap();
+    let made = conn.call("workflow.put", json!({"workflow": "mine:digest", "text": text})).unwrap();
+    assert_eq!((made["id"].as_str(), made["created"].as_bool()), (Some("local/mine:digest"), Some(true)), "{made}");
+    let file = conn.call("workflow.get", json!({"workflow": "mine:digest"})).unwrap()["path"].as_str().unwrap().to_owned();
+    assert!(file.ends_with("mine/workflows/digest.yaml"), "a plugin of your own collection takes edits in its folder: {file}");
+    assert_eq!(job_row(&mut conn, "workflow:mine:digest")["on"], true, "a workflow made here runs here");
+}
+
+fn job_row_maybe(conn: &mut Conn, job: &str) -> Option<Value> {
+    let listed = conn.call("plugin_job.list", json!({})).unwrap();
+    listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).cloned()
+}
+
+#[test]
+fn a_slow_exec_in_one_plugin_does_not_hold_back_another_plugins_cron() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
+    let ci = new_inbox(&mut conn, "Builds");
+    let mornings = new_inbox(&mut conn, "Mornings");
+    let team = team_collection(&h, &mut conn, &["lab", "ops"]);
+    for job in ["workflow:lab:ci", "workflow:ops:mornings"] {
+        switch_jobs(&h.paths.config_home, &[(job, true)]);
+    }
+    let started = h.paths.data_home.join("slow-started");
+    let done = h.paths.data_home.join("slow-done");
+    std::fs::write(team.join("lab/workflows/ci.yaml"), exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; sleep 4; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci)).unwrap();
+    wait_until("the slow command to start", || started.exists());
+
+    let cron = format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n");
+    std::fs::write(team.join("ops/workflows/mornings.yaml"), cron).unwrap();
+    wait_until("the other plugin's due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
+    assert!(!done.exists(), "the cron landed while the exec command still ran");
+    wait_until("the slow command's answer", || source_row(&mut conn, "local/lab:ci/builds")["last_poll_at"].is_number());
+}
+
 // ---- plugins and jobs -----------------------------------------------------------
 
 fn scratch_row(conn: &mut Conn) -> Value {

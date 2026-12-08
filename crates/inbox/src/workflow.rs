@@ -445,12 +445,21 @@ struct RawNotify {
     cooldown: Option<String>,
 }
 
-/// A workflow's id is its file's stem: letters, digits, `-`, `_` and `.`.
+/// A workflow's id is its file's stem (letters, digits, `-`, `_` and `.`), and `<plugin>:<stem>` for a workflow of a plugin other than
+/// the default one.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('.')
-        && id
+    match id.split_once(':') {
+        Some((plugin, stem)) => valid_stem(plugin) && valid_stem(stem),
+        None => valid_stem(id),
+    }
+}
+
+/// A workflow file's stem: letters, digits, `-`, `_` and `.`, not starting with a dot.
+pub fn valid_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem.len() <= 64
+        && !stem.starts_with('.')
+        && stem
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
@@ -1117,6 +1126,16 @@ mod tests {
         }
         let wired = "nodes:\n  - {id: n, type: notify}\n  - {id: d, type: deliver, inbox: in-1}\nwires:\n  - {from: n, to: d}\n";
         assert!(parse("w", wired).unwrap_err().contains("a notify node has no output"));
+    }
+
+    #[test]
+    fn a_workflow_id_is_a_stem_or_one_plugin_and_a_stem() {
+        for good in ["wf-1a2b", "sweep.v2", "lab:sweep", "team_x:a-b"] {
+            assert!(valid_id(good), "{good}");
+        }
+        for bad in ["", ".hidden", "lab:", ":sweep", "a:b:c", "lab/sweep", "lab:.x"] {
+            assert!(!valid_id(bad), "{bad}");
+        }
     }
 
     #[test]

@@ -124,6 +124,20 @@ pub(crate) struct InboxState {
     generations: BTreeMap<String, u64>,
     /// What each source returned in its last poll, by source address, for `workflow.preview`. The settings it was polled with come first.
     snapshots: BTreeMap<String, (String, Vec<Value>)>,
+    /// Where each workflow file in force or refused was read from, by id.
+    files: BTreeMap<String, WorkflowFile>,
+}
+
+/// One workflow file the loader read.
+#[derive(Clone)]
+struct WorkflowFile {
+    path: PathBuf,
+    /// How errors and `config.invalid` name it (`shown_path`).
+    shown: String,
+    /// The plugin it belongs to, for its problems.
+    plugin: Option<String>,
+    /// Ops may change it (`plugins::WorkflowFolder::writable`).
+    writable: bool,
 }
 
 impl InboxState {
@@ -151,6 +165,7 @@ impl InboxState {
             start_turns: BTreeMap::new(),
             generations: BTreeMap::new(),
             snapshots: BTreeMap::new(),
+            files: BTreeMap::new(),
         }
     }
 
@@ -221,7 +236,8 @@ struct SourceStatus {
 #[derive(Default)]
 pub(crate) struct Runtime {
     wake: Mutex<Option<Sender<()>>>,
-    watch: Mutex<Option<Watch>>,
+    /// A watch per workflow folder that exists, and the folders the last plan named, so a change of plan reloads.
+    watch: Mutex<Watches>,
     /// One reload at a time: the watcher and the poller both reload, and two that read the same edit would apply it twice.
     reloading: Mutex<()>,
 }
@@ -779,42 +795,88 @@ fn dir(inner: &Inner) -> PathBuf {
     inner.options.paths.config_home.join(DIR)
 }
 
-/// Reads every workflow file again and applies what changed: a good file replaces its workflow, a bad one keeps the last good version
-/// and gets an `.error` file (`error_file`), and a file that is gone takes its workflow away.
-fn reload(inner: &Arc<Inner>) {
-    let _one_at_a_time = lock(&inner.inbox.reloading);
-    let folder = dir(inner);
-    let mut present: Vec<(String, std::io::Result<String>)> = Vec::new();
-    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+/// A folder the loader reads workflow files from.
+#[derive(Clone, PartialEq, Eq)]
+struct Folder {
+    /// Ids from it are `<prefix>:<stem>`; None keeps them bare.
+    prefix: Option<String>,
+    plugin: Option<String>,
+    path: PathBuf,
+    writable: bool,
+    /// The machine's own folder, `<config_home>/workflows`.
+    own: bool,
+}
+
+/// The machine's own workflow folder first, then each plugin's `workflows/`. An earlier folder wins a clash of ids: the default
+/// plugin's `workflows/` gives bare ids too, and the machine's folder keeps them.
+fn folders(inner: &Inner) -> Vec<Folder> {
+    let own = Folder { prefix: None, plugin: plugins::default_plugin(inner), path: dir(inner), writable: true, own: true };
+    let of_plugins = plugins::workflow_folders(inner).into_iter().map(|folder| Folder { prefix: folder.prefix, plugin: Some(folder.plugin), path: folder.folder, writable: folder.writable, own: false });
+    std::iter::once(own).chain(of_plugins).collect()
+}
+
+/// How a file of `folder` shows in errors: the machine's own folder as `workflows/<stem>.yaml`, a plugin's by its path.
+fn shown_path(folder: &Folder, stem: &str) -> String {
+    if folder.own {
+        format!("{DIR}/{stem}.{WORKFLOW_EXTENSION}")
+    } else {
+        folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")).display().to_string()
+    }
+}
+
+/// A workflow file the loader found: its id, where it is, and its text or why it does not read.
+struct Found {
+    id: String,
+    file: WorkflowFile,
+    text: std::io::Result<String>,
+}
+
+fn read_folder(folder: &Folder) -> Vec<Found> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&folder.path).into_iter().flatten().flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.')
-            || path.extension().is_none_or(|ext| ext != WORKFLOW_EXTENSION)
-            || path.is_dir()
-        {
+        if name.starts_with('.') || path.extension().is_none_or(|ext| ext != WORKFLOW_EXTENSION) || path.is_dir() {
             continue;
         }
-        if let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) {
-            present.push((stem, std::fs::read_to_string(&path)));
+        let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+        let id = match &folder.prefix {
+            Some(prefix) => format!("{prefix}:{stem}"),
+            None => stem.clone(),
+        };
+        let shown = shown_path(folder, &stem);
+        found.push(Found { id, file: WorkflowFile { path: path.clone(), shown, plugin: folder.plugin.clone(), writable: folder.writable }, text: std::fs::read_to_string(&path) });
+    }
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    found
+}
+
+/// Reads every workflow file again and applies what changed: a good file replaces its workflow, a bad one keeps the last good version
+/// and gets an `.error` file in the data home (`error_file`) and a problem on its plugin, and a file that is gone takes its workflow
+/// away.
+fn reload(inner: &Arc<Inner>) {
+    let _one_at_a_time = lock(&inner.inbox.reloading);
+    let mut present: Vec<Found> = Vec::new();
+    let mut clashes: Vec<(String, String, String)> = Vec::new();
+    for folder in folders(inner) {
+        for found in read_folder(&folder) {
+            match present.iter().find(|held| held.id == found.id) {
+                Some(held) => {
+                    if let Some(plugin) = &found.file.plugin {
+                        clashes.push((plugin.clone(), Piece::Workflow(&found.id).job(), format!("{} is not loaded: {} holds the id {}", found.file.shown, held.file.shown, found.id)));
+                    }
+                }
+                None => present.push(found),
+            }
         }
     }
-    present.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for (stem, text) in &present {
-        let text = match text {
+    for found in &present {
+        let stem = &found.id;
+        let text = match &found.text {
             Ok(text) => text.clone(),
             Err(e) => {
-                refuse(
-                    inner,
-                    stem,
-                    &format!(
-                        "cannot read {}: {e}",
-                        folder
-                            .join(format!("{stem}.{WORKFLOW_EXTENSION}"))
-                            .display()
-                    ),
-                    None,
-                );
+                refuse(inner, stem, &format!("cannot read {}: {e}", found.file.shown), None);
                 continue;
             }
         };
@@ -823,17 +885,13 @@ fn reload(inner: &Arc<Inner>) {
         }
         match check_workflow(stem, &text) {
             Ok(workflow) => accept(inner, workflow, text),
-            Err(error) => refuse(
-                inner,
-                stem,
-                &format!("{DIR}/{stem}.{WORKFLOW_EXTENSION}: {error}"),
-                Some(text),
-            ),
+            Err(error) => refuse(inner, stem, &format!("{}: {error}", found.file.shown), Some(text)),
         }
     }
 
     let gone: Vec<String> = {
-        let state = inner.state();
+        let mut state = inner.state();
+        state.inbox.files = present.iter().map(|found| (found.id.clone(), found.file.clone())).collect();
         let known = state
             .inbox
             .read_text
@@ -841,7 +899,7 @@ fn reload(inner: &Arc<Inner>) {
             .chain(state.inbox.workflows.keys())
             .chain(state.inbox.errors.keys());
         let mut gone: Vec<String> = known
-            .filter(|id| !present.iter().any(|(stem, _)| stem == *id))
+            .filter(|id| !present.iter().any(|found| found.id == **id))
             .cloned()
             .collect();
         gone.sort();
@@ -851,6 +909,17 @@ fn reload(inner: &Arc<Inner>) {
     for stem in gone {
         remove(inner, &stem);
     }
+
+    let mut problems = clashes;
+    {
+        let state = inner.state();
+        for (id, error) in &state.inbox.errors {
+            if let Some(plugin) = state.inbox.files.get(id).and_then(|file| file.plugin.clone()) {
+                problems.push((plugin, Piece::Workflow(id).job(), error.clone()));
+            }
+        }
+    }
+    plugins::set_piece_problems(inner, "workflow:", problems);
 }
 
 /// A workflow text in full: it parses, its wires make a graph, and every script compiles. The poller compiles the scripts again for its
@@ -862,8 +931,9 @@ fn check_workflow(id: &str, text: &str) -> Result<Workflow, String> {
 }
 
 /// In the data home, not beside the workflow: the workflow folder can be read-only or synced to other machines, whose own reads may differ.
+/// A plugin's `<plugin>:<stem>` is `<plugin>--<stem>.error`, because `:` is not valid in a Windows file name.
 fn error_file(inner: &Inner, stem: &str) -> PathBuf {
-    inner.options.paths.data_home.join(DIR).join(format!("{stem}.error"))
+    inner.options.paths.data_home.join(DIR).join(format!("{}.error", stem.replace(':', "--")))
 }
 
 fn accept(inner: &Arc<Inner>, workflow: Workflow, text: String) {
@@ -915,10 +985,11 @@ fn refuse(inner: &Arc<Inner>, stem: &str, error: &str, text: Option<String>) {
     if let Some(text) = text {
         state.inbox.read_text.insert(stem.to_owned(), text);
     }
+    let file = state.inbox.files.get(stem).map_or_else(|| format!("{DIR}/{stem}.{WORKFLOW_EXTENSION}"), |file| file.shown.clone());
     state.hub.publish(
         Topic::Config,
         "config.invalid",
-        json!({ "file": format!("{DIR}/{stem}.{WORKFLOW_EXTENSION}"), "error": error }),
+        json!({ "file": file, "error": error }),
     );
     state.hub.publish(
         Topic::Inbox,
@@ -956,8 +1027,31 @@ fn forget(state: &mut State, stem: &str) {
 
 // ---- workflow ops ------------------------------------------------------------
 
-fn workflow_file(inner: &Inner, id: &str) -> PathBuf {
-    dir(inner).join(format!("{id}.{WORKFLOW_EXTENSION}"))
+/// Where workflow `id` is, or where a new one goes: the file the loader read it from, else the machine's folder for a bare id and the
+/// plugin's `workflows/` for `<plugin>:<stem>`. None for a plugin that offers no workflow folder. Never call it with the state locked.
+fn locate(inner: &Inner, id: &str) -> Option<WorkflowFile> {
+    if let Some(file) = inner.state().inbox.files.get(id) {
+        return Some(file.clone());
+    }
+    let (prefix, stem) = match id.split_once(':') {
+        Some((plugin, stem)) => (Some(plugin), stem),
+        None => (None, id),
+    };
+    folders(inner)
+        .into_iter()
+        .find(|folder| folder.prefix.as_deref() == prefix)
+        .map(|folder| WorkflowFile { path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")), shown: shown_path(&folder, stem), plugin: folder.plugin, writable: folder.writable })
+}
+
+/// The file of a workflow an op may change.
+fn writable_file(inner: &Inner, id: &str) -> Result<WorkflowFile, RpcError> {
+    let file = locate(inner, id).ok_or_else(|| no_workflow(id))?;
+    if !file.writable {
+        let plugin = file.plugin.as_deref().unwrap_or("another collection");
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id} belongs to plugin {plugin}, which ktrlr does not edit: it is in another collection or at an outside path; nothing changed"))
+            .hint("edit the file in the plugin's own folder"));
+    }
+    Ok(file)
 }
 
 fn invalid_workflow(error: impl Into<String>) -> RpcError {
@@ -1090,13 +1184,13 @@ fn workflow_create(
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(workflow_file(inner, &id));
+        .open(folder.join(format!("{id}.{WORKFLOW_EXTENSION}")));
     if file.is_err() {
         id = ::inbox::new_workflow_id();
         file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(workflow_file(inner, &id));
+            .open(folder.join(format!("{id}.{WORKFLOW_EXTENSION}")));
     }
     let mut file = file.map_err(|e| {
         RpcError::new(
@@ -1128,7 +1222,8 @@ fn workflow_delete(
     if !workflow::valid_id(id) {
         return Err(no_workflow(id));
     }
-    match std::fs::remove_file(workflow_file(inner, id)) {
+    let file = writable_file(inner, id)?;
+    match std::fs::remove_file(&file.path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(no_workflow(id)),
         Err(e) => {
@@ -1168,7 +1263,7 @@ fn workflow_rename(
         return Err(no_workflow(id));
     }
     let title = input.title.trim();
-    let path = workflow_file(inner, id);
+    let path = writable_file(inner, id)?.path;
     let text = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             no_workflow(id)
@@ -1181,7 +1276,7 @@ fn workflow_rename(
     })?;
     let renamed = graph::rename_text(&text, title).map_err(invalid_workflow)?;
     // Same temporary name as `workflow.put`: the reload skips it and the watcher only reacts to `.yaml`.
-    let temporary = dir(inner).join(format!(".{id}.{WORKFLOW_EXTENSION}.tmp"));
+    let temporary = temporary_beside(&path);
     std::fs::write(&temporary, &renamed)
         .and_then(|()| std::fs::rename(&temporary, &path))
         .map_err(|e| {
@@ -1217,7 +1312,8 @@ pub(crate) fn start_machines(inner: &Inner, id: &str) -> BTreeSet<String> {
 pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
     {
         let _no_reload = lock(&inner.inbox.reloading);
-        let (from_file, to_file) = (workflow_file(inner, from), workflow_file(inner, to));
+        let from_file = locate(inner, from).ok_or_else(|| no_workflow(from))?.path;
+        let to_file = from_file.with_file_name(format!("{to}.{WORKFLOW_EXTENSION}"));
         if !from_file.is_file() {
             return Err(no_workflow(from));
         }
@@ -1253,6 +1349,12 @@ fn undo_inbox_rename(state: &mut State, from: &str, to: &str) {
     }
 }
 
+/// The temporary name starts with a dot and ends in `.tmp`: the reload skips it and the watcher only reacts to `.yaml`.
+fn temporary_beside(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.tmp"))
+}
+
 fn absolute_path(path: &std::path::Path) -> String {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned()
 }
@@ -1262,7 +1364,8 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
     if !workflow::valid_id(id) {
         return Err(no_workflow(id));
     }
-    let text = std::fs::read_to_string(workflow_file(inner, id)).map_err(|e| {
+    let path = locate(inner, id).ok_or_else(|| no_workflow(id))?.path;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             no_workflow(id)
         } else {
@@ -1309,7 +1412,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
     Ok(WorkflowGetOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
-        path: absolute_path(&workflow_file(inner, id)),
+        path: absolute_path(&path),
         text,
         error,
         graph,
@@ -1322,17 +1425,12 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
     let id = own_id(&input.workflow);
     let text = &input.text;
     check_workflow(id, text).map_err(invalid_workflow)?;
-    let folder = dir(inner);
-    std::fs::create_dir_all(&folder).map_err(|e| {
-        RpcError::new(
-            ErrorKind::Unavailable,
-            format!("cannot make the workflow folder: {e}"),
-        )
-    })?;
-    let path = workflow_file(inner, id);
+    let path = writable_file(inner, id)?.path;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
+    }
     let created = !path.exists();
-    // The temporary name starts with a dot and ends in `.tmp`: the reload skips it and the watcher only reacts to `.yaml`.
-    let temporary = folder.join(format!(".{id}.{WORKFLOW_EXTENSION}.tmp"));
+    let temporary = temporary_beside(&path);
     std::fs::write(&temporary, text)
         .and_then(|()| std::fs::rename(&temporary, &path))
         .map_err(|e| {
@@ -1493,8 +1591,14 @@ impl Drop for Watch {
     }
 }
 
-fn start_watch(inner: &Arc<Inner>) -> Option<Watch> {
-    let folder = dir(inner);
+/// The watched folders and the plan they came from.
+#[derive(Default)]
+pub(crate) struct Watches {
+    plan: Vec<Folder>,
+    by_folder: BTreeMap<PathBuf, Watch>,
+}
+
+fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
     let (tx, rx) = channel::<Signal>();
     let events = tx.clone();
     let reach = Arc::downgrade(inner);
@@ -1778,23 +1882,26 @@ impl ExecRuns {
     }
 }
 
-/// Watches the workflow folder while it exists. A machine that never made one watches nothing: every watch is a file-system event
-/// stream, and most daemons have no workflows. The folder is looked for on each turn of the poller instead, and a folder that goes
-/// takes its workflows with it.
+/// Watches each workflow folder that exists: the machine's own and each plugin's `workflows/`. A machine that never made one watches
+/// nothing: every watch is a file-system event stream, and most daemons have no workflows. The folders are looked for on each turn of
+/// the poller instead, and any change in the plan (a folder that came or went, a plugin added, renamed or removed) reads them all again.
 fn follow_folder(inner: &Arc<Inner>) {
-    let exists = dir(inner).is_dir();
-    let mut watch = lock(&inner.inbox.watch);
-    match (exists, watch.is_some()) {
-        (true, false) => {
-            reload(inner);
-            *watch = start_watch(inner);
-        }
-        (false, true) => {
-            *watch = None;
-            reload(inner);
-        }
-        _ => {}
+    let plan: Vec<Folder> = folders(inner).into_iter().filter(|folder| folder.path.is_dir()).collect();
+    let mut watches = lock(&inner.inbox.watch);
+    if watches.plan == plan {
+        return;
     }
+    watches.by_folder.retain(|path, _| plan.iter().any(|folder| folder.path == *path));
+    for folder in &plan {
+        if !watches.by_folder.contains_key(&folder.path)
+            && let Some(watch) = start_watch(inner, folder.path.clone())
+        {
+            watches.by_folder.insert(folder.path.clone(), watch);
+        }
+    }
+    watches.plan = plan;
+    drop(watches);
+    reload(inner);
 }
 
 /// Waits for a wake or `wait`. False when the daemon is gone.

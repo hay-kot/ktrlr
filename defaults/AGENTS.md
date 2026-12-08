@@ -3625,7 +3625,15 @@ makes an empty one and answers its generated id (`wf-3k9x0abq`); the file's
 `description:` says, in Markdown, what the workflow is for, and each node takes
 its own `description:` for the intent behind it: write both when you make or
 change a workflow, because that is what people read in the app. A file you
-add by hand with another name still loads, and its file name is its id. A
+add by hand with another name still loads, and its file name is its id.
+A plugin's workflows are the files in its `workflows/` folder, with ids
+`<plugin>:<stem>` (`ktrl workflow get lab:sweep`); the default plugin's keep
+bare ids, and a file in this folder wins a clash. They load whether the plugin
+is on or not (off, they start nothing), and each starts off on a machine until
+someone switches its job on (`ktrl plugin job set workflow:lab:sweep --on true`).
+Ops edit only plugins of your own collection that are folders: `workflow put`
+and `delete` on another collection's or an outside path's workflow are refused,
+so edit those files where they live. `piece rename` takes bare ids only. A
 `github` node polls a search through `gh`, so it uses the login `gh` has on that
 machine; wires send its items to `deliver` nodes, which name an inbox by id:
 
@@ -3721,8 +3729,10 @@ the one before it is archived.
 An unknown key or node type is an error. The daemon reads edits live. A
 file it refuses leaves the last good workflow running, writes the reason to
 `workflows/<id>.error` in the data home (`~/.local/share/ktrlr`, never beside
-the workflow, which can be read-only or synced) and sends `config.invalid`
-with `file` set to `workflows/<id>.yaml`; a good file removes the `.error`
+the workflow, which can be read-only or synced; a plugin's is
+`<plugin>--<stem>.error`) and sends `config.invalid` with `file` set to
+`workflows/<id>.yaml` (a plugin's file by its path); a plugin's bad file also
+shows as a `piece` problem on the plugin in `plugin list`. A good file removes the `.error`
 file and sends `workflow.changed`. `workflow.list` shows the same reason as
 the workflow's `error`.
 

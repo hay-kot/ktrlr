@@ -14,6 +14,9 @@ pub mod kind {
     pub const RESERVED: &str = "reserved";
     /// A job of the plugin failed. The daemon sets these at run time; this crate never does.
     pub const JOB: &str = "job";
+    /// One of the plugin's piece files does not load (a workflow that does not parse, or whose id another file holds). The daemon sets
+    /// these when it reads the files; this crate never does.
+    pub const PIECE: &str = "piece";
 }
 
 /// What is wrong with a collection, a plugin entry or one of a plugin's pieces.

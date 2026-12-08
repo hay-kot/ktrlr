@@ -30,6 +30,9 @@ fn rename(inner: &Arc<Inner>, input: &PieceRenameIn) -> Result<PieceRenameOut, R
         return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} is already the {}'s id", input.kind.as_str())));
     }
     if input.kind == PieceKind::Workflow {
+        if from.contains(':') || to.contains(':') {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} to {to:?}: piece rename changes the ids of the default plugin's workflows; a plugin's workflow keeps its file's name")).hint("rename the file in the plugin's workflows/ folder"));
+        }
         if !workflow::valid_id(to) {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{to:?} is not a workflow id: use letters, digits, '-', '_' and '.'")));
         }

@@ -65,6 +65,8 @@ struct View {
     defaults: Defaults,
     /// A job that failed, by plugin and piece. Part of the rows, set by the part of the daemon that runs the job.
     job_problems: BTreeMap<(String, String), String>,
+    /// A piece file that does not load, by plugin and piece. The loader of that kind of piece replaces all of its own at once.
+    piece_problems: BTreeMap<(String, String), String>,
     /// The rows as the last `plugin.changed` (or the first read) saw them.
     published: Option<String>,
 }
@@ -174,8 +176,44 @@ fn owner_of_in(view: &View, piece: Piece) -> Option<String> {
     match piece {
         Piece::Schedule { workspace, .. } if Path::new(workspace).is_absolute() => None,
         Piece::Schedule { workspace, .. } if workspace.contains(':') => workspace.split_once(':').map(|(plugin, _)| plugin.to_owned()),
+        Piece::Workflow(id) if id.contains(':') => id.split_once(':').map(|(plugin, _)| plugin.to_owned()),
         Piece::Workflow(_) | Piece::Schedule { .. } => default_in(view),
     }
+}
+
+/// A folder of workflow files: `workflows/` of a plugin.
+pub(crate) struct WorkflowFolder {
+    /// The plugin, and None for the default plugin, whose workflows keep bare ids.
+    pub prefix: Option<String>,
+    pub plugin: String,
+    pub folder: PathBuf,
+    /// Ops may write here: a folder plugin of this machine's own collection. Another collection's checkout and an outside path stay as
+    /// their owner left them.
+    pub writable: bool,
+}
+
+/// The plugin folder of workflow files.
+pub(crate) const PLUGIN_WORKFLOWS: &str = "workflows";
+
+/// The `workflows/` folder of every plugin this machine lists, switched on or not: a switched-off plugin's workflows stay loaded and
+/// stopped (`stopped`), so switching it off and on keeps their script state. A plugin that does not load has none.
+pub(crate) fn workflow_folders(inner: &Inner) -> Vec<WorkflowFolder> {
+    let view = lock(&inner.plugins.view);
+    let default = default_in(&view);
+    view.registry
+        .plugins
+        .iter()
+        .filter(|plugin| plugin.loadable)
+        .map(|plugin| {
+            let is_default = plugin.origin == ::plugins::Origin::Mine && default.as_deref() == Some(plugin.name.as_str());
+            WorkflowFolder {
+                prefix: (!is_default).then(|| plugin.name.clone()),
+                plugin: plugin.name.clone(),
+                folder: plugin.folder.join(PLUGIN_WORKFLOWS),
+                writable: plugin.origin == ::plugins::Origin::Mine && plugin.entry.get("path").is_none(),
+            }
+        })
+        .collect()
 }
 
 /// Where a job stands on this machine.
@@ -240,6 +278,22 @@ pub(crate) fn report_job(inner: &Inner, piece: Piece, panic: Option<String>) {
     }
 }
 
+/// Replaces the load problems of every piece whose id starts with `prefix` (`workflow:`) with `problems`: (plugin, piece, message).
+/// Like `set_job_problem` it never takes the state lock, and a call that changes nothing wakes nothing.
+pub(crate) fn set_piece_problems(inner: &Inner, prefix: &str, problems: Vec<(String, String, String)>) {
+    let changed = {
+        let mut view = lock(&inner.plugins.view);
+        let next: BTreeMap<(String, String), String> = problems.into_iter().map(|(plugin, piece, message)| ((plugin, piece), message)).collect();
+        let before: BTreeMap<(String, String), String> = view.piece_problems.iter().filter(|((_, piece), _)| piece.starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        view.piece_problems.retain(|(_, piece), _| !piece.starts_with(prefix));
+        view.piece_problems.extend(next.clone());
+        before != next
+    };
+    if changed {
+        wake(inner);
+    }
+}
+
 /// Sets, or with `None` clears, the problem of one job of a plugin. It shows on the plugin's rows with kind `job` and the piece's name.
 /// It never takes the state lock, so a loader may call it while it holds that lock; the reload thread publishes the change. A call that
 /// changes nothing wakes nothing, because every run of every job that works clears its problem.
@@ -296,6 +350,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     let enabled = is_enabled(view, plugin);
     let mut problems: Vec<PluginProblem> = plugin.problems.iter().map(to_row_problem).collect();
     if plugin.loadable {
+        problems.extend(view.piece_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| to_row_problem(&Problem::new(kind::PIECE, message.clone()).piece(piece.clone()))));
         problems.extend(view.job_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| to_row_problem(&Problem::new(kind::JOB, message.clone()).piece(piece.clone()))));
     }
     let state = if !plugin.loadable {
