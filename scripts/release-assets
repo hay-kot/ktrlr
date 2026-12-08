@@ -1,0 +1,48 @@
+#!/bin/bash
+# Checks that a published release has every asset an install or an update
+# needs. `just release` uploads the macOS ones from the Mac; the Linux ones
+# come later from .github/workflows/release-platforms.yml, which can fail on
+# its own (t-jpltkevt), and then `ktrl machine update` on Linux has no target.
+#
+#   scripts/release-assets <tag>
+#
+# Exit: 0 every asset is there and latest.json names each platform,
+# 1 something is missing and release-platforms has finished for the tag,
+# 3 something is missing but release-platforms is still running or queued.
+# Prints one line: OK, MISSING or PENDING, then the details.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tag=${1:?usage: scripts/release-assets <tag>}
+want=(changelog.md install.sh latest.json ktrlr-macos-aarch64.tar.gz
+  ktrl-linux-x86_64 ktrl-linux-aarch64 ktrlr-linux-x86_64.tar.gz ktrlr-linux-aarch64.tar.gz)
+
+have=$(gh release view "$tag" --json assets -q '.assets[].name')
+missing=()
+for name in "${want[@]}"; do
+  grep -qx "$name" <<<"$have" || missing+=("$name")
+done
+
+if [ ${#missing[@]} = 0 ]; then
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  gh release download "$tag" -p latest.json -D "$scratch" >/dev/null
+  jq -e '.targets["macos-aarch64"].url and .targets["linux-x86_64"].url and .targets["linux-aarch64"].url
+    and .ktrl["linux-x86_64"].url and .ktrl["linux-aarch64"].url' "$scratch/latest.json" >/dev/null \
+    || missing+=("latest.json entries")
+fi
+
+run=$(gh run list -w release-platforms.yml --branch "$tag" -L 1 --json databaseId,status,conclusion,url \
+  -q '.[0] | "\(.status) \(.conclusion) \(.url)"' 2>/dev/null || true)
+
+if [ ${#missing[@]} = 0 ]; then
+  echo "OK: $tag has all ${#want[@]} assets"
+  exit 0
+fi
+case $run in
+  queued* | in_progress* | waiting* | pending* | requested*)
+    echo "PENDING: $tag lacks ${missing[*]}; release-platforms is $run"
+    exit 3 ;;
+esac
+echo "MISSING: $tag lacks ${missing[*]}; release-platforms: ${run:-no run}"
+exit 1

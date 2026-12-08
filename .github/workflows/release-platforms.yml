@@ -141,6 +141,49 @@ jobs:
           echo "${{ matrix.zig_sha256 }}  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      # Ghostty's Zig packages come from codeberg and other hosts that answer
+      # 500, 504 or time out now and then, and one bad answer fails the build
+      # and leaves the release without Linux assets (t-jpltkevt: v0.1.162,
+      # 165, 166 and 170). So they are fetched before Package, with retries,
+      # into vendor/ghostty/zig-pkg, where the build in ghostty-sys finds them
+      # and fetches nothing. The fetch is inline, not a script, because a
+      # rerun for an old tag runs this file against that tag's checkout.
+      #
+      # The cache skips the fetch, but GitHub scopes a cache to the ref that
+      # saved it plus the default branch: a release run saves under its tag,
+      # where no later release reads it. Only a build-only dispatch on main
+      # (`gh workflow run release-platforms.yml -f ref=main`) seeds a cache
+      # that every release restores; do one after a ghostty bump.
+      - name: Ghostty commit
+        id: ghostty
+        run: echo "sha=$(git -C vendor/ghostty rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Restore Zig packages
+        id: zig-pkg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ghostty/zig-pkg
+          key: ghostty-zig-pkg-v1-linux-${{ matrix.arch }}-zig${{ env.ZIG_VERSION }}-${{ steps.ghostty.outputs.sha }}
+      - name: Fetch Zig packages
+        if: steps.zig-pkg.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        # The same zig build as crates/ghostty-sys/build.rs; keep the flags in
+        # step. `zig build --fetch=needed` misses the lazy packages this build
+        # uses, and --fetch=all pulls about 40 (540 MB) that it never uses.
+        run: |
+          cd vendor/ghostty
+          for attempt in 1 2 3 4 5; do
+            zig build -Demit-lib-vt -Demit-xcframework=false -Doptimize=ReleaseFast \
+              "-Dtarget=${{ matrix.arch }}-linux-gnu" \
+              --prefix "$RUNNER_TEMP/ghostty-out" --cache-dir "$RUNNER_TEMP/ghostty-cache" && exit 0
+            [ "$attempt" = 5 ] && exit 1
+            echo "::warning::zig build of ghostty failed (attempt $attempt), retrying in $((attempt * 60))s"
+            sleep $((attempt * 60))
+          done
+      - if: steps.zig-pkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ghostty/zig-pkg
+          key: ${{ steps.zig-pkg.outputs.cache-primary-key }}
       - name: Package
         run: scripts/package
       - name: Check it is this ref's app
