@@ -30,6 +30,10 @@ pub struct WorkflowEntry {
     pub node_errors: Vec<String>,
     /// The newest poll of any of its nodes, in milliseconds since the Unix epoch.
     pub last_poll_at: Option<i64>,
+    /// The soonest due time of its `cron` sources, as the daemon writes it.
+    pub next_due: Option<String>,
+    /// The `chat` and `session` nodes a cron feeds, which Run now starts.
+    pub run_nodes: Vec<String>,
     pub tags: Vec<String>,
 }
 
@@ -50,12 +54,17 @@ impl WorkflowEntry {
         })
     }
 
-    /// The row's tooltip: the problem, else when it last polled. None before any poll, so a new workflow's row has no tooltip.
+    /// The row's tooltip: the problem, else when it last polled and when a cron is next due. None before any poll of a workflow
+    /// without a cron, so a new workflow's row has no tooltip.
     pub fn note(&self, now_ms: i64) -> Option<String> {
         self.problem().or_else(|| {
-            let polled = self.last_poll_at?;
-            let ago = time::ago_at(polled.div_euclid(1000), now_ms.div_euclid(1000));
-            Some(if ago == "now" { "Last polled just now".to_owned() } else { format!("Last polled {ago} ago") })
+            let polled = self.last_poll_at.map(|polled| match time::ago_at(polled.div_euclid(1000), now_ms.div_euclid(1000)).as_str() {
+                "now" => "Last polled just now".to_owned(),
+                ago => format!("Last polled {ago} ago"),
+            });
+            let next = self.next_due.as_deref().map(|at| format!("Next due {}", time::local_date_time(at)));
+            let lines: Vec<String> = polled.into_iter().chain(next).collect();
+            (!lines.is_empty()).then(|| lines.join("\n"))
         })
     }
 }
@@ -86,6 +95,9 @@ impl Listing {
                         error: non_empty(w, "error"),
                         node_errors: mine.iter().filter_map(|s| Some(format!("{}: {}", text(s, "node"), non_empty(s, "error")?))).collect(),
                         last_poll_at: mine.iter().filter_map(|s| s["last_poll_at"].as_i64()).max(),
+                        // RFC 3339 UTC stamps order as text.
+                        next_due: mine.iter().filter_map(|s| s["next"][0].as_str()).min().map(str::to_owned),
+                        run_nodes: mine.iter().filter(|s| s["runs_now"].as_bool() == Some(true)).map(|s| text(s, "node").to_owned()).collect(),
                         tags: crate::session_tags::tags_of(&w["tags"]),
                         id: if id.contains('/') { id } else { format!("{machine}/{id}") },
                         machine,
@@ -258,6 +270,11 @@ impl WorkflowsPanel {
 
     pub fn title_of(&self, workflow: &str) -> Option<String> {
         self.listing.as_ref()?.workflows.iter().find(|w| w.id == workflow).map(|w| w.title.clone())
+    }
+
+    /// The nodes of `workflow` that Run now starts.
+    pub fn run_nodes_of(&self, workflow: &str) -> Vec<String> {
+        self.listing.as_ref().and_then(|listing| listing.workflows.iter().find(|w| w.id == workflow)).map(|w| w.run_nodes.clone()).unwrap_or_default()
     }
 
     /// The strip's lines: the machines that do not answer, or the whole call's failure when no machine answered.
@@ -436,13 +453,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cron_workflow_lists_its_run_now_nodes_and_its_soonest_due_time() {
+        let reply: Value = serde_json::from_str(
+            r#"{"machines": [], "workflows": [{"id": "box/wf-m", "machine": "box", "title": "Mornings", "error": null}], "sources": [
+                {"id": "box/wf-m/late", "machine": "box", "workflow": "wf-m", "node": "late", "kind": "cron", "last_poll_at": null, "error": null, "next": ["2026-12-08T17:00:00Z"]},
+                {"id": "box/wf-m/early", "machine": "box", "workflow": "wf-m", "node": "early", "kind": "cron", "last_poll_at": null, "error": null, "next": ["2026-12-08T15:00:00Z", "2026-12-09T15:00:00Z"]},
+                {"id": "box/wf-m/triage", "machine": "box", "workflow": "wf-m", "node": "triage", "kind": "chat", "last_poll_at": null, "error": null, "runs_now": true},
+                {"id": "box/wf-m/log", "machine": "box", "workflow": "wf-m", "node": "log", "kind": "deliver", "last_poll_at": null, "error": null}]}"#,
+        )
+        .unwrap();
+        let listing = Listing::from_reply(&reply);
+        let mornings = entry(&listing, "box/wf-m");
+        assert_eq!((mornings.run_nodes.clone(), mornings.next_due.as_deref()), (vec!["triage".to_owned()], Some("2026-12-08T15:00:00Z")));
+        let note = mornings.note(0).unwrap();
+        assert!(note.starts_with("Next due ") && !note.contains("Last polled"), "a cron before its first poll still says when it is due: {note}");
+        let plain = entry(&Listing::from_reply(&super::tests::reply()), "local/wf-triage").clone();
+        assert!(plain.run_nodes.is_empty() && plain.next_due.is_none(), "a workflow without a cron has neither");
+    }
+
+    #[test]
     fn the_tooltip_says_the_error_else_the_last_poll() {
         let listing = Listing::from_reply(&reply());
         let now = 5000 + 3 * 60_000;
         assert_eq!(entry(&listing, "local/wf-triage").note(now).as_deref(), Some("Last polled 3m ago"));
         assert_eq!(entry(&listing, "local/wf-triage").note(5000 + 10_000).as_deref(), Some("Last polled just now"));
         assert_eq!(entry(&listing, "local/wf-alpha").note(now).as_deref(), Some("bad wire"));
-        let fresh = WorkflowEntry { id: "local/wf-new".into(), machine: "local".into(), title: "New".into(), error: None, node_errors: vec![], last_poll_at: None, tags: vec![] };
+        let fresh = WorkflowEntry { id: "local/wf-new".into(), machine: "local".into(), title: "New".into(), error: None, node_errors: vec![], last_poll_at: None, next_due: None, run_nodes: vec![], tags: vec![] };
         assert_eq!(fresh.note(now), None, "a workflow that never polled has no tooltip");
     }
 

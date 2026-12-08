@@ -1155,14 +1155,24 @@ impl AppWindow {
         if let Some(bounds) = anchor {
             ktrlr_shell::clicked::set(bounds);
         }
-        let spec = items_menu(&[
+        let run_nodes = self.workflows_panel.as_ref().map(|(panel, _)| panel.read(cx).run_nodes_of(workflow)).unwrap_or_default();
+        let mut rows = vec![
             ("Edit...".to_owned(), "square-pen", "workflow.edit", json!({ "workflow": workflow }), false),
             ("Open in editor".to_owned(), "file-text", "file.edit", json!({ "workflow": workflow }), false),
             ("Refresh".to_owned(), "rotate-ccw", "inbox.refresh", json!({ "workflow": workflow }), false),
+        ];
+        let single = run_nodes.len() == 1;
+        rows.extend(run_nodes.into_iter().map(|node| {
+            let label = if single { "Run now".to_owned() } else { format!("Run {node} now") };
+            (label, "play", "workflow.run", json!({ "workflow": workflow, "node": node }), false)
+        }));
+        rows.extend([
+
             ("Move to plugin...".to_owned(), "folder", "workflow.to_plugin", json!({ "workflow": workflow }), true),
             ("Copy to plugin...".to_owned(), "files", "workflow.to_plugin", json!({ "workflow": workflow, "copy": true }), false),
             ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
         ]);
+        let spec = items_menu(&rows);
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 

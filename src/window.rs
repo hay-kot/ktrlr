@@ -7597,6 +7597,18 @@ impl AppWindow {
                 let r = self.delete_workflow(&workflow, a.get("confirmed").and_then(Value::as_bool) == Some(true), person, window, cx);
                 self.answer(r);
             }
+            "workflow.run" => {
+                let (Some(workflow), Some(node)) = (Self::owned(a, "workflow"), Self::owned(a, "node")) else { return self.fail("workflow.run needs workflow and node") };
+                cx.spawn_in(window, async move |this, cx| {
+                    let params = json!({ "workflow": workflow, "node": node });
+                    let result = cx.background_executor().spawn(async move { crate::daemon::call("workflow.run", params) }).await;
+                    if let Err(e) = result {
+                        let _ = this.update_in(cx, |this, window, cx| this.command_error("workflow.run", &e.message, window, cx));
+                    }
+                })
+                .detach();
+                self.answer(Ok(json!({ "starting": true })));
+            }
             "inbox.refresh" => {
                 // The daemon refreshes only this machine without a target, so a refresh of everything names every machine that answers.
                 let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "workflow").filter(|v| !v.is_empty())) {

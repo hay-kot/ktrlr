@@ -3901,7 +3901,8 @@ wires:
   node's row in `workflow list` sources, and it is not tried again.
 - `workflow preview` lists what would reach the node and starts nothing.
 - `ktrl workflow run <workflow> <node>` starts a node that a `cron` feeds now,
-  for testing it (Run now in the workflow's menu).
+  for testing it. Run now in a workflow row's menu, the window's `workflow.run`
+  command, does the same and lists only the nodes a cron feeds.
 
 A `session` node starts a code session the same way: once per message `id`,
 nothing at its first poll, at most `max_live` live, a `workflow.start` run per

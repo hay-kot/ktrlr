@@ -34,7 +34,7 @@
 
 #### Features
 
-- [UI coming] Run now for a workflow's `chat` or `session` node that a `cron` source feeds: `ktrl workflow run <workflow> <node>` starts it at once with the cron's message for this minute, even when the workflow is off or the node is at `max_live`. `ktrl workflow list` shows each cron's next three due times.
+- Run now for a workflow's `chat` or `session` node that a `cron` source feeds: Run now in the workflow row's menu, or `ktrl workflow run <workflow> <node>`, starts it at once with the cron's message for this minute, even when the workflow is off or the node is at `max_live`. The row's tooltip says when its cron is next due, and `ktrl workflow list` shows each cron's next three due times.
 
 #### Fixes
 
