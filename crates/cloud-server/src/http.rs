@@ -11,8 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
-    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, Document, DocumentKind,
-    DocumentPush, DocumentPushed, Health, SearchHit, Share, ShareCreate, SharedDocument,
+    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, DocumentKind, DocumentList,
+    DocumentPush, DocumentPushed, Health, SearchHit, ShareCreate, ShareList, SharedDocument,
     SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate,
     TokenCreated, Version, Viewer,
 };
@@ -27,7 +27,7 @@ use crate::guard::{Limiter, client_ip, limit_key};
 use crate::live::{Change, Hub};
 use crate::search::{DEFAULT_LIMIT, MAX_QUERY};
 use crate::shares;
-use crate::store::{self, Store};
+use crate::store::{self, PageAt, Store};
 use crate::threads::{Actor, Doc};
 use crate::usercontent::{self, FrameFor, FrameKey};
 
@@ -77,6 +77,11 @@ pub struct Limits {
     pushes_per_account: Limiter,
     /// Comment writes: a conversation is quicker than account changes, so its budget is per minute.
     comments_per_account: Limiter,
+    /// Reads that anyone with a link can make, and the thread and search reads behind them, all under the store's
+    /// one lock: per client address, so one reader cannot slow everyone (audit M7).
+    reads_per_client: Limiter,
+    /// Search costs more than a read and grows with the whole index (audit L3).
+    searches_per_account: Limiter,
 }
 
 impl Default for Limits {
@@ -91,6 +96,8 @@ impl Default for Limits {
             writes_per_account: Limiter::new(60, HOUR_MS),
             pushes_per_account: Limiter::new(600, HOUR_MS),
             comments_per_account: Limiter::new(30, 60 * 1000),
+            reads_per_client: Limiter::new(300, 60 * 1000),
+            searches_per_account: Limiter::new(60, 60 * 1000),
         }
     }
 }
@@ -344,6 +351,7 @@ impl From<AuthError> for ApiFail {
             AuthError::Invalid(_) => StatusCode::BAD_REQUEST,
             AuthError::NotFound(_) => StatusCode::NOT_FOUND,
             AuthError::Conflict(_) => StatusCode::CONFLICT,
+            AuthError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AuthError::Internal(e) => {
                 tracing::error!(error = %format!("{e:#}"), "request failed");
                 return ApiFail::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
@@ -686,7 +694,9 @@ async fn push_document(
     documents::check(&push)?;
     let store = state.store.clone();
     let account = principal.account.id.clone();
-    let pushed = blocking(move || Ok(store.push_document(&principal.account.id, &push)?)).await?;
+    let quota = state.config.borrow().quota;
+    let pushed =
+        blocking(move || store.push_document(&principal.account.id, &push, &quota)).await?;
     if pushed.changed {
         state.live.send(&pushed.document.id, Change::Document);
     }
@@ -706,15 +716,46 @@ async fn push_document(
     Ok((status, Json(body)).into_response())
 }
 
+/// `?limit=&after=` on a listing. Each listing has its own default and ceiling.
+#[derive(serde::Deserialize)]
+struct PageParams {
+    limit: Option<usize>,
+    after: Option<String>,
+}
+
+impl PageParams {
+    fn at(self, default: usize, max: usize) -> PageAt {
+        PageAt {
+            limit: self.limit.unwrap_or(default).clamp(1, max),
+            after: self.after.filter(|a| !a.is_empty()),
+        }
+    }
+}
+
+type PageQuery = Result<Query<PageParams>, axum::extract::rejection::QueryRejection>;
+
+fn page_at(params: PageQuery, default: usize, max: usize) -> ApiResult<PageAt> {
+    let Query(params) = params.map_err(|e| ApiFail::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    Ok(params.at(default, max))
+}
+
+const DOCUMENTS_PAGE: (usize, usize) = (100, 200);
+const SHARES_PAGE: (usize, usize) = (100, 200);
+const THREADS_PAGE: (usize, usize) = (50, 100);
+
 async fn list_documents(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> ApiResult<Json<Vec<Document>>> {
+    params: PageQuery,
+) -> ApiResult<Json<DocumentList>> {
     let principal = state.principal(&headers).await?;
+    let page = page_at(params, DOCUMENTS_PAGE.0, DOCUMENTS_PAGE.1)?;
     let store = state.store.clone();
-    Ok(Json(
-        blocking(move || Ok(store.documents(&principal.account.id)?)).await?,
-    ))
+    let listed = blocking(move || store.documents(&principal.account.id, &page)).await?;
+    Ok(Json(DocumentList {
+        documents: listed.items,
+        next: listed.next,
+    }))
 }
 
 /// Another account's document answers like a missing one, so an id says nothing about who owns it.
@@ -795,13 +836,17 @@ async fn unshare_document(
 async fn list_shares(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> ApiResult<Json<Vec<Share>>> {
+    params: PageQuery,
+) -> ApiResult<Json<ShareList>> {
     let principal = state.principal(&headers).await?;
+    let page = page_at(params, SHARES_PAGE.0, SHARES_PAGE.1)?;
     let store = state.store.clone();
     let now = state.now();
-    Ok(Json(
-        blocking(move || Ok(store.shares(&principal.account.id, now)?)).await?,
-    ))
+    let listed = blocking(move || store.shares(&principal.account.id, now, &page)).await?;
+    Ok(Json(ShareList {
+        shares: listed.items,
+        next: listed.next,
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -814,10 +859,16 @@ struct SearchParams {
 /// A read token may search: it may read every document it finds anyway.
 async fn search(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     params: Result<Query<SearchParams>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Response> {
+    state.limit(
+        &state.limits.reads_per_client,
+        &state.client(peer, &headers),
+    )?;
     let principal = state.principal(&headers).await?;
+    state.limit(&state.limits.searches_per_account, &principal.account.id)?;
     let Query(params) = params.map_err(|e| ApiFail::new(StatusCode::BAD_REQUEST, e.body_text()))?;
     if params.q.len() > MAX_QUERY {
         return Err(ApiFail::new(
@@ -840,8 +891,14 @@ async fn search(
 /// all give the same 404, so the answer never tells a guesser which slugs once existed.
 async fn public_document(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<SharedDocument>> {
+    state.limit(
+        &state.limits.reads_per_client,
+        &state.client(peer, &headers),
+    )?;
     let store = state.store.clone();
     let auth = state.auth.clone();
     let now = state.now();
@@ -874,16 +931,10 @@ async fn thread_doc(
         let auth = state.auth.clone();
         let now = state.now();
         let found = blocking(move || {
-            let Some(read) = store.shared_document(&doc, now)? else {
+            let Some(found) = store.shared_doc(&doc, now)? else {
                 return Ok(None);
             };
-            Ok(auth.admits_owner(&read.account_id)?.map(|_| Doc {
-                owner_id: read.account_id,
-                document_id: read.document_id,
-                sha256: read.document.sha256,
-                kind: read.document.kind,
-                content: read.document.content,
-            }))
+            Ok(auth.admits_owner(&found.owner_id)?.map(|_| found))
         })
         .await?;
         return found.ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND));
@@ -925,6 +976,10 @@ async fn document_events(
 ) -> ApiResult<Response> {
     use axum::response::sse::{Event, KeepAlive, Sse};
 
+    state.limit(
+        &state.limits.reads_per_client,
+        &state.client(peer, &headers),
+    )?;
     let principal = state.principal(&headers).await.ok();
     let reached = thread_doc(&state, &route, doc.clone(), principal.as_ref()).await?;
     let key = match &principal {
@@ -989,10 +1044,17 @@ async fn document_events(
 /// still reads a link, as anyone would.
 async fn list_threads(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     route: MatchedPath,
     Path(doc): Path<String>,
+    params: PageQuery,
 ) -> ApiResult<Json<ThreadList>> {
+    state.limit(
+        &state.limits.reads_per_client,
+        &state.client(peer, &headers),
+    )?;
+    let page = page_at(params, THREADS_PAGE.0, THREADS_PAGE.1)?;
     let principal = state.principal(&headers).await.ok();
     let doc = thread_doc(&state, &route, doc, principal.as_ref()).await?;
     let viewer = principal
@@ -1006,11 +1068,12 @@ async fn list_threads(
     let store = state.store.clone();
     let anonymous = principal.is_none();
     let document_id = doc.document_id.clone();
-    let threads = blocking(move || Ok(store.threads(&document_id, anonymous)?)).await?;
+    let listed = blocking(move || store.threads(&document_id, anonymous, &page)).await?;
     Ok(Json(ThreadList {
         document_sha256: doc.sha256,
         viewer,
-        threads,
+        threads: listed.items,
+        next: listed.next,
     }))
 }
 

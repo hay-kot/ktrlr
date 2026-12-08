@@ -59,6 +59,8 @@ pub enum AuthError {
     NotFound(String),
     /// The thing changed under the request: read it again and retry.
     Conflict(String),
+    /// The request would take the account past a quota.
+    TooLarge(String),
     Internal(anyhow::Error),
 }
 
@@ -69,7 +71,8 @@ impl std::fmt::Display for AuthError {
             | AuthError::Forbidden(m)
             | AuthError::Invalid(m)
             | AuthError::NotFound(m)
-            | AuthError::Conflict(m) => f.write_str(m),
+            | AuthError::Conflict(m)
+            | AuthError::TooLarge(m) => f.write_str(m),
             AuthError::Internal(e) => write!(f, "{e:#}"),
         }
     }

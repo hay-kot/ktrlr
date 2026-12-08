@@ -828,7 +828,7 @@ async fn removing_a_policy_locks_out_its_sessions_and_tokens_at_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
-    use ktrlr_cloud_proto::{Document, DocumentKind, DocumentPush, DocumentPushed};
+    use ktrlr_cloud_proto::{DocumentKind, DocumentList, DocumentPush, DocumentPushed};
     use ktrlr_cloud_server::auth::Scope;
     use ktrlr_cloud_server::documents::sha256_hex;
 
@@ -902,10 +902,11 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
     assert_eq!(tampered.status, 400, "{}", tampered.body);
 
     let auth = format!("Bearer {pusher}");
-    let listed: Vec<Document> = client
+    let listed = client
         .get("/api/v1/documents", &[("Authorization", &auth)])
         .await
-        .json();
+        .json::<DocumentList>()
+        .documents;
     assert_eq!(listed.len(), 2);
     assert!(
         listed
@@ -913,10 +914,11 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
             .any(|d| d.id == made.document.id && d.machine == "box")
     );
     let auth = format!("Bearer {reader}");
-    let theirs: Vec<Document> = client
+    let theirs = client
         .get("/api/v1/documents", &[("Authorization", &auth)])
         .await
-        .json();
+        .json::<DocumentList>()
+        .documents;
     assert!(theirs.is_empty(), "an account lists only its own documents");
 
     let path = format!("/api/v1/documents/{}", made.document.id);
@@ -973,6 +975,7 @@ async fn search_finds_the_callers_documents_by_title_path_and_text() {
                     content: content.into(),
                     sha256: sha256_hex(content.as_bytes()),
                 },
+                &Default::default(),
             )
             .unwrap();
     }
@@ -1030,7 +1033,9 @@ async fn search_finds_the_callers_documents_by_title_path_and_text() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_share_link_reads_anonymously_until_revoked_expired_or_its_owner_is_locked_out() {
-    use ktrlr_cloud_proto::{DocumentKind, DocumentPush, DocumentPushed, Share, SharedDocument};
+    use ktrlr_cloud_proto::{
+        DocumentKind, DocumentPush, DocumentPushed, Share, ShareList, SharedDocument,
+    };
     use ktrlr_cloud_server::auth::Scope;
     use ktrlr_cloud_server::documents::sha256_hex;
 
@@ -1126,15 +1131,17 @@ async fn a_share_link_reads_anonymously_until_revoked_expired_or_its_owner_is_lo
     assert_eq!(again.slug, made.slug, "sharing again keeps the link");
     assert!(again.expires_at.is_some());
 
-    let listed: Vec<Share> = client
+    let listed = client
         .get("/api/v1/shares", &[("Authorization", &ada_read)])
         .await
-        .json();
+        .json::<ShareList>()
+        .shares;
     assert_eq!(listed, vec![again.clone()]);
-    let theirs: Vec<Share> = client
+    let theirs = client
         .get("/api/v1/shares", &[("Authorization", &bo)])
         .await
-        .json();
+        .json::<ShareList>()
+        .shares;
     assert!(theirs.is_empty());
 
     let public = format!("/api/v1/public/{}", made.slug);
@@ -2018,4 +2025,261 @@ async fn html_threads_anchor_in_the_page_text_and_follow_a_push() {
         .await
         .json();
     assert!(list.threads.iter().all(|t| t.outdated));
+}
+
+/// A push token for a new account, and the account's id.
+fn push_token(server: &Server, email: &str) -> (String, String) {
+    let account = server.store().create_account(email).unwrap();
+    let (secret, _) = server
+        .auth()
+        .mint_token(
+            &account.id,
+            "hub",
+            ktrlr_cloud_server::auth::Scope::Push,
+            "",
+        )
+        .unwrap();
+    (format!("Bearer {secret}"), account.id)
+}
+
+fn push_body(path: &str, content: &str) -> String {
+    serde_json::to_string(&ktrlr_cloud_proto::DocumentPush {
+        machine: "box".into(),
+        project: "shared".into(),
+        path: path.into(),
+        kind: ktrlr_cloud_proto::DocumentKind::Markdown,
+        title: None,
+        content: content.into(),
+        sha256: ktrlr_cloud_server::documents::sha256_hex(content.as_bytes()),
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_past_the_account_quota_answers_413_and_the_quota_reloads_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "quota": {"documents": 2, "bytes": 64}"#).await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let (ada, _) = push_token(&server, "ada@example.com");
+    let push = |path: &str, content: &str| {
+        let (client, ada, body) = (&client, ada.clone(), push_body(path, content));
+        async move {
+            client
+                .call(
+                    "PUT",
+                    "/api/v1/documents",
+                    &[("Authorization", &ada)],
+                    &body,
+                )
+                .await
+        }
+    };
+
+    assert_eq!(push("a.md", "# a").await.status, 201);
+    assert_eq!(push("b.md", "# b").await.status, 201);
+    let third = push("c.md", "# c").await;
+    assert_eq!(third.status, 413, "{}", third.body);
+    assert!(third.body.contains("at most 2 documents"), "{}", third.body);
+    // A replacement counts its new size in place of the old one.
+    assert_eq!(push("a.md", &"a".repeat(40)).await.status, 200);
+    let too_big = push("b.md", &"b".repeat(30)).await;
+    assert_eq!(too_big.status, 413, "{}", too_big.body);
+    assert!(too_big.body.contains("MiB"), "{}", too_big.body);
+    assert_eq!(
+        server
+            .store()
+            .documents(
+                &server
+                    .store()
+                    .account_by_email("ada@example.com")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                &ktrlr_cloud_server::store::PageAt::first(10)
+            )
+            .unwrap()
+            .items
+            .len(),
+        2,
+        "a refused push stores nothing"
+    );
+
+    write_config(
+        dir.path(),
+        &format!(
+            r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}, "quota": {{"documents": 3, "bytes": 1000}}}}"#
+        ),
+    );
+    eventually("the larger quota to apply", async || {
+        push("c.md", "# c").await.status == 201
+    })
+    .await;
+    assert_eq!(push("d.md", "# d").await.status, 413);
+
+    // A bad quota keeps the last good one.
+    write_config(
+        dir.path(),
+        &format!(r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}, "quota": {{"documents": 0}}}}"#),
+    );
+    eventually("the bad quota to be refused", async || {
+        std::fs::read_to_string(dir.path().join("cloud.error")).is_ok_and(|e| e.contains("quota"))
+    })
+    .await;
+    assert_eq!(server.config().quota.documents, 3);
+    assert_eq!(push("d.md", "# d").await.status, 413);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_link_reads_gets_429_for_that_client_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "trusted_proxies": ["127.0.0.1"]"#).await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let (ada, account) = push_token(&server, "ada@example.com");
+    let pushed: ktrlr_cloud_proto::DocumentPushed = client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push_body("plan.md", "# plan"),
+        )
+        .await
+        .json();
+    let (share, _) = server
+        .store()
+        .share_document(&account, &pushed.document.id, None, 0)
+        .unwrap()
+        .unwrap();
+    let read = format!("/api/v1/public/{}", share.slug);
+    let threads = format!("/api/v1/public/{}/threads", share.slug);
+
+    // 300 a minute for one client, across the link's document and thread routes. The bucket refills while the
+    // flood runs, so the first refusal comes a little after 300; alternating routes shows they share the budget,
+    // which alone would take about 600.
+    let mut sent = 0;
+    let flooded = loop {
+        let path = if sent % 2 == 0 { &read } else { &threads };
+        let r = client
+            .get(path, &[("X-Forwarded-For", "203.0.113.5")])
+            .await;
+        sent += 1;
+        if r.status != 200 {
+            break r;
+        }
+        assert!(sent <= 340, "no 429 after {sent} reads");
+    };
+    assert_eq!(flooded.status, 429, "{}", flooded.body);
+    assert!(
+        sent > 300,
+        "the first 300 reads go through: refused at {sent}"
+    );
+    assert!(flooded.header("retry-after").is_some());
+    let other = client
+        .get(&read, &[("X-Forwarded-For", "203.0.113.6")])
+        .await;
+    assert_eq!(other.status, 200, "another client keeps its own budget");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_shares_and_threads_list_in_pages() {
+    use ktrlr_cloud_proto::{DocumentList, ShareList, ThreadList};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let (ada, account) = push_token(&server, "ada@example.com");
+    let mut ids = Vec::new();
+    for path in ["a.md", "b.md", "c.md"] {
+        let pushed: ktrlr_cloud_proto::DocumentPushed = client
+            .call(
+                "PUT",
+                "/api/v1/documents",
+                &[("Authorization", &ada)],
+                &push_body(path, &format!("# {path}")),
+            )
+            .await
+            .json();
+        server
+            .store()
+            .share_document(&account, &pushed.document.id, None, 0)
+            .unwrap();
+        ids.push(pushed.document);
+    }
+    let get = |path: String| {
+        let (client, ada) = (&client, ada.clone());
+        async move { client.get(&path, &[("Authorization", &ada)]).await }
+    };
+    let after = |cursor: &str| cursor.replace(':', "%3A");
+
+    let first: DocumentList = get("/api/v1/documents?limit=2".into()).await.json();
+    assert_eq!(first.documents.len(), 2);
+    let next = first.next.expect("a second page");
+    let second: DocumentList = get(format!("/api/v1/documents?limit=2&after={}", after(&next)))
+        .await
+        .json();
+    assert_eq!((second.documents.len(), second.next), (1, None));
+    let mut seen: Vec<_> = first
+        .documents
+        .iter()
+        .chain(&second.documents)
+        .map(|d| d.id.clone())
+        .collect();
+    seen.sort();
+    let mut want: Vec<_> = ids.iter().map(|d| d.id.clone()).collect();
+    want.sort();
+    assert_eq!(seen, want, "every document once");
+    let whole: DocumentList = get("/api/v1/documents".into()).await.json();
+    assert_eq!((whole.documents.len(), whole.next), (3, None));
+
+    let first: ShareList = get("/api/v1/shares?limit=2".into()).await.json();
+    assert_eq!(first.shares.len(), 2);
+    let second: ShareList = get(format!(
+        "/api/v1/shares?limit=2&after={}",
+        after(&first.next.unwrap())
+    ))
+    .await
+    .json();
+    assert_eq!((second.shares.len(), second.next), (1, None));
+
+    let doc = &ids[0];
+    let thread_path = format!("/api/v1/documents/{}/threads", doc.id);
+    for n in 0..3 {
+        let made = client
+            .call(
+                "POST",
+                &thread_path,
+                &[("Authorization", &ada)],
+                &format!(
+                    r#"{{"document_sha256": "{}", "body": "note {n}"}}"#,
+                    doc.sha256
+                ),
+            )
+            .await;
+        assert_eq!(made.status, 201, "{}", made.body);
+    }
+    let first: ThreadList = get(format!("{thread_path}?limit=2")).await.json();
+    assert_eq!(first.threads.len(), 2);
+    let second: ThreadList = get(format!(
+        "{thread_path}?limit=2&after={}",
+        after(&first.next.unwrap())
+    ))
+    .await
+    .json();
+    assert_eq!((second.threads.len(), second.next), (1, None));
+    assert_eq!(second.threads[0].comments[0].body, "note 2", "oldest first");
+
+    for bad in [
+        "/api/v1/documents?after=nonsense",
+        "/api/v1/shares?after=x.y",
+    ] {
+        assert_eq!(get(bad.into()).await.status, 400, "{bad}");
+    }
+    server.stop().await;
 }

@@ -43,6 +43,28 @@ pub struct Config {
     /// Write each mail to the log instead of sending it, for development and screenshots. Never on a real server:
     /// anyone who reads the log can sign in as anyone.
     pub dev_log_mail: bool,
+    /// What one account may keep, so no account fills the disk for everyone (audit M6).
+    pub quota: Quota,
+}
+
+/// Per-account limits a push is held to. A push past one answers 413 and stores nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Quota {
+    /// The most documents an account keeps, from every machine together.
+    pub documents: u64,
+    /// The most bytes of document text an account keeps. Each document counts its full size, even when another
+    /// account pushed the same text.
+    pub bytes: u64,
+}
+
+impl Default for Quota {
+    fn default() -> Self {
+        Quota {
+            documents: 2_000,
+            bytes: 512 * 1024 * 1024,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -152,6 +174,7 @@ impl Default for Config {
             trusted_proxies: Vec::new(),
             smtp: None,
             dev_log_mail: false,
+            quota: Quota::default(),
         }
     }
 }
@@ -211,6 +234,9 @@ impl Config {
             }
         }
         self.proxies()?;
+        if self.quota.documents == 0 || self.quota.bytes == 0 {
+            return Err("quota.documents and quota.bytes are at least 1".into());
+        }
         if let Some(smtp) = &self.smtp {
             crate::mailer::check_smtp(smtp).map_err(|e| format!("smtp: {e}"))?;
         }

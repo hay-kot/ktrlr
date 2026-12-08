@@ -12,6 +12,7 @@ pub const MAX_LIMIT: usize = 50;
 /// The longest query the server takes, in bytes.
 pub const MAX_QUERY: usize = 200;
 const MAX_TERMS: usize = 8;
+const MIN_TERM_CHARS: usize = 2;
 
 /// Private-use characters that cannot reach the index (`indexable` drops them), so a match mark never comes from a
 /// document's own text.
@@ -23,7 +24,8 @@ const MARK_END: char = '\u{E001}';
 pub fn fts_query(text: &str) -> Option<String> {
     let terms: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
+        // A one-character prefix matches most of the index: it costs the most and finds nothing useful (audit L3).
+        .filter(|t| t.chars().count() >= MIN_TERM_CHARS)
         .take(MAX_TERMS)
         .map(|t| format!("\"{t}\"*"))
         .collect();
@@ -251,6 +253,7 @@ mod tests {
                     content: content.into(),
                     sha256: sha256_hex(content.as_bytes()),
                 },
+                &Default::default(),
             )
             .unwrap()
             .document

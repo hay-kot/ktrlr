@@ -302,6 +302,69 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where a listing page starts and how long it is. `after` is the `next` cursor of the page before.
+#[derive(Debug, Clone, Default)]
+pub struct PageAt {
+    pub limit: usize,
+    pub after: Option<String>,
+}
+
+impl PageAt {
+    pub fn first(limit: usize) -> PageAt {
+        PageAt { limit, after: None }
+    }
+
+    /// The cursor's sort key and row id. A cursor is `<key>.<id>`: ids hold no `.`, so the last one splits them.
+    pub(crate) fn after(&self) -> Result<Option<(&str, &str)>, crate::auth::AuthError> {
+        self.after
+            .as_deref()
+            .map(|c| {
+                c.rsplit_once('.')
+                    .filter(|(key, id)| !key.is_empty() && !id.is_empty())
+                    .ok_or_else(|| {
+                        crate::auth::AuthError::Invalid("after is not a page cursor".into())
+                    })
+            })
+            .transpose()
+    }
+
+    /// The cursor's sort key as unix milliseconds, for listings ordered by time.
+    pub(crate) fn after_ms(&self) -> Result<Option<(i64, &str)>, crate::auth::AuthError> {
+        self.after()?
+            .map(|(key, id)| {
+                key.parse::<i64>().map(|key| (key, id)).map_err(|_| {
+                    crate::auth::AuthError::Invalid("after is not a page cursor".into())
+                })
+            })
+            .transpose()
+    }
+
+    /// One more than the page holds, so a full page knows whether another follows.
+    pub(crate) fn fetch(&self) -> i64 {
+        self.limit as i64 + 1
+    }
+}
+
+/// One page of a listing, and the cursor of the next when there is one.
+#[derive(Debug, Clone)]
+pub struct Paged<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+
+impl<T> Paged<T> {
+    /// `rows` holds up to `limit + 1` items with each one's cursor.
+    pub(crate) fn from_rows(mut rows: Vec<(T, String)>, limit: usize) -> Paged<T> {
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = more.then(|| rows.last().map(|(_, c)| c.clone())).flatten();
+        Paged {
+            items: rows.into_iter().map(|(item, _)| item).collect(),
+            next,
+        }
+    }
+}
+
 /// `<prefix>-` and 10 lowercase base-32 characters, like ktrl's ids.
 pub(crate) fn new_id(prefix: &str) -> anyhow::Result<String> {
     const ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";

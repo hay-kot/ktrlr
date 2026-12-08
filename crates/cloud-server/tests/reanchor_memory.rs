@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ktrlr_cloud_proto::{Anchor, DocumentKind, DocumentPush, ThreadCreate};
 use ktrlr_cloud_server::documents::sha256_hex;
+use ktrlr_cloud_server::store::PageAt;
 use ktrlr_cloud_server::store::Store;
 use ktrlr_cloud_server::threads::Actor;
 
@@ -62,6 +63,7 @@ fn push(store: &Store, account: &str, content: &str) {
                 content: content.into(),
                 sha256: sha256_hex(content.as_bytes()),
             },
+            &Default::default(),
         )
         .unwrap();
 }
@@ -78,7 +80,12 @@ fn rewriting_every_other_line_under_an_anchored_thread_stays_under_64_mb() {
             token: None,
         };
         push(&store, &owner.id, &document(lines, false));
-        let id = store.documents(&owner.id).unwrap()[0].id.clone();
+        let id = store
+            .documents(&owner.id, &PageAt::first(1000))
+            .unwrap()
+            .items[0]
+            .id
+            .clone();
         let doc = store.owned_doc(&owner.id, &id).unwrap().unwrap();
         let quoted = lines as u32 + 3;
         store
@@ -113,7 +120,10 @@ fn rewriting_every_other_line_under_an_anchored_thread_stays_under_64_mb() {
             extra / (1024 * 1024)
         );
 
-        let thread = &store.threads(&id, false).unwrap()[0];
+        let thread = &store
+            .threads(&id, false, &PageAt::first(1000))
+            .unwrap()
+            .items[0];
         let anchor = thread.anchor.as_ref().unwrap();
         assert_eq!(
             (anchor.start_line, thread.outdated),

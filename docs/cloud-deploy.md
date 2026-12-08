@@ -64,6 +64,10 @@ Comments work on HTML documents as on Markdown: select text in the page and pres
 
 The server reloads `data/cloud.json` while it runs: edit the file and the change applies at once. A bad edit keeps the last good settings and writes the reason into `data/cloud.error`. `docker compose logs -f cloud` shows both.
 
+`quota` caps what one account keeps, so no account fills the disk for everyone: `{"documents": 2000, "bytes": 536870912}` (2,000 documents and 512 MiB of document text) unless you set it. A push past either answers 413 and stores nothing; raise the numbers in `cloud.json` and the next push goes through.
+
+The server also limits reads, with fixed numbers: 300 a minute per client address over link reads, thread lists, live streams and search, and 60 searches a minute per account. Listings come in pages: `GET /api/v1/documents`, `/api/v1/shares` and `.../threads` take `limit` and `after`, and answer a `next` cursor until the last page.
+
 The image has no shell, so run the server's own commands through compose:
 
 ```sh

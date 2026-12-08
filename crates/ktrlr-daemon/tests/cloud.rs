@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ktrlr_cloud_server::Server;
+use ktrlr_cloud_server::store::PageAt;
 use ktrlr_cloud_server::auth::Scope;
 use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
 use ktrlr_proto::{GENERATION, Paths};
@@ -44,7 +45,7 @@ impl Cloud {
 
     fn documents(&self, email: &str) -> Vec<ktrlr_cloud_proto::Document> {
         let account = self.server().store().account_by_email(email).unwrap().unwrap();
-        self.server().store().documents(&account.id).unwrap()
+        self.server().store().documents(&account.id, &PageAt::first(1000)).unwrap().items
     }
 }
 
@@ -432,7 +433,7 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let mut agent = Conn::as_session(&h.paths, "s-fixdates", &agent_token);
     let replied = agent.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "text": "Moved it to Monday."})).unwrap();
     assert_eq!(replied["agent"], "fix-dates", "{replied}");
-    let on_server = store.threads(&document, false).unwrap();
+    let on_server = store.threads(&document, false, &PageAt::first(1000)).unwrap().items;
     let reply = on_server[0].comments.last().unwrap();
     assert_eq!((reply.body.as_str(), reply.author.as_ref().unwrap().agent.as_deref()), ("Moved it to Monday.", Some("fix-dates")), "the web shows the session's name");
     let listed = conn.call("drive.comments", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
@@ -440,7 +441,7 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     assert_eq!((comments.len(), comments[1]["cloud"]["agent"].as_str()), (2, Some("fix-dates")), "the reply is home at once: {listed}");
     let person = conn.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "text": "Thanks."})).unwrap();
     assert_eq!(person.get("agent"), None, "a caller that proved no session is the person: {person}");
-    let theirs = store.threads(&document, false).unwrap()[0].comments.last().unwrap().clone();
+    let theirs = store.threads(&document, false, &PageAt::first(1000)).unwrap().items[0].comments.last().unwrap().clone();
     assert_eq!((theirs.body.as_str(), theirs.author.as_ref().unwrap().agent.as_deref()), ("Thanks.", None), "the web shows it as the person's, with no badge");
     assert_eq!(conn.call("cloud.pull_comments", json!({})).unwrap()["documents"][0]["new"], 0, "the hub's own replies are not news");
     assert_eq!(conn.call("inbox_item.list", json!({"inbox": inbox})).unwrap()["items"].as_array().unwrap().len(), 1, "nor do they post");

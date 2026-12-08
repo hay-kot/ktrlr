@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_cloud_proto::{Account, ApiError, Comment, CommentBody, DocumentPush, DocumentPushed, Share, ShareCreate, Thread, ThreadList, ThreadUpdate};
+use ktrlr_cloud_proto::{Account, ApiError, Comment, CommentBody, DocumentPush, DocumentPushed, Share, ShareCreate, ShareList, Thread, ThreadList, ThreadUpdate};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -141,16 +141,40 @@ impl Client {
         answer_empty(response)
     }
 
-    /// `GET /api/v1/shares`: the account's live read links.
+    /// `GET /api/v1/shares`: the account's live read links, every page.
     pub fn shares(&self) -> Result<Vec<Share>, CallError> {
-        let response = agent(STATUS_DEADLINE).get(self.url("/api/v1/shares")).header("Authorization", self.bearer()).call();
-        answer(response)
+        let mut shares = Vec::new();
+        let mut after = None;
+        loop {
+            let page: ShareList = answer(agent(STATUS_DEADLINE).get(self.url(&paged("/api/v1/shares", after.as_deref()))).header("Authorization", self.bearer()).call())?;
+            shares.extend(page.shares);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(shares),
+            }
+        }
     }
 
-    /// `GET /api/v1/documents/{id}/threads`: the document's threads, oldest first.
+    /// `GET /api/v1/documents/{id}/threads`: the document's threads, oldest first, every page. A push between pages
+    /// can move anchors, so `document_sha256` comes from the last page.
     pub fn threads(&self, document: &str) -> Result<ThreadList, CallError> {
-        let response = agent(STATUS_DEADLINE).get(self.url(&format!("/api/v1/documents/{}/threads", path_part(document)))).header("Authorization", self.bearer()).call();
-        answer(response)
+        let path = format!("/api/v1/documents/{}/threads", path_part(document));
+        let mut list: Option<ThreadList> = None;
+        loop {
+            let after = list.as_ref().and_then(|l| l.next.as_deref());
+            let page: ThreadList = answer(agent(STATUS_DEADLINE).get(self.url(&paged(&path, after))).header("Authorization", self.bearer()).call())?;
+            let next = page.next.clone();
+            list = Some(match list {
+                Some(mut all) => {
+                    all.threads.extend(page.threads);
+                    ThreadList { threads: all.threads, ..page }
+                }
+                None => page,
+            });
+            if next.is_none() {
+                return Ok(list.expect("one page at least"));
+            }
+        }
     }
 
     /// `POST /api/v1/documents/{id}/threads/{thread}/comments`: a reply, as `writer`.
@@ -177,6 +201,14 @@ impl Client {
     /// The document's page on the server.
     pub fn document_url(&self, document: &str) -> String {
         self.url(&format!("/documents/{document}"))
+    }
+}
+
+/// `path` asking for the page after the cursor `after`, or the first page.
+fn paged(path: &str, after: Option<&str>) -> String {
+    match after {
+        Some(after) => format!("{path}?after={}", path_part(after)),
+        None => path.to_owned(),
     }
 }
 

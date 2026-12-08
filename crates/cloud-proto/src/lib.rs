@@ -163,6 +163,24 @@ pub struct DocumentBody {
     pub frame_url: Option<String>,
 }
 
+/// `GET /api/v1/documents?limit=&after=`: one page of the account's documents, newest change first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentList {
+    pub documents: Vec<Document>,
+    /// Pass as `after` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// `GET /api/v1/shares?limit=&after=`: one page of the account's live read links, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareList {
+    pub shares: Vec<Share>,
+    /// Pass as `after` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
 /// The answer to [`DocumentPush`]: 201 for a new document, 200 for one that existed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentPushed {
@@ -305,13 +323,16 @@ pub struct Viewer {
     pub can_comment: bool,
 }
 
-/// `GET .../threads`: a document's threads, oldest first.
+/// `GET .../threads?limit=&after=`: one page of a document's threads, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadList {
     /// The version the anchors refer to: the document's current SHA-256.
     pub document_sha256: String,
     pub viewer: Viewer,
     pub threads: Vec<Thread>,
+    /// Pass as `after` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// `POST .../threads`. A document that changed since the reader loaded it answers 409: select the text again.

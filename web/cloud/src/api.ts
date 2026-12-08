@@ -111,7 +111,12 @@ export type Thread = {
 
 export type Viewer = { account?: string; is_owner: boolean; can_comment: boolean };
 
-export type ThreadList = { document_sha256: string; viewer: Viewer; threads: Thread[] };
+export type ThreadList = {
+  document_sha256: string;
+  viewer: Viewer;
+  threads: Thread[];
+  next?: string;
+};
 
 /** Where a document's threads live: its owner reaches them by id, anyone with the link by slug. */
 export type ThreadsAt = { owner: string } | { link: string };
@@ -159,6 +164,25 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await response.json()) as T;
 }
 
+/** The server lists in pages; every caller here wants the whole list, so this follows `next` to the end. */
+async function allPages<P extends { next?: string }, T>(
+  path: string,
+  items: (page: P) => T[],
+): Promise<{ last: P; all: T[] }> {
+  const all: T[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const sep = path.includes("?") ? "&" : "?";
+    const page = await call<P>(
+      "GET",
+      after === undefined ? path : `${path}${sep}after=${encodeURIComponent(after)}`,
+    );
+    all.push(...items(page));
+    if (!page.next) return { last: page, all };
+    after = page.next;
+  }
+}
+
 function waitWords(secs: number): string {
   if (!Number.isFinite(secs) || secs <= 90) return `${Math.max(1, Math.round(secs || 1))} seconds`;
   return `${Math.ceil(secs / 60)} minutes`;
@@ -180,15 +204,28 @@ export const api = {
   createToken: (name: string, scope: string, expires_in: string) =>
     call<TokenCreated>("POST", "/tokens", { name, scope, expires_in }),
   revokeToken: (id: string) => call<void>("DELETE", `/tokens/${encodeURIComponent(id)}`),
-  documents: () => call<Document[]>("GET", "/documents"),
+  documents: async () =>
+    (
+      await allPages<{ documents: Document[]; next?: string }, Document>(
+        "/documents",
+        (p) => p.documents,
+      )
+    ).all,
   document: (id: string) => call<DocumentBody>("GET", `/documents/${encodeURIComponent(id)}`),
-  shares: () => call<Share[]>("GET", "/shares"),
+  shares: async () =>
+    (await allPages<{ shares: Share[]; next?: string }, Share>("/shares", (p) => p.shares)).all,
   share: (id: string, expires_in: string) =>
     call<Share>("PUT", `/documents/${encodeURIComponent(id)}/share`, { expires_in }),
   unshare: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}/share`),
   search: (q: string) => call<SearchHit[]>("GET", `/search?q=${encodeURIComponent(q)}`),
   shared: (slug: string) => call<SharedDocument>("GET", `/public/${encodeURIComponent(slug)}`),
-  threads: (at: ThreadsAt) => call<ThreadList>("GET", `${threadsBase(at)}/threads`),
+  threads: async (at: ThreadsAt): Promise<ThreadList> => {
+    const { last, all } = await allPages<ThreadList, Thread>(
+      `${threadsBase(at)}/threads`,
+      (p) => p.threads,
+    );
+    return { ...last, threads: all, next: undefined };
+  },
   createThread: (at: ThreadsAt, document_sha256: string, body: string, anchor?: Anchor) =>
     call<Thread>("POST", `${threadsBase(at)}/threads`, { document_sha256, anchor, body }),
   reply: (at: ThreadsAt, thread: string, body: string) =>

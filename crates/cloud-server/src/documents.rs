@@ -6,7 +6,8 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::auth::AuthError;
-use crate::store::{Store, new_id};
+use crate::config::Quota;
+use crate::store::{PageAt, Paged, Store, new_id};
 
 /// A pushed document's largest size. The daemon reads at most 2 MiB of text from Drive.
 pub const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
@@ -107,6 +108,40 @@ fn kind_text(kind: DocumentKind) -> &'static str {
     }
 }
 
+/// Refuses a push that would take the account past its quota. `replacing` is the document the push replaces, whose
+/// size the new one takes over.
+fn check_quota(
+    tx: &rusqlite::Transaction,
+    account_id: &str,
+    replacing: Option<&str>,
+    size: i64,
+    quota: &Quota,
+) -> Result<(), AuthError> {
+    let (others, bytes): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM documents WHERE account_id = ?1 AND id IS NOT ?2",
+        params![account_id, replacing],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if replacing.is_none() && others as u64 >= quota.documents {
+        return Err(AuthError::TooLarge(format!(
+            "the account holds at most {} documents",
+            quota.documents
+        )));
+    }
+    if (bytes + size) as u64 > quota.bytes {
+        return Err(AuthError::TooLarge(format!(
+            "the account holds at most {} of documents: this push would make it {}",
+            mib(quota.bytes),
+            mib((bytes + size) as u64)
+        )));
+    }
+    Ok(())
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
 /// What a push did.
 pub struct Pushed {
     pub document: Document,
@@ -120,7 +155,15 @@ impl Store {
     /// Adds or replaces the account's document from this source, in one transaction. The same content again writes
     /// nothing, not even the title, so a repeated push never moves `updated_at`. A changed body moves the document's
     /// comment threads in the same transaction, so no thread is placed on a version between the two.
-    pub fn push_document(&self, account_id: &str, push: &DocumentPush) -> anyhow::Result<Pushed> {
+    ///
+    /// A push that would take the account past `quota` stores nothing and answers [`AuthError::TooLarge`]; a push
+    /// that replaces a document counts the new size in place of the old one.
+    pub fn push_document(
+        &self,
+        account_id: &str,
+        push: &DocumentPush,
+        quota: &Quota,
+    ) -> Result<Pushed, AuthError> {
         let id = new_id("d")?;
         let now = jiff::Timestamp::now().to_string();
         // The line diff can take a while on a big push, so it runs before the lock. A push that lands in between
@@ -148,11 +191,18 @@ impl Store {
                 threads_moved: false,
             });
         }
+        let size = push.content.len() as i64;
+        check_quota(
+            &tx,
+            account_id,
+            existing.as_ref().map(|d| d.id.as_str()),
+            size,
+            quota,
+        )?;
         tx.execute(
             "INSERT INTO blobs (sha256, content) VALUES (?1, ?2) ON CONFLICT(sha256) DO NOTHING",
             params![push.sha256, push.content.as_bytes()],
         )?;
-        let size = push.content.len() as i64;
         let kind = kind_text(push.kind);
         let id = match &existing {
             Some(document) => {
@@ -195,11 +245,16 @@ impl Store {
             )?,
             _ => false,
         };
-        // A blob no document names any more goes with the push that let it go.
-        tx.execute(
-            "DELETE FROM blobs WHERE NOT EXISTS (SELECT 1 FROM documents WHERE documents.sha256 = blobs.sha256)",
-            [],
-        )?;
+        // The blob this push let go goes with it when no document names it any more. Only that one: the push is the
+        // only way a document stops naming a blob (audit L14).
+        if let Some(document) = &existing
+            && document.sha256 != push.sha256
+        {
+            tx.execute(
+                "DELETE FROM blobs WHERE sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM documents WHERE sha256 = ?1)",
+                [&document.sha256],
+            )?;
+        }
         let document = tx.query_row(
             &format!("SELECT {COLUMNS} FROM documents WHERE id = ?1"),
             [&id],
@@ -239,15 +294,31 @@ impl Store {
         })
     }
 
-    /// The account's documents, newest change first.
-    pub fn documents(&self, account_id: &str) -> anyhow::Result<Vec<Document>> {
-        self.with(|c| {
+    /// The account's documents, newest change first, one page at a time.
+    pub fn documents(&self, account_id: &str, page: &PageAt) -> Result<Paged<Document>, AuthError> {
+        let after = page.after()?;
+        let rows = self.with(|c| {
             let mut stmt = c.prepare(&format!(
-                "SELECT {COLUMNS} FROM documents WHERE account_id = ?1 ORDER BY updated_at DESC, id"
+                "SELECT {COLUMNS} FROM documents WHERE account_id = ?1
+                   AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND id > ?3))
+                 ORDER BY updated_at DESC, id LIMIT ?4"
             ))?;
-            let rows = stmt.query_map([account_id], row)?;
-            rows.collect()
-        })
+            let rows = stmt.query_map(
+                params![
+                    account_id,
+                    after.map(|a| a.0),
+                    after.map(|a| a.1),
+                    page.fetch()
+                ],
+                |r| {
+                    let document = row(r)?;
+                    let cursor = format!("{}.{}", document.updated_at, document.id);
+                    Ok((document, cursor))
+                },
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        Ok(Paged::from_rows(rows, page.limit))
     }
 
     /// A document with its text, when the account owns it.
@@ -286,6 +357,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::PageAt;
 
     fn push(path: &str, content: &str) -> DocumentPush {
         DocumentPush {
@@ -305,19 +377,19 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap();
         let first = store
-            .push_document(&a.id, &push("plan.md", "# one"))
+            .push_document(&a.id, &push("plan.md", "# one"), &Default::default())
             .unwrap();
         assert!(first.created && first.changed);
         assert_eq!(first.document.version, 1);
 
         let again = store
-            .push_document(&a.id, &push("plan.md", "# one"))
+            .push_document(&a.id, &push("plan.md", "# one"), &Default::default())
             .unwrap();
         assert!(!again.created && !again.changed);
         assert_eq!(again.document, first.document);
 
         let edited = store
-            .push_document(&a.id, &push("plan.md", "# two"))
+            .push_document(&a.id, &push("plan.md", "# two"), &Default::default())
             .unwrap();
         assert!(!edited.created && edited.changed);
         assert_eq!(
@@ -338,32 +410,78 @@ mod tests {
     }
 
     #[test]
+    fn a_push_drops_only_the_blob_it_let_go_and_keeps_one_another_account_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let a = store.create_account("ada@example.com").unwrap();
+        let b = store.create_account("bo@example.com").unwrap();
+        let quota = Quota::default();
+        store
+            .push_document(&a.id, &push("plan.md", "# same"), &quota)
+            .unwrap();
+        store
+            .push_document(&b.id, &push("plan.md", "# same"), &quota)
+            .unwrap();
+        let has = |content: &str| -> bool {
+            store
+                .with(|c| {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM blobs WHERE sha256 = ?1",
+                        [sha256_hex(content.as_bytes())],
+                        |r| r.get::<_, i64>(0),
+                    )
+                })
+                .unwrap()
+                == 1
+        };
+        store
+            .push_document(&a.id, &push("plan.md", "# ada's"), &quota)
+            .unwrap();
+        assert!(has("# same"), "bo's document still names it");
+        store
+            .push_document(&b.id, &push("plan.md", "# bo's"), &quota)
+            .unwrap();
+        assert!(!has("# same"), "the last push that named it let it go");
+        assert!(has("# ada's") && has("# bo's"));
+    }
+
+    #[test]
     fn the_same_path_on_two_machines_or_two_accounts_is_two_documents() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap();
         let b = store.create_account("bo@example.com").unwrap();
         store
-            .push_document(&a.id, &push("plan.md", "# box"))
+            .push_document(&a.id, &push("plan.md", "# box"), &Default::default())
             .unwrap();
         let local = DocumentPush {
             machine: "laptop".into(),
             ..push("plan.md", "# laptop")
         };
-        store.push_document(&a.id, &local).unwrap();
         store
-            .push_document(&b.id, &push("plan.md", "# box"))
+            .push_document(&a.id, &local, &Default::default())
+            .unwrap();
+        store
+            .push_document(&b.id, &push("plan.md", "# box"), &Default::default())
             .unwrap();
         let mut machines: Vec<String> = store
-            .documents(&a.id)
+            .documents(&a.id, &PageAt::first(1000))
             .unwrap()
+            .items
             .into_iter()
             .map(|d| d.machine)
             .collect();
         machines.sort();
         assert_eq!(machines, ["box", "laptop"]);
-        assert_eq!(store.documents(&b.id).unwrap().len(), 1);
-        let theirs = &store.documents(&b.id).unwrap()[0];
+        assert_eq!(
+            store
+                .documents(&b.id, &PageAt::first(1000))
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        let theirs = &store.documents(&b.id, &PageAt::first(1000)).unwrap().items[0];
         assert_eq!(
             store.document_content(&a.id, &theirs.id).unwrap(),
             None,

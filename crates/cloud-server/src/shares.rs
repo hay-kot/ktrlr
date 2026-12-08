@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::auth::{AuthError, rfc3339};
 use crate::documents;
-use crate::store::{Store, new_id};
+use crate::store::{PageAt, Paged, Store, new_id};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -59,7 +59,7 @@ fn share_row(r: &rusqlite::Row) -> rusqlite::Result<Share> {
 }
 
 /// A share that expired is no share: every read below filters it out, so a sweep is only tidying.
-const LIVE: &str = "(s.expires_at IS NULL OR s.expires_at > ?)";
+pub(crate) const LIVE: &str = "(s.expires_at IS NULL OR s.expires_at > ?)";
 
 impl Store {
     /// Makes the document's link, or sets a new expiry on the live one it has, keeping its slug. None when the
@@ -126,16 +126,32 @@ impl Store {
         })
     }
 
-    /// The account's live links, newest first.
-    pub fn shares(&self, account_id: &str, now: i64) -> anyhow::Result<Vec<Share>> {
-        self.with(|c| {
+    /// The account's live links, newest first, one page at a time.
+    pub fn shares(
+        &self,
+        account_id: &str,
+        now: i64,
+        page: &PageAt,
+    ) -> Result<Paged<Share>, AuthError> {
+        let after = page.after_ms()?;
+        let rows = self.with(|c| {
             let mut stmt = c.prepare(&format!(
-                "SELECT {SHARE_COLUMNS} FROM shares s JOIN documents d ON d.id = s.document_id
-                 WHERE s.account_id = ? AND {LIVE} ORDER BY s.created_at DESC, s.id"
+                "SELECT {SHARE_COLUMNS}, s.created_at FROM shares s JOIN documents d ON d.id = s.document_id
+                 WHERE s.account_id = ? AND {LIVE}
+                   AND (?3 IS NULL OR s.created_at < ?3 OR (s.created_at = ?3 AND s.id > ?4))
+                 ORDER BY s.created_at DESC, s.id LIMIT ?5"
             ))?;
-            let rows = stmt.query_map(params![account_id, now], share_row)?;
-            rows.collect()
-        })
+            let rows = stmt.query_map(
+                params![account_id, now, after.map(|a| a.0), after.map(|a| a.1), page.fetch()],
+                |r| {
+                    let share = share_row(r)?;
+                    let cursor = format!("{}.{}", r.get::<_, i64>(15)?, share.id);
+                    Ok((share, cursor))
+                },
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        Ok(Paged::from_rows(rows, page.limit))
     }
 
     /// The document behind a live slug.
@@ -175,6 +191,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::PageAt;
     use ktrlr_cloud_proto::{DocumentKind, DocumentPush};
 
     use super::*;
@@ -197,6 +214,7 @@ mod tests {
                     content: content.into(),
                     sha256: sha256_hex(content.as_bytes()),
                 },
+                &Default::default(),
             )
             .unwrap();
         (dir, store, a.id, pushed.document.id)
@@ -224,7 +242,14 @@ mod tests {
         let read = store.shared_document(&first.slug, 2_000).unwrap().unwrap();
         assert_eq!(read.document.name, "plan.md");
         assert_eq!(read.document.content, "# plan");
-        assert_eq!(store.shares(&account, 2_000).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .shares(&account, 2_000, &PageAt::first(1000))
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -236,7 +261,13 @@ mod tests {
             .unwrap();
         assert!(store.shared_document(&old.slug, 4_999).unwrap().is_some());
         assert!(store.shared_document(&old.slug, 5_000).unwrap().is_none());
-        assert!(store.shares(&account, 5_000).unwrap().is_empty());
+        assert!(
+            store
+                .shares(&account, 5_000, &PageAt::first(1000))
+                .unwrap()
+                .items
+                .is_empty()
+        );
         let (new, created) = store
             .share_document(&account, &doc, None, 6_000)
             .unwrap()

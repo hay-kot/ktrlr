@@ -1,7 +1,6 @@
 //! Request guards that need no HTTP: a bounded keyed rate limiter and the client-address rule
 //! (after Hive's `internal/guard`).
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 
@@ -85,70 +84,60 @@ pub fn limit_key(addr: IpAddr) -> String {
     }
 }
 
-/// A keyed token bucket that admits `count` events per `window_ms`. The key map is bounded and idle keys are
-/// dropped, so a flood of distinct keys (addresses, emails) cannot grow memory without limit.
+/// A keyed token bucket that admits `count` events per `window_ms`, over a fixed array of buckets. A key hashes to
+/// one bucket with a per-process random seed, and keys that land on the same bucket share it. A flood of distinct keys
+/// (addresses, emails) can then only make some limits stricter: it never grows memory and never hands a fresh, full
+/// bucket to a key that spent its own, as evicting the oldest key from a bounded map did (audit L10).
 pub struct Limiter {
     count: f64,
     per_ms: f64,
-    max_keys: usize,
-    idle_ms: i64,
-    state: Mutex<State>,
+    hasher: std::collections::hash_map::RandomState,
+    buckets: Mutex<Vec<Bucket>>,
 }
 
-struct State {
-    buckets: HashMap<String, Bucket>,
-    last_sweep: i64,
-}
-
+#[derive(Clone, Copy)]
 struct Bucket {
     tokens: f64,
     at: i64,
 }
 
-const MAX_KEYS: usize = 10_000;
+/// With a few hundred live keys per limiter, two of them share a bucket rarely; each bucket is 16 bytes.
+const SLOTS: usize = 16_384;
 
 impl Limiter {
     pub fn new(count: u32, window_ms: i64) -> Limiter {
+        Limiter::with_slots(count, window_ms, SLOTS)
+    }
+
+    fn with_slots(count: u32, window_ms: i64, slots: usize) -> Limiter {
         Limiter {
             count: count as f64,
             per_ms: count as f64 / window_ms as f64,
-            max_keys: MAX_KEYS,
-            // A bucket idle for a whole window is full again, so dropping it changes nothing.
-            idle_ms: window_ms,
-            state: Mutex::new(State {
-                buckets: HashMap::new(),
-                last_sweep: 0,
-            }),
+            hasher: std::collections::hash_map::RandomState::new(),
+            // `at: i64::MIN` reads as idle forever, so the first use finds the bucket full.
+            buckets: Mutex::new(vec![
+                Bucket {
+                    tokens: count as f64,
+                    at: i64::MIN,
+                };
+                slots
+            ]),
         }
+    }
+
+    fn slot(&self, key: &str, slots: usize) -> usize {
+        use std::hash::BuildHasher;
+        (self.hasher.hash_one(key) % slots as u64) as usize
     }
 
     /// Ok when `key` may go ahead at `now` (unix ms). Otherwise the whole seconds, at least one, until it may:
     /// the value for `Retry-After`. A refused call spends nothing.
     pub fn allow(&self, key: &str, now: i64) -> Result<(), u64> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if now - state.last_sweep >= self.idle_ms {
-            state.last_sweep = now;
-            let (count, per_ms) = (self.count, self.per_ms);
-            state
-                .buckets
-                .retain(|_, b| b.tokens + (now - b.at) as f64 * per_ms < count);
-        }
-        if !state.buckets.contains_key(key)
-            && state.buckets.len() >= self.max_keys
-            && let Some(oldest) = state
-                .buckets
-                .iter()
-                .min_by_key(|(_, b)| b.at)
-                .map(|(k, _)| k.clone())
-        {
-            state.buckets.remove(&oldest);
-        }
-        let bucket = state.buckets.entry(key.to_owned()).or_insert(Bucket {
-            tokens: self.count,
-            at: now,
-        });
-        let tokens =
-            (bucket.tokens + (now - bucket.at).max(0) as f64 * self.per_ms).min(self.count);
+        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = self.slot(key, buckets.len());
+        let bucket = &mut buckets[slot];
+        let idle = now.saturating_sub(bucket.at).max(0) as f64;
+        let tokens = (bucket.tokens + idle * self.per_ms).min(self.count);
         if tokens >= 1.0 {
             bucket.tokens = tokens - 1.0;
             bucket.at = now;
@@ -243,7 +232,11 @@ mod tests {
             "one token comes back every 20s"
         );
         assert_eq!(limiter.allow("a", 19_500), Err(1), "Retry-After rounds up");
-        limiter.allow("b", 0).unwrap();
+        let other = (0..)
+            .map(|n| format!("b{n}"))
+            .find(|k| limiter.slot(k, SLOTS) != limiter.slot("a", SLOTS))
+            .unwrap();
+        limiter.allow(&other, 0).unwrap();
         limiter.allow("a", 20_000).unwrap();
         assert!(limiter.allow("a", 20_000).is_err());
         for _ in 0..3 {
@@ -252,12 +245,20 @@ mod tests {
     }
 
     #[test]
-    fn the_key_map_stays_bounded() {
-        let mut limiter = Limiter::new(1, 60_000);
-        limiter.max_keys = 3;
-        for key in ["a", "b", "c", "d"] {
-            limiter.allow(key, 1).unwrap();
+    fn a_flood_of_other_keys_never_refills_a_spent_bucket() {
+        let limiter = Limiter::with_slots(1, 60_000, 64);
+        limiter.allow("victim", 0).unwrap();
+        for n in 0..10_000 {
+            let _ = limiter.allow(&format!("flood-{n}"), 1);
         }
-        assert_eq!(limiter.state.lock().unwrap().buckets.len(), 3);
+        assert!(
+            limiter.allow("victim", 2).is_err(),
+            "the victim's bucket is still spent"
+        );
+        assert_eq!(
+            limiter.buckets.lock().unwrap().len(),
+            64,
+            "memory stays fixed"
+        );
     }
 }

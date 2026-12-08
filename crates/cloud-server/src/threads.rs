@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::anchor::{self, line_count};
 use crate::auth::{AuthError, Principal, Scope, Via, rfc3339};
 use crate::documents;
-use crate::store::{Store, new_id};
+use crate::store::{PageAt, Paged, Store, new_id};
 
 pub const MAX_THREADS_PER_DOCUMENT: i64 = 500;
 pub const MAX_COMMENTS_PER_THREAD: i64 = 200;
@@ -25,14 +25,15 @@ const MAX_TAG_BYTES: usize = 32;
 /// The longest agent badge a token may write under.
 pub const MAX_AGENT_CHARS: usize = 64;
 
-/// The document a thread call is about, resolved from the owner's id or a live link.
+/// The document a thread call is about, resolved from the owner's id or a live link. It carries no text: only a new
+/// anchored thread needs that, and it reads the blob itself, so listing or changing threads never loads up to 4 MiB
+/// (audit M7).
 #[derive(Debug, Clone)]
 pub struct Doc {
     pub owner_id: String,
     pub document_id: String,
     pub sha256: String,
     pub kind: DocumentKind,
-    pub content: String,
 }
 
 /// Who writes: the account, and the token's name when an agent writes through one.
@@ -112,7 +113,7 @@ fn check_body(body: &str) -> Result<String, AuthError> {
     Ok(body.to_owned())
 }
 
-fn check_anchor(doc: &Doc, anchor: &Anchor) -> Result<Anchor, AuthError> {
+fn check_anchor(doc: &Doc, content: &str, anchor: &Anchor) -> Result<Anchor, AuthError> {
     let quote = anchor.quote.trim();
     let chars = quote.chars().count();
     if chars == 0 || chars > MAX_QUOTE_CHARS {
@@ -126,12 +127,12 @@ fn check_anchor(doc: &Doc, anchor: &Anchor) -> Result<Anchor, AuthError> {
     let tag = anchor_field("tag", &anchor.tag, MAX_TAG_BYTES)?;
     let (start_line, end_line) = match doc.kind {
         // The page's text is not its source: the server finds the lines the quote sits on, so a push can move them.
-        DocumentKind::Html => anchor::locate_html(&doc.content, quote, &prefix, &suffix)
+        DocumentKind::Html => anchor::locate_html(content, quote, &prefix, &suffix)
             .ok_or_else(|| {
                 invalid("the selected text is not in the document's source: a script on the page wrote it")
             })?,
         DocumentKind::Markdown => {
-            let lines = line_count(&doc.content);
+            let lines = line_count(content);
             if anchor.start_line < 1 || anchor.end_line < anchor.start_line || anchor.end_line > lines {
                 return Err(invalid(format!("anchor lines are within 1..{lines}")));
             }
@@ -293,8 +294,7 @@ impl Store {
     pub fn owned_doc(&self, account_id: &str, document_id: &str) -> anyhow::Result<Option<Doc>> {
         self.with(|c| {
             c.query_row(
-                "SELECT d.account_id, d.id, d.sha256, d.kind, b.content FROM documents d JOIN blobs b ON b.sha256 = d.sha256
-                 WHERE d.account_id = ?1 AND d.id = ?2",
+                "SELECT d.account_id, d.id, d.sha256, d.kind FROM documents d WHERE d.account_id = ?1 AND d.id = ?2",
                 params![account_id, document_id],
                 doc_row,
             )
@@ -302,15 +302,68 @@ impl Store {
         })
     }
 
-    /// A document's threads, oldest first. `anonymous` leaves account ids out.
-    pub fn threads(&self, document_id: &str, anonymous: bool) -> anyhow::Result<Vec<Thread>> {
+    /// The document behind a live link, without its text.
+    pub fn shared_doc(&self, slug: &str, now: i64) -> anyhow::Result<Option<Doc>> {
         self.with(|c| {
-            let mut stmt = c.prepare(&format!(
-                "SELECT {THREAD_COLUMNS} FROM threads WHERE document_id = ?1 ORDER BY created_at, id"
-            ))?;
-            let rows: Vec<ThreadRow> = stmt.query_map([document_id], thread_row)?.collect::<rusqlite::Result<_>>()?;
-            rows.into_iter().map(|row| read_thread(c, row, anonymous)).collect()
+            c.query_row(
+                &format!(
+                    "SELECT d.account_id, d.id, d.sha256, d.kind FROM shares s JOIN documents d ON d.id = s.document_id
+                     WHERE s.slug = ? AND {}",
+                    crate::shares::LIVE
+                ),
+                params![slug, now],
+                doc_row,
+            )
+            .optional()
         })
+    }
+
+    /// A blob's text, by its sha256.
+    fn blob_text(&self, sha256: &str) -> anyhow::Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT content FROM blobs WHERE sha256 = ?1",
+                [sha256],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+        })
+        .map(|bytes| bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    }
+
+    /// A document's threads, oldest first, one page at a time. `anonymous` leaves account ids out.
+    pub fn threads(
+        &self,
+        document_id: &str,
+        anonymous: bool,
+        page: &PageAt,
+    ) -> Result<Paged<Thread>, AuthError> {
+        let after = page.after_ms()?;
+        let rows = self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {THREAD_COLUMNS} FROM threads WHERE document_id = ?1
+                   AND (?2 IS NULL OR created_at > ?2 OR (created_at = ?2 AND id > ?3))
+                 ORDER BY created_at, id LIMIT ?4"
+            ))?;
+            let rows: Vec<ThreadRow> = stmt
+                .query_map(
+                    params![
+                        document_id,
+                        after.map(|a| a.0),
+                        after.map(|a| a.1),
+                        page.fetch()
+                    ],
+                    thread_row,
+                )?
+                .collect::<rusqlite::Result<_>>()?;
+            rows.into_iter()
+                .map(|row| {
+                    let cursor = format!("{}.{}", row.created_at, row.id);
+                    read_thread(c, row, anonymous).map(|thread| (thread, cursor))
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        Ok(Paged::from_rows(rows, page.limit))
     }
 
     /// Starts a thread with its first comment. 409 (Conflict) when the document is no longer the version the
@@ -323,11 +376,17 @@ impl Store {
         now: i64,
     ) -> Result<Thread, AuthError> {
         let body = check_body(&input.body)?;
-        let anchor = input
-            .anchor
-            .as_ref()
-            .map(|a| check_anchor(doc, a))
-            .transpose()?;
+        let anchor = match &input.anchor {
+            Some(a) => {
+                let content = self.blob_text(&doc.sha256)?.ok_or_else(|| {
+                    AuthError::Conflict(
+                        "the document changed since you loaded it: select the text again".into(),
+                    )
+                })?;
+                Some(check_anchor(doc, &content, a)?)
+            }
+            None => None,
+        };
         let id = new_id("th")?;
         let comment = new_id("c")?;
         let mut conn = self.lock();
@@ -537,7 +596,6 @@ fn doc_row(r: &rusqlite::Row) -> rusqlite::Result<Doc> {
         document_id: r.get(1)?,
         sha256: r.get(2)?,
         kind: documents::kind_from(&kind),
-        content: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(4)?).into_owned(),
     })
 }
 
@@ -606,6 +664,7 @@ pub(crate) fn reanchor_threads(
 
 #[cfg(test)]
 mod tests {
+    use crate::store::PageAt;
     use ktrlr_cloud_proto::{DocumentKind, DocumentPush};
 
     use super::*;
@@ -656,13 +715,18 @@ mod tests {
                     content: content.into(),
                     sha256: sha256_hex(content.as_bytes()),
                 },
+                &Default::default(),
             )
             .unwrap()
     }
 
     impl Env {
         fn doc(&self) -> Doc {
-            let id = self.store.documents(&self.owner.account_id).unwrap()[0]
+            let id = self
+                .store
+                .documents(&self.owner.account_id, &PageAt::first(1000))
+                .unwrap()
+                .items[0]
                 .id
                 .clone();
             self.store
@@ -699,8 +763,9 @@ mod tests {
 
         fn listed(&self, id: &str) -> Thread {
             self.store
-                .threads(&self.doc().document_id, false)
+                .threads(&self.doc().document_id, false, &PageAt::first(1000))
                 .unwrap()
+                .items
                 .into_iter()
                 .find(|t| t.id == id)
                 .unwrap()
@@ -893,7 +958,13 @@ mod tests {
                 .unwrap(),
             "the last comment takes the thread"
         );
-        assert!(e.store.threads(&doc.document_id, false).unwrap().is_empty());
+        assert!(
+            e.store
+                .threads(&doc.document_id, false, &PageAt::first(1000))
+                .unwrap()
+                .items
+                .is_empty()
+        );
     }
 
     #[test]
@@ -946,7 +1017,11 @@ mod tests {
                 .delete_comment(&elsewhere, &thread.comments[0].id, &e.owner, 1),
             Err(AuthError::NotFound(_))
         ));
-        let anonymous = &e.store.threads(&e.doc().document_id, true).unwrap()[0];
+        let anonymous = &e
+            .store
+            .threads(&e.doc().document_id, true, &PageAt::first(1000))
+            .unwrap()
+            .items[0];
         assert_eq!(anonymous.author.id, None);
         assert_eq!(anonymous.author.name, "bea");
         assert_eq!(anonymous.comments[0].author.as_ref().unwrap().id, None);

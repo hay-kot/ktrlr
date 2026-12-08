@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Ktrlr Cloud holds each account to a quota of 2,000 documents and 512 MiB of document text, set by `quota` in `cloud.json` and applied without a restart; a push past it answers 413. Link reads, thread lists and search are limited to 300 a minute per client address, and search to 60 a minute per account, so one reader cannot slow the server for everyone. Document, share and thread lists come in pages. A search ignores one-letter words. A push removes only the content it replaced, and a flood of new addresses or emails can no longer reset someone's rate limit.
+
 ## [0.1.168] - 2026-12-08
 
 ### Fixes
