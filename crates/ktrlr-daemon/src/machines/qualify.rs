@@ -521,6 +521,9 @@ pub(crate) fn own_event(line: &mut Value) {
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 #[cfg(test)]
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    // Its `deleted` is a boolean, not a list of ids; `document` is the Ktrlr Cloud server's id, and `machine` and the
+    // qualified `project` already name the machine.
+    "cloud.delete",
     // A piece's `id` is a name its plugin gives it, not a record; `plugin_piece` names the machine in its open target.
     "plugin.pieces",
     // Its group `id` names a section (`data`), not a record; `reply` sets the machine.
