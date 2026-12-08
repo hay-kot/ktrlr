@@ -152,9 +152,39 @@ p {
   margin-right: auto;
 }
 
+/* A side panel's resize edge (ui/SideEdge.tsx): a 6 px grab area on the panel's border with a 1 px line while
+   hovered, held or focused. */
+.side-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 6px;
+  display: flex;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+}
+.side-edge::after {
+  content: "";
+  width: 1px;
+  height: 100%;
+}
+.side-edge:hover::after,
+.side-edge.is-held::after,
+.side-edge:focus-visible::after {
+  background: var(--drag);
+}
+.side-edge:focus-visible {
+  outline: none;
+}
+
 @media (max-width: 720px) {
   .panes {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .panes > .side-edge {
+    display: none;
   }
   .list-pane {
     border-right: 0;

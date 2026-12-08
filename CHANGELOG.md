@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- In Ktrlr Cloud the documents list and the comments column resize from their edge: drag it, use Left and Right on the focused edge, or double-click it (or press Home) to go back to the default width. Each keeps its width in the browser.
+
 ## [0.1.170] - 2026-12-08
 
 ### Features

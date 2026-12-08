@@ -6,6 +6,7 @@ import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 import { ShareControl } from "./Share";
 import { follow } from "../router";
+import { createSideWidth } from "../ui/SideEdge";
 
 /** The list beside the reader: every document by source, the latest pushes, or the documents with a live link. */
 export type View = "" | "recent" | "shared";
@@ -66,6 +67,13 @@ function groups(documents: Document[]) {
 }
 
 export function DocumentsPage(props: { openId?: string; view: View }) {
+  const listWidth = createSideWidth({
+    key: "tree",
+    side: "left",
+    default: 280,
+    min: 200,
+    maxShare: 0.5,
+  });
   const [documents, setDocuments] = createSignal<Document[] | undefined>(undefined);
   const [listError, setListError] = createSignal("");
   const [opened, setOpened] = createSignal<{
@@ -169,7 +177,10 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
 
   return (
     <main class="band body-band">
-      <div class={{ wrap: true, panes: true, "is-reading": !!props.openId }}>
+      <div
+        class={{ wrap: true, panes: true, "is-reading": !!props.openId }}
+        style={{ "--list-width": `${listWidth.width()}px` }}
+      >
         <nav class="pane list-pane" aria-label="Documents">
           <p class="label">documents</p>
           <nav class="view-tabs" aria-label="Lists">
@@ -320,6 +331,7 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
             )}
           </Show>
         </section>
+        <listWidth.Edge label="Resize the documents list" />
       </div>
     </main>
   );

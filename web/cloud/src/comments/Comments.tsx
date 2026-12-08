@@ -27,6 +27,10 @@ import {
   spendMessage,
 } from "./frame";
 import { railShown } from "./rail";
+import { createSideWidth } from "../ui/SideEdge";
+
+/** The space between the document and the rail: `gap` on `.commented.has-rail` in comments.css. */
+const RAIL_GAP = 32;
 import { ThreadCard, composerKeys } from "./ThreadCard";
 
 const CARD_GAP = 8;
@@ -55,6 +59,13 @@ export function Commented(props: {
   /** The document, given the control that starts a comment on the whole of it, for its header. */
   children: (commentControl: () => JSX.Element) => JSX.Element;
 }) {
+  const rail = createSideWidth({
+    key: "rail",
+    side: "right",
+    default: 300,
+    min: 240,
+    maxShare: 0.4,
+  });
   const [list, setList] = createSignal<ThreadList | undefined>(undefined);
   const [loadError, setLoadError] = createSignal("");
   const [closed, setClosed] = createSignal(false);
@@ -470,7 +481,10 @@ export function Commented(props: {
   );
 
   return (
-    <div class={{ commented: true, "has-rail": shown() }}>
+    <div
+      class={{ commented: true, "has-rail": shown() }}
+      style={{ "--rail-width": `${rail.width()}px` }}
+    >
       <div class="commented-frame" ref={(el) => (frame = el)}>
         <div class="commented-doc" ref={(el) => (doc = el)} onClick={onDocClick}>
           {props.children(commentControl)}
@@ -573,6 +587,9 @@ export function Commented(props: {
           </section>
         </Show>
       </aside>
+      <Show when={shown()}>
+        <rail.Edge label="Resize the comments" gap={RAIL_GAP} />
+      </Show>
     </div>
   );
 }

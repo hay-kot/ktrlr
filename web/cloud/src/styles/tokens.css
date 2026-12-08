@@ -42,7 +42,8 @@
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --pad: clamp(20px, 3vw, 32px);
-  --list-width: 280px;
+  /* A resize edge while hovered or held: the accent, as the app's drag token. */
+  --drag: var(--amber);
 }
 
 @media (prefers-color-scheme: light) {

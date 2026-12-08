@@ -10,6 +10,7 @@
 }
 
 .commented {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 32px;
@@ -30,9 +31,19 @@
 @container (min-width: 760px) {
   .commented.has-rail {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) var(--rail-width);
     gap: 32px;
     align-items: start;
+  }
+}
+
+/* The rail resizes from its edge only while it stands beside the document. */
+.commented > .side-edge {
+  display: none;
+}
+@container (min-width: 760px) {
+  .commented.has-rail > .side-edge {
+    display: flex;
   }
 }
 
