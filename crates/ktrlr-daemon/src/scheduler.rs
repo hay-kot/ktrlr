@@ -42,6 +42,7 @@ use sessions::{Kind, ScheduleState, State as SessionState};
 
 use crate::contain::contain;
 use crate::agent_workspaces::{ScheduleSource, local_id, not_found, schedule_sources};
+use crate::plugins::{self, Piece};
 use crate::run_service::{self, RunSpec};
 use crate::{Inner, Router, lock};
 
@@ -270,7 +271,7 @@ fn wait_for_wake(rx: &Receiver<()>, wait: Duration) -> bool {
 }
 
 /// Makes the thread tick now: the workspaces, their schedules or the config changed, or the daemon is stopping.
-pub(crate) fn wake(inner: &Arc<Inner>) {
+pub(crate) fn wake(inner: &Inner) {
     if let Some(tx) = lock(&inner.scheduler.wake).as_ref() {
         let _ = tx.send(());
     }
@@ -309,13 +310,22 @@ pub(crate) fn tick(inner: &Arc<Inner>, now: &ZonedDateTime) -> usize {
                 deal_with(inner, &source, schedule, now)
             });
             match dealt {
-                Ok(true) => started += 1,
-                Ok(false) => {}
-                Err(error) => record_failure(inner, &source.key, &schedule.id, now, error),
+                Ok(fired) => {
+                    plugins::report_job(inner, piece(&source, schedule), None);
+                    started += usize::from(fired);
+                }
+                Err(error) => {
+                    plugins::report_job(inner, piece(&source, schedule), Some(error.clone()));
+                    record_failure(inner, &source.key, &schedule.id, now, error);
+                }
             }
         }
     }
     started
+}
+
+fn piece<'a>(source: &'a ScheduleSource, schedule: &'a Schedule) -> Piece<'a> {
+    Piece::Schedule { workspace: &source.key, id: &schedule.id }
 }
 
 /// A schedule whose turn panicked: its last fire shows the failure, so `schedule.list` says why it did not run.
@@ -369,8 +379,11 @@ fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, n
     let due_s = due.timestamp().as_second();
     update_state(inner, &source.key, &schedule.id, now_s, |s| s.last_due = due_s);
 
+    let plugin_stopped = plugins::stopped(inner, piece(source, schedule));
     let why_not = if !source.enabled {
         Some("this machine does not run schedules")
+    } else if let Some(why) = &plugin_stopped {
+        Some(why.as_str())
     } else if matches!(ownership, Some(Ownership::Elsewhere)) {
         Some("another machine owns it")
     } else if matches!(ownership, Some(Ownership::JustTaken)) {
@@ -583,6 +596,7 @@ fn row(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, state: 
         enabled_here: source.enabled,
         owner,
         owned_here,
+        stopped: plugins::stopped(inner, piece(source, schedule)),
         next: next_times(schedule, now),
         last,
         tags: Vec::new(),

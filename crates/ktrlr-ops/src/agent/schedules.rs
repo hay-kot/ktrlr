@@ -55,6 +55,9 @@ pub struct ScheduleListRow {
     /// Whether the machine that answered owns the schedule. A schedule fires only on its owner.
     #[serde(default)]
     pub owned_here: bool,
+    /// Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
     /// The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.
     pub next: Vec<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

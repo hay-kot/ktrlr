@@ -61,6 +61,9 @@ pub struct WorkflowRow {
     pub title: String,
     /// Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.
     pub error: Option<String>,
+    /// Why the workflow starts nothing on its machine although its file is fine: its plugin is disabled there. Absent when it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
     /// Its tags, in the order they were added.
     #[serde(default)]
     pub tags: Vec<String>,

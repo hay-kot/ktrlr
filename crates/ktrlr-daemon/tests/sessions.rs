@@ -7309,6 +7309,102 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     assert!(source_row(&mut conn, "local/mornings/morning")["error"].is_null());
 }
 
+// ---- plugins and jobs -----------------------------------------------------------
+
+fn scratch_row(conn: &mut Conn) -> Value {
+    let listed = conn.call("plugin.list", json!({})).unwrap();
+    listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == "scratch").unwrap_or_else(|| panic!("no scratch plugin in {listed}")).clone()
+}
+
+fn job_pieces(row: &Value) -> Vec<String> {
+    row["problems"].as_array().unwrap().iter().filter(|problem| problem["kind"] == "job").map(|problem| problem["piece"].as_str().unwrap().to_owned()).collect()
+}
+
+/// An exec workflow that appends a line to `<name>.log` in the data home each time it runs.
+fn counting_workflow(h: &Harness, name: &str, inbox: &str) -> String {
+    exec_workflow(h, &format!("echo run >> \"$LIST_DIR/{name}.log\"; echo []"), "5s", inbox)
+}
+
+fn runs_of(h: &Harness, name: &str) -> usize {
+    std::fs::read_to_string(h.paths.data_home.join(format!("{name}.log"))).map_or(0, |log| log.lines().count())
+}
+
+fn refresh_counted(h: &Harness, conn: &mut Conn, name: &str, inbox: &str) {
+    let before = runs_of(h, name);
+    conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
+    wait_until("the command to run again", || runs_of(h, name) > before);
+}
+
+#[test]
+fn a_job_that_panics_is_a_problem_on_the_default_plugin_until_it_works_again() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let (broken_inbox, other_inbox) = (new_inbox(&mut conn, "Broken"), new_inbox(&mut conn, "Other"));
+    write_workflow(&h, "broken", &counting_workflow(&h, "broken", &broken_inbox));
+    write_workflow(&h, "other", &counting_workflow(&h, "other", &other_inbox));
+    wait_until("both workflows to poll", || runs_of(&h, "broken") > 0 && runs_of(&h, "other") > 0);
+    assert_eq!(job_pieces(&scratch_row(&mut conn)), Vec::<String>::new());
+
+    *h.fake.panic_on.lock().unwrap() = Some("broken/builds".into());
+    conn.call("workflow.refresh", json!({"inbox": broken_inbox})).unwrap();
+    wait_until("the panic to show on scratch", || job_pieces(&scratch_row(&mut conn)) == ["workflow:broken"]);
+    let row = scratch_row(&mut conn);
+    assert_eq!((row["state"].as_str(), row["enabled"].as_bool()), (Some("problem"), Some(true)), "{row}");
+    assert!(row["problems"][0]["message"].as_str().is_some_and(|message| message.contains("failed inside ktrlr")), "{row}");
+
+    refresh_counted(&h, &mut conn, "other", &other_inbox);
+    assert_eq!(job_pieces(&scratch_row(&mut conn)), ["workflow:broken"], "the other workflow's good run does not clear it");
+
+    *h.fake.panic_on.lock().unwrap() = None;
+    conn.call("workflow.refresh", json!({"inbox": broken_inbox})).unwrap();
+    wait_until("the problem to clear", || job_pieces(&scratch_row(&mut conn)).is_empty());
+    assert_eq!(scratch_row(&mut conn)["state"], "ok");
+}
+
+#[test]
+fn a_schedule_that_panics_is_a_problem_on_the_default_plugin_until_it_works_again() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    *h.fake.panic_on.lock().unwrap() = Some("home/daily".into());
+    tick(&h, "2026-12-05T09:00:10");
+    wait_until("the panic to show on scratch", || job_pieces(&scratch_row(&mut conn)) == ["schedule:home#daily"]);
+
+    *h.fake.panic_on.lock().unwrap() = None;
+    tick(&h, "2026-12-05T09:00:40");
+    wait_until("the problem to clear", || job_pieces(&scratch_row(&mut conn)).is_empty());
+}
+
+#[test]
+fn disabling_the_default_plugin_stops_its_workflows_and_schedules_and_enabling_it_resumes_them() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    let inbox = new_inbox(&mut conn, "Counted");
+    write_workflow(&h, "counted", &counting_workflow(&h, "counted", &inbox));
+    wait_until("the workflow to poll", || runs_of(&h, "counted") > 0);
+
+    conn.call("plugin.disable", json!({"plugin": "scratch"})).unwrap();
+    let reason = "plugin scratch is disabled on this machine";
+    let workflow = conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().iter().find(|row| row["id"] == "local/counted").cloned().unwrap();
+    assert_eq!(workflow["stopped"], reason, "{workflow}");
+    assert_eq!(schedule_row(&mut conn, "daily")["stopped"], reason);
+
+    let before = runs_of(&h, "counted");
+    conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(runs_of(&h, "counted"), before, "a disabled plugin's workflow polls nothing, even on a refresh");
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a disabled plugin's schedule does not fire");
+
+    conn.call("plugin.enable", json!({"plugin": "scratch"})).unwrap();
+    wait_until("the workflow to poll again", || runs_of(&h, "counted") > before);
+    let workflow = conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().iter().find(|row| row["id"] == "local/counted").cloned().unwrap();
+    assert!(workflow.get("stopped").is_none(), "{workflow}");
+    assert!(schedule_row(&mut conn, "daily").get("stopped").is_none());
+    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the due time that came while the plugin was off is not fired late");
+    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1, "the next due time fires");
+}
+
 // ---- exec sources ---------------------------------------------------------------
 
 fn exec_workflow(h: &Harness, command: &str, timeout: &str, inbox: &str) -> String {

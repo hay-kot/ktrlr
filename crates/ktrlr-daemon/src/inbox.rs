@@ -54,6 +54,7 @@ use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, Notif
 use crate::contain::contain;
 use crate::errors::session_error;
 use crate::machines::capture_command_group;
+use crate::plugins::{self, Piece};
 use crate::{Ctx, Inner, Router, State, lock};
 
 pub(crate) const DIR: &str = "workflows";
@@ -81,7 +82,8 @@ pub fn inbox_handlers(router: &mut Router) {
     // Free: it waits for GitHub, and the state lock must not be held meanwhile.
     router.bind_free::<InboxItemPr>(|inner, _, input| item_pr(inner, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
-    router.bind::<WorkflowList>(|ctx: &mut Ctx, input| workflow_list(ctx.state, &input));
+    // Free: the rows ask the plugin view, which the state lock does not cover.
+    router.bind_free::<WorkflowList>(|inner, _, input| workflow_list(inner, &mut inner.state(), &input));
     // Free: the poller must find the lock released when a create or delete wakes it.
     router.bind_free::<InboxCreate>(|inner, _, input| create_inbox(inner, &input));
     router.bind_free::<InboxDelete>(|inner, _, input| delete_inbox(inner, &input));
@@ -970,7 +972,7 @@ fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError
     })
 }
 
-fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
+fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
     let tags: BTreeMap<String, Vec<String>> = state
         .sessions
         .tagged(ItemKind::Workflow)
@@ -989,6 +991,7 @@ fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOu
             machine: LOCAL.to_owned(),
             title: workflow.name.clone(),
             error: inbox.errors.get(&workflow.id).cloned(),
+            stopped: plugins::stopped(inner, Piece::Workflow(&workflow.id)),
             tags: tags_of(&workflow.id),
         })
         .collect();
@@ -1003,6 +1006,7 @@ fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOu
                 machine: LOCAL.to_owned(),
                 title: id.clone(),
                 error: Some(error.clone()),
+                stopped: None,
                 tags: tags_of(id),
             }),
     );
@@ -1593,12 +1597,19 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
     jobs
 }
 
-/// The sources whose turn has come, marked as started, and how long until the next one is due.
-fn due(state: &mut State) -> (Vec<Job>, Duration) {
+/// The sources whose turn has come, marked as started, and how long until the next one is due. A source of a workflow that
+/// `runs` says no to keeps its status and is left alone, so it polls at once when the workflow runs again.
+fn due(state: &mut State, runs: &dyn Fn(&str) -> bool) -> (Vec<Job>, Duration) {
     let now = Instant::now();
     let mut wait = LONGEST_NAP;
     let mut due = Vec::new();
     for mut job in sync_sources(&mut state.inbox) {
+        if !runs(&job.workflow.id) {
+            if let Some(status) = state.inbox.sources.get_mut(&job.address) {
+                status.force = true;
+            }
+            continue;
+        }
         let status = state.inbox.sources.get_mut(&job.address).expect("sync_sources made the status");
         let ready = status.force || status.started.is_none_or(|started| now.duration_since(started) >= job.source.interval());
         if ready {
@@ -1659,14 +1670,20 @@ fn turn(inner: &Arc<Inner>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>
     follow_folder(inner);
     expire(inner, next_retention);
     let tick = Instant::now();
-    let (jobs, wait) = due(&mut inner.state());
+    let (jobs, wait) = due(&mut inner.state(), &|id| runs(inner, id));
     let here = exec.start(inner, jobs);
     prefetch(inner, &here, tick);
     let mut ready: Vec<(Job, Option<Answer>)> = here.into_iter().map(|job| (job, None)).collect();
-    ready.extend(exec.finished(inner).into_iter().map(|(job, answer)| (job, Some(answer))));
+    // A run that ended after its plugin went off is dropped: its answer would start chats and deliver items.
+    ready.extend(exec.finished(inner).into_iter().filter(|(job, _)| runs(inner, &job.workflow.id)).map(|(job, answer)| (job, Some(answer))));
     poll(inner, ready, runtimes, tick);
     runtimes.retain(|id, _| inner.state().inbox.workflows.contains_key(id));
     wait
+}
+
+/// Whether the workflow's plugin lets it start anything on this machine.
+fn runs(inner: &Inner, workflow: &str) -> bool {
+    plugins::stopped(inner, Piece::Workflow(workflow)).is_none()
 }
 
 /// A source's answer: its messages, or why it has none.
@@ -1735,7 +1752,7 @@ impl ExecRuns {
             if let Some((job, _)) = self.running.remove(&address) {
                 done.push((job, answer));
             }
-            if let Some(next) = self.queued.remove(&address) {
+            if let Some(next) = self.queued.remove(&address).filter(|next| runs(inner, &next.workflow.id)) {
                 self.spawn(inner, next);
             }
         }
@@ -1937,6 +1954,7 @@ struct Observed {
 fn poll(inner: &Arc<Inner>, jobs: Vec<(Job, Option<Answer>)>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) {
     let mut observed = Vec::new();
     let mut polled = Vec::new();
+    let mut panicked = Vec::new();
     for (job, answer) in jobs {
         if inner.stopping.load(Ordering::SeqCst) {
             return;
@@ -1948,23 +1966,30 @@ fn poll(inner: &Arc<Inner>, jobs: Vec<(Job, Option<Answer>)>, runtimes: &mut Has
             }
             observe(inner, &job, answer, runtimes, now)
         });
+        panicked.push(outcome.is_err());
         observed.push(outcome.unwrap_or_else(|error| {
+            plugins::report_job(inner, Piece::Workflow(&job.workflow.id), Some(error.clone()));
             runtimes.remove(&job.workflow.id);
             Observed { routed: Err(error), answered: Vec::new(), missing: Vec::new() }
         }));
         polled.push(job);
     }
     let looked_up = contain("the lookup of items the sources no longer return", || look_up_missing(inner, &polled, &observed)).unwrap_or_default();
-    for (job, observed) in polled.iter().zip(observed) {
+    for ((job, observed), observe_panicked) in polled.iter().zip(observed).zip(panicked) {
         let verdicts = verdicts(job, &observed, &looked_up);
         let what = format!("the poll of {}", job.address);
         let settled = contain(&what, || {
             let starts = settle(inner, job, observed.routed, &verdicts);
             crate::workflow_starts::spawn(inner, starts);
         });
-        if let Err(error) = settled {
-            if let Some(status) = inner.state().inbox.sources.get_mut(&job.address) {
-                status.error = Some(error);
+        match settled {
+            Ok(()) if !observe_panicked => plugins::report_job(inner, Piece::Workflow(&job.workflow.id), None),
+            Ok(()) => {}
+            Err(error) => {
+                plugins::report_job(inner, Piece::Workflow(&job.workflow.id), Some(error.clone()));
+                if let Some(status) = inner.state().inbox.sources.get_mut(&job.address) {
+                    status.error = Some(error);
+                }
             }
         }
     }

@@ -5344,6 +5344,29 @@ fn two_machines_plugin_enable() {
     assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
 }
 
+/// `scratch`, the default plugin, holds each machine's workflows, so its switch on one machine stops that machine's `work` alone.
+#[test]
+fn disabling_scratch_through_the_hub_stops_that_machines_workflows_and_not_the_other() {
+    let machines = inbox_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    let off = local.json(&["plugin", "disable", "scratch", "--machine", REMOTE]);
+    assert_eq!((off["machine"].as_str(), off["enabled"].as_bool()), (Some(REMOTE), Some(false)), "{off}");
+    let stopped = |listed: &Value, id: &str| listed["workflows"].as_array().unwrap().iter().find(|w| w["id"] == id).map(|w| w["stopped"].clone()).unwrap_or_else(|| panic!("no {id} in {listed}"));
+    let listed = local.json(&["workflow", "list"]);
+    assert_eq!(stopped(&listed, "box/work"), "plugin scratch is disabled on this machine", "{listed}");
+    assert!(stopped(&listed, "local/work").is_null(), "{listed}");
+
+    let (here, there) = (local.gh_calls(), remote.gh_calls());
+    local.json(&["workflow", "refresh", "--workflow", "box/work"]);
+    local.json(&["workflow", "refresh", "--workflow", "local/work"]);
+    wait_for("the local workflow to poll on the refresh", || local.gh_calls() > here);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(remote.gh_calls(), there, "the remote's workflow is stopped");
+
+    local.json(&["plugin", "enable", "scratch", "--machine", REMOTE]);
+    wait_for("the remote workflow to poll again", || remote.gh_calls() > there);
+}
+
 #[test]
 fn two_machines_plugin_collection_add() {
     let f = Plugins::new();

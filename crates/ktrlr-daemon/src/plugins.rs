@@ -92,36 +92,76 @@ fn home() -> PathBuf {
 
 // ---- What the rest of the daemon asks ------------------------------------------------------------------------------------------
 
-/// Whether the plugin's pieces run on this machine: the built-in plugin always, any other when a collection lists it, nothing blocks it
-/// and this machine has it switched on. An id no collection lists is not enabled.
-#[cfg_attr(not(test), allow(dead_code))] // the workflow and scheduler loaders ask it in the next slice
-pub(crate) fn enabled(inner: &Inner, plugin: &str) -> bool {
-    if plugin == BUILT_IN {
-        return true;
-    }
-    let view = lock(&inner.plugins.view);
-    view.registry.plugin(plugin).is_some_and(|found| is_enabled(&view, found))
-}
-
 /// The plugin that bare ids point at: the `default` of the first collection.
-#[cfg_attr(not(test), allow(dead_code))] // the workflow and scheduler loaders ask it in the next slice
 pub(crate) fn default_plugin(inner: &Inner) -> Option<String> {
     lock(&inner.plugins.view).registry.collections.first().and_then(|collection| collection.default.clone())
 }
 
-/// Sets, or with `None` clears, the problem of one job of a plugin. It shows on the plugin's rows with kind `job` and the piece's name.
-/// It never takes the state lock, so a loader may call it while it holds that lock; the reload thread publishes the change.
-#[cfg_attr(not(test), allow(dead_code))] // the workflow and scheduler loaders set it in the next slice
-pub(crate) fn set_job_problem(inner: &Inner, plugin: &str, piece: &str, message: Option<String>) {
-    {
-        let mut view = lock(&inner.plugins.view);
-        let key = (plugin.to_owned(), piece.to_owned());
-        match message {
-            Some(message) => view.job_problems.insert(key, message),
-            None => view.job_problems.remove(&key),
-        };
+/// A job the daemon runs on a timer, as the plugin that owns it sees it.
+#[derive(Clone, Copy)]
+pub(crate) enum Piece<'a> {
+    Workflow(&'a str),
+    /// `workspace` is the workspace key: a folder name under the root, or the absolute path of an external workspace.
+    Schedule { workspace: &'a str, id: &'a str },
+}
+
+impl Piece<'_> {
+    /// The name a job problem shows in `plugin.list`.
+    fn name(self) -> String {
+        match self {
+            Piece::Workflow(id) => format!("workflow:{id}"),
+            Piece::Schedule { workspace, id } => format!("schedule:{workspace}#{id}"),
+        }
     }
-    wake(inner);
+}
+
+/// The plugin a piece belongs to. Pieces keep their bare ids until plugins own them, so the workflows and the schedules of the agent
+/// workspace root belong to the default plugin. An external workspace, whose key is a path, belongs to no plugin yet.
+pub(crate) fn owner_of(inner: &Inner, piece: Piece) -> Option<String> {
+    match piece {
+        Piece::Schedule { workspace, .. } if Path::new(workspace).is_absolute() => None,
+        Piece::Workflow(_) | Piece::Schedule { .. } => default_plugin(inner),
+    }
+}
+
+/// Why the piece does not start anything on this machine, when its plugin is switched off here.
+pub(crate) fn stopped(inner: &Inner, piece: Piece) -> Option<String> {
+    let plugin = owner_of(inner, piece).filter(|plugin| switched_off(inner, plugin))?;
+    Some(format!("plugin {plugin} is disabled on this machine"))
+}
+
+/// Only the person's switch stops a plugin's pieces, never a problem on it. Today's bare pieces are defined outside the default
+/// plugin's folder, so a `scratch` folder that has not synced yet, or an index that lost its entry, must not stop every workflow and
+/// schedule of the machine.
+fn switched_off(inner: &Inner, plugin: &str) -> bool {
+    let view = lock(&inner.plugins.view);
+    view.registry.plugin(plugin).is_some_and(|found| explicit(&view, &found.name).or_else(|| default_enabled(&view, found)) == Some(false))
+}
+
+/// Records how one run of a piece ended: its panic as the piece's job problem, a run without one as the end of that problem.
+pub(crate) fn report_job(inner: &Inner, piece: Piece, panic: Option<String>) {
+    if let Some(plugin) = owner_of(inner, piece) {
+        set_job_problem(inner, &plugin, &piece.name(), panic);
+    }
+}
+
+/// Sets, or with `None` clears, the problem of one job of a plugin. It shows on the plugin's rows with kind `job` and the piece's name.
+/// It never takes the state lock, so a loader may call it while it holds that lock; the reload thread publishes the change. A call that
+/// changes nothing wakes nothing, because every run of every job that works clears its problem.
+fn set_job_problem(inner: &Inner, plugin: &str, piece: &str, message: Option<String>) {
+    let changed = note_job(&mut lock(&inner.plugins.view), plugin, piece, message);
+    if changed {
+        wake(inner);
+    }
+}
+
+/// True when the problem of the piece is not what it was.
+fn note_job(view: &mut View, plugin: &str, piece: &str, message: Option<String>) -> bool {
+    let key = (plugin.to_owned(), piece.to_owned());
+    match message {
+        Some(message) => view.job_problems.insert(key, message.clone()).is_none_or(|before| before != message),
+        None => view.job_problems.remove(&key).is_some(),
+    }
 }
 
 fn wake(inner: &Inner) {
@@ -434,8 +474,11 @@ fn note_view(view: &mut View) -> bool {
     changed && !first
 }
 
+/// A switch changes which pieces run, so the poller and the scheduler look now instead of at their next turn.
 fn publish_changed(inner: &Inner) {
     inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
+    crate::inbox::wake(inner);
+    crate::scheduler::wake(inner);
 }
 
 // ---- Watching the folders -----------------------------------------------------------------------------------------------------
@@ -836,23 +879,50 @@ mod tests {
     }
 
     #[test]
-    fn a_job_problem_shows_on_its_plugin_until_it_is_cleared_and_the_loaders_can_ask_what_is_enabled() {
+    fn a_job_problem_shows_on_its_plugin_until_it_is_cleared_and_only_a_switch_stops_pieces() {
         let collection = tempfile::tempdir().unwrap();
         std::fs::create_dir(collection.path().join("lab")).unwrap();
         std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\ndefault: lab\nplugins:\n  - {name: lab, folder: lab, description: d}\n  - {name: gone, folder: gone, description: d}\n").unwrap();
         let (_dir, daemon) = open_daemon(json!({}), collection.path());
         let inner = &daemon.inner;
-        assert_eq!((enabled(inner, "lab"), enabled(inner, "gone"), enabled(inner, "nothing"), enabled(inner, BUILT_IN)), (true, false, false, true));
+        assert_eq!((switched_off(inner, "lab"), switched_off(inner, "gone"), switched_off(inner, "nothing")), (false, false, false), "a missing folder or an unknown id stops nothing");
         assert_eq!(default_plugin(inner).as_deref(), Some("lab"));
 
         set_job_problem(inner, "lab", "workflow:sweep", Some("panicked: boom".into()));
         let rows = plugin_rows(&lock(&inner.plugins.view));
         let lab = rows.iter().find(|row| row.name == "lab").unwrap();
         assert_eq!((lab.state, lab.problems.len(), lab.problems[0].kind.as_str(), lab.problems[0].piece.as_deref()), (PluginState::Problem, 1, "job", Some("workflow:sweep")));
-        assert!(enabled(inner, "lab"), "a failed job does not switch its plugin off");
+        assert!(!switched_off(inner, "lab"), "a failed job does not switch its plugin off");
         set_job_problem(inner, "lab", "workflow:sweep", None);
         let rows = plugin_rows(&lock(&inner.plugins.view));
         assert_eq!(rows.iter().find(|row| row.name == "lab").unwrap().state, PluginState::Ok);
+    }
+
+    #[test]
+    fn a_job_problem_that_does_not_change_is_not_a_change() {
+        let mut view = View::default();
+        assert!(!note_job(&mut view, "lab", "workflow:a", None), "a job that works has nothing to clear");
+        assert!(note_job(&mut view, "lab", "workflow:a", Some("boom".into())));
+        assert!(!note_job(&mut view, "lab", "workflow:a", Some("boom".into())));
+        assert!(note_job(&mut view, "lab", "workflow:a", Some("bang".into())));
+        assert!(note_job(&mut view, "lab", "workflow:a", None));
+        assert!(!note_job(&mut view, "lab", "workflow:a", None));
+    }
+
+    #[test]
+    fn workflows_and_root_schedules_belong_to_the_default_plugin_and_external_ones_to_none() {
+        let collection = tempfile::tempdir().unwrap();
+        std::fs::create_dir(collection.path().join("lab")).unwrap();
+        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\ndefault: lab\nplugins:\n  - {name: lab, folder: lab, description: d}\n").unwrap();
+        let (_dir, daemon) = open_daemon(json!({}), collection.path());
+        let inner = &daemon.inner;
+        let external = std::env::temp_dir().join("elsewhere");
+        let external = external.to_str().unwrap();
+        let owners: Vec<Option<String>> = [Piece::Workflow("ci"), Piece::Schedule { workspace: "home", id: "daily" }, Piece::Schedule { workspace: external, id: "daily" }].into_iter().map(|piece| owner_of(inner, piece)).collect();
+        assert_eq!(owners, [Some("lab".to_owned()), Some("lab".to_owned()), None]);
+        assert_eq!(stopped(inner, Piece::Workflow("ci")), None);
+        assert_eq!(Piece::Workflow("ci").name(), "workflow:ci");
+        assert_eq!(Piece::Schedule { workspace: "home", id: "daily" }.name(), "schedule:home#daily");
     }
 
     #[test]

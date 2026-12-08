@@ -3295,7 +3295,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   bad one keeps the last good and writes `plugins.error`). A plugin that shows up in
   a collection the machine already knew (a sync, a pull) starts disabled with
   `new: true`; the plugins of a collection added by the person start enabled. A
-  plugin with a blocking problem cannot be switched. `ktrl plugin collection list`,
+  plugin with a blocking problem cannot be switched. For now `scratch` (the default
+  plugin) holds every workflow and every schedule of a workspace in the root
+  (not an external one). Disabling it on a machine stops those workflows and
+  schedules there: nothing new starts, chats that already run finish, and
+  `workflow list` and `schedule list` show `stopped` with the reason. A workflow or
+  schedule that fails shows as a `job` problem on its plugin in `plugin list`.
+  `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
   `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection

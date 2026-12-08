@@ -29521,6 +29521,13 @@
                 "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
                 "type": "boolean"
               },
+              "stopped": {
+                "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "tags": {
                 "default": [],
                 "description": "Its own tags (tag.edit kind schedule). On a Code page its workspace's tags apply to it too.",
@@ -29706,6 +29713,13 @@
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
             "type": "boolean"
           },
+          "stopped": {
+            "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tags": {
             "default": [],
             "description": "Its own tags (tag.edit kind schedule). On a Code page its workspace's tags apply to it too.",
@@ -29864,6 +29878,13 @@
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
             "type": "boolean"
           },
+          "stopped": {
+            "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tags": {
             "default": [],
             "description": "Its own tags (tag.edit kind schedule). On a Code page its workspace's tags apply to it too.",
@@ -30021,6 +30042,13 @@
           "paused": {
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
             "type": "boolean"
+          },
+          "stopped": {
+            "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tags": {
             "default": [],
@@ -39572,6 +39600,13 @@
               },
               "machine": {
                 "type": "string"
+              },
+              "stopped": {
+                "description": "Why the workflow starts nothing on its machine although its file is fine: its plugin is disabled there. Absent when it runs.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tags": {
                 "default": [],
