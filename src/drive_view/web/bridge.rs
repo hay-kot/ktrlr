@@ -9,7 +9,7 @@ use serde_json::json;
 pub const WORLD: &str = "ktrlr-comments";
 pub const HANDLER: &str = "ktrlrComments";
 /// The script, injected at document end into the main frame only.
-pub const SCRIPT: &str = include_str!("comments.js");
+pub const SCRIPT: &str = include_str!("../../../web/page-comments/comments.js");
 
 /// A message larger than this is dropped whole: no real selection or page needs it.
 const MAX_MESSAGE: usize = 256 * 1024;

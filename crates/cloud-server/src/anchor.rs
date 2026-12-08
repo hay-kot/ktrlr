@@ -62,8 +62,8 @@ pub fn reanchor(prev: Option<&str>, next: &str, anchors: &[Anchor], html: bool) 
 }
 
 /// The lines of an HTML document's source that hold the text a reader selected in the rendered page: `quote`, with
-/// up to [`comments.js`'s] 32 characters of page text on each side to tell repeated quotes apart. None when the
-/// source does not hold the text: a script wrote it.
+/// the page text on each side of it (up to 32 characters, as `comments.js` sends) to tell repeated quotes apart. None
+/// when the source does not hold the text: a script wrote it.
 pub fn locate_html(content: &str, quote: &str, prefix: &str, suffix: &str) -> Option<(u32, u32)> {
     normalize_html(content).find_in_context(
         &normalize_quote(quote),

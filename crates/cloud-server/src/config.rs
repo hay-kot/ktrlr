@@ -201,7 +201,9 @@ pub fn origin_host(url: &str) -> Option<&str> {
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
     let host = rest.strip_suffix('/').unwrap_or(rest);
-    let ok = !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ']);
+    // Origins also go into header values and an HTML attribute (`usercontent.rs`), so no quote or bracket either.
+    let ok =
+        !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ', '"', '\'', '<', '>', '\\']);
     ok.then_some(host)
 }
 
@@ -427,6 +429,7 @@ mod tests {
             "https://uc.example/x",
             "https://u@uc.example",
             "https://uc.example?x",
+            "https://uc.example\"><script>",
             "ftp://uc.example",
         ] {
             assert_eq!(origin_host(bad), None, "{bad}");

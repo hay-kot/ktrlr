@@ -1542,7 +1542,50 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
     let from_frame = [("Host", CONTENT), ("Sec-Fetch-Dest", "iframe")];
     let served = client.get(&raw, &from_frame).await;
     assert_eq!(served.status, 200, "{}", served.body);
-    assert_eq!(served.body, page);
+    // The page as pushed, with the comment bridge's tag at the start of its head.
+    let tag_at = served
+        .body
+        .find("<script src=\"http://content.test:8443/bridge.js?v=")
+        .unwrap();
+    let tag_end = tag_at + served.body[tag_at..].find("</script>").unwrap() + "</script>".len();
+    assert_eq!(
+        format!("{}{}", &served.body[..tag_at], &served.body[tag_end..]),
+        page
+    );
+    assert!(served.body[tag_at..tag_end].contains("data-app-origin=\"http://app.test\" defer"));
+    let bridge_src = served.body[tag_at..tag_end]
+        .split('"')
+        .nth(1)
+        .unwrap()
+        .strip_prefix("http://content.test:8443")
+        .unwrap()
+        .to_owned();
+    let bridge = client
+        .get(
+            &bridge_src,
+            &[("Host", CONTENT), ("Sec-Fetch-Dest", "script")],
+        )
+        .await;
+    assert_eq!(bridge.status, 200);
+    assert_eq!(
+        bridge.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(bridge.body.contains("ktrlrCommentsTransport"));
+    assert!(
+        bridge
+            .header("cache-control")
+            .unwrap()
+            .contains("immutable")
+    );
+    assert_ne!(
+        client
+            .get(&bridge_src, &[("Sec-Fetch-Dest", "script")])
+            .await
+            .body,
+        bridge.body,
+        "the app host does not serve the bridge"
+    );
     assert_eq!(
         served.header("content-type"),
         Some("text/html; charset=utf-8")
@@ -1554,6 +1597,7 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
         "connect-src 'none'",
         "form-action 'none'",
         "frame-ancestors http://app.test",
+        "script-src 'unsafe-inline' 'unsafe-eval' http://content.test:8443/bridge.js;",
     ] {
         assert!(csp.contains(part), "{part} missing from {csp}");
     }
@@ -1576,7 +1620,7 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
         }
         let refused = client.get(&raw, &headers).await;
         assert_eq!(refused.status, 403, "{dest:?}");
-        assert_ne!(refused.body, page);
+        assert!(!refused.body.contains("document.title"));
     }
     // The usercontent host answers nothing else, cookie or token or not; the app host never serves the page.
     for path in ["/", "/api/v1/me", "/healthz", &doc_path] {
@@ -1588,7 +1632,7 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
     let tampered = format!("{}x", raw.trim_end_matches('/'));
     assert_eq!(client.get(&tampered, &from_frame).await.status, 404);
     let on_app = client.get(&raw, &[("Sec-Fetch-Dest", "iframe")]).await;
-    assert_ne!(on_app.body, page);
+    assert!(!on_app.body.contains("document.title = 'ran'"));
     assert!(
         on_app
             .header("content-security-policy")
@@ -1669,7 +1713,13 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
         .strip_prefix(&format!("http://{CONTENT}"))
         .unwrap()
         .to_owned();
-    assert_eq!(client.get(&raw2, &from_frame).await.body, page2);
+    assert!(
+        client
+            .get(&raw2, &from_frame)
+            .await
+            .body
+            .ends_with("<p>v2</p>")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

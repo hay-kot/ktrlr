@@ -27,8 +27,22 @@ use crate::http::AppState;
 
 /// The key file in the data folder. Losing it only makes open frames reload with fresh URLs.
 pub const KEY_FILE: &str = "usercontent.key";
-/// The one path the usercontent host serves: `/raw/<token>`.
+/// The shared pages: `/raw/<token>`.
 pub const RAW_PREFIX: &str = "/raw/";
+/// The comment bridge every shared page loads. The only other path the usercontent host serves.
+pub const BRIDGE_PATH: &str = "/bridge.js";
+/// `cloud-bridge.js` first, so comments.js finds its transport when it starts.
+const BRIDGE: &str = concat!(
+    include_str!("../../../web/page-comments/cloud-bridge.js"),
+    "\n",
+    include_str!("../../../web/page-comments/comments.js"),
+);
+
+/// The bridge's URL names its content, so a browser may keep it until a server with another bridge sends a new one.
+fn bridge_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| encode_hex(&Sha256::digest(BRIDGE)[..6]))
+}
 /// How long a frame URL works. Each one names a single version, and a share's revocation is checked on every load,
 /// so this only bounds how long an open page can reload its frame without asking the app again.
 pub const FRAME_TTL_MS: i64 = 12 * 60 * 60 * 1000;
@@ -165,11 +179,12 @@ pub fn is_usercontent_host(config: &Config, host: Option<&str>) -> bool {
 
 /// The content CSP. `sandbox allow-scripts` without `allow-same-origin` gives the page an opaque origin: no cookies,
 /// no storage, no access to its parent. The page may run its own inline scripts and styles and use data: and blob:
-/// media, and nothing else: no fetches, no external scripts, images or fonts, no forms, no frames. Only the app may
-/// frame it.
-pub fn content_csp(app_origin: &str) -> String {
+/// media, and nothing else: no fetches, no external scripts, images or fonts, no forms, no frames. The one script it
+/// may load is the comment bridge, by its URL: a nonce or a hash for it would make browsers ignore 'unsafe-inline',
+/// and the page's own inline scripts would stop. Only the app may frame it.
+pub fn content_csp(app_origin: &str, bridge_url: &str) -> String {
     format!(
-        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; \
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' {bridge_url}; \
          style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; \
          connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; \
          worker-src 'none'; manifest-src 'none'; frame-ancestors {app_origin}"
@@ -193,10 +208,23 @@ pub async fn serve(state: AppState, request: Request) -> Response {
         // validate() refuses usercontent_url without public_url, so a running server never gets here.
         return refuse(StatusCode::NOT_FOUND, "not found");
     };
-    let token = match request.uri().path().strip_prefix(RAW_PREFIX) {
-        Some(token) if request.method() == axum::http::Method::GET => token.to_owned(),
-        _ => return refuse(StatusCode::NOT_FOUND, "not found"),
+    if request.method() != axum::http::Method::GET {
+        return refuse(StatusCode::NOT_FOUND, "not found");
+    }
+    let path = request.uri().path();
+    if path == BRIDGE_PATH {
+        return bridge();
+    }
+    let Some(token) = path.strip_prefix(RAW_PREFIX).map(str::to_owned) else {
+        return refuse(StatusCode::NOT_FOUND, "not found");
     };
+    // validate() made usercontent_url a plain origin.
+    let origin = config
+        .usercontent_url
+        .as_deref()
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    let bridge_url = format!("{origin}{BRIDGE_PATH}");
     // Only a frame may load the page. Opened in a tab it would still be sandboxed by its CSP, but it would look like
     // the app's own page to whoever followed the link.
     let dest = request
@@ -253,7 +281,7 @@ pub async fn serve(state: AppState, request: Request) -> Response {
     })
     .await;
     match read {
-        Ok(Ok(Some(content))) => page(&app_origin, content),
+        Ok(Ok(Some(content))) => page(&app_origin, &bridge_url, &content),
         Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "not found"),
         Ok(Err(e)) => {
             tracing::error!(error = %format!("{e:#}"), "usercontent read failed");
@@ -266,19 +294,67 @@ pub async fn serve(state: AppState, request: Request) -> Response {
     }
 }
 
-fn page(app_origin: &str, content: String) -> Response {
-    let mut response = Response::new(Body::from(content));
+fn page(app_origin: &str, bridge_url: &str, content: &str) -> Response {
+    let tag = format!(
+        "<script src=\"{bridge_url}?v={}\" data-app-origin=\"{app_origin}\" defer></script>",
+        bridge_version()
+    );
+    let mut response = Response::new(Body::from(with_bridge(content, &tag)));
     let h = response.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    match HeaderValue::from_str(&content_csp(app_origin)) {
+    match HeaderValue::from_str(&content_csp(app_origin, bridge_url)) {
         Ok(csp) => h.insert(header::CONTENT_SECURITY_POLICY, csp),
         // public_url passed validation, so this cannot happen; a page without its CSP must never go out.
         Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
     };
     common_headers(h);
+    response
+}
+
+/// The page with the bridge's tag at the start of its head, or where the head would start: after `<html>` or the
+/// doctype, never before the doctype, which would put the page in quirks mode. The stored document is not changed.
+fn with_bridge(content: &str, tag: &str) -> String {
+    let lower = content.to_ascii_lowercase();
+    let after_open = |name: &str| {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(name).map(|at| from + at) {
+            let next = lower.as_bytes().get(at + name.len());
+            if matches!(next, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+                return lower[at..].find('>').map(|gt| at + gt + 1);
+            }
+            from = at + name.len();
+        }
+        None
+    };
+    let at = after_open("<head")
+        .or_else(|| after_open("<html"))
+        .or_else(|| after_open("<!doctype"))
+        .unwrap_or(0);
+    format!("{}{tag}{}", &content[..at], &content[at..])
+}
+
+/// The bridge script: public and static, the same for every page. The frame loads it as a classic script, which
+/// needs no CORS.
+fn bridge() -> Response {
+    let mut response = Response::new(Body::from(BRIDGE));
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/javascript; charset=utf-8"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    common_headers(h);
+    // Its URL carries the content's hash, so a page always names the bridge its server has.
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
     response
 }
 
@@ -442,7 +518,7 @@ mod tests {
 
     #[test]
     fn the_content_policy_sandboxes_and_cuts_the_network() {
-        let csp = content_csp("https://cloud.example.com");
+        let csp = content_csp("https://cloud.example.com", "https://uc.example/bridge.js");
         for part in [
             "sandbox allow-scripts;",
             "default-src 'none'",
@@ -451,9 +527,37 @@ mod tests {
             "base-uri 'none'",
             "object-src 'none'",
             "frame-ancestors https://cloud.example.com",
+            "script-src 'unsafe-inline' 'unsafe-eval' https://uc.example/bridge.js;",
         ] {
             assert!(csp.contains(part), "{part} missing from {csp}");
         }
         assert!(!csp.contains("allow-same-origin"));
+        assert!(!csp.contains("nonce-") && !csp.contains("sha256-"));
+    }
+
+    #[test]
+    fn the_bridge_goes_at_the_start_of_the_head_and_never_before_the_doctype() {
+        let tag = "<script x></script>";
+        for (page, want) in [
+            (
+                "<!DOCTYPE html><html lang=en><HEAD><title>t</title></head>",
+                "<!DOCTYPE html><html lang=en><HEAD><script x></script><title>t</title></head>",
+            ),
+            (
+                "<!doctype html>\n<html><body>hi</body></html>",
+                "<!doctype html>\n<html><script x></script><body>hi</body></html>",
+            ),
+            (
+                "<!doctype html><p>no html or head</p>",
+                "<!doctype html><script x></script><p>no html or head</p>",
+            ),
+            ("<p>bare</p>", "<script x></script><p>bare</p>"),
+            (
+                "<!doctype html><header>not a head</header>",
+                "<!doctype html><script x></script><header>not a head</header>",
+            ),
+        ] {
+            assert_eq!(with_bridge(page, tag), want, "{page}");
+        }
     }
 }

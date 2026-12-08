@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 // The reader's HTML comment script, run without a page: it then only exposes its pure core.
-const source = readFileSync(new URL("../src/drive_view/web/comments.js", import.meta.url), "utf8");
+const source = readFileSync(new URL("../web/page-comments/comments.js", import.meta.url), "utf8");
 const root: Record<string, any> = {};
 new Function("window", source)(root);
 const { buildIndex, locate, context, CONTEXT } = root.ktrlrCommentsCore;

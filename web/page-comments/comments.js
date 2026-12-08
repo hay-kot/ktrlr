@@ -1,8 +1,12 @@
-// Comments on an HTML document in the Drive reader (t-s2kdqdor). This script runs in a content world of ktrlr's own
-// (`ktrlr-comments`), never in the page's: the page's scripts share the DOM with it but cannot see `ktrlrComments` or the
-// message handler, so a page cannot post to ktrlr. It only reports and draws; ktrlr decides what to call.
+// Comments on an HTML document: in the Drive reader (t-s2kdqdor) and in Ktrlr Cloud's reader (t-yoor4hn8). It only
+// reports and draws; its host decides what to call.
 //
-// To ktrlr, as JSON strings on `window.webkit.messageHandlers.ktrlrComments`:
+// In the Drive reader it runs in a content world of ktrlr's own (`ktrlr-comments`), never in the page's: the page's
+// scripts share the DOM with it but cannot see `ktrlrComments` or the message handler, so a page cannot post to ktrlr.
+// In Ktrlr Cloud it runs in the page's own world, inside a sandboxed frame, after `cloud-bridge.js` set
+// `ktrlrCommentsTransport`: there the page can post the same messages, and the cloud reader treats them as untrusted.
+//
+// To the host, as JSON strings on `window.webkit.messageHandlers.ktrlrComments` (or through `ktrlrCommentsTransport`):
 //   {type: "ready"}                                       the script started: the page (re)loaded and shows no marks
 //   {type: "selection"}                                   nothing is selected
 //   {type: "selection", quote, prefix, suffix, selector, tag, rect: {x, y, w, h}, up}
@@ -107,13 +111,15 @@
   }
 
   const core = { buildIndex, collapse, locate, context, CONTEXT };
-  if (!root.document || !root.webkit || !root.webkit.messageHandlers || !root.webkit.messageHandlers.ktrlrComments) {
+  const handler = root.webkit && root.webkit.messageHandlers && root.webkit.messageHandlers.ktrlrComments;
+  const transport = typeof root.ktrlrCommentsTransport === "function" ? root.ktrlrCommentsTransport : null;
+  if (!root.document || (!handler && !transport)) {
     root.ktrlrCommentsCore = core;
     return;
   }
 
   const doc = root.document;
-  const post = (message) => root.webkit.messageHandlers.ktrlrComments.postMessage(JSON.stringify(message));
+  const post = (message) => (transport || ((text) => handler.postMessage(text)))(JSON.stringify(message));
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"]);
   const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DATA", "DFN", "EM", "I", "KBD", "MARK", "Q", "S", "SAMP", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR", "LABEL", "FONT"]);
   const STABLE = ["data-annotate", "data-testid", "data-test", "data-test-id", "data-cy", "data-qa"];
