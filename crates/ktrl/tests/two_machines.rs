@@ -5291,6 +5291,7 @@ fn two_machines_conversation_files() {
     assert_eq!(found["files"][0]["path"], "notes.md", "{found}");
 }
 
+#[cfg(unix)]
 #[test]
 fn two_machines_conversation_attach() {
     let c = Conversations::new();
