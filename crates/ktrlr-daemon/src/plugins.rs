@@ -15,7 +15,7 @@ use std::time::Duration;
 use ::plugins::index::{self, BUILT_IN};
 use ::plugins::scan::Plugin;
 use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
-use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState};
+use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -426,8 +426,27 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn to_row_problem(problem: &Problem) -> PluginProblem {
-    PluginProblem { kind: problem.kind.clone(), message: problem.message.clone(), piece: problem.piece.clone() }
+/// Where on the plugin's Settings page a problem gets fixed. The page shows every problem at its top, so a kind with no section of
+/// its own points there.
+fn problem_section(problem: &Problem) -> &'static str {
+    match problem.kind.as_str() {
+        kind::JOB => section::JOBS,
+        kind::PIECE if problem.piece.as_deref().is_some_and(|piece| piece.starts_with(crate::plugin_bindings::PIECE_PREFIX)) => section::BINDINGS,
+        kind::PIECE | kind::REQUIRES_PLUGIN => section::PROBLEMS,
+        _ => section::SOURCE,
+    }
+}
+
+/// A problem as a row shows it. `plugin` is the plugin whose page fixes it, none for a collection's problem.
+fn to_row_problem(problem: &Problem, plugin: Option<&str>) -> PluginProblem {
+    let section = problem_section(problem);
+    PluginProblem {
+        kind: problem.kind.clone(),
+        message: problem.message.clone(),
+        piece: problem.piece.clone(),
+        section: section.to_owned(),
+        settings: plugin.map(|plugin| settings_target(plugin, section, LOCAL)),
+    }
 }
 
 fn explicit(view: &View, name: &str) -> Option<bool> {
@@ -448,10 +467,11 @@ fn is_enabled(view: &View, plugin: &Plugin) -> bool {
 
 fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     let enabled = is_enabled(view, plugin);
-    let mut problems: Vec<PluginProblem> = plugin.problems.iter().map(to_row_problem).collect();
+    let row_problem = |problem: &Problem| to_row_problem(problem, Some(&plugin.name));
+    let mut problems: Vec<PluginProblem> = plugin.problems.iter().map(row_problem).collect();
     if plugin.loadable {
-        problems.extend(view.piece_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| to_row_problem(&Problem::new(kind::PIECE, message.clone()).piece(piece.clone()))));
-        problems.extend(view.job_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| to_row_problem(&Problem::new(kind::JOB, message.clone()).piece(piece.clone()))));
+        problems.extend(view.piece_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| row_problem(&Problem::new(kind::PIECE, message.clone()).piece(piece.clone()))));
+        problems.extend(view.job_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| row_problem(&Problem::new(kind::JOB, message.clone()).piece(piece.clone()))));
     }
     let state = if !plugin.loadable {
         PluginState::Problem
@@ -523,7 +543,7 @@ fn collection_rows(view: &View) -> Vec<CollectionRow> {
             name: collection.name.clone(),
             path: path_text(&collection.path),
             own: collection.own,
-            problems: collection.problems.iter().map(to_row_problem).collect(),
+            problems: collection.problems.iter().map(|problem| to_row_problem(problem, None)).collect(),
             plugins: view.registry.plugins.iter().filter(|plugin| plugin.collection_path == collection.path && plugin.collection == collection.name).count() as u32,
         })
         .collect()
@@ -1351,6 +1371,36 @@ mod tests {
         let row = plugin_row(&view, &view.registry.plugins[0]);
         assert_eq!((row.state, row.problems.len()), (PluginState::Problem, 1));
         assert_eq!((row.problems[0].kind.as_str(), row.problems[0].piece.as_deref(), row.problems[0].message.as_str()), ("job", Some("workflow:sweep"), "panicked"));
+        assert_eq!((row.problems[0].section.as_str(), row.problems[0].settings.as_deref()), ("jobs", Some("app.settings:plugin:lab#jobs@local")));
+    }
+
+    /// The Settings mod's list of plugin page sections, as its source writes it.
+    fn page_anchors() -> Vec<String> {
+        let main = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/frame/settings/main.js")).unwrap();
+        let line = main.lines().find(|line| line.starts_with("const PLUGIN_ANCHORS = [")).expect("PLUGIN_ANCHORS in the Settings mod");
+        line.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn every_problem_kind_points_at_a_section_its_plugin_page_has() {
+        let anchors = page_anchors();
+        for section in section::ALL {
+            assert!(anchors.iter().any(|anchor| anchor == section), "{section} is not a section of the plugin page: {anchors:?}");
+        }
+        let binding = format!("{}inbox.alerts", crate::plugin_bindings::PIECE_PREFIX);
+        for kind in kind::ALL {
+            for piece in [None, Some("workflow:sweep"), Some(binding.as_str())] {
+                let problem = Problem { kind: (*kind).to_owned(), message: String::new(), piece: piece.map(str::to_owned) };
+                assert!(section::ALL.contains(&problem_section(&problem)), "{kind} {piece:?}");
+            }
+        }
+        let section_of = |kind: &str, piece: Option<&str>| to_row_problem(&Problem { kind: kind.to_owned(), message: String::new(), piece: piece.map(str::to_owned) }, Some("lab")).section;
+        assert_eq!(
+            [section_of(kind::JOB, Some("workflow:sweep")), section_of(kind::PIECE, Some(&binding)), section_of(kind::PIECE, Some("mod:panel")), section_of(kind::FOLDER_MISSING, None), section_of(kind::PLUGIN_YAML, None)],
+            ["jobs", "bindings", "problems", "source", "source"],
+        );
+        let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None);
+        assert_eq!((collection.section.as_str(), collection.settings), ("source", None), "a collection has no plugin page to open");
     }
 
     #[test]

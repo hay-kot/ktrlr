@@ -191,10 +191,17 @@ pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
     }
 }
 
-/// A plugin or collection row, which names its machine and holds no id that another machine could also have.
+/// A plugin or collection row, which names its machine and holds no id that another machine could also have. A plugin's problems
+/// carry a `ktrlr do` target that names the machine too, so the hub writes them again for the name this side knows it by.
 pub(crate) fn plugin_row(machine: &str, row: &mut Value) {
     if let Some(slot) = row.get_mut("machine") {
         set_machine(slot, machine);
+    }
+    let (Some(plugin), Some(named)) = (row.get("name").and_then(Value::as_str).map(str::to_owned), row.get("machine").and_then(Value::as_str).map(str::to_owned)) else { return };
+    let Some(Value::Array(problems)) = row.get_mut("problems") else { return };
+    for problem in problems.iter_mut().filter(|problem| problem.get("settings").is_some_and(Value::is_string)) {
+        let section = problem.get("section").and_then(Value::as_str).unwrap_or_default().to_owned();
+        problem["settings"] = Value::String(ktrlr_ops::agent::plugins::settings_target(&plugin, &section, &named));
     }
 }
 

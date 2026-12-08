@@ -25,7 +25,7 @@ use crate::{Inner, Router, lock};
 pub(crate) const INBOX: &str = "inbox";
 pub(crate) const DRIVE: &str = "drive";
 /// The piece a binding problem names on its plugin: `binding:inbox.alerts`.
-const PIECE_PREFIX: &str = "binding:";
+pub(crate) const PIECE_PREFIX: &str = "binding:";
 
 fn piece(kind: &str, key: &str) -> String {
     format!("{PIECE_PREFIX}{kind}.{key}")

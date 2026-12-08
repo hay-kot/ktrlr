@@ -3323,8 +3323,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   plugins load, and an index that does not read keeps its last good copy.
   `ktrl plugin list [--machine box]` lists the plugins of every machine (or one) with
   `origin` (`mine`, `collection`, `installed`, `built-in`), `enabled`, `new`, `state` (`ok`,
-  `disabled`, `problem`) and `problems` (`kind` and `message`); the built-in `ktrlr`
-  plugin is always on. `ktrl plugin show <plugin> [--machine box]` adds the index
+  `disabled`, `problem`) and `problems` (`kind`, `message`, `section` and `settings`);
+  the built-in `ktrlr` plugin is always on. A problem's `settings` is the target that
+  opens its plugin's Settings page at the section that fixes it, on its machine:
+  `ktrlr do app.settings:plugin:<id>#<section>@<machine>`. `ktrl plugin show <plugin> [--machine box]` adds the index
   entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
   `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
   machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this

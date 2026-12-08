@@ -1315,6 +1315,26 @@ test("a plugin's nav entry counts its problems and what waits, and the Plugins h
   }
 });
 
+test("every section a problem can point at draws under its anchor on a page that has it", async () => {
+  const anchors = JSON.parse(source.match(/^const PLUGIN_ANCHORS = (\[.*\]);$/m)![1]);
+  const machines = [{ name: "local", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true, state: "problem", problems: [{ kind: "job", message: "panicked", piece: "workflow:digest", section: "jobs" }] })], undefined, machines);
+  daemonAnswers["plugin_input.list"] = { ok: true, result: { machines, inputs: [inputRow()] } };
+  daemonAnswers["plugin_binding.list"] = { ok: true, result: { machines, bindings: [bindingRow()] } };
+  daemonAnswers["plugin_job.list"] = { ok: true, result: { machines, jobs: [jobRow()] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const tree = view.pluginPage({}, "standup", plainCx);
+    for (const anchor of anchors) expect(control(tree, `st-ppage-${anchor}`), anchor).toBeDefined();
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 test("a plugin page shows one machine, picked from the machines that have it", async () => {
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "connected" }];
   pluginLists([

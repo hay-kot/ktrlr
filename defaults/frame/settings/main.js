@@ -27,6 +27,10 @@ const SECRET_SAVED = "settings.plugin-secret-saved";
 
 // A job table's machine column: wide enough for a machine's name over its switch.
 const JOB_COLUMN = 92;
+
+// A plugin page's sections in page order, each drawn as `st-ppage-<anchor>`: what `app.settings` takes as `anchor`. Every section the
+// daemon names on a problem must be here (a ktrlr-daemon test reads this line).
+const PLUGIN_ANCHORS = ["problems", "machine", "inputs", "bindings", "jobs", "source"];
 // One machine's dot in an Installed row, and its name in the band above.
 const DOT_COLUMN = 52;
 const LEVEL = shell().status.level;
@@ -1918,17 +1922,18 @@ export default class Settings extends View {
     const row = rows.find((r) => r.machine === machine);
     const mine = (list) => (list ?? []).filter((x) => x.plugin === id && x.machine === machine);
     const jobs = this.jobGroups(data.jobs).get(id) ?? [];
-    const blocks = [
-      this.pluginProblems(t, id, row, rows),
-      row.origin === "built-in" ? null : this.pluginSwitchBlock(t, id, row, rows, down),
-      this.inputsBlock(t, mine(data.inputs), down.has(machine)),
-      this.bindingsBlock(t, mine(data.bindings), down.has(machine)),
-      jobs.length ? v_flex().id("st-ppage-jobs").w_full()
+    const sections = {
+      problems: () => this.pluginProblems(t, id, row, rows),
+      machine: () => row.origin === "built-in" ? null : this.pluginSwitchBlock(t, id, row, rows, down),
+      inputs: () => this.inputsBlock(t, mine(data.inputs), down.has(machine)),
+      bindings: () => this.bindingsBlock(t, mine(data.bindings), down.has(machine)),
+      jobs: () => jobs.length ? v_flex().id("st-ppage-jobs").w_full()
         .child(this.heading(t, "Jobs"))
         .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Each job's switch on every machine, so you see where it runs."))
         .child(this.jobsTable(t, "st-pjobs", jobs, data.machines.map((m) => m.name), down)) : null,
-      this.pluginSourceBlock(t, id, row, down),
-    ].filter(Boolean);
+      source: () => this.pluginSourceBlock(t, id, row, down),
+    };
+    const blocks = PLUGIN_ANCHORS.map((anchor) => sections[anchor]()).filter(Boolean);
     return v_flex().w_full().gap(20)
       .child(this.pluginPageHeader(t, id, row, rows, machine, down))
       .children(blocks)

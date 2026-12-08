@@ -21,6 +21,8 @@ pub mod kind {
     pub const REQUIRES_KTRLR: &str = "requires_ktrlr";
     /// A plugin `requires.plugins` names is missing here or does not load. `piece` names it.
     pub const REQUIRES_PLUGIN: &str = "requires_plugin";
+
+    pub const ALL: &[&str] = &[INDEX, ENTRY, FOLDER_MISSING, PATH_MISSING, UNREADABLE, OUTSIDE_PATH, PLUGIN_YAML, DUPLICATE, RESERVED, JOB, PIECE, REQUIRES_KTRLR, REQUIRES_PLUGIN];
 }
 
 /// What is wrong with a collection, a plugin entry or one of a plugin's pieces.

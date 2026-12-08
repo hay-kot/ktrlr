@@ -5336,6 +5336,24 @@ fn two_machines_plugin_list() {
 }
 
 #[test]
+fn a_problem_on_another_machine_opens_its_settings_section_there() {
+    let f = Plugins::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    remote.write_file(
+        "config/plugins/personal/ktrlr-plugins.yaml",
+        "schema: 1\nname: personal\nplugins:\n  - {name: same, folder: same, description: There}\n  - {name: only-box, folder: only-box, description: Only on the box}\n  - {name: gone, folder: gone, description: Not there}\n",
+    );
+    let problem_of = |listed: &Value, machine: &str| listed["plugins"].as_array().unwrap().iter().find(|r| r["machine"] == machine && r["name"] == "gone").map(|r| r["problems"][0].clone());
+    common::wait_for("box to list gone with its missing folder", || problem_of(&local.json(&["plugin", "list"]), REMOTE).is_some());
+    let there = problem_of(&local.json(&["plugin", "list"]), REMOTE).unwrap();
+    assert_eq!((there["kind"].as_str(), there["section"].as_str(), there["settings"].as_str()), (Some("folder_missing"), Some("source"), Some(format!("app.settings:plugin:gone#source@{REMOTE}").as_str())), "{there}");
+    let shown = local.json(&["plugin", "show", "gone", "--machine", REMOTE]);
+    assert_eq!(shown["problems"][0]["settings"], there["settings"], "plugin show gives the same target: {shown}");
+    let own = problem_of(&remote.json(&["plugin", "list"]), "local").unwrap();
+    assert_eq!(own["settings"], "app.settings:plugin:gone#source@local", "the remote's own list names itself local");
+}
+
+#[test]
 fn two_machines_plugin_collection_list() {
     let f = Plugins::new();
     let local = &f.machines.local;

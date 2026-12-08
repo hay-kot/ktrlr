@@ -56,15 +56,42 @@ pub enum PluginState {
     Problem,
 }
 
+/// The sections of a plugin's Settings page that a problem points at. `app.settings` takes one as its `anchor`, and the Settings
+/// mod's `PLUGIN_ANCHORS` must hold each of them (a daemon test reads it).
+pub mod section {
+    /// The page's list of problems, for one that no other section shows.
+    pub const PROBLEMS: &str = "problems";
+    pub const BINDINGS: &str = "bindings";
+    pub const JOBS: &str = "jobs";
+    /// Version and source: the folder, the collection entry and the installed copy.
+    pub const SOURCE: &str = "source";
+
+    pub const ALL: &[&str] = &[PROBLEMS, BINDINGS, JOBS, SOURCE];
+}
+
+/// What `ktrlr do` runs to open `plugin`'s Settings page at `section` for `machine`: `app.settings:plugin:<id>#<section>@<machine>`.
+/// Plugin ids are `[a-z0-9-]`, so `#` and `@` never occur in one.
+pub fn settings_target(plugin: &str, section: &str, machine: &str) -> String {
+    format!("app.settings:plugin:{plugin}#{section}@{machine}")
+}
+
 /// What is wrong with a plugin or a collection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginProblem {
-    /// A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.
+    /// A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,
+    /// `job`, `piece`, `requires_ktrlr` or `requires_plugin`.
     pub kind: String,
     pub message: String,
     /// The piece the problem is about, when it is narrower than the plugin: the job that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<String>,
+    /// The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon
+    /// that predates it.
+    #[serde(default)]
+    pub section: String,
+    /// What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -157,6 +184,7 @@ impl Op for PluginList {
         summary: "List the plugins of every machine with their state and problems",
         guidance: "Answer with each plugin the machine's collections (`plugins.collections` in daemon.json) list, in collection and index order, then the built-in `ktrlr` plugin. \
                    A bad index entry, a missing or unreadable folder, a broken plugin.yaml, an outside path in a collection that is not the first, and an id taken twice each show as a problem on that row; the other plugins load. \
+                   Each problem names the section of the plugin's Settings page that fixes it, and settings is the `ktrlr do` target that opens it there (app.settings:plugin:<id>#<section>@<machine>). \
                    state is ok, disabled or problem. new is true for a plugin that appeared in a known collection and has not been enabled yet. \
                    The list merges every linked machine: machines says how each answered, and a machine that does not answer has no rows. machine narrows the list to one machine.",
     };

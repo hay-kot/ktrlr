@@ -20360,7 +20360,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -20368,6 +20368,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -20832,7 +20844,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -20840,6 +20852,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -21057,7 +21081,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -21065,6 +21089,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -21392,7 +21428,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -21400,6 +21436,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -21585,7 +21633,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with each plugin the machine's collections (`plugins.collections` in daemon.json) list, in collection and index order, then the built-in `ktrlr` plugin. A bad index entry, a missing or unreadable folder, a broken plugin.yaml, an outside path in a collection that is not the first, and an id taken twice each show as a problem on that row; the other plugins load. state is ok, disabled or problem. new is true for a plugin that appeared in a known collection and has not been enabled yet. The list merges every linked machine: machines says how each answered, and a machine that does not answer has no rows. machine narrows the list to one machine.",
+      "guidance": "Answer with each plugin the machine's collections (`plugins.collections` in daemon.json) list, in collection and index order, then the built-in `ktrlr` plugin. A bad index entry, a missing or unreadable folder, a broken plugin.yaml, an outside path in a collection that is not the first, and an id taken twice each show as a problem on that row; the other plugins load. Each problem names the section of the plugin's Settings page that fixes it, and settings is the `ktrlr do` target that opens it there (app.settings:plugin:<id>#<section>@<machine>). state is ok, disabled or problem. new is true for a plugin that appeared in a known collection and has not been enabled yet. The list merges every linked machine: machines says how each answered, and a machine that does not answer has no rows. machine narrows the list to one machine.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -21762,7 +21810,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -21770,6 +21818,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -22237,7 +22297,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -22245,6 +22305,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -22467,7 +22539,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -22475,6 +22547,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -22760,7 +22844,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -22768,6 +22852,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -23010,7 +23106,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -23018,6 +23114,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -23551,7 +23659,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -23559,6 +23667,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -23765,7 +23885,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -23773,6 +23893,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
@@ -25295,7 +25427,7 @@
             "description": "What is wrong with a plugin or a collection.",
             "properties": {
               "kind": {
-                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`,\n`job`, `piece`, `requires_ktrlr` or `requires_plugin`.",
                 "type": "string"
               },
               "message": {
@@ -25303,6 +25435,18 @@
               },
               "piece": {
                 "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "default": "",
+                "description": "The section of the plugin's Settings page where it gets fixed: `problems`, `bindings`, `jobs` or `source`. Empty from a daemon\nthat predates it.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "What `ktrlr do` runs to open that section on this row's machine (`settings_target`). Absent on a collection's problems.",
                 "type": [
                   "string",
                   "null"
