@@ -447,7 +447,7 @@ export default class Settings extends View {
           .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
           .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height(`${SETTING.aboutLine}px`).text_color(t.muted).child(about))),
       )
-      .child(div().flex_none().max_w_full().when(column, (el) => el.w(CONTROL_COLUMN)).child(control));
+      .child(div().flex_none().max_w_full().when(column, (el) => el.w(CONTROL_COLUMN).flex().justify_end()).child(control));
   }
 
   // `ui::Button`'s Secondary at the shell's button height (shell::BUTTON, 28): an outline in `ring`, no fill.
@@ -487,7 +487,9 @@ export default class Settings extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(f)
         .child(label);
+    // It hugs its buttons and value, so a wide slot never stretches it (t-nynxhpa4).
     return h_flex()
+      .flex_none()
       .items_center()
       .rounded(RADIUS.control)
       .border_1()

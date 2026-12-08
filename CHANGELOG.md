@@ -49,6 +49,10 @@
 
 - Release notes group each release's changes by the area they touch, such as Plugins or Cloud, then by Features, Improvements and Fixes: in Settings > Updates, What's new and on the website. Releases from before this one keep their old layout.
 
+#### Fixes
+
+- Number steppers in Settings, such as Drive > Reader, no longer stretch across the row. They fit their value and sit at the right, like the switches.
+
 ## [0.1.175] - 2026-12-08
 
 ### Features
