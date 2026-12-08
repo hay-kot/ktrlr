@@ -2895,6 +2895,9 @@ impl AppWindow {
                             if !force && agent_is_working(&e) {
                                 let detail = "Switching now stops its turn. The conversation stays.";
                                 this.ask("The agent is still working", detail, "Switch anyway", "conversation.switch", json!({ "pane": pane, "view": view, "force": true }), window, cx);
+                            } else if !force && stop_hook_running(&e) {
+                                let detail = "Switching now ends the hook, so it can't wake the agent. The conversation stays.";
+                                this.ask("The agent is waiting on a Stop hook", detail, "Switch anyway", "conversation.switch", json!({ "pane": pane, "view": view, "force": true }), window, cx);
                             } else {
                                 this.error_notice("Couldn't switch the view", &e.message, window, cx);
                             }
@@ -11385,6 +11388,10 @@ fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pendin
 /// Whether the daemon refused a view switch only because the agent runs a turn, which `force` overrides.
 fn agent_is_working(error: &ktrlr_proto::RpcError) -> bool {
     error.kind() == ktrlr_proto::ErrorKind::Conflict && error.message.ends_with("is working")
+}
+
+fn stop_hook_running(error: &ktrlr_proto::RpcError) -> bool {
+    error.kind() == ktrlr_proto::ErrorKind::Conflict && error.message.contains("is waiting on a Stop hook")
 }
 
 fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<String>, verified: Vec<Adoption>, is_agent: impl Fn(&str) -> bool) -> Vec<Adoption> {

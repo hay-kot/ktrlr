@@ -329,6 +329,10 @@ enum Driver {
 }
 
 impl Driver {
+    fn stop_hook_running(&self) -> bool {
+        matches!(self, Driver::Claude(fold) if fold.stop_hook_running())
+    }
+
     fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         match self {
             Driver::Claude(fold) => {
@@ -791,6 +795,15 @@ fn in_turn(status: ConversationStatus) -> bool {
     matches!(status, ConversationStatus::Working | ConversationStatus::Blocked)
 }
 
+/// The refusal of a change that would end a claude process while a Stop hook it started still runs: the hook is the
+/// process's child, so it ends too, and an `asyncRewake` hook's wake never comes (t-tiwztlr7).
+fn stop_hook_conflict(conversation: &Conversation, session: &str, change: &str, hint: &str) -> Result<(), RpcError> {
+    if !conversation.driver.as_ref().is_some_and(Driver::stop_hook_running) {
+        return Ok(());
+    }
+    Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {session} is waiting on a Stop hook, and {change} ends its claude process, which ends the hook before it can wake the agent")).hint(hint))
+}
+
 fn agent_terminal_working(state: &State, session: &Session) -> bool {
     agent_sessions::view(state, session).terminals.iter().any(|t| t.role == Role::Agent && t.status.as_deref() == Some("working"))
 }
@@ -874,6 +887,9 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
         let conversation = entry(&mut state, &session.id, agent);
         if !force && in_turn(conversation.status) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
+        }
+        if !force {
+            stop_hook_conflict(conversation, &session.id, "the terminal view", "switch after the hook answers, or pass force to end it")?;
         }
         let process = conversation.process.take();
         conversation.driver = None;
@@ -1221,6 +1237,9 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         let restart = agent == Agent::Claude && effort.is_some_and(|e| settings.effort.or(conversation.seen_effort.as_deref()) != Some(e)) && conversation.process.is_some();
         if restart && in_turn(conversation.status) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the effort when its turn ends"));
+        }
+        if restart {
+            stop_hook_conflict(conversation, &session.id, "a new effort", "change the effort after the hook answers")?;
         }
         conversation.error = None;
         conversation.model_before = settings.model.map(str::to_owned);

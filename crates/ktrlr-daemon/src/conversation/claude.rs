@@ -217,11 +217,28 @@ pub(crate) struct Fold {
     /// Between a turn's `init` and its `result`. A Stop hook's feedback inside a turn comes again as a `user` record;
     /// an `asyncRewake` hook's comes after the result and only as its hook event.
     turn_open: bool,
+    /// Stop hooks claude started and has not answered for. An `asyncRewake` one runs as a child of the claude process
+    /// after the turn ends, so the conversation reads idle while it waits. Counted, not paired by id: claude's
+    /// `hook_response` need not name the hook it answers.
+    stop_hooks_running: usize,
 }
 
 impl Fold {
+    /// Whether a Stop hook claude started is still running. Ending the process now ends the hook, and an
+    /// `asyncRewake` hook's wake is lost with it.
+    pub(crate) fn stop_hook_running(&self) -> bool {
+        self.stop_hooks_running > 0
+    }
+
     /// Applies one record. Answers the ids of the items it changed and what the runtime has to do.
     pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal) {
+        if record["type"] == "system" && record["hook_event"] == "Stop" {
+            match record["subtype"].as_str() {
+                Some("hook_started") => self.stop_hooks_running += 1,
+                Some("hook_response") => self.stop_hooks_running = self.stop_hooks_running.saturating_sub(1),
+                _ => {}
+            }
+        }
         let (changed, signal) = self.apply_record(items, record);
         if let Some(parent) = record["parent_tool_use_id"].as_str() {
             for id in &changed {

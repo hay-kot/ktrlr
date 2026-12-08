@@ -1852,8 +1852,10 @@ doesn't show.
   A claude Stop hook with `asyncRewake` that exits 2 after the turn ended
   wakes the agent as in its terminal: its feedback shows as a "Stop hook"
   event and the conversation is `working` until that turn's result. The
-  hook lives in the agent's process, so it is lost when the process ends
-  (switching views, a new effort, the daemon restarting).
+  hook lives in the agent's process, so it is lost when the process ends.
+  While a Stop hook runs, a new effort and a switch to the terminal view are
+  refused with a conflict that says so; `conversation.switch` with force
+  switches anyway and ends the hook. A daemon restart still ends it.
 - Images the person attached, and images a tool read or returned, show as
   thumbnails with their names; a click opens one full size in a dialog. An
   item lists them in `images` (`id`, `name`, `path`, `available`); an image

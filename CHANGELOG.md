@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- A claude conversation waiting on a Stop hook keeps it: a new effort is refused until the hook answers, and switching to the terminal view asks first, since either ends the hook before it can wake the agent. (Experimental.)
+
 ## [0.1.155] - 2026-12-08
 
 ### Fixes

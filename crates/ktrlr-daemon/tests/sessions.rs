@@ -8093,7 +8093,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
 }
 
 /// A `claude` with an `asyncRewake` Stop hook, as claude 2.1.339 streams it with `--include-hook-events`: it answers
-/// the message and ends the turn; once `$0.rewake` exists the hook exits 2 and claude starts a turn by itself, which
+/// the message, starts the hook and ends the turn; once `$0.rewake` exists the hook exits 2 and claude starts a turn by itself, which
 /// ends once `$0.finish` exists.
 const STUB_CLAUDE_REWAKE: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
@@ -8102,6 +8102,7 @@ while IFS= read -r line; do
     *'"type":"user"'*)
       printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
       printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"ok"}]}}'
+      printf '%s\n' '{"type":"system","subtype":"hook_started","hook_id":"k1","hook_name":"Stop","hook_event":"Stop","uuid":"h0"}'
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
       (
         until [ -e "$0.rewake" ]; do sleep 0.05; done
@@ -8147,6 +8148,38 @@ fn an_async_stop_hook_wakes_the_conversation_and_shows_why() {
     let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "on it"));
     let kinds: Vec<&str> = done["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["user", "assistant", "event", "assistant"], "{done}");
+}
+
+#[test]
+fn a_running_async_stop_hook_refuses_a_new_effort_and_the_terminal_view_until_it_answers() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("hookwait");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE_REWAKE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "hookwait", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "ok"));
+
+    let effort = conn.call("conversation.model", json!({"session": id, "effort": "high"})).unwrap_err();
+    assert_eq!(kind(&effort), "conflict", "{effort}");
+    assert!(message(&effort).contains("waiting on a Stop hook") && message(&effort).contains("a new effort"), "the refusal says why: {effort}");
+    let switch = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap_err();
+    assert_eq!(kind(&switch), "conflict", "{switch}");
+    assert!(message(&switch).contains("is waiting on a Stop hook"), "the app asks before a forced switch on these words: {switch}");
+    assert_eq!(std::fs::read_to_string(bin.join("claude.args")).unwrap().lines().count(), 1, "claude kept its process");
+
+    std::fs::write(bin.join("claude.rewake"), "").unwrap();
+    std::fs::write(bin.join("claude.finish"), "").unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "on it"));
+    let changed = conn.call("conversation.model", json!({"session": id, "effort": "high"})).unwrap();
+    assert_eq!(changed["effort"], "high", "the hook answered, so the effort changes: {changed}");
 }
 
 /// A `claude` that answers each message at once and keeps a permission mode the way claude 2.1 does: it names the mode
