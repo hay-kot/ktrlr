@@ -265,9 +265,12 @@ pub struct Anchor {
 /// Who wrote a comment, as every reader may see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Author {
-    /// The display name, or the part of the email before the `@`.
+    /// The display name the person set. Without one, a signed-in reader sees the part of the email before the
+    /// `@`, and a reader who is not signed in sees `Owner` for the document's owner or `Reader <code>` for anyone
+    /// else, with a code that stays the same within one document.
     pub name: String,
-    /// The API token's name when an agent wrote it through a token: its badge.
+    /// The API token's or agent's name when an agent wrote it through a token: its badge. A reader who is not
+    /// signed in sees `agent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// The account's id. Absent for an anonymous reader.

@@ -287,7 +287,11 @@ async fn a_code_signs_in_and_the_session_cookie_reaches_the_account() {
         named.json::<Account>().display_name.as_deref(),
         Some("Ada L.")
     );
-    for bad in ["x".repeat(65), "two\nlines".to_string()] {
+    for bad in [
+        "x".repeat(65),
+        "two\nlines".to_string(),
+        "Ada\u{202E}L".to_string(),
+    ] {
         let refused = client
             .call(
                 "PATCH",
@@ -416,6 +420,20 @@ async fn tokens_are_made_only_from_a_session_and_a_bearer_beats_the_cookie() {
         )
         .await;
     assert_eq!(bad_scope.status, 400);
+    for name in [
+        "x".repeat(65),
+        "two\nlines".into(),
+        "mac\u{2067}book".into(),
+    ] {
+        let bad_name = client
+            .post(
+                "/api/v1/tokens",
+                &[("Cookie", &ada)],
+                &serde_json::json!({ "name": name, "scope": "read" }).to_string(),
+            )
+            .await;
+        assert_eq!(bad_name.status, 400, "{name:?}: {}", bad_name.body);
+    }
 
     // Each account sees and revokes only its own tokens; another's id is "not found", like an unknown one.
     let listed: Vec<ApiToken> = client
@@ -1334,8 +1352,18 @@ async fn signed_in_readers_comment_through_a_link_and_the_owner_reads_them() {
     let seen: ThreadList = client.get(&owner, &[("Authorization", &ada)]).await.json();
     assert!(seen.viewer.is_owner && seen.viewer.can_comment);
     assert_eq!(seen.threads, vec![thread.clone()]);
-    let anonymous: ThreadList = client.get(&link, &[]).await.json();
+    let anonymous = client.get(&link, &[]).await;
+    let payload = &anonymous.body;
+    let anonymous: ThreadList = anonymous.json();
     assert_eq!(anonymous.threads[0].author.id, None);
+    assert!(anonymous.threads[0].author.name.starts_with("Reader "));
+    assert_eq!(anonymous.threads[0].author.agent.as_deref(), Some("agent"));
+    for leak in [r#""bo""#, "bo@", "claude"] {
+        assert!(
+            !payload.contains(leak),
+            "{leak} reaches a link reader: {payload}"
+        );
+    }
 
     let reply: Comment = client
         .call(
@@ -2273,7 +2301,15 @@ async fn documents_shares_and_threads_list_in_pages() {
     .await
     .json();
     assert_eq!((second.threads.len(), second.next), (1, None));
-    assert_eq!(second.threads[0].comments[0].body, "note 2", "oldest first");
+    // Threads made in the same millisecond order by id, so check the set, not the order.
+    let mut bodies: Vec<_> = first
+        .threads
+        .iter()
+        .chain(&second.threads)
+        .map(|t| t.comments[0].body.clone())
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, ["note 0", "note 1", "note 2"], "every thread once");
 
     for bad in [
         "/api/v1/documents?after=nonsense",

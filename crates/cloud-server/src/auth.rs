@@ -129,6 +129,9 @@ pub enum Via {
     Token(String),
 }
 
+/// A token's name is the badge its agent's comments carry, so it is held to a badge's length.
+pub const MAX_TOKEN_NAME: usize = 64;
+
 /// The session or API token a caller signed in with, by its row id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credential {
@@ -445,6 +448,14 @@ impl Auth {
         let name = name.trim();
         if name.is_empty() {
             return Err(AuthError::Invalid("a token needs a name".into()));
+        }
+        if name.chars().count() > MAX_TOKEN_NAME
+            || name.chars().any(char::is_control)
+            || crate::documents::has_bidi_control(name)
+        {
+            return Err(AuthError::Invalid(format!(
+                "a token's name is one line of at most {MAX_TOKEN_NAME} characters, with no bidi control characters"
+            )));
         }
         let days = match expires_in {
             "" => None,

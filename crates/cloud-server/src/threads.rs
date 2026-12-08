@@ -76,9 +76,13 @@ impl Actor {
             return Err(invalid("only an API token writes as an agent"));
         }
         let chars = agent.chars().count();
-        if chars == 0 || chars > MAX_AGENT_CHARS || agent.chars().any(char::is_control) {
+        if chars == 0
+            || chars > MAX_AGENT_CHARS
+            || agent.chars().any(char::is_control)
+            || documents::has_bidi_control(agent)
+        {
             return Err(invalid(format!(
-                "an agent's name is 1 to {MAX_AGENT_CHARS} characters with no control characters"
+                "an agent's name is 1 to {MAX_AGENT_CHARS} characters with no control or bidi characters"
             )));
         }
         Ok(Actor {
@@ -164,30 +168,82 @@ fn email_name(email: &str) -> String {
     email.split('@').next().unwrap_or(email).to_owned()
 }
 
+/// Who reads a thread list, which decides how much it says about authors.
+#[derive(Debug, Clone)]
+pub enum Readers {
+    /// A signed-in caller: names fall back to the email's local part, badges are the token's or agent's own name,
+    /// and ids are there.
+    SignedIn,
+    /// Anyone with the link and no sign-in. Nothing derived from an email or a token reaches them (audit L1): a
+    /// display name the person set, or else "Owner" for the document's owner and "Reader" with a short code for
+    /// anyone else. The code is stable within the document and differs between documents, so a conversation
+    /// stays readable without letting a reader follow one person across links. An agent's badge reads "agent".
+    Anonymous {
+        owner_id: String,
+        document_id: String,
+    },
+}
+
+/// The badge an anonymous reader sees in place of a token's or agent's name.
+const ANONYMOUS_AGENT: &str = "agent";
+
+/// A reader's short code: six hex digits of SHA-256 over the document and account ids. Account ids never reach an
+/// anonymous reader, so the code cannot be turned back into one.
+fn reader_code(document_id: &str, account_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("{document_id}\n{account_id}").as_bytes());
+    hash[..3].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Display names by account id, for every author a list names. An account that is gone reads as "someone".
 fn author(
     c: &Connection,
     id: &str,
     token: Option<String>,
-    anonymous: bool,
+    readers: &Readers,
 ) -> rusqlite::Result<Author> {
-    let name: Option<(Option<String>, String)> = c
+    let found: Option<(Option<String>, String)> = c
         .query_row(
             "SELECT display_name, email FROM accounts WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let name = match name {
-        Some((Some(display), _)) => display,
-        Some((None, email)) => email_name(&email),
-        None => "someone".into(),
+    let author = match (readers, found) {
+        (Readers::SignedIn, None) => Author {
+            name: "someone".into(),
+            agent: token,
+            id: None,
+        },
+        (Readers::Anonymous { .. }, None) => Author {
+            name: "someone".into(),
+            agent: token.map(|_| ANONYMOUS_AGENT.into()),
+            id: None,
+        },
+        (Readers::SignedIn, Some((display, email))) => Author {
+            name: display.unwrap_or_else(|| email_name(&email)),
+            agent: token,
+            id: Some(id.to_owned()),
+        },
+        (
+            Readers::Anonymous {
+                owner_id,
+                document_id,
+            },
+            Some((display, _)),
+        ) => Author {
+            name: display.unwrap_or_else(|| {
+                if id == owner_id {
+                    "Owner".into()
+                } else {
+                    format!("Reader {}", reader_code(document_id, id))
+                }
+            }),
+            agent: token.map(|_| ANONYMOUS_AGENT.into()),
+            id: None,
+        },
     };
-    Ok(Author {
-        name,
-        agent: token,
-        id: (!anonymous).then(|| id.to_owned()),
-    })
+    Ok(author)
 }
 
 struct ThreadRow {
@@ -234,7 +290,7 @@ fn thread_row(r: &rusqlite::Row) -> rusqlite::Result<ThreadRow> {
     })
 }
 
-fn read_thread(c: &Connection, row: ThreadRow, anonymous: bool) -> rusqlite::Result<Thread> {
+fn read_thread(c: &Connection, row: ThreadRow, readers: &Readers) -> rusqlite::Result<Thread> {
     let mut stmt = c.prepare(
         "SELECT id, author_id, author_token, body, created_at, edited_at, deleted_at FROM comments
          WHERE thread_id = ?1 ORDER BY created_at, id",
@@ -248,7 +304,7 @@ fn read_thread(c: &Connection, row: ThreadRow, anonymous: bool) -> rusqlite::Res
                 author: if deleted {
                     None
                 } else {
-                    Some(author(c, &r.get::<_, String>(1)?, r.get(2)?, anonymous)?)
+                    Some(author(c, &r.get::<_, String>(1)?, r.get(2)?, readers)?)
                 },
                 body: if deleted { String::new() } else { r.get(3)? },
                 deleted,
@@ -261,13 +317,13 @@ fn read_thread(c: &Connection, row: ThreadRow, anonymous: bool) -> rusqlite::Res
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Thread {
-        author: author(c, &row.author_id, row.author_token, anonymous)?,
+        author: author(c, &row.author_id, row.author_token, readers)?,
         anchor: row.anchor,
         outdated: row.outdated,
         resolved_at: row.resolved_at.map(rfc3339),
         resolved_by: row
             .resolved_by
-            .map(|(id, token)| author(c, &id, token, anonymous))
+            .map(|(id, token)| author(c, &id, token, readers))
             .transpose()?,
         created_at: rfc3339(row.created_at),
         id: row.id,
@@ -331,11 +387,11 @@ impl Store {
         .map(|bytes| bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
-    /// A document's threads, oldest first, one page at a time. `anonymous` leaves account ids out.
+    /// A document's threads, oldest first, one page at a time, with authors as `readers` may see them.
     pub fn threads(
         &self,
         document_id: &str,
-        anonymous: bool,
+        readers: &Readers,
         page: &PageAt,
     ) -> Result<Paged<Thread>, AuthError> {
         let after = page.after_ms()?;
@@ -359,7 +415,7 @@ impl Store {
             rows.into_iter()
                 .map(|row| {
                     let cursor = format!("{}.{}", row.created_at, row.id);
-                    read_thread(c, row, anonymous).map(|thread| (thread, cursor))
+                    read_thread(c, row, readers).map(|thread| (thread, cursor))
                 })
                 .collect::<rusqlite::Result<Vec<_>>>()
         })?;
@@ -435,7 +491,7 @@ impl Store {
             params![comment, id, actor.account_id, actor.token, body, now],
         )?;
         let row = thread_in(&tx, &doc.document_id, &id)?.ok_or_else(thread_gone)?;
-        let thread = read_thread(&tx, row, false)?;
+        let thread = read_thread(&tx, row, &Readers::SignedIn)?;
         tx.commit()?;
         Ok(thread)
     }
@@ -469,7 +525,12 @@ impl Store {
             params![id, thread_id, actor.account_id, actor.token, body, now],
         )?;
         let comment = Comment {
-            author: Some(author(&tx, &actor.account_id, actor.token.clone(), false)?),
+            author: Some(author(
+                &tx,
+                &actor.account_id,
+                actor.token.clone(),
+                &Readers::SignedIn,
+            )?),
             id,
             thread_id: thread_id.to_owned(),
             body,
@@ -510,7 +571,7 @@ impl Store {
             )?;
         }
         let row = thread_in(&tx, &doc.document_id, thread_id)?.ok_or_else(thread_gone)?;
-        let thread = read_thread(&tx, row, false)?;
+        let thread = read_thread(&tx, row, &Readers::SignedIn)?;
         tx.commit()?;
         Ok(thread)
     }
@@ -538,7 +599,7 @@ impl Store {
             params![comment_id, body, now],
         )?;
         let row = thread_in(&tx, &doc.document_id, &thread_id)?.ok_or_else(comment_gone)?;
-        let thread = read_thread(&tx, row, false)?;
+        let thread = read_thread(&tx, row, &Readers::SignedIn)?;
         tx.commit()?;
         thread
             .comments
@@ -763,7 +824,11 @@ mod tests {
 
         fn listed(&self, id: &str) -> Thread {
             self.store
-                .threads(&self.doc().document_id, false, &PageAt::first(1000))
+                .threads(
+                    &self.doc().document_id,
+                    &Readers::SignedIn,
+                    &PageAt::first(1000),
+                )
                 .unwrap()
                 .items
                 .into_iter()
@@ -960,7 +1025,7 @@ mod tests {
         );
         assert!(
             e.store
-                .threads(&doc.document_id, false, &PageAt::first(1000))
+                .threads(&doc.document_id, &Readers::SignedIn, &PageAt::first(1000))
                 .unwrap()
                 .items
                 .is_empty()
@@ -990,7 +1055,7 @@ mod tests {
             e.other.clone().badged(Some("claude"), true),
             Err(AuthError::Invalid(_))
         ));
-        for bad in ["", "a\nb", &"x".repeat(MAX_AGENT_CHARS + 1)] {
+        for bad in ["", "a\nb", "x\u{202E}y", &"x".repeat(MAX_AGENT_CHARS + 1)] {
             assert!(matches!(
                 e.other.clone().badged(Some(bad), false),
                 Err(AuthError::Invalid(_))
@@ -1017,14 +1082,101 @@ mod tests {
                 .delete_comment(&elsewhere, &thread.comments[0].id, &e.owner, 1),
             Err(AuthError::NotFound(_))
         ));
+        let doc = e.doc();
         let anonymous = &e
             .store
-            .threads(&e.doc().document_id, true, &PageAt::first(1000))
+            .threads(
+                &doc.document_id,
+                &Readers::Anonymous {
+                    owner_id: doc.owner_id.clone(),
+                    document_id: doc.document_id.clone(),
+                },
+                &PageAt::first(1000),
+            )
             .unwrap()
             .items[0];
         assert_eq!(anonymous.author.id, None);
-        assert_eq!(anonymous.author.name, "bea");
         assert_eq!(anonymous.comments[0].author.as_ref().unwrap().id, None);
+    }
+
+    #[test]
+    fn anonymous_readers_see_no_name_derived_from_an_email_or_a_token() {
+        let e = env();
+        let doc = e.doc();
+        let thread = e.thread(&e.other, None, "from bea's agent").unwrap();
+        e.store
+            .reply(&doc, &thread.id, &e.owner, "from the owner", 2_000)
+            .unwrap();
+        let person = Actor {
+            account_id: e.other.account_id.clone(),
+            token: None,
+        };
+        e.store
+            .reply(&doc, &thread.id, &person, "from bea", 3_000)
+            .unwrap();
+        let anonymous = Readers::Anonymous {
+            owner_id: doc.owner_id.clone(),
+            document_id: doc.document_id.clone(),
+        };
+        let read = |readers: &Readers| {
+            e.store
+                .threads(&doc.document_id, readers, &PageAt::first(10))
+                .unwrap()
+                .items
+                .remove(0)
+        };
+
+        let seen = read(&anonymous);
+        let names: Vec<(String, Option<String>)> = seen
+            .comments
+            .iter()
+            .map(|c| {
+                let a = c.author.clone().unwrap();
+                (a.name, a.agent)
+            })
+            .collect();
+        let bea = format!(
+            "Reader {}",
+            reader_code(&doc.document_id, &e.other.account_id)
+        );
+        assert_eq!(
+            names,
+            [
+                (bea.clone(), Some("agent".into())),
+                ("Owner".into(), None),
+                (bea.clone(), None),
+            ],
+            "one reader keeps one name within the document"
+        );
+        let authors = serde_json::to_string(&(
+            &seen.author,
+            seen.comments.iter().map(|c| &c.author).collect::<Vec<_>>(),
+        ))
+        .unwrap();
+        for leak in ["bea", "owner", "claude", &e.other.account_id] {
+            assert!(!authors.contains(leak), "{leak} in {authors}");
+        }
+        assert_ne!(
+            reader_code("d-elsewhere", &e.other.account_id),
+            reader_code(&doc.document_id, &e.other.account_id),
+            "another document gives another code"
+        );
+
+        // A display name is the person's own choice, so every reader sees it.
+        e.store
+            .set_display_name(&e.other.account_id, Some("Bea M."))
+            .unwrap();
+        assert_eq!(read(&anonymous).author.name, "Bea M.");
+
+        let signed_in = read(&Readers::SignedIn);
+        assert_eq!(
+            (
+                signed_in.comments[1].author.clone().unwrap().name,
+                signed_in.author.agent.as_deref()
+            ),
+            ("owner".to_string(), Some("claude")),
+            "signed-in readers keep the email's local part and the badge"
+        );
     }
 
     #[test]

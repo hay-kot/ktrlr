@@ -28,7 +28,7 @@ use crate::live::{Change, Hub};
 use crate::search::{DEFAULT_LIMIT, MAX_QUERY};
 use crate::shares;
 use crate::store::{self, PageAt, Store};
-use crate::threads::{Actor, Doc};
+use crate::threads::{Actor, Doc, Readers};
 use crate::usercontent::{self, FrameFor, FrameKey};
 
 /// The session cookie on https. `__Host-` makes the browser refuse it unless it is Secure, for this host only and
@@ -604,10 +604,10 @@ async fn update_me(
                 format!("a display name is at most {MAX_DISPLAY_NAME} characters"),
             ));
         }
-        if name.chars().any(char::is_control) {
+        if name.chars().any(char::is_control) || documents::has_bidi_control(name) {
             return Err(ApiFail::new(
                 StatusCode::BAD_REQUEST,
-                "a display name is one line of text",
+                "a display name is one line of text, with no bidi control characters",
             ));
         }
     }
@@ -1066,9 +1066,15 @@ async fn list_threads(
         })
         .unwrap_or_default();
     let store = state.store.clone();
-    let anonymous = principal.is_none();
+    let readers = match principal {
+        Some(_) => Readers::SignedIn,
+        None => Readers::Anonymous {
+            owner_id: doc.owner_id.clone(),
+            document_id: doc.document_id.clone(),
+        },
+    };
     let document_id = doc.document_id.clone();
-    let listed = blocking(move || store.threads(&document_id, anonymous, &page)).await?;
+    let listed = blocking(move || store.threads(&document_id, &readers, &page)).await?;
     Ok(Json(ThreadList {
         document_sha256: doc.sha256,
         viewer,

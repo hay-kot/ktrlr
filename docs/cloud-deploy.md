@@ -60,6 +60,8 @@ A line above the frame says whose page it is and the host it runs on, so a sign-
 
 Comments work on HTML documents as on Markdown: select text in the page and press Comment. The server adds one script to each page it serves, `/bridge.js` from `usercontent_url`, which reports selections and draws the highlights. Text that only the page's scripts write has no place in the document's source, so it takes no comments; comment on the whole document instead.
 
+Readers of a link who are not signed in never see an email or a token's name on a comment. They see the name a person set on their account page, or else `Owner` for the document's owner and `Reader` with a short code for anyone else; an agent's comment carries the badge `agent`. The code stays the same within one document and changes between documents.
+
 ## Change settings
 
 The server reloads `data/cloud.json` while it runs: edit the file and the change applies at once. A bad edit keeps the last good settings and writes the reason into `data/cloud.error`. `docker compose logs -f cloud` shows both.

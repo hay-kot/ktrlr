@@ -121,7 +121,11 @@ fn rewriting_every_other_line_under_an_anchored_thread_stays_under_64_mb() {
         );
 
         let thread = &store
-            .threads(&id, false, &PageAt::first(1000))
+            .threads(
+                &id,
+                &ktrlr_cloud_server::threads::Readers::SignedIn,
+                &PageAt::first(1000),
+            )
             .unwrap()
             .items[0];
         let anchor = thread.anchor.as_ref().unwrap();

@@ -20,12 +20,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The longest title a document keeps.
+pub const MAX_TITLE: usize = 1024;
+
+/// Whether `text` holds a bidi embedding, override or isolate control (U+202A-U+202E, U+2066-U+2069). They show text
+/// in another order than it is stored, so `ok\u{202E}dm.exe` reads as `okexe.md` (audit L2).
+pub fn has_bidi_control(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+}
+
 fn invalid(message: impl Into<String>) -> AuthError {
     AuthError::Invalid(message.into())
 }
 
 /// Checks a push before anything is written: a source part that is empty, too long or not one line, a path that
-/// climbs out with `..`, content over the limit, or a hash that does not match the content.
+/// climbs out with `..`, a title that is too long or not one line, bidi controls in any of them, content over the
+/// limit, or a hash that does not match the content.
 pub fn check(push: &DocumentPush) -> Result<(), AuthError> {
     for (name, value) in [
         ("machine", &push.machine),
@@ -39,6 +50,23 @@ pub fn check(push: &DocumentPush) -> Result<(), AuthError> {
             return Err(invalid(format!(
                 "{name} is one line of at most {MAX_NAME} bytes"
             )));
+        }
+        if has_bidi_control(value) {
+            return Err(invalid(format!(
+                "{name} has a bidi control character, which shows text out of order"
+            )));
+        }
+    }
+    if let Some(title) = &push.title {
+        if title.len() > MAX_TITLE || title.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "title is one line of at most {MAX_TITLE} bytes"
+            )));
+        }
+        if has_bidi_control(title) {
+            return Err(invalid(
+                "title has a bidi control character, which shows text out of order",
+            ));
         }
     }
     if push.machine.contains('/') {
@@ -493,6 +521,11 @@ mod tests {
     fn bad_pushes_are_refused() {
         let good = push("notes/plan.md", "# x");
         assert!(check(&good).is_ok());
+        let long_title = DocumentPush {
+            title: Some("é".repeat(MAX_TITLE / 2)),
+            ..good.clone()
+        };
+        assert!(check(&long_title).is_ok(), "1024 bytes is allowed");
         for bad in [
             DocumentPush {
                 sha256: "0".repeat(64),
@@ -520,6 +553,26 @@ mod tests {
             },
             DocumentPush {
                 path: "a\nb.md".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                path: "ok\u{202E}dm.exe".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                project: "a\u{2066}b".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                title: Some("x".repeat(MAX_TITLE + 1)),
+                ..good.clone()
+            },
+            DocumentPush {
+                title: Some("two\nlines".into()),
+                ..good.clone()
+            },
+            DocumentPush {
+                title: Some("plan\u{202D}".into()),
                 ..good.clone()
             },
         ] {
