@@ -1,9 +1,9 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
-import type { ListedDocument } from "../api";
+import type { ListedDocument, ProjectKind } from "../api";
 import { follow, navigate } from "../router";
 import { HOME_HREF, documentHref, driveHref } from "../routes";
 import { DocumentIcon, FolderIcon } from "../tree/icons";
-import { type Source, fileName } from "../tree/model";
+import { type Source, fileName, kindWord } from "../tree/model";
 import { Menu, type MenuItem, type MenuPlace } from "../ui/Menu";
 import { type ActionHost, copyFolderLink, documentMenu, folderMenu } from "./Actions";
 import { keepSort, keptSort } from "./kept";
@@ -29,6 +29,11 @@ const HEADERS: [Column, string][] = [
   ["link", "Link"],
 ];
 
+const kindWords = (source: Source, kind: ProjectKind | undefined) => {
+  const word = kindWord({ project: source.project, kind });
+  return word ? `${word} · ` : "";
+};
+
 const entryKey = (entry: Entry) =>
   entry.kind === "folder" ? `f:${entry.path}` : `d:${entry.document.id}`;
 const menuLabel = (entry: Entry) =>
@@ -47,6 +52,8 @@ export function FolderView(props: {
   folder: string;
   /** The source's documents; undefined while the first read is on its way. */
   documents: ListedDocument[] | undefined;
+  /** The project's kind, for the root's header line. */
+  kind?: ProjectKind;
   readError: string;
   host: ActionHost;
 }) {
@@ -112,6 +119,7 @@ export function FolderView(props: {
             <h1>{title()}</h1>
             <p class="view-meta">
               {props.folder ? "" : `${props.source.machine} · `}
+              {props.folder ? "" : kindWords(props.source, props.kind)}
               {plural(under().length, "document")}
               {lastPush(under()) ? ` · last push ${pushedWords(lastPush(under())!)}` : ""}
             </p>

@@ -890,6 +890,7 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
             title: None,
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         })
         .unwrap()
     };
@@ -1006,6 +1007,7 @@ async fn search_finds_the_callers_documents_by_title_path_and_text() {
                     title: content.lines().next().map(|l| l[2..].to_owned()),
                     content: content.into(),
                     sha256: sha256_hex(content.as_bytes()),
+                    project_kind: None,
                 },
                 &Default::default(),
             )
@@ -1122,6 +1124,7 @@ async fn a_share_link_reads_anonymously_until_revoked_expired_or_its_owner_is_lo
         title: Some("Plan".into()),
         content: content.into(),
         sha256: sha256_hex(content.as_bytes()),
+        project_kind: None,
     })
     .unwrap();
     let pushed: DocumentPushed = client
@@ -1301,6 +1304,7 @@ async fn signed_in_readers_comment_through_a_link_and_the_owner_reads_them() {
             title: None,
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         })
         .unwrap()
     };
@@ -1547,6 +1551,7 @@ async fn the_owner_hears_a_link_comment_live_and_a_revoked_link_closes_its_strea
             title: None,
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         })
         .unwrap()
     };
@@ -1674,6 +1679,7 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
             title: None,
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         })
         .unwrap()
     };
@@ -1979,6 +1985,7 @@ async fn html_threads_anchor_in_the_page_text_and_follow_a_push() {
             title: None,
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         })
         .unwrap();
         client
@@ -2093,6 +2100,7 @@ fn push_body(path: &str, content: &str) -> String {
         title: None,
         content: content.into(),
         sha256: ktrlr_cloud_server::documents::sha256_hex(content.as_bytes()),
+        project_kind: None,
     })
     .unwrap()
 }
@@ -2344,6 +2352,7 @@ fn push_from(machine: &str, project: &str, path: &str, content: &str) -> String 
         title: None,
         content: content.into(),
         sha256: ktrlr_cloud_server::documents::sha256_hex(content.as_bytes()),
+        project_kind: None,
     })
     .unwrap()
 }
@@ -2679,6 +2688,7 @@ async fn deleting_a_document_takes_its_link_threads_search_row_and_frame_and_fre
             title: None,
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         })
         .unwrap();
         let (client, ada) = (&client, ada.clone());
@@ -2895,5 +2905,109 @@ async fn deleting_a_document_takes_its_link_threads_search_row_and_frame_and_fre
         .with(|c| c.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0)))
         .unwrap();
     assert_eq!(blobs, 2, "only the blobs that documents still hold stay");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_names_its_project_kind_and_projects_report_it() {
+    use ktrlr_cloud_proto::{DocumentPush, ProjectKind, ProjectList};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let (ada, _) = push_token(&server, "ada@example.com");
+    let body = |machine: &str, project: &str, content: &str, kind: Option<ProjectKind>| {
+        let mut push: DocumentPush =
+            serde_json::from_str(&push_from(machine, project, "a.md", content)).unwrap();
+        push.project_kind = kind;
+        serde_json::to_string(&push).unwrap()
+    };
+    let put = |body: String| {
+        let client = &client;
+        let ada = ada.clone();
+        async move {
+            client
+                .call(
+                    "PUT",
+                    "/api/v1/documents",
+                    &[("Authorization", &ada)],
+                    &body,
+                )
+                .await
+        }
+    };
+    let pushes = [
+        ("box", "acme/harbour", Some(ProjectKind::Repo)),
+        ("laptop", "workspaces/home", Some(ProjectKind::Workspace)),
+        ("box", "shared", Some(ProjectKind::Shared)),
+        ("laptop", "personal", Some(ProjectKind::Personal)),
+        ("old-box", "acme/harbour", None),
+    ];
+    for (machine, project, kind) in pushes {
+        let made = put(body(machine, project, "# one", kind)).await;
+        assert_eq!(made.status, 201, "{}", made.body);
+    }
+    let projects = || async {
+        let list: ProjectList = client
+            .get("/api/v1/projects", &[("Authorization", &ada)])
+            .await
+            .json();
+        list.projects
+            .into_iter()
+            .map(|p| (p.machine, p.project, p.kind))
+            .collect::<Vec<_>>()
+    };
+    let listed = projects().await;
+    for (machine, project, kind) in pushes {
+        assert!(
+            listed.contains(&(machine.into(), project.into(), kind)),
+            "{machine} {project}: {listed:?}"
+        );
+    }
+    let raw: serde_json::Value = client
+        .get("/api/v1/projects", &[("Authorization", &ada)])
+        .await
+        .json();
+    let old = raw["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["machine"] == "old-box")
+        .unwrap();
+    assert!(old.get("kind").is_none(), "no kind, no key: {old}");
+
+    // The same content again with a kind: the kind fills in, and the version stays.
+    let again = put(body(
+        "old-box",
+        "acme/harbour",
+        "# one",
+        Some(ProjectKind::Repo),
+    ))
+    .await;
+    assert_eq!(again.status, 200, "{}", again.body);
+    let pushed: ktrlr_cloud_proto::DocumentPushed = again.json();
+    assert_eq!((pushed.changed, pushed.document.version), (false, 1));
+    assert!(projects().await.contains(&(
+        "old-box".into(),
+        "acme/harbour".into(),
+        Some(ProjectKind::Repo)
+    )));
+
+    // A push without a kind keeps the one the document has.
+    put(body("box", "shared", "# two", None)).await;
+    assert!(
+        projects()
+            .await
+            .contains(&("box".into(), "shared".into(), Some(ProjectKind::Shared)))
+    );
+
+    let mut unknown: serde_json::Value =
+        serde_json::from_str(&push_from("box", "x/y", "a.md", "# one")).unwrap();
+    unknown["project_kind"] = "monorepo".into();
+    let refused = put(unknown.to_string()).await;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("monorepo"), "{}", refused.body);
     server.stop().await;
 }

@@ -2,7 +2,7 @@
 //! push from the same source replaces it and two machines never collide. Content lives once per SHA-256 in `blobs`.
 
 use ktrlr_cloud_proto::{
-    Document, DocumentBody, DocumentKind, DocumentLink, DocumentPush, ListedDocument,
+    Document, DocumentBody, DocumentKind, DocumentLink, DocumentPush, ListedDocument, ProjectKind,
     ProjectSummary,
 };
 use rusqlite::{OptionalExtension, params};
@@ -239,10 +239,19 @@ impl Store {
                 row,
             )
             .optional()?;
+        let project_kind = push.project_kind.map(|k| k.as_str());
         if let Some(document) = &existing
             && document.sha256 == push.sha256
             && document.kind == push.kind
         {
+            // A hub that learned to send the kind fills it in for documents it pushed before, without a new version.
+            if project_kind.is_some() {
+                tx.execute(
+                    "UPDATE documents SET project_kind = ?2 WHERE id = ?1 AND project_kind IS NOT ?2",
+                    params![document.id, project_kind],
+                )?;
+                tx.commit()?;
+            }
             return Ok(Pushed {
                 document: document.clone(),
                 created: false,
@@ -266,16 +275,17 @@ impl Store {
         let id = match &existing {
             Some(document) => {
                 tx.execute(
-                    "UPDATE documents SET kind = ?2, title = ?3, sha256 = ?4, size = ?5, version = version + 1, updated_at = ?6 WHERE id = ?1",
-                    params![document.id, kind, push.title, push.sha256, size, now],
+                    "UPDATE documents SET kind = ?2, title = ?3, sha256 = ?4, size = ?5, version = version + 1, updated_at = ?6,
+                     project_kind = COALESCE(?7, project_kind) WHERE id = ?1",
+                    params![document.id, kind, push.title, push.sha256, size, now, project_kind],
                 )?;
                 document.id.clone()
             }
             None => {
                 tx.execute(
-                    "INSERT INTO documents (id, account_id, machine, project, path, kind, title, sha256, size, version, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10)",
-                    params![id, account_id, push.machine, push.project, push.path, kind, push.title, push.sha256, size, now],
+                    "INSERT INTO documents (id, account_id, machine, project, path, kind, title, sha256, size, version, created_at, updated_at, project_kind)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10, ?11)",
+                    params![id, account_id, push.machine, push.project, push.path, kind, push.title, push.sha256, size, now, project_kind],
                 )?;
                 id
             }
@@ -436,7 +446,7 @@ impl Store {
             .transpose()?;
         let rows = self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT d.machine, d.project, COUNT(*), MAX(d.updated_at), COUNT(s.id) FROM documents d
+                "SELECT d.machine, d.project, COUNT(*), MAX(d.updated_at), COUNT(s.id), MAX(d.project_kind) FROM documents d
                  LEFT JOIN shares s ON s.document_id = d.id AND (s.expires_at IS NULL OR s.expires_at > ?2)
                  WHERE d.account_id = ?1 AND (?3 IS NULL OR (d.machine, d.project) > (?3, ?4))
                  GROUP BY d.machine, d.project ORDER BY d.machine, d.project LIMIT ?5",
@@ -456,6 +466,12 @@ impl Store {
                         documents: r.get::<_, i64>(2)? as u64,
                         updated_at: r.get(3)?,
                         links: r.get::<_, i64>(4)? as u64,
+                        // The folder decides the kind, so every push of a project names the same one; MAX skips
+                        // the documents pushed before kinds.
+                        kind: r
+                            .get::<_, Option<String>>(5)?
+                            .as_deref()
+                            .and_then(ProjectKind::parse),
                     };
                     let cursor = format!("{}.{}", hex(&project.machine), hex(&project.project));
                     Ok((project, cursor))
@@ -540,6 +556,7 @@ mod tests {
             title: Some("Plan".into()),
             content: content.into(),
             sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
         }
     }
 

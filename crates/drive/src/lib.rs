@@ -68,6 +68,19 @@ pub enum ProjectKind {
     Personal,
 }
 
+impl ProjectKind {
+    /// The kind of the project at `project` under a Drive root, by the same folder rules [`Root::projects`] uses, so
+    /// a caller that only has a project's id knows its kind without reading the machine that holds it.
+    pub fn of(project: &str) -> ProjectKind {
+        match project.split('/').next() {
+            Some(SHARED) => ProjectKind::Shared,
+            Some(PERSONAL) => ProjectKind::Personal,
+            Some(WORKSPACES) => ProjectKind::Workspace,
+            _ => ProjectKind::Repo,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {

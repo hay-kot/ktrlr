@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { ProjectSummary } from "../api";
-import { type Source, pickerGroups, sameSource } from "./model";
+import { type Source, pickerGroups, projectName, sameSource } from "./model";
 import { Caret } from "./icons";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -89,7 +89,9 @@ export function Picker(props: {
         title={props.projects?.length === 0 ? "No projects yet" : undefined}
         onClick={() => (open() ? close() : show())}
       >
-        <span class="picker-name">{props.source?.project ?? "Projects"}</span>
+        <span class="picker-name">
+          {current() ? projectName(current()!) : (props.source?.project ?? "Projects")}
+        </span>
         <Show when={current()}>
           {(p) => (
             <span class="picker-detail">
@@ -134,7 +136,7 @@ export function Picker(props: {
                           onPointerMove={() => setActive(entry.at)}
                           onClick={() => pick(entry.project)}
                         >
-                          <span class="picker-entry-name">{entry.project.project}</span>
+                          <span class="picker-entry-name">{projectName(entry.project)}</span>
                           <span class="picker-entry-detail">
                             {entry.project.machine} · {plural(entry.project.documents, "document")}
                           </span>

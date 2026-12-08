@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine;
-use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, Thread};
+use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, ProjectKind, Thread};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::cloud::{CloudAccount, CloudDelete, CloudDeleteIn, CloudDeleteOut, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
 use ktrlr_ops::agent::drive::DriveCloudThreadsOut;
@@ -201,7 +201,13 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
     {
         return Ok(CloudPushOut { url: client.document_url(&upload.document), machine, project: input.project.trim().to_owned(), path, document: upload.document, sha256, version: upload.version, skipped: true, changed: false });
     }
-    let body = DocumentPush { machine: source, project: project.clone(), path: path.clone(), kind, title: read.title, content, sha256: sha256.clone() };
+    let project_kind = Some(match ktrlr_drive::ProjectKind::of(&project) {
+        ktrlr_drive::ProjectKind::Repo => ProjectKind::Repo,
+        ktrlr_drive::ProjectKind::Workspace => ProjectKind::Workspace,
+        ktrlr_drive::ProjectKind::Shared => ProjectKind::Shared,
+        ktrlr_drive::ProjectKind::Personal => ProjectKind::Personal,
+    });
+    let body = DocumentPush { machine: source, project: project.clone(), path: path.clone(), kind, project_kind, title: read.title, content, sha256: sha256.clone() };
     let pushed = client.push(&body).map_err(|e| match e {
         CallError::Unreachable(_) => e.into_rpc("; the hub recorded nothing, and pushing again is safe"),
         _ => e.into_rpc("; nothing changed"),

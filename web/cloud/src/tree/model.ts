@@ -3,7 +3,7 @@
  * Recent list and the project picker's groups. It follows the desktop Drive (`src/drive_view/data.rs`): folders
  * first at each level, then documents, by file name; a row shows the document's title, else its file name.
  */
-import type { ListedDocument, ProjectSummary } from "../api";
+import type { ListedDocument, ProjectKind, ProjectSummary } from "../api";
 
 /** Where documents come from. The same project on two machines is two sources, never merged. */
 export type Source = { machine: string; project: string };
@@ -170,13 +170,26 @@ export function shortAge(at: string, now = Date.now()): string {
 
 export type PickerGroup = { name: string; projects: ProjectSummary[] };
 
+const byName = (list: ProjectSummary[]) =>
+  list.toSorted((a, b) => a.project.localeCompare(b.project) || a.machine.localeCompare(b.machine));
+
+/** The picker's groups in the desktop Drive's order (`grouped` in src/drive_view/data.rs), with its labels. */
+const KIND_GROUPS: [ProjectKind, string][] = [
+  ["repo", "Repos"],
+  ["workspace", "Workspaces"],
+  ["shared", "Shared"],
+  ["personal", "Personal"],
+];
+
 /**
- * The picker's entries, grouped by machine (the server does not know a project's kind yet), machines and projects by
- * name. `query` keeps the entries whose project or machine holds it, case ignored; a group left empty goes.
+ * The picker's entries, grouped by kind as on the desktop: Repos, Workspaces, Shared, Personal. A project no push
+ * named a kind for groups under its machine, after them, machines by name. Within a group, projects go by name, then
+ * machine. `query` keeps the entries whose project or machine holds it, case ignored; a group left empty goes.
  */
 export function pickerGroups(projects: readonly ProjectSummary[], query = ""): PickerGroup[] {
   const needle = query.trim().toLowerCase();
-  const groups = new Map<string, ProjectSummary[]>();
+  const byKind = new Map<ProjectKind, ProjectSummary[]>();
+  const byMachine = new Map<string, ProjectSummary[]>();
   for (const project of projects) {
     if (
       needle &&
@@ -184,16 +197,34 @@ export function pickerGroups(projects: readonly ProjectSummary[], query = ""): P
       !project.machine.toLowerCase().includes(needle)
     )
       continue;
-    const list = groups.get(project.machine) ?? [];
+    const [groups, key] = project.kind
+      ? [byKind as Map<string, ProjectSummary[]>, project.kind]
+      : [byMachine, project.machine];
+    const list = groups.get(key) ?? [];
     list.push(project);
-    groups.set(project.machine, list);
+    groups.set(key, list);
   }
-  return [...groups.entries()]
+  const kinds = KIND_GROUPS.flatMap(([kind, name]) => {
+    const list = byKind.get(kind);
+    return list ? [{ name, projects: byName(list) }] : [];
+  });
+  const machines = [...byMachine.entries()]
     .toSorted(([a], [b]) => a.localeCompare(b))
-    .map(([name, list]) => ({
-      name,
-      projects: list.toSorted((a, b) => a.project.localeCompare(b.project)),
-    }));
+    .map(([name, list]) => ({ name, projects: byName(list) }));
+  return [...kinds, ...machines];
+}
+
+/** A project's name in the picker: a workspace by its folder's name, as the desktop Drive shows it. */
+export function projectName(project: Pick<ProjectSummary, "project" | "kind">): string {
+  return project.kind === "workspace"
+    ? project.project.replace(/^workspaces\//, "")
+    : project.project;
+}
+
+/** The kind for a project's header line, or nothing where the name already says it (`shared`, `personal`). */
+export function kindWord(project: Pick<ProjectSummary, "project" | "kind">): string | undefined {
+  if (!project.kind || project.kind === project.project) return undefined;
+  return project.kind;
 }
 
 /**

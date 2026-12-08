@@ -107,6 +107,42 @@ pub enum DocumentKind {
     Html,
 }
 
+/// What a Drive project is, from its folder: the picker groups projects by it, as the desktop Drive does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectKind {
+    /// An `<owner>/<repo>` folder.
+    Repo,
+    /// A `workspaces/<name>` folder.
+    Workspace,
+    /// The `shared` folder.
+    Shared,
+    /// The `personal` folder.
+    Personal,
+}
+
+impl ProjectKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProjectKind::Repo => "repo",
+            ProjectKind::Workspace => "workspace",
+            ProjectKind::Shared => "shared",
+            ProjectKind::Personal => "personal",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            ProjectKind::Repo,
+            ProjectKind::Workspace,
+            ProjectKind::Shared,
+            ProjectKind::Personal,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == text)
+    }
+}
+
 /// `PUT /api/v1/documents`, with a `push` token: adds a document, or replaces the one the account already has from
 /// the same source. The source is `(machine, project, path)`, so two machines' documents with the same path never
 /// meet.
@@ -119,6 +155,9 @@ pub struct DocumentPush {
     /// The document's path in the project.
     pub path: String,
     pub kind: DocumentKind,
+    /// The project's kind. A hub that predates it sends none, and its projects group under their machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_kind: Option<ProjectKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The file's text, exactly as it is on disk.
@@ -204,6 +243,9 @@ pub struct ProjectList {
 pub struct ProjectSummary {
     pub machine: String,
     pub project: String,
+    /// The kind its pushes carried. Absent when none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ProjectKind>,
     pub documents: u64,
     /// RFC 3339, UTC: the newest `updated_at` among its documents.
     pub updated_at: String,

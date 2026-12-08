@@ -6,7 +6,9 @@ import {
   ancestors,
   chooseSource,
   hitKey,
+  kindWord,
   pickerGroups,
+  projectName,
   recent,
   searchable,
   shortAge,
@@ -160,13 +162,49 @@ describe("Ktrlr Cloud project picker", () => {
     project("demo-mac", "acme/harbour", 18),
   ];
 
-  test("groups by machine, machines and projects by name, the same project twice on two machines", () => {
+  test("projects no push named a kind for group by machine, machines and projects by name", () => {
     expect(
       pickerGroups(projects).map((g) => [g.name, g.projects.map((p) => p.project)]),
     ).toEqual([
       ["build-box", ["acme/harbour"]],
       ["demo-mac", ["acme/harbour", "notes"]],
     ]);
+  });
+
+  test("kinds group as the desktop does, then kind-less projects under their machine", () => {
+    const kinded = [
+      { ...project("demo-mac", "personal"), kind: "personal" as const },
+      { ...project("build-box", "shared"), kind: "shared" as const },
+      { ...project("demo-mac", "acme/harbour"), kind: "repo" as const },
+      { ...project("build-box", "acme/harbour"), kind: "repo" as const },
+      { ...project("demo-mac", "workspaces/home"), kind: "workspace" as const },
+      { ...project("demo-mac", "aaa/zed"), kind: "repo" as const },
+      project("old-box", "notes"),
+    ];
+    expect(
+      pickerGroups(kinded).map((g) => [g.name, g.projects.map((p) => `${p.machine}:${p.project}`)]),
+    ).toEqual([
+      ["Repos", ["demo-mac:aaa/zed", "build-box:acme/harbour", "demo-mac:acme/harbour"]],
+      ["Workspaces", ["demo-mac:workspaces/home"]],
+      ["Shared", ["build-box:shared"]],
+      ["Personal", ["demo-mac:personal"]],
+      ["old-box", ["old-box:notes"]],
+    ]);
+    expect(pickerGroups(kinded, "old").map((g) => g.name)).toEqual(["old-box"]);
+    expect(chooseSource(kinded, undefined, undefined)).toEqual({
+      machine: "demo-mac",
+      project: "aaa/zed",
+    });
+  });
+
+  test("the header names the kind unless the project's name already does", () => {
+    expect(kindWord({ project: "acme/harbour", kind: "repo" })).toBe("repo");
+    expect(kindWord({ project: "workspaces/home", kind: "workspace" })).toBe("workspace");
+    expect(kindWord({ project: "shared", kind: "shared" })).toBeUndefined();
+    expect(kindWord({ project: "notes" })).toBeUndefined();
+    expect(projectName({ project: "workspaces/home", kind: "workspace" })).toBe("home");
+    expect(projectName({ project: "workspaces/home" })).toBe("workspaces/home");
+    expect(projectName({ project: "acme/harbour", kind: "repo" })).toBe("acme/harbour");
   });
 
   test("a query keeps projects or machines that hold it, and drops empty groups", () => {

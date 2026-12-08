@@ -8,6 +8,10 @@
 - Settings has a Browse sources page under All plugins. Type a git URL, `github.com/owner/repo` or folder, or pick a source a machine already knows, and it lists what the source offers with Install, Open for a plugin already installed, or why one can't install. Pick the machine to install on. An install from a source that machine doesn't trust yet waits on the page with what it adds until you choose Trust and install. Sources on All plugins has a Browse button for each source.
 - You can delete a document from Ktrlr Cloud: `ktrl cloud delete <project> <path>`, or Delete from cloud in a document's menu on the web. Its link, comment threads and search entry go with it, and its room in the quota comes back. The file in the Drive stays, and the next push uploads it again. `ktrl cloud status` marks an upload the server no longer holds as `missing`, and a push never skips one. A full quota now says to delete documents.
 
+### Improvements
+
+- Ktrlr Cloud's project picker groups projects as the desktop Drive does: Repos, Workspaces, Shared, Personal. A workspace shows by its folder's name, and a project's page names its kind beside its machine. The hub sends each document's project kind when it pushes. Projects that only an older ktrlr pushed group under their machine until one of their documents changes and goes up again, or `ktrl cloud push --force` sends it.
+
 ### Fixes
 
 - A plugin's inputs list in the order its `plugin.yaml` writes them, on its Settings page and in `ktrl plugin input list`, instead of by key.

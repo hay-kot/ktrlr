@@ -410,6 +410,7 @@ async fn the_operator_disables_enables_and_deletes_accounts() {
                     title: None,
                     content: content.into(),
                     sha256: sha256_hex(content.as_bytes()),
+                    project_kind: None,
                 },
                 &Default::default(),
             )

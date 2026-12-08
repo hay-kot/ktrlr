@@ -40,6 +40,14 @@ fn projects_follow_the_vault_layout_and_skip_dot_folders() {
 }
 
 #[test]
+fn a_project_id_alone_gives_the_kind_the_layout_does() {
+    let (_dir, root) = vault();
+    for project in root.projects().unwrap() {
+        assert_eq!(ProjectKind::of(&project.path), project.kind, "{}", project.path);
+    }
+}
+
+#[test]
 fn a_missing_root_has_no_projects() {
     assert!(Root::new("/nonexistent/ktrlr-drive-test").projects().unwrap().is_empty());
 }

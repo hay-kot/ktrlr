@@ -143,6 +143,9 @@ const MIGRATIONS: &[&str] = &[
         attempts INTEGER NOT NULL,
         PRIMARY KEY (email, client)
     );",
+    // 9: the Drive project's kind (repo, workspace, shared, personal) as the push named it, for the picker's groups.
+    // Null for documents pushed before it, or by a hub that predates it.
+    "ALTER TABLE documents ADD COLUMN project_kind TEXT;",
 ];
 
 pub fn schema_version() -> u32 {

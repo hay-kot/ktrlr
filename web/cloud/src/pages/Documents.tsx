@@ -278,6 +278,7 @@ export function DocumentsPage(props: { route: Route }) {
                       source={at().source}
                       folder={at().folder}
                       documents={sameSource(at().source, source()) ? shown() : undefined}
+                      kind={projects()?.find((p) => sameSource(p, at().source))?.kind}
                       readError={readError()}
                       host={host}
                     />

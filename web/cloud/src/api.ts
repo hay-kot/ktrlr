@@ -42,9 +42,14 @@ export type DocumentLink = { expires_at?: string };
 export type ListedDocument = Document & { link: DocumentLink | null };
 
 /** One source, `(machine, project)`, from `/projects`. The same project on two machines is two of these. */
+/** What a Drive project is, from its folder, as the hub's push names it. */
+export type ProjectKind = "repo" | "workspace" | "shared" | "personal";
+
 export type ProjectSummary = {
   machine: string;
   project: string;
+  /** Absent for a project pushed only by a hub that predates kinds. */
+  kind?: ProjectKind;
   documents: number;
   updated_at: string;
   links: number;

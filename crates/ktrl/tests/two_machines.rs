@@ -5803,6 +5803,36 @@ fn two_machines_cloud_unshare() {
 }
 
 #[test]
+fn two_machines_cloud_push_names_each_project_kind() {
+    use ktrlr_cloud_proto::ProjectKind;
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+    let kinds = [("acme/harbour", "plan.md", ProjectKind::Repo), ("workspaces/home", "w.md", ProjectKind::Workspace), ("shared", "notes.md", ProjectKind::Shared), ("personal", "me.md", ProjectKind::Personal)];
+    for scratch in [&machines.local, &machines.remote] {
+        for (project, path, _) in kinds {
+            drive_doc(scratch, &format!("{project}/{path}"), "# Kind\n");
+        }
+    }
+    for machine in ["local", "box"] {
+        for (project, path, _) in kinds {
+            local.json(&["cloud", "push", &format!("{machine}/drive/{project}"), path]);
+        }
+    }
+
+    let account = cloud.server().store().create_account("ada@example.com").unwrap();
+    let listed = cloud.server().store().projects(&account.id, 0, &ktrlr_cloud_server::store::PageAt::first(100)).unwrap().items;
+    assert_eq!(listed.len(), 8, "{listed:?}");
+    for (project, _, kind) in kinds {
+        let found: Vec<_> = listed.iter().filter(|p| p.project == project).collect();
+        assert_eq!(found.len(), 2, "{project} on the hub and on the box: {listed:?}");
+        assert!(found.iter().any(|p| p.machine == "box"), "{found:?}");
+        assert!(found.iter().all(|p| p.kind == Some(kind)), "{project} is a {kind:?} from either machine: {found:?}");
+    }
+}
+
+#[test]
 fn two_machines_cloud_delete() {
     let cloud = Cloud::start();
     let machines = drive_machines();

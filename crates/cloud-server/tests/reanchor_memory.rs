@@ -62,6 +62,7 @@ fn push(store: &Store, account: &str, content: &str) {
                 title: None,
                 content: content.into(),
                 sha256: sha256_hex(content.as_bytes()),
+                project_kind: None,
             },
             &Default::default(),
         )
