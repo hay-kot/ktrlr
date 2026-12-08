@@ -3923,6 +3923,21 @@ fn two_machines_workflow_refresh() {
 }
 
 #[test]
+fn two_machines_plugin_workflows_keep_their_plugin_in_the_id() {
+    let machines = inbox_machines();
+    let local = &machines.local;
+    local.json(&["plugin", "new", "lab", "--machine", REMOTE]);
+    let made = local.json(&["workflow", "put", "box/lab:sweep", "--text", WORKFLOW]);
+    assert_eq!((made["id"].as_str(), made["created"].as_bool()), (Some("box/lab:sweep"), Some(true)), "{made}");
+    let there = local.json(&["workflow", "get", "box/lab:sweep"]);
+    assert!(there["path"].as_str().is_some_and(|path| path.ends_with("lab/workflows/sweep.yaml")), "the file is in box's plugin folder: {there}");
+    let listed = local.json(&["workflow", "list"]);
+    let ids: Vec<&str> = listed["workflows"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
+    assert!(ids.contains(&"box/lab:sweep") && !ids.contains(&"local/lab:sweep"), "{listed}");
+    assert_eq!(local.json(&["plugin", "job", "list", "--machine", REMOTE, "--plugin", "lab"])["jobs"][0]["on"], true, "made through box's op, it runs on box");
+}
+
+#[test]
 fn two_machines_workflow_get() {
     let machines = inbox_machines();
     let there = machines.local.json(&["workflow", "get", "box/work"]);
