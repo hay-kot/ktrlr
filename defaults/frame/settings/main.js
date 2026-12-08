@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, SwitchFace, SectionLabel, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, shell } from "ktrlr";
 import { SideWidth } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -37,6 +37,7 @@ const SECTIONS = [
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard", group: "general" }] : []),
   { id: "features", title: "Features", icon: "layers", group: "features" },
   { id: "drive", title: "Drive", icon: "drive", group: "features" },
+  { id: "plugins", title: "Plugins", icon: "puzzle", group: "features" },
   { id: "machines", title: "Machines", icon: "server", group: "machines" },
   { id: "alerts", title: "Alerts", icon: "bell", group: "notifications" },
   { id: "updates", title: "Updates", icon: "refresh", group: "system" },
@@ -192,6 +193,10 @@ export default class Settings extends View {
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
+    this.pluginData = null; // { collections, plugins, machines, error } of the last good read
+    this.pluginsSeen = null; // plugins().changed at the last read
+    this.pluginToken = 0;
+    this.pluginPending = {}; // "machine/plugin" -> the state a switch is going to
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -843,6 +848,7 @@ export default class Settings extends View {
   readShownSection(cx) {
     if (this.section === "setup") this.runSetupChecks(cx);
     if (this.section === "config") this.loadConfig(this.configMachine, cx);
+    if (this.section === "plugins") this.loadPlugins(cx);
   }
 
   runSetupChecks(cx) {
@@ -910,6 +916,159 @@ export default class Settings extends View {
     return v_flex().w_full().child(heading)
       .child(this.card(t, rows))
       .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)));
+  }
+
+  // Plugins ----------------------------------------------------------------
+
+  // Reads every machine's collections and plugins. The last good read stays on screen while the next one runs
+  // and when it fails; a newer read drops an older answer that arrives late.
+  loadPlugins(cx) {
+    const token = ++this.pluginToken;
+    this.pluginsSeen = plugins().changed;
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        const [collections, list] = await Promise.all([daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {})]);
+        for (const answer of [collections, list]) if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
+        const machines = [...list.result.machines];
+        for (const m of collections.result.machines) if (!machines.some((x) => x.name === m.name)) machines.push(m);
+        next = { collections: collections.result.collections, plugins: list.result.plugins, machines, error: null };
+      } catch (e) {
+        next = { ...this.pluginData, error: String(e?.message ?? e) };
+      }
+      if (token !== this.pluginToken) return;
+      this.pluginData = next;
+      cx.notify();
+    });
+  }
+
+  togglePlugin(row, cx) {
+    const key = `${row.machine}/${row.name}`;
+    if (key in this.pluginPending) return;
+    this.pluginPending[key] = !row.enabled;
+    cx.notify();
+    cx.spawn(async () => {
+      let failure = null;
+      try {
+        const answer = await daemonCall(row.enabled ? "plugin.disable" : "plugin.enable", { machine: row.machine, plugin: row.name });
+        if (!answer.ok) throw new Error(answer.error?.message || "The daemon refused.");
+      } catch (e) {
+        failure = String(e?.message ?? e);
+      }
+      delete this.pluginPending[key];
+      if (failure) notify({ title: "Couldn't change the plugin", body: `${/[.!?]$/.test(failure) ? failure : `${failure}.`} Nothing changed.`, level: "needs" });
+      else this.loadPlugins(cx);
+      cx.notify();
+    });
+  }
+
+  // One group per collection name, the built-in plugin last. A name two machines share is one group with a row per
+  // machine; its folder is the local one, else the first machine's.
+  pluginGroups(data) {
+    const groups = new Map();
+    const group = (name) => {
+      if (!groups.has(name)) groups.set(name, { name, collections: [], rows: [] });
+      return groups.get(name);
+    };
+    for (const c of data.collections) group(c.name).collections.push(c);
+    for (const p of data.plugins) if (p.origin !== "built-in") group(p.collection ?? "").rows.push(p);
+    const named = [...groups.values()];
+    for (const g of named) {
+      const order = [];
+      for (const r of g.rows) if (!order.includes(r.name)) order.push(r.name);
+      g.rows.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+    }
+    const builtIn = data.plugins.filter((p) => p.origin === "built-in");
+    return { named, builtIn };
+  }
+
+  pluginSwitch(t, row, down) {
+    const key = `${row.machine}/${row.name}`;
+    const id = `st-plugin-${key}`;
+    const pending = key in this.pluginPending;
+    if (!row.can_toggle && row.origin === "built-in") return div().id(id).flex_none().text_size(TEXT.body).text_color(t.dim).child("Always on");
+    const why = down
+      ? "This machine isn't reachable now"
+      : !row.can_toggle ? `Can't be switched on until its problem is fixed${row.problems[0] ? `: ${row.problems[0].message}` : ""}` : null;
+    const on = pending ? this.pluginPending[key] : row.enabled;
+    const off = Boolean(why) || pending;
+    const sw = Switch.new(id).checked(on).disabled(off)
+      .on_change((_next, cx) => this.togglePlugin(row, cx))
+      .flex_none().rounded_full().border_1().border_color("#00000000")
+      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+      .child(SwitchFace.new(`${id}-face`, { on }));
+    return div().id(`${id}-slot`).flex_none().when(off, (el) => el.opacity(pending ? FADE.inactive : FADE.disabled)).when(Boolean(why), (el) => el.tooltip(why)).child(sw);
+  }
+
+  pluginTitle(t, row, named) {
+    const label = row.machine === "local" ? "This computer" : row.machine;
+    return h_flex().gap(8).items_center().flex_wrap()
+      .child(row.name)
+      .when(Boolean(row.version), (el) => el.child(div().text_size(TEXT.body).text_color(t.dim).child(row.version)))
+      .when(named, (el) => el.child(Chip.new(`st-plugin-m-${row.machine}-${row.name}`, { label })));
+  }
+
+  pluginProblemLine(t, id, problem) {
+    return div().id(id).text_size(TEXT.body).line_height("17px").text_color(t.danger)
+      .child(problem.piece ? `${problem.piece}: ${problem.message}` : problem.message);
+  }
+
+  pluginAbout(t, row) {
+    const lines = [
+      ...(row.description ? [div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(row.description)] : []),
+      ...(row.new ? [div().id(`st-plugin-new-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
+        .child("New here: it arrived by sync and stays off until you turn it on.")] : []),
+      ...row.problems.map((p, i) => this.pluginProblemLine(t, `st-plugin-p-${row.machine}-${row.name}-${i}`, p)),
+    ];
+    return lines.length ? v_flex().gap(2).children(lines) : null;
+  }
+
+  pluginRow(t, row, named, down) {
+    const element = this.row(t, this.pluginTitle(t, row, named), this.pluginAbout(t, row), this.pluginSwitch(t, row, down));
+    return div().id(`st-plugin-row-${row.machine}-${row.name}`).w_full().when(down, (el) => el.opacity(FADE.inactive)).child(element);
+  }
+
+  pluginHeading(t, g, named) {
+    const local = g.collections.find((c) => c.machine === "local") ?? g.collections[0];
+    const own = g.collections.some((c) => c.own);
+    const problems = g.collections.flatMap((c, i) => c.problems.map((p, j) => ({ key: `${i}-${j}`, text: named ? `${c.machine === "local" ? "This computer" : c.machine}: ${p.message}` : p.message })));
+    return v_flex().w_full().gap(2).pb(8).px(2)
+      .child(h_flex().items_center().gap(8).text_size(TEXT.field).font_semibold().text_color(t.foreground)
+        .child(g.name || "Other")
+        .when(own, (el) => el.child(Chip.new(`st-pcol-own-${g.name}`, { label: "Yours" }))))
+      .when(Boolean(local), (el) => el.child(div().text_size(TEXT.body).text_color(t.dim).font_family(mono()).child(local.path)))
+      .children(problems.map((p) => div().id(`st-pcol-p-${g.name}-${p.key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(p.text)));
+  }
+
+  pluginsSection(t, cx) {
+    // Read again once when the daemon says something changed; no timer.
+    if (this.pluginsSeen !== plugins().changed) this.loadPlugins(cx);
+    const data = this.pluginData;
+    if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
+    const down = new Set(data.machines.filter((m) => m.state !== "connected").map((m) => m.name));
+    const named = data.machines.length > 1;
+    const { named: groups, builtIn } = this.pluginGroups(data);
+    const rowsOf = (rows) => rows.map((r) => this.pluginRow(t, r, named || r.machine !== "local", down.has(r.machine)));
+    const blocks = [
+      ...groups.map((g) => v_flex().id(`st-pgroup-${g.name}`).w_full()
+        .child(this.pluginHeading(t, g, named))
+        .child(g.rows.length ? this.card(t, rowsOf(g.rows)) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection."))),
+      ...(builtIn.length ? [v_flex().id("st-pgroup-built-in").w_full()
+        .child(this.heading(t, "Built-in"))
+        .child(this.card(t, rowsOf(builtIn)))] : []),
+    ];
+    const lines = data.machines.filter((m) => m.state !== "connected")
+      .map((m) => ({ name: m.name, error: m.error || "Not connected." }));
+    return v_flex().w_full().gap(20)
+      .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted)
+        .child("Plugins add workflows, schedules and more from folders called collections. A switch turns a plugin on or off on one machine."))
+      .when(!data.collections.length, (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.dim)
+        .child("No collections yet. The daemon makes a default one when it starts. Add another with `ktrl plugin collection add <folder>`.")))
+      .children(blocks)
+      .when(Boolean(data.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(data.error)))
+      .when(lines.length > 0, (el) => el.child(div().id("st-plugins-down").px(2).text_size(TEXT.body).text_color(t.dim).opacity(FADE.inactive)
+        .tooltip(lines.map((l) => `Couldn't connect to ${l.name}: ${l.error}`).join("\n"))
+        .child(lines.length === 1 ? `Couldn't connect to ${lines[0].name}` : `${lines.length} machines unreachable`)));
   }
 
   // Config ---------------------------------------------------------------
@@ -1627,6 +1786,7 @@ export default class Settings extends View {
     this.handle.focus();
     if (id === "setup") this.runSetupChecks(cx);
     if (id === "config") this.loadConfig(this.configMachine, cx);
+    if (id === "plugins") this.loadPlugins(cx);
     if (id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
     cx.notify();
   }
@@ -1763,6 +1923,8 @@ export default class Settings extends View {
                         ? this.featureToggles(t)
                       : this.section === "drive"
                         ? this.drive(t)
+                      : this.section === "plugins"
+                        ? this.pluginsSection(t, cx)
                       : this.section === "keyboard"
                         ? this.keyboard(t)
                       : this.section === "machines"

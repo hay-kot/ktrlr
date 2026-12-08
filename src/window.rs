@@ -1186,9 +1186,10 @@ impl AppWindow {
                 if this.update_in(cx, |this, window, cx| {
                     let workspaces = mods::publish_workspaces(startable_workspaces());
                     let notifications = mods::publish_notifications(this.notifications_value());
+                    let plugins = mods::publish_plugins(crate::daemon::plugin_changes());
                     // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
                     let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
-                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || updates {
+                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || plugins || updates {
                         this.refresh_snapshot_mods(cx);
                     }
                     this.settle_sessions(cx);
@@ -4744,6 +4745,7 @@ impl AppWindow {
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_workspaces(startable_workspaces());
         changed |= mods::publish_notifications(self.notifications_value());
+        changed |= mods::publish_plugins(crate::daemon::plugin_changes());
         changed |= mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
         for tab in spaces.iter_mut().flat_map(|space| space["tabs"].as_array_mut().into_iter().flatten()) {
             let lead = crate::tab_label::lead_of(&panes, tab["id"].as_str().unwrap_or_default()).map(crate::tab_label::Lead::of);

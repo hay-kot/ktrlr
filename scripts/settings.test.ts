@@ -91,6 +91,7 @@ let unavailable: Record<string, unknown> = {};
 let daemonList: any[] = [];
 const daemonCalls: [string, any][] = [];
 let daemonAnswers: Record<string, any> = {};
+let pluginsChanged = 0;
 const values: Record<string, any> = {
   shell: () => shellStub(),
   View: class {},
@@ -101,6 +102,8 @@ const values: Record<string, any> = {
   Popup: { new: makeElement },
   Switch: { new: (id: string) => makeElement().id(id) },
   SwitchFace: { new: makeElement },
+  Chip: { new: (id: string, props: { label: string }) => makeElement().id(id).child(props.label) },
+  plugins: () => ({ changed: pluginsChanged }),
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
   updates: () => ({ core: { version: "0.1.22" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } }),
@@ -172,11 +175,11 @@ test("the nav groups its pages under headings, and a group with no shown page go
     const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
     const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
     expect(groups.map((g) => g.id)).toEqual(["st-g-general", "st-g-features", "st-g-machines", "st-g-notifications", "st-g-system"]);
-    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look"], ["st-s-features"], ["st-s-machines"], ["st-s-alerts"], ["st-s-updates", "st-s-privacy", "st-s-config"]]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look"], ["st-s-features", "st-s-plugins"], ["st-s-machines"], ["st-s-alerts"], ["st-s-updates", "st-s-privacy", "st-s-config"]]);
     expect([...renderedItems(control(tree, "st-gh-system")!)]).toContain("System");
     featureList = [];
     const all = view.navList({}, false);
-    expect(pagesOf(control(all, "st-g-features")!)).toEqual(["st-s-features", "st-s-drive"]);
+    expect(pagesOf(control(all, "st-g-features")!)).toEqual(["st-s-features", "st-s-drive", "st-s-plugins"]);
   } finally {
     record = false;
     featureList = [];
@@ -194,6 +197,7 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   view.section = "look";
   expect(walk(1, 1)).toBe("features");
   expect(walk(1, 1)).toBe("drive");
+  expect(walk(1, 1)).toBe("plugins");
   expect(walk(1, 10)).toBe("config");
   expect(walk(-1, 4)).toBe("machines");
   expect(walk(-1, 10)).toBe("setup");
@@ -661,5 +665,92 @@ test("Markdown text size lists the views whose feature is on and steps each one'
   } finally {
     record = false;
     featureList = [];
+  }
+});
+
+const pluginRow = (over: any = {}) => ({ machine: "local", name: "standup", collection: "team", origin: "collection", version: "1.2.0", description: "A digest.", path: "/p", enabled: false, can_toggle: true, new: false, state: "disabled", problems: [], ...over });
+const pluginLists = (plugins: any[], collections: any[] = [{ machine: "local", name: "team", path: "/p", own: false, problems: [], plugins: plugins.length }], machines: any[] = [{ name: "local", state: "connected" }]) => {
+  daemonAnswers["plugin.list"] = { ok: true, result: { plugins, machines } };
+  daemonAnswers["plugin_collection.list"] = { ok: true, result: { collections, machines } };
+};
+const drain = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("the Plugins page reads every machine once, and again only when the counter moves", async () => {
+  daemonCalls.length = 0;
+  pluginsChanged = 3;
+  pluginLists([pluginRow()]);
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {} });
+    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    view.readShownSection(cx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.list", {}]);
+    expect(daemonCalls).toContainEqual(["plugin_collection.list", {}]);
+    expect(view.pluginData.plugins).toHaveLength(1);
+    daemonCalls.length = 0;
+    view.pluginsSection({}, cx);
+    expect(daemonCalls).toEqual([]);
+    pluginsChanged = 4;
+    view.pluginsSection({}, cx);
+    view.pluginsSection({}, cx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.list")).toHaveLength(1);
+  } finally {
+    daemonAnswers = {};
+    pluginsChanged = 0;
+  }
+});
+
+test("a plugin switch goes to the machine of its row, and a refusal reverts it with one toast", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const row = pluginRow({ machine: "box" });
+  pluginLists([row], [{ machine: "box", name: "team", path: "/p", own: false, problems: [], plugins: 1 }], [{ name: "local", state: "connected" }, { name: "box", state: "connected" }]);
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {} });
+    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    view.togglePlugin(row, cx);
+    expect(view.pluginPending["box/standup"]).toBe(true);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.enable", { machine: "box", plugin: "standup" }]);
+    expect(disk.toasts).toEqual([]);
+    expect(view.pluginPending).toEqual({});
+
+    daemonAnswers["plugin.enable"] = { ok: false, error: { kind: "invalid", message: "Plugin standup has a problem that blocks it." } };
+    view.togglePlugin(row, cx);
+    await drain();
+    expect(disk.toasts).toEqual([{ title: "Couldn't change the plugin", body: "Plugin standup has a problem that blocks it. Nothing changed.", level: "needs" }]);
+    expect(view.pluginPending).toEqual({});
+  } finally {
+    daemonAnswers = {};
+  }
+});
+
+test("the Plugins page draws the machine label, the problems, and one line for an unreachable machine", async () => {
+  pluginLists(
+    [pluginRow(), pluginRow({ machine: "box", new: true, problems: [{ kind: "job", message: "it panicked", piece: "workflow:sweep" }] })],
+    [{ machine: "local", name: "team", path: "/p", own: true, problems: [{ kind: "index", message: "bad index" }], plugins: 1 }],
+    [{ name: "local", state: "connected" }, { name: "box", state: "offline", error: "ssh timed out" }],
+  );
+  record = true;
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {} });
+    const cx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
+    view.readShownSection(cx);
+    await drain();
+    const tree = view.pluginsSection({}, cx);
+    const text = [...renderedItems(tree)].filter((item): item is string => typeof item === "string");
+    expect(text).toContain("workflow:sweep: it panicked");
+    expect(text).toContain("This computer: bad index");
+    expect(text).toContain("Yours");
+    expect(text).toContain("Couldn't connect to box");
+    expect(text).toContain("New here: it arrived by sync and stays off until you turn it on.");
+    expect(text).toContain("box");
+  } finally {
+    record = false;
+    daemonAnswers = {};
   }
 });

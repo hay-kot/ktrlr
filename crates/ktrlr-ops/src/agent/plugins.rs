@@ -15,7 +15,7 @@ const TOOLSET: &str = "plugins";
 /// The message of the refusal an agent gets for adding or removing a collection.
 pub const PERSON_ONLY: &str = "adding or removing a collection is the person's call";
 /// Its hint.
-pub const PERSON_ONLY_HINT: &str = "ask the person to do it in Settings > Plugins";
+pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin collection add|remove";
 
 fn local() -> String {
     LOCAL.to_owned()
@@ -286,7 +286,7 @@ impl Op for PluginCollectionAdd {
         summary: "Load a plugin collection on a machine",
         guidance: "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. \
                    Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to add it in Settings > Plugins.",
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
     };
     type In = CollectionAddIn;
     type Out = CollectionRow;
@@ -332,7 +332,7 @@ impl Op for PluginCollectionRemove {
         toolset: TOOLSET,
         summary: "Stop loading a plugin collection on a machine",
         guidance: "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to remove it in Settings > Plugins.",
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
     };
     type In = CollectionRemoveIn;
     type Out = CollectionRemoveOut;

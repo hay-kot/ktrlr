@@ -3305,9 +3305,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
   `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection
-  is the person's call: an agent's session is refused, and asks the person to do it in
-  Settings > Plugins. `plugin.changed {machine}` on the `plugins` topic says a list
-  changed; read it again.
+  is the person's call: an agent's session is refused, and asks the person to run it.
+  Settings > Plugins shows each collection with its plugins on every machine, their
+  problems, and a switch per plugin and machine; it reads and switches, and does not
+  add collections yet. `plugin.changed {machine}` on the `plugins` topic says a list
+  changed; read it again. A page mod gets the same news as the `plugins().changed`
+  counter.
 - **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
   (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
   keeps its own in `secrets/<plugin>.json` in its data folder (readable only by its

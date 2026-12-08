@@ -765,6 +765,8 @@ struct Shared {
     memory_changes: u64,
     /// How many times this machine's `daemon.json` changed: a view that shows its user (`user.show`) reads it again.
     daemon_config_changes: u64,
+    /// How many `plugin.changed` events came from any machine, plus one per connect: a page that lists plugins reads again when it moves.
+    plugin_changes: u64,
     /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
     drive_comment_changes: HashMap<(String, String), u64>,
     /// How many `diff.changed` events named each session, by the app's session id.
@@ -854,7 +856,7 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), session_orders: GroupOrders::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), session_orders: GroupOrders::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, plugin_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -960,6 +962,8 @@ impl Shared {
             self.inbox_changes += 1;
         } else if kind.starts_with("memory.") {
             self.memory_changes += 1;
+        } else if kind == "plugin.changed" {
+            self.plugin_changes += 1;
         } else if kind == "kv.changed" {
             self.session_orders.apply(&machine, &data);
         } else if kind == "diff.changed" {
@@ -1612,7 +1616,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories, Topic::Kv])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories, Topic::Kv, Topic::Plugins])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
@@ -1622,6 +1626,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         s.tasks.forget_remote();
         s.workspaces.forget_remote();
         s.apply_snapshot(reply.seq, reply.snapshot);
+        s.plugin_changes += 1;
     });
     request_stale_refresh();
     request_group_kv();
@@ -1793,6 +1798,11 @@ pub fn inbox_changes() -> u64 {
 /// How many `memory.*` events came, from any machine.
 pub fn memory_changes() -> u64 {
     shared().memory_changes
+}
+
+/// How many `plugin.changed` events came from any machine, and how many connects. It moves whenever `plugin.list` may answer differently.
+pub fn plugin_changes() -> u64 {
+    shared().plugin_changes
 }
 
 /// How many times this machine's `daemon.json` changed (its `config.changed` and `config.invalid` events).
@@ -2201,6 +2211,17 @@ mod tests {
         s.apply_event(event(2, "box", "memory.deleted"));
         assert_eq!(s.memory_changes, 3);
         assert_eq!(s.inbox_changes, 0);
+    }
+
+    #[test]
+    fn plugin_events_of_every_machine_are_counted() {
+        let mut s = Shared::new();
+        let event = |seq: u64, machine: &str, kind: &str| Event { seq, machine: machine.into(), kind: kind.into(), data: json!({"machine": machine}) };
+        s.apply_event(event(1, LOCAL_MACHINE, "plugin.changed"));
+        s.apply_event(event(1, "box", "plugin.changed"));
+        s.apply_event(event(2, "box", "memory.deleted"));
+        assert_eq!(s.plugin_changes, 2);
+        assert_eq!(s.memory_changes, 1);
     }
 
     #[test]

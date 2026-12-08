@@ -840,6 +840,8 @@ pub struct Snapshot {
     pub workspaces: Value,
     /// { unread, changed } of the daemon's notification history.
     notifications: Value,
+    /// { changed } counts the daemon's `plugin.changed` events and connects.
+    plugins: Value,
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
@@ -857,7 +859,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, updates: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), plugins: json!({ "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, updates: Value::Null }
     }
 }
 
@@ -917,6 +919,15 @@ pub fn publish_notifications(v: Value) -> bool {
 #[cfg(test)]
 pub fn published_notifications() -> Value {
     SNAPSHOT.with(|s| s.borrow().notifications.clone())
+}
+pub fn publish_plugins(changed: u64) -> bool {
+    let v = json!({ "changed": changed });
+    publish("plugins", |s| (std::mem::replace(&mut s.plugins, v.clone()), v))
+}
+/// What mods read as `plugins()` now.
+#[cfg(test)]
+pub fn published_plugins() -> Value {
+    SNAPSHOT.with(|s| s.borrow().plugins.clone())
 }
 pub fn publish_spaces(v: Value) -> bool {
     publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
@@ -1752,6 +1763,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("workspaces", reader(reads.clone(), "workspaces", |s| &s.workspaces))
         .function("notifications", reader(reads.clone(), "notifications", |s| &s.notifications))
+        .function("plugins", reader(reads.clone(), "plugins", |s| &s.plugins))
         .function("daemonMachines", reader(reads.clone(), "daemonMachines", |s| &s.daemon_machines))
         .async_function("daemonCall", |a| {
             let method = a.string(0)?.to_owned();
@@ -2255,6 +2267,14 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> ktrlr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_moves_only_when_the_counter_does() {
+        assert!(publish_plugins(4));
+        assert_eq!(published_plugins(), json!({ "changed": 4 }));
+        assert!(!publish_plugins(4), "the same count redraws nothing");
+        assert!(publish_plugins(5));
+    }
 
     /// Every home a test could find through the environment holds a features.json
     /// that turns every feature off, a settings.json with a huge zoom and a

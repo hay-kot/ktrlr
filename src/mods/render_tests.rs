@@ -157,6 +157,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("daemonMachines".into(), json!([])),
         ("workspaces".into(), json!([])),
         ("notifications".into(), json!({ "unread": 0, "changed": 0 })),
+        ("plugins".into(), json!({ "changed": 0 })),
         ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),

@@ -19426,7 +19426,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. The person's call: a caller that is an agent's session is refused, and an agent asks the person to add it in Settings > Plugins.",
+      "guidance": "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -19721,7 +19721,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. The person's call: a caller that is an agent's session is refused, and an agent asks the person to remove it in Settings > Plugins.",
+      "guidance": "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

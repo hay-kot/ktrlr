@@ -331,7 +331,9 @@ fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
     let renamed = machines.local.json(&["machine", "rename", REMOTE, "crate"]);
     assert_eq!((renamed["machine"]["name"].as_str(), renamed["machine"]["link"].as_str(), renamed["machine"]["machine_id"].as_str()), (Some("crate"), Some("connected"), Some("m-rename")), "{renamed}");
     assert_eq!(machine(&machines.local, REMOTE), Value::Null);
-    let written: Value = serde_json::from_str(&std::fs::read_to_string(machines.local.path("config/daemon.json")).unwrap()).unwrap();
+    let mut written: Value = serde_json::from_str(&std::fs::read_to_string(machines.local.path("config/daemon.json")).unwrap()).unwrap();
+    // The daemon pins its default plugin collection into the file at start; that key is not the rename's.
+    written.as_object_mut().unwrap().remove("plugins");
     assert_eq!(written, json!({"log": "info", "machines": {"crate": {"argv": argv}}}));
 }
 

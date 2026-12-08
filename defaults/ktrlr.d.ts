@@ -69,6 +69,12 @@ export function workspaces(): { id: string; machine: string; name: string }[];
  *  (`daemonCall("notification.list")`) reloads when it moves. The rows themselves are not here. */
 export function notifications(): { unread: number; badge: number; changed: number };
 
+/** `changed` is a counter that moves whenever a `plugin.changed` event arrives from any machine,
+ *  and on every reconnect to the daemon. A page lists plugins through `daemonCall("plugin.list")`
+ *  and `daemonCall("plugin_collection.list")`, and loads them again when `changed` moves. The
+ *  plugins themselves are not here. */
+export function plugins(): { changed: number };
+
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
