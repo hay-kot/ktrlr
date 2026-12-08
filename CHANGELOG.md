@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.160] - 2026-12-08
+
 ### Improvements
 
 - Your own messages in the conversation view render Markdown like the agent's answers: lists, inline code, code blocks with their header, links and tables. Line breaks you type stay, and a short message keeps a short bubble.
