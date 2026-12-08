@@ -5813,3 +5813,24 @@ fn two_machines_plugin_input_set() {
     assert_eq!((cleared["value"].clone(), cleared["set"].clone()), (Value::Null, json!(false)), "{cleared}");
     assert_eq!(local.run(&["plugin", "input", "set", "lab", "days", "1", "--machine", "nowhere"]).status.code(), Some(3));
 }
+
+#[test]
+fn two_machines_plugin_mod_roots_answer_only_for_this_computer() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    for scratch in [local, remote] {
+        let dir = scratch.path("config/plugins/personal/scratch/mods/plain");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default () => null").unwrap();
+    }
+    let here = local.json(&["plugin", "mod_roots"]);
+    let roots = here["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 1, "{here}");
+    let mods = roots[0]["mods"].as_str().unwrap();
+    let same = |a: &std::path::Path, b: &std::path::Path| a.canonicalize().unwrap() == b.canonicalize().unwrap();
+    assert!(same(std::path::Path::new(mods), &local.path("config/plugins/personal/scratch/mods")) && roots[0]["bare"] == true, "the local scratch plugin's folder: {here}");
+
+    let there = local.run(&["plugin", "mod_roots", "--machine", REMOTE]);
+    assert_eq!(there.status.code(), Some(2), "{}", stderr(&there));
+    assert!(stderr(&there).contains("this computer"), "{}", stderr(&there));
+}

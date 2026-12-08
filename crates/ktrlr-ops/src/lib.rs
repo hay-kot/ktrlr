@@ -295,6 +295,7 @@ impl Catalog {
                 info::<agent::plugins::PluginCollectionRemove>(),
                 info::<agent::plugins::PluginJobList>(),
                 info::<agent::plugins::PluginJobSet>(),
+                info::<agent::plugins::PluginModRoots>(),
                 info::<agent::plugin_bindings::PluginBindingList>(),
                 info::<agent::plugin_bindings::PluginBindingSet>(),
                 info::<agent::plugin_bindings::PluginInputList>(),

@@ -675,6 +675,7 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
     };
     rewatch(inner, watched);
     crate::plugin_bindings::reconcile(inner);
+    crate::plugin_mods::check(inner);
     if changed {
         publish_changed(inner);
     }

@@ -19996,6 +19996,82 @@
       "toolset": "plugins"
     },
     {
+      "effect": "read",
+      "guidance": "The app reads the files itself: a plugin's mods load as <plugin>:<name>, the default plugin's (scratch) keep bare names and shadow a shipped mod of the same name. A disabled plugin, or one with a blocking problem, has no row, so its mods unload. Answers for local only: mods of a headless machine do not load anywhere. A broken mod (a mod.json that does not read, a folder with no main.js or link.js) or a layout file that does not read is a problem on its plugin in plugin.list, and the rest load.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose plugins' mods and layouts the app loads. Only local: a headless machine's mods do not load anywhere.",
+            "type": "string"
+          }
+        },
+        "title": "ModRootsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.mod_roots",
+      "output_schema": {
+        "$defs": {
+          "ModRoot": {
+            "description": "The mods and layouts folders of one enabled plugin.",
+            "properties": {
+              "bare": {
+                "description": "The default plugin (scratch): its mods and layouts keep bare names. Every other plugin's are `<plugin>:<name>`.",
+                "type": "boolean"
+              },
+              "layouts": {
+                "default": null,
+                "description": "The plugin's `layouts/` folder, when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mods": {
+                "default": null,
+                "description": "The plugin's `mods/` folder, when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plugin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin",
+              "bare"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "roots": {
+            "description": "Enabled plugins with a `mods/` or `layouts/` folder, in collection and index order.",
+            "items": {
+              "$ref": "#/$defs/ModRoot"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "roots"
+        ],
+        "title": "ModRootsOut",
+        "type": "object"
+      },
+      "summary": "List the mods and layouts folders of this computer's enabled plugins",
+      "toolset": "plugins"
+    },
+    {
       "effect": "write",
       "guidance": "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry to ktrlr-plugins.yaml and switches it on there. Refused when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]`, or when the folder exists. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
       "input_schema": {

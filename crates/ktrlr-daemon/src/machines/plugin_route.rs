@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use ktrlr_ops::agent::plugins::{CollectionListIn, JobListIn, PluginListIn};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
 use super::qualify;
@@ -22,6 +23,12 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "plugin_collection.add" | "plugin_collection.remove" | "plugin.add" | "plugin.new" => match crate::plugins::refuse_agent(caller) {
             Ok(()) => by_machine(inner, method, params),
             Err(e) => Routed::Done(Err(e)),
+        },
+        // The app runs mods from this computer's files only (A1), so the hub never forwards this one.
+        "plugin.mod_roots" => match params.get("machine").and_then(Value::as_str) {
+            Some(machine) if machine != LOCAL => Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("mods and layouts load only from this computer's plugins, not {machine:?}"))
+                .hint("a headless machine's mods do not load anywhere: put the mod in a plugin on this computer"))),
+            _ => Routed::Here(params),
         },
         _ => by_machine(inner, method, params),
     }

@@ -49,6 +49,7 @@ mod plugin_bindings;
 mod plugin_db;
 mod plugin_index;
 mod plugin_migrate;
+mod plugin_mods;
 mod plugins;
 mod plugin_secrets;
 mod user;
@@ -125,6 +126,7 @@ pub fn all_handlers(router: &mut Router) {
     jobs::job_handlers(router);
     plugin_secrets::handlers(router);
     plugin_bindings::handlers(router);
+    plugin_mods::handlers(router);
     cloud::handlers(router);
     rules_handlers(router);
     schedule_handlers(router);

@@ -543,3 +543,56 @@ impl Op for PluginJobSet {
     type In = JobSetIn;
     type Out = JobRow;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ModRootsIn {
+    /// The machine whose plugins' mods and layouts the app loads. Only local: a headless machine's mods do not load anywhere.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for ModRootsIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)
+    }
+}
+
+/// The mods and layouts folders of one enabled plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModRoot {
+    pub plugin: String,
+    /// The default plugin (scratch): its mods and layouts keep bare names. Every other plugin's are `<plugin>:<name>`.
+    pub bare: bool,
+    /// The plugin's `mods/` folder, when it has one.
+    #[serde(default)]
+    pub mods: Option<String>,
+    /// The plugin's `layouts/` folder, when it has one.
+    #[serde(default)]
+    pub layouts: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ModRootsOut {
+    pub machine: String,
+    /// Enabled plugins with a `mods/` or `layouts/` folder, in collection and index order.
+    pub roots: Vec<ModRoot>,
+}
+
+pub struct PluginModRoots;
+
+impl Op for PluginModRoots {
+    const SPEC: Spec = Spec {
+        name: "plugin.mod_roots",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the mods and layouts folders of this computer's enabled plugins",
+        guidance: "The app reads the files itself: a plugin's mods load as <plugin>:<name>, the default plugin's (scratch) keep bare names and shadow a \
+                   shipped mod of the same name. A disabled plugin, or one with a blocking problem, has no row, so its mods unload. \
+                   Answers for local only: mods of a headless machine do not load anywhere. A broken mod (a mod.json that does not read, a folder \
+                   with no main.js or link.js) or a layout file that does not read is a problem on its plugin in plugin.list, and the rest load.",
+    };
+    type In = ModRootsIn;
+    type Out = ModRootsOut;
+}

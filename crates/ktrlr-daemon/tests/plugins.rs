@@ -441,3 +441,54 @@ fn a_collection_is_added_and_removed_by_name_or_path_and_the_refusals_say_why() 
     conn.call("plugin_collection.remove", json!({"collection": good.to_str().unwrap()})).unwrap();
     assert!(collections(&mut conn).is_empty());
 }
+
+#[test]
+fn mod_roots_name_the_mods_and_layouts_of_enabled_plugins_and_a_broken_mod_is_a_problem() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = h.dir("mine");
+    for (plugin, mods) in [("scratch", &["plain"][..]), ("orchestration", &["board", "approvals"][..]), ("off", &["ghost"][..])] {
+        for name in mods {
+            let dir = collection.join(plugin).join("mods").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("main.js"), "export default () => null").unwrap();
+        }
+    }
+    std::fs::create_dir_all(collection.join("orchestration/layouts")).unwrap();
+    std::fs::write(collection.join("orchestration/layouts/orchestrate.json"), "{}").unwrap();
+    std::fs::create_dir_all(collection.join("empty")).unwrap();
+    write_index(&collection, &format!("schema: 1\nname: mine\ndefault: scratch\nplugins:\n{}{}{}{}", entry("scratch", "scratch"), entry("orchestration", "orchestration"), entry("off", "off"), entry("empty", "empty")));
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    conn.call("plugin.disable", json!({"plugin": "off"})).unwrap();
+
+    let roots = |conn: &mut Conn| conn.call("plugin.mod_roots", json!({})).unwrap();
+    let out = roots(&mut conn);
+    assert_eq!(out["machine"], "local");
+    let path = |p: &str| json!(collection.join(p).to_str().unwrap());
+    assert_eq!(
+        out["roots"],
+        json!([
+            {"plugin": "scratch", "bare": true, "mods": path("scratch/mods"), "layouts": null},
+            {"plugin": "orchestration", "bare": false, "mods": path("orchestration/mods"), "layouts": path("orchestration/layouts")},
+        ]),
+        "a disabled plugin and one without mods or layouts have no row"
+    );
+    assert!(row(&mut conn, "mine", "orchestration")["problems"].as_array().unwrap().is_empty());
+
+    std::fs::write(collection.join("orchestration/mods/board/mod.json"), "{ not json").unwrap();
+    roots(&mut conn);
+    let broken = row(&mut conn, "mine", "orchestration");
+    let problems = broken["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{broken}");
+    assert_eq!((problems[0]["piece"].as_str(), broken["state"].as_str()), (Some("mod:board"), Some("problem")), "{broken}");
+    assert!(problems[0]["message"].as_str().unwrap().starts_with("mod.json:"), "{broken}");
+    assert_eq!(roots(&mut conn)["roots"].as_array().unwrap().len(), 2, "the plugin's other mods still load");
+
+    std::fs::write(collection.join("orchestration/mods/board/mod.json"), "{}").unwrap();
+    roots(&mut conn);
+    assert!(row(&mut conn, "mine", "orchestration")["problems"].as_array().unwrap().is_empty(), "a fixed mod clears its problem");
+
+    conn.call("plugin.disable", json!({"plugin": "orchestration"})).unwrap();
+    let plugins: Vec<Value> = roots(&mut conn)["roots"].as_array().unwrap().iter().map(|r| r["plugin"].clone()).collect();
+    assert_eq!(plugins, [json!("scratch")], "disabling a plugin takes its mods away");
+}
