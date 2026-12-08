@@ -3460,6 +3460,27 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   list [--machine box] [--plugin <id>]` shows which keys have a value, never the
   values. Setting and unsetting a secret is the person's call: an agent's session is
   refused, and asks the person to run the command.
+- **MCP servers of plugins and workspaces.** A plugin defines servers under `mcps:`
+  in its `plugin.yaml`, and a workspace defines its own under `mcp_servers:` in its
+  `agent-workspace.yaml`, in the shape of `mcps.yaml` entries (`command`, `args`,
+  `env`, or `type: http|sse` with `url` and `headers`, plus `title`). A workspace's
+  `mcps:` names what it loads: a bare name is its own `mcp_servers` entry, then its
+  plugin's, then the shipped catalogue (`ktrl`, `playwright`, `chrome-devtools`);
+  only a root workspace or one of the default plugin also sees `mcps.yaml`.
+  `<plugin>:<server>` loads another plugin's (`homelab:grafana`). Each agent file
+  names a server by its own name, so a bare name wins over another plugin's server
+  of that name. Write secrets and paths as references, never values:
+  `env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }`,
+  `args: [--allow-path, "${KTRLR_WORKSPACE_PATH}"]`. Claude's `.mcp.json` keeps
+  them; Codex's `.codex/config.toml` and pi's `.pi/mcp.json` start such a server
+  through `sh -c` so the shell expands them (Codex also gets `env_vars`, and a header
+  that is all `${NAME}` or `Bearer ${NAME}` goes to `env_http_headers` or
+  `bearer_token_env_var`). A server an agent's file cannot carry is left out of that
+  file with a problem. A bad definition is a problem on its plugin (piece
+  `mcp:<server>`) and on the workspaces that load it, never on other plugins'
+  workspaces; a server of a plugin that is off or missing on that machine is a
+  problem on the workspace that names it, which still opens without it.
+  `ktrl workspace library` lists plugin servers as `<plugin>:<server>`.
 - **Ktrlr Cloud** is a web app that shares Drive documents. The hub signs in once
   and pushes every machine's documents; other machines need no token.
   `ktrl cloud login --url https://cloud.example.com` reads an API token with scope

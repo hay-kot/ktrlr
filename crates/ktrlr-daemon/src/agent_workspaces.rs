@@ -157,9 +157,7 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> Workspac
         row.mcps.clone_from(&workspace.mcps);
         row.skills.clone_from(&workspace.skills);
         row.schedules = schedule_rows(workspace);
-        if !workspace.mcps.is_empty() {
-            row.problems.extend(store.library_error().map(str::to_owned));
-        }
+        row.problems.extend(store.mcp_problems(&status.dir));
         if !workspace.skills.is_empty() {
             row.problems.extend(store.skills_error().map(str::to_owned));
         }
@@ -305,7 +303,7 @@ fn update_watch(inner: &Arc<Inner>, root: &Path, wanted: Vec<PathBuf>) {
 
 fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     let ws = &inner.workspaces;
-    let (all, changed) = {
+    let (all, changed, server_problems) = {
         let mut service = lock(&ws.service);
         let mut store = Store::load(&settings.root).with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone()).with_leak_guard(crate::plugin_secrets::leak_guard(inner));
         if let Some(error) = store.root_error() {
@@ -325,8 +323,10 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
         let changed = changed_ids(&service.rows, &all);
         service.settings = Some(settings.clone());
         service.rows.clone_from(&all);
-        (all, changed)
+        let server_problems = service.store.as_ref().map(Store::plugin_server_problems).unwrap_or_default();
+        (all, changed, server_problems)
     };
+    crate::plugins::set_piece_problems(inner, ::workspaces::store::MCP_PIECE, server_problems);
     let values: Vec<Value> = all.iter().map(|r| serde_json::to_value(r).expect("a row is JSON")).collect();
     {
         let mut state = inner.state();
@@ -1039,7 +1039,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
         write_workspace(outside.path(), "gtm", "");
-        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true }];
+        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true, mcps: None }];
         let store = Store::load(root.path()).with_plugins(&plugins);
         let config = AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..Default::default() };
         let settings = Settings::from_config(&config, Path::new("/unused"), plugins, BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]));

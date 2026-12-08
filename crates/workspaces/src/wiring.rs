@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::catalog::{Server, Transport};
+use crate::env_refs::Agent;
 use crate::error::Error;
 use crate::gocompat::go_json_escape;
 
@@ -16,6 +17,7 @@ type Render = fn(&BTreeMap<String, Server>) -> Result<Vec<u8>, Error>;
 /// names the file of an agent this build has never heard of still receives
 /// the workspace's declared servers.
 pub(crate) struct Wiring {
+    pub agent: Agent,
     /// Relative to the workspace directory.
     pub file: &'static str,
     pub render: Render,
@@ -29,17 +31,20 @@ pub(crate) struct Wiring {
 /// (claude, codex, pi).
 pub(crate) const WIRINGS: [Wiring; 3] = [
     Wiring {
+        agent: Agent::Claude,
         file: ".mcp.json",
         render: render_mcp_json,
         owns_dir: false,
     },
     Wiring {
+        agent: Agent::Codex,
         file: ".codex/config.toml",
         render: render_codex_toml,
         owns_dir: true,
     },
     // pi reads claude's format, but only from a trusted project.
     Wiring {
+        agent: Agent::Pi,
         file: ".pi/mcp.json",
         render: render_mcp_json,
         owns_dir: false,
@@ -136,11 +141,20 @@ pub(crate) fn render_codex_toml(servers: &BTreeMap<String, Server>) -> Result<Ve
         if !server.env.is_empty() {
             out.push_str(&format!("env = {}\n", toml_string_map(&server.env)));
         }
+        if !server.env_vars.is_empty() {
+            out.push_str(&format!("env_vars = {}\n", toml_string_array(&server.env_vars)));
+        }
         if !server.url.is_empty() {
             out.push_str(&format!("url = {}\n", toml_string(&server.url)));
         }
         if !server.headers.is_empty() {
             out.push_str(&format!("headers = {}\n", toml_string_map(&server.headers)));
+        }
+        if !server.env_http_headers.is_empty() {
+            out.push_str(&format!("env_http_headers = {}\n", toml_string_map(&server.env_http_headers)));
+        }
+        if !server.bearer_token_env_var.is_empty() {
+            out.push_str(&format!("bearer_token_env_var = {}\n", toml_string(&server.bearer_token_env_var)));
         }
     }
     Ok(out.into_bytes())
@@ -225,6 +239,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
+            ..Server::default()
         }
     }
 

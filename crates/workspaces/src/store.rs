@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::fsx::valid_dir_name;
 use crate::generate::{GenerateInput, Outcome, generate};
 use crate::gocompat::go_quote;
-use crate::library::{McpLibrary, load_library};
+use crate::library::{McpLibrary, McpServer, load_library};
 use crate::manifest::{Workspace, load_workspace};
 use crate::skills::{
     RenderedSkill, SkillLibrary, load_shared_skills, load_skill_library, select_skills,
@@ -67,6 +67,10 @@ pub struct Store {
     statuses: BTreeMap<String, WorkspaceStatus>,
     /// Plugin workspaces that lost their key to the one listed under it, as problems of that one.
     hidden: BTreeMap<String, Vec<String>>,
+    /// Each loaded plugin's own MCP servers (`mcps:` of its `plugin.yaml`), one library per plugin so a bad one stays its own.
+    plugin_servers: BTreeMap<String, PluginServers>,
+    /// The plugin bare ids point at, whose workspaces also see `mcps.yaml`.
+    default_plugin: Option<String>,
     ktrl: Option<PathBuf>,
     leak_guard: Option<LeakGuard>,
 }
@@ -75,9 +79,46 @@ pub struct Store {
 /// daemon uses it to keep secret values out of generated files, which this crate knows nothing about.
 pub type LeakGuard = std::sync::Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
+/// A plugin's MCP servers by name, each checked on its own; the whole list is an error when `mcps:` is not a mapping.
+type PluginServers = Result<BTreeMap<String, Result<Server, String>>, String>;
+
+/// Reads the `mcps:` value of a plugin's `plugin.yaml` server by server.
+fn plugin_servers(value: Option<&serde_json::Value>) -> PluginServers {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(BTreeMap::new()) };
+    let Some(map) = value.as_object() else { return Err("plugin.yaml: mcps must be a mapping of server names to definitions".into()) };
+    Ok(map.iter().map(|(name, definition)| (name.clone(), library_server(definition))).collect())
+}
+
+fn library_server(definition: &serde_json::Value) -> Result<Server, String> {
+    let server: McpServer = serde_json::from_value(definition.clone()).map_err(|e| e.to_string())?;
+    checked(&server)
+}
+
+fn checked(server: &McpServer) -> Result<Server, String> {
+    server.validate()?;
+    Ok(crate::catalog::server_from_library(server))
+}
+
+/// A workspace's MCP servers as its agent files get them, by the name each file gives the server.
+#[derive(Debug, Default)]
+struct Resolution {
+    servers: BTreeMap<String, Server>,
+    /// Declared names that resolve to no server, sorted.
+    missing: Vec<String>,
+    /// Why a declared server does not load, for the names that are not plainly unknown.
+    problems: Vec<String>,
+}
+
+enum Lookup {
+    Found(Server),
+    /// Defined but unusable, or from a plugin that does not load here: the reason.
+    Broken(String),
+    Unknown,
+}
+
 /// A plugin whose workspaces the store reads: `workspaces/<name>/` in its folder, and for an outside path a workspace at the folder's
 /// top. Its workspaces are keyed `<plugin>:<name>`, the default plugin's bare (`<name>`), like every bare id.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginFolder {
     pub plugin: String,
     pub folder: PathBuf,
@@ -85,7 +126,12 @@ pub struct PluginFolder {
     pub default: bool,
     /// Listed by `path:` in the index. Only such a folder can be one workspace at its top.
     pub outside: bool,
+    /// The `mcps:` value of its `plugin.yaml`, as read.
+    pub mcps: Option<serde_json::Value>,
 }
+
+/// The prefix of a plugin's MCP server as a piece of the plugin, which its problems name.
+pub const MCP_PIECE: &str = "mcp:";
 
 /// The folder of a plugin's convention workspaces.
 pub const PLUGIN_WORKSPACES: &str = "workspaces";
@@ -126,6 +172,8 @@ impl Store {
             skills: load_or_default(load_skill_library(&skill_library_path(root))),
             statuses,
             hidden: BTreeMap::new(),
+            plugin_servers: BTreeMap::new(),
+            default_plugin: None,
             ktrl: None,
             leak_guard: None,
         }
@@ -136,6 +184,10 @@ impl Store {
     /// folder that cannot be listed adds nothing: the plugin's own problem row says why.
     pub fn with_plugins(mut self, plugins: &[PluginFolder]) -> Store {
         for plugin in plugins {
+            self.plugin_servers.entry(plugin.plugin.clone()).or_insert_with(|| plugin_servers(plugin.mcps.as_ref()));
+            if plugin.default {
+                self.default_plugin.get_or_insert_with(|| plugin.plugin.clone());
+            }
             if plugin.outside && plugin.folder.join(MANIFEST_FILE).is_file() {
                 let key = plugin_key(&plugin.plugin, &plugin.plugin, plugin.default);
                 self.add_plugin_status(plugin, key, plugin.folder.clone(), true);
@@ -261,20 +313,17 @@ impl Store {
         };
 
         let (rendered, missing_packages) = self.resolve_skills(workspace, shipped)?;
-        let servers = self.resolve_servers(workspace);
-        self.refuse_leaks(dir, workspace, &servers, &rendered)?;
+        let servers = self.resolve_servers(status, workspace);
+        self.refuse_leaks(dir, workspace, &servers.servers, &rendered)?;
         let mut outcome = generate(&GenerateInput {
             dir: &status.path,
             workspace,
-            servers: &servers,
+            servers: &servers.servers,
             skills: &rendered,
         })?;
         outcome.missing_packages = missing_packages;
-        if !workspace.mcps.is_empty() {
-            outcome
-                .problems
-                .extend(self.library_error().map(str::to_owned));
-        }
+        outcome.missing_mcps = servers.missing;
+        outcome.problems.splice(0..0, servers.problems);
         if !workspace.skills.is_empty() {
             outcome
                 .problems
@@ -288,21 +337,14 @@ impl Store {
     /// `skills.yml` does not define. [`Store::open`] reports the same lists
     /// after it generates; this is for a read-only view of them.
     pub fn missing(&self, key: &str) -> Result<Missing, Error> {
-        let Some(workspace) = self
+        let Some((status, workspace)) = self
             .statuses
             .get(key)
-            .and_then(|status| status.workspace.as_ref())
+            .and_then(|status| Some((status, status.workspace.as_ref()?)))
         else {
             return Err(Error::NotFound(go_quote(key)));
         };
-        let servers = self.resolve_servers(workspace);
-        let mut mcps: Vec<String> = workspace
-            .mcps
-            .iter()
-            .filter(|id| !servers.contains_key(*id))
-            .cloned()
-            .collect();
-        mcps.sort();
+        let mcps = self.resolve_servers(status, workspace).missing;
         let library = self.skills.as_ref().ok().cloned().unwrap_or_default();
         let mut packages: Vec<String> = workspace
             .skills
@@ -314,10 +356,39 @@ impl Store {
         Ok(Missing { mcps, packages })
     }
 
-    /// The merged MCP catalogue this root resolves ids against, sorted by id.
+    /// The merged MCP catalogue this root resolves ids against, sorted by id, then each loaded plugin's own servers as
+    /// `<plugin>:<server>` (the ones that are defined well enough to load).
     pub fn catalogue(&self) -> Vec<CatalogueEntry> {
         let library = self.library.as_ref().ok().cloned().unwrap_or_default();
-        catalogue(&library, self.ktrl.as_deref())
+        let mut entries = catalogue(&library, self.ktrl.as_deref());
+        for (plugin, servers) in &self.plugin_servers {
+            for (name, server) in servers.iter().flatten() {
+                let Ok(server) = server else { continue };
+                let id = format!("{plugin}:{name}");
+                entries.push(CatalogueEntry { id: id.clone(), title: id, description: String::new(), shipped: false, stability: None, shadows: None, server: server.clone() });
+            }
+        }
+        entries
+    }
+
+    /// The plugins' own MCP servers that do not load, as (plugin, piece, why) with piece `mcp:<server>`, or `mcp:*` when the
+    /// whole `mcps:` list is unreadable.
+    pub fn plugin_server_problems(&self) -> Vec<(String, String, String)> {
+        let mut problems = Vec::new();
+        for (plugin, servers) in &self.plugin_servers {
+            match servers {
+                Err(why) => problems.push((plugin.clone(), format!("{MCP_PIECE}*"), why.clone())),
+                Ok(servers) => problems.extend(servers.iter().filter_map(|(name, server)| Some((plugin.clone(), format!("{MCP_PIECE}{name}"), format!("plugin.yaml: MCP server {}: {}", go_quote(name), server.as_ref().err()?))))),
+            }
+        }
+        problems
+    }
+
+    /// Why the workspace's declared MCP servers do not all load, without writing anything: what [`Store::open`] reports
+    /// beside the files it writes, less what only an agent's own file cannot carry.
+    pub fn mcp_problems(&self, key: &str) -> Vec<String> {
+        let Some((status, workspace)) = self.statuses.get(key).and_then(|status| Some((status, status.workspace.as_ref()?))) else { return Vec::new() };
+        self.resolve_servers(status, workspace).problems
     }
 
     /// Each skill package `skills.yml` defines with the skill slugs it
@@ -338,9 +409,6 @@ impl Store {
             .collect()
     }
 
-    /// Resolves a workspace's declared MCP ids through the catalogue. An id
-    /// with no catalogue entry is omitted here; [`generate`] reports it in
-    /// `missing_mcps` by comparing the declared ids with this map.
     /// Runs the leak guard over every input [`generate`] writes from. The generator reads nothing else, so a value that is in none of
     /// its inputs cannot be in its output, and checking the inputs refuses before any file is touched.
     fn refuse_leaks(
@@ -377,22 +445,102 @@ impl Store {
         Ok(())
     }
 
-    fn resolve_servers(&self, workspace: &Workspace) -> BTreeMap<String, Server> {
-        let library = self.library.as_ref().ok().cloned().unwrap_or_default();
-        let by_id: BTreeMap<String, Server> = catalogue(&library, self.ktrl.as_deref())
+    /// Whether the workspace sees `mcps.yaml`: a root workspace does, and so does one of the default plugin, which the root's
+    /// library belongs to. Inside any other plugin a bare name means that plugin, never the person's loose pieces.
+    fn sees_root_library(&self, status: &WorkspaceStatus) -> bool {
+        status.plugin.is_none() || status.plugin == self.default_plugin
+    }
+
+    /// Resolves the workspace's `mcps`. A bare name is its own `mcp_servers` entry, then its plugin's, then `mcps.yaml` (root and
+    /// default-plugin workspaces only) and the shipped catalogue; `<plugin>:<server>` is that plugin's. Each agent file names a
+    /// server by its own part, so a bare name wins over another plugin's server of the same name.
+    fn resolve_servers(&self, status: &WorkspaceStatus, workspace: &Workspace) -> Resolution {
+        let mut resolution = Resolution::default();
+        let (bare, scoped): (Vec<&String>, Vec<&String>) = workspace.mcps.iter().partition(|id| !id.contains(':'));
+        for id in bare.into_iter().chain(scoped) {
+            let (lookup, name) = match id.split_once(':') {
+                Some((plugin, name)) => (self.plugin_lookup(id, plugin, name), name),
+                None => (self.bare_lookup(status, workspace, id), id.as_str()),
+            };
+            match lookup {
+                Lookup::Found(_) if resolution.servers.contains_key(name) => {
+                    resolution.missing.push(id.clone());
+                    resolution.problems.push(format!("MCP server {} is left out: another server this workspace loads is also named {}", go_quote(id), go_quote(name)));
+                }
+                Lookup::Found(server) => {
+                    resolution.servers.insert(name.to_owned(), server);
+                }
+                Lookup::Broken(why) => {
+                    resolution.missing.push(id.clone());
+                    resolution.problems.push(why);
+                }
+                Lookup::Unknown => resolution.missing.push(id.clone()),
+            }
+        }
+        resolution.missing.sort();
+        if self.sees_root_library(status) && !workspace.mcps.is_empty() {
+            resolution.problems.extend(self.library_error().map(str::to_owned));
+        }
+        resolution
+    }
+
+    fn bare_lookup(&self, status: &WorkspaceStatus, workspace: &Workspace, name: &str) -> Lookup {
+        if let Some(server) = workspace.mcp_servers.get(name) {
+            return match checked(server) {
+                Ok(server) => Lookup::Found(server),
+                Err(why) => Lookup::Broken(format!("MCP server {} in this workspace's mcp_servers: {why}", go_quote(name))),
+            };
+        }
+        if let Some(plugin) = &status.plugin {
+            match self.plugin_servers.get(plugin) {
+                Some(Ok(servers)) => match servers.get(name) {
+                    Some(Ok(server)) => return Lookup::Found(server.clone()),
+                    Some(Err(why)) => return Lookup::Broken(format!("MCP server {} of plugin {plugin}: {why}", go_quote(name))),
+                    None => {}
+                },
+                Some(Err(why)) => {
+                    if let Lookup::Found(server) = self.root_lookup(status, name) {
+                        return Lookup::Found(server);
+                    }
+                    return Lookup::Broken(format!("MCP server {}: the servers of plugin {plugin} do not load: {why}", go_quote(name)));
+                }
+                None => {}
+            }
+        }
+        self.root_lookup(status, name)
+    }
+
+    /// `mcps.yaml` (for a workspace that sees it) over the shipped catalogue.
+    fn root_lookup(&self, status: &WorkspaceStatus, name: &str) -> Lookup {
+        let empty = McpLibrary::default();
+        let library = if self.sees_root_library(status) { self.library.as_ref().unwrap_or(&empty) } else { &empty };
+        catalogue(library, self.ktrl.as_deref())
             .into_iter()
-            // An http or sse entry with no url would be written out for an
-            // agent that cannot reach it.
-            .filter(|entry| {
-                entry.server.transport == Transport::Stdio || !entry.server.url.is_empty()
-            })
-            .map(|entry| (entry.id, entry.server))
-            .collect();
-        workspace
-            .mcps
-            .iter()
-            .filter_map(|id| by_id.get(id).map(|server| (id.clone(), server.clone())))
-            .collect()
+            // An http or sse entry with no url would be written out for an agent that cannot reach it.
+            .find(|entry| entry.id == name && (entry.server.transport == Transport::Stdio || !entry.server.url.is_empty()))
+            .map_or(Lookup::Unknown, |entry| Lookup::Found(entry.server))
+    }
+
+    fn plugin_lookup(&self, id: &str, plugin: &str, name: &str) -> Lookup {
+        if plugin == "ktrlr" {
+            return match crate::catalog::shipped(self.ktrl.as_deref()).remove(name) {
+                Some(descriptor) => Lookup::Found(descriptor.server),
+                None => Lookup::Unknown,
+            };
+        }
+        match self.plugin_servers.get(plugin) {
+            None => Lookup::Broken(format!("MCP server {} is not available here: plugin {plugin} does not load on this machine", go_quote(id))),
+            Some(Err(why)) => Lookup::Broken(format!("MCP server {}: the servers of plugin {plugin} do not load: {why}", go_quote(id))),
+            Some(Ok(servers)) => match servers.get(name) {
+                Some(Ok(server)) => Lookup::Found(server.clone()),
+                Some(Err(why)) => Lookup::Broken(format!("MCP server {}: {why}", go_quote(id))),
+                None if self.default_plugin.as_deref() == Some(plugin) => match self.library.as_ref().ok().and_then(|library| library.servers.get(name)) {
+                    Some(server) => checked(server).map_or_else(|why| Lookup::Broken(format!("MCP server {}: {why}", go_quote(id))), Lookup::Found),
+                    None => Lookup::Broken(format!("plugin {plugin} has no MCP server {}", go_quote(name))),
+                },
+                None => Lookup::Broken(format!("plugin {plugin} has no MCP server {}", go_quote(name))),
+            },
+        }
     }
 
     /// Expands a workspace's enabled packages into the skills they select. A
@@ -650,7 +798,7 @@ mod tests {
         write_workspace(&root, "a", "Alpha");
         let elsewhere = tempfile::tempdir().unwrap();
         write_workspace(elsewhere.path(), "outside", "Outside");
-        let plugins = [PluginFolder { plugin: "out".into(), folder: elsewhere.path().join("outside"), default: false, outside: true }];
+        let plugins = [PluginFolder { plugin: "out".into(), folder: elsewhere.path().join("outside"), default: false, outside: true, mcps: None }];
         let good = Store::load(&root).with_plugins(&plugins);
         assert!(good.root_error().is_none());
 
@@ -828,11 +976,14 @@ mod tests {
             library: Ok(library),
             ..store
         }
-        .resolve_servers(&Workspace {
-            mcps: vec!["x".into(), "playwright".into()],
-            ..Workspace::default()
-        });
-        assert_eq!(servers.keys().collect::<Vec<_>>(), ["playwright"]);
+        .resolve_servers(
+            &load_status("ws".into(), root.path().join("ws"), true).unwrap(),
+            &Workspace {
+                mcps: vec!["x".into(), "playwright".into()],
+                ..Workspace::default()
+            },
+        );
+        assert_eq!(servers.servers.keys().collect::<Vec<_>>(), ["playwright"]);
     }
 
     #[test]
@@ -852,11 +1003,11 @@ mod tests {
         let folder_plugin_with_top = plugins.path().join("top");
         write_workspace(plugins.path(), "top", "Not a workspace");
         let folders = [
-            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false },
-            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false },
-            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true },
-            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false },
-            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true },
+            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false, mcps: None },
+            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false, mcps: None },
+            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true, mcps: None },
+            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false, mcps: None },
+            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true, mcps: None },
         ];
         let store = Store::load(root.path()).with_plugins(&folders);
 
@@ -894,4 +1045,105 @@ mod tests {
         let json = fs::read_to_string(root.path().join("ws/.mcp.json")).unwrap();
         assert!(json.contains("/opt/ktrl") && json.contains("\"mcp\""), "{json}");
     }
+
+    fn plugin_folder(plugin: &str, folder: &Path, mcps: &str) -> PluginFolder {
+        let mcps: Option<serde_json::Value> = serde_yaml::from_str(mcps).unwrap();
+        PluginFolder { plugin: plugin.into(), folder: folder.to_owned(), default: false, outside: false, mcps }
+    }
+
+    #[test]
+    fn a_workspace_loads_servers_from_its_manifest_its_plugin_and_another_plugin_into_every_agent_file() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = tempfile::tempdir().unwrap();
+        let printing = plugins.path().join("printing");
+        write(
+            &printing.join("workspaces/3d-printing").join(MANIFEST_FILE),
+            "version: 6\nname: 3D Printing\ncommand: claude\nmcps: [homelab:grafana, solidcraft, slicer, playwright, gone:x, homelab:nope]\nmcp_servers:\n  solidcraft:\n    command: uvx\n    args: [solidcraft@0.53.0, mcp, --allow-path, \"${KTRLR_WORKSPACE_PATH}\"]\n",
+        );
+        let homelab = plugins.path().join("homelab");
+        write(&homelab.join("workspaces/ops").join(MANIFEST_FILE), "version: 6\nname: Ops\ncommand: claude\nmcps: [grafana]\n");
+        let bad = plugins.path().join("bad");
+        write(&bad.join("workspaces/broken").join(MANIFEST_FILE), "version: 6\nname: Broken\ncommand: claude\nmcps: [oops, playwright]\n");
+        let folders = [
+            plugin_folder("printing", &printing, "slicer: { command: slicer-mcp }"),
+            plugin_folder("homelab", &homelab, "grafana: { command: uvx, args: [mcp-grafana], env: { GRAFANA_TOKEN: \"${KTRLR_INPUT_GRAFANA_TOKEN}\" } }"),
+            plugin_folder("bad", &bad, "oops: { type: http }"),
+        ];
+        let store = Store::load(root.path()).with_plugins(&folders);
+
+        let outcome = store.open("printing:3d-printing", &[]).unwrap();
+        assert_eq!(outcome.missing_mcps, ["gone:x", "homelab:nope"]);
+        assert_eq!(outcome.problems.len(), 2, "{:?}", outcome.problems);
+        assert!(outcome.problems[0].contains("not available here: plugin gone does not load"), "{:?}", outcome.problems);
+        assert!(outcome.problems[1].contains("plugin homelab has no MCP server \"nope\""), "{:?}", outcome.problems);
+        assert_eq!(store.mcp_problems("printing:3d-printing"), outcome.problems);
+
+        let dir = printing.join("workspaces/3d-printing");
+        let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();
+        for file in [".mcp.json", ".pi/mcp.json"] {
+            let json: serde_json::Value = serde_json::from_str(&read(file)).unwrap();
+            let names: Vec<&String> = json["mcpServers"].as_object().unwrap().keys().collect();
+            assert_eq!(names, ["grafana", "playwright", "slicer", "solidcraft"], "{file}");
+        }
+        let claude = read(".mcp.json");
+        assert!(claude.contains("\"${KTRLR_WORKSPACE_PATH}\"") && claude.contains("${KTRLR_INPUT_GRAFANA_TOKEN}"), "claude expands references itself: {claude}");
+        let codex = read(".codex/config.toml");
+        for table in ["grafana", "playwright", "slicer", "solidcraft"] {
+            assert!(codex.contains(&format!("[mcp_servers.{table}]")), "{codex}");
+        }
+        if cfg!(unix) {
+            assert!(codex.contains("env_vars = [\"KTRLR_WORKSPACE_PATH\"]") && codex.contains("env_vars = [\"KTRLR_INPUT_GRAFANA_TOKEN\"]"), "{codex}");
+            assert!(!read(".pi/mcp.json").contains("\"uvx\""), "pi gets the sh form");
+        }
+        assert!(!claude.contains(&dir.to_string_lossy().into_owned()), "no machine path in a generated file");
+
+        // A bad definition in one plugin is that plugin's problem and the problem of the workspace that loads it, nobody else's.
+        assert!(store.open("homelab:ops", &[]).unwrap().problems.is_empty());
+        assert!(store.mcp_problems("homelab:ops").is_empty());
+        let broken = store.open("bad:broken", &[]).unwrap();
+        assert_eq!(broken.missing_mcps, ["oops"]);
+        assert!(broken.problems.iter().any(|p| p.contains("MCP server \"oops\" of plugin bad: http requires url")), "{:?}", broken.problems);
+        assert_eq!(store.plugin_server_problems(), [("bad".to_owned(), "mcp:oops".to_owned(), "plugin.yaml: MCP server \"oops\": http requires url".to_owned())]);
+    }
+
+    #[test]
+    fn a_bare_name_means_the_own_plugin_and_only_root_and_default_workspaces_see_mcps_yaml() {
+        let root = tempfile::tempdir().unwrap();
+        write(&root.path().join(LIBRARY_FILE), "version: 1\nservers:\n  mine: { command: mine-mcp }\n");
+        write(&root.path().join("loose").join(MANIFEST_FILE), "version: 6\nname: Loose\ncommand: claude\nmcps: [mine]\n");
+        let plugins = tempfile::tempdir().unwrap();
+        let lab = plugins.path().join("lab");
+        write(&lab.join("workspaces/ops").join(MANIFEST_FILE), "version: 6\nname: Ops\ncommand: claude\nmcps: [mine, scratch:mine, tool]\nmcp_servers:\n  tool: { command: own-tool }\n");
+        let scratch = plugins.path().join("scratch");
+        write(&scratch.join("workspaces/note").join(MANIFEST_FILE), "version: 6\nname: Note\ncommand: claude\nmcps: [mine, tool]\n");
+        let mut default = plugin_folder("scratch", &scratch, "tool: { command: scratch-tool }");
+        default.default = true;
+        let folders = [plugin_folder("lab", &lab, "tool: { command: lab-tool }"), default];
+        let store = Store::load(root.path()).with_plugins(&folders);
+
+        assert!(store.missing("loose").unwrap().mcps.is_empty());
+        assert!(store.missing("note").unwrap().mcps.is_empty());
+        assert_eq!(store.missing("lab:ops").unwrap().mcps, ["mine"], "inside a plugin, bare is not the person's library");
+        store.open("lab:ops", &[]).unwrap();
+        let ops = fs::read_to_string(lab.join("workspaces/ops/.mcp.json")).unwrap();
+        assert!(ops.contains("own-tool") && !ops.contains("lab-tool"), "the workspace's own definition wins: {ops}");
+        assert!(ops.contains("mine-mcp"), "scratch:mine reaches mcps.yaml through the default plugin: {ops}");
+        store.open("note", &[]).unwrap();
+        assert!(fs::read_to_string(scratch.join("workspaces/note/.mcp.json")).unwrap().contains("scratch-tool"));
+    }
+
+    #[test]
+    fn a_plugins_unreadable_mcps_list_is_its_own_problem() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = tempfile::tempdir().unwrap();
+        let lab = plugins.path().join("lab");
+        write(&lab.join("workspaces/ops").join(MANIFEST_FILE), "version: 6\nname: Ops\ncommand: claude\nmcps: [grafana, playwright]\n");
+        let store = Store::load(root.path()).with_plugins(&[plugin_folder("lab", &lab, "[a, b]")]);
+        let problems = store.mcp_problems("lab:ops");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("the servers of plugin lab do not load"));
+        assert_eq!(store.plugin_server_problems()[0].1, "mcp:*");
+        assert_eq!(store.missing("lab:ops").unwrap().mcps, ["grafana"]);
+    }
+
 }

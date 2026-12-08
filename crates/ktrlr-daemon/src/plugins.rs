@@ -189,6 +189,7 @@ pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::Plugi
             folder: plugin.folder.clone(),
             default: plugin.origin == ::plugins::Origin::Mine && default.as_deref() == Some(plugin.name.as_str()),
             outside: plugin.entry.get("path").is_some(),
+            mcps: plugin.manifest.as_ref().and_then(|manifest| manifest.get("mcps")).cloned(),
         })
         .collect()
 }

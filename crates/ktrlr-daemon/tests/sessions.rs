@@ -9803,6 +9803,62 @@ fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
 }
 
 
+/// Hayden's requirement (2026-12-07): plugins and workspaces define MCP servers, a workspace loads its own, its plugin's and another
+/// plugin's, and every agent's file lists them. A bad definition in one plugin stays on that plugin and the workspaces that load it.
+#[test]
+fn plugin_and_workspace_mcp_servers_reach_every_agent_file_and_a_bad_one_stays_in_its_plugin() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let collection = team_collection(&h, &mut conn, &["printing", "homelab", "bad"]);
+    let manifest = |plugin: &str, name: &str, text: &str| {
+        let folder = collection.join(plugin).join("workspaces").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("agent-workspace.yaml"), text).unwrap();
+        folder
+    };
+    let printing = manifest(
+        "printing",
+        "3d-printing",
+        "version: 6\nname: 3D Printing\ncommand: claude\nmcps: [solidcraft, homelab:grafana]\nmcp_servers:\n  solidcraft:\n    command: uvx\n    args: [solidcraft@0.53.0, mcp, --allow-path, \"${KTRLR_WORKSPACE_PATH}\"]\n",
+    );
+    manifest("homelab", "ops", "version: 6\nname: Ops\ncommand: claude\nmcps: [grafana]\n");
+    manifest("bad", "broken", "version: 6\nname: Broken\ncommand: claude\nmcps: [oops]\n");
+    std::fs::write(collection.join("homelab/plugin.yaml"), "schema: 1\nmcps:\n  grafana:\n    command: uvx\n    args: [mcp-grafana]\n    env: { GRAFANA_TOKEN: \"${KTRLR_INPUT_GRAFANA_TOKEN}\" }\n").unwrap();
+    std::fs::write(collection.join("bad/plugin.yaml"), "schema: 1\nmcps:\n  oops: { type: http }\n").unwrap();
+
+    let problems_of = |conn: &mut Conn, key: &str| -> Option<Vec<String>> {
+        let listed = conn.call("workspace.list", json!({"machine": "local"})).unwrap();
+        let row = listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == key)?.clone();
+        Some(row["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_owned()).collect())
+    };
+    wait_until("the bad plugin's workspace to show its server's problem", || problems_of(&mut conn, "bad:broken").is_some_and(|p| p.iter().any(|p| p.contains("http requires url"))));
+    assert_eq!(problems_of(&mut conn, "printing:3d-printing"), Some(Vec::new()));
+    assert_eq!(problems_of(&mut conn, "homelab:ops"), Some(Vec::new()));
+    wait_until("the bad server to be a problem of its plugin", || plugin_problems(&mut conn, "bad").contains(&("piece".to_owned(), "mcp:oops".to_owned())));
+    assert!(plugin_problems(&mut conn, "homelab").is_empty() && plugin_problems(&mut conn, "printing").is_empty());
+
+    conn.call("session.create", json!({"name": "Print", "workspace": "local/workspace/printing:3d-printing"})).unwrap();
+    let json_servers = |file: &str| -> Vec<String> {
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(printing.join(file)).unwrap()).unwrap();
+        parsed["mcpServers"].as_object().unwrap().keys().cloned().collect()
+    };
+    assert_eq!(json_servers(".mcp.json"), ["grafana", "solidcraft"]);
+    assert_eq!(json_servers(".pi/mcp.json"), ["grafana", "solidcraft"]);
+    let codex = std::fs::read_to_string(printing.join(".codex/config.toml")).unwrap();
+    assert!(codex.contains("[mcp_servers.grafana]") && codex.contains("[mcp_servers.solidcraft]"), "{codex}");
+    let claude = std::fs::read_to_string(printing.join(".mcp.json")).unwrap();
+    assert!(claude.contains("${KTRLR_WORKSPACE_PATH}") && !claude.contains(printing.to_str().unwrap()), "a path goes in as a reference: {claude}");
+
+    // Fixing the plugin's file clears its problems live.
+    std::fs::write(collection.join("bad/plugin.yaml"), "schema: 1\nmcps:\n  oops: { type: http, url: \"https://example.com/mcp\" }\n").unwrap();
+    wait_until("the fixed server to load", || problems_of(&mut conn, "bad:broken") == Some(Vec::new()));
+    wait_until("the plugin's problem to clear", || !plugin_problems(&mut conn, "bad").iter().any(|(_, piece)| piece == "mcp:oops"));
+
+    // Switching the other plugin off makes its server unavailable to the workspace that names it, with a problem there only.
+    conn.call("plugin.disable", json!({"plugin": "homelab"})).unwrap();
+    wait_until("the cross-plugin server to be unavailable", || problems_of(&mut conn, "printing:3d-printing").is_some_and(|p| p.iter().any(|p| p.contains("\"homelab:grafana\" is not available here"))));
+}
+
 /// A home shaped like a real one from before plugins: a root with two workspaces and `external-workspaces.yml` listing an
 /// orchestrator folder and two folders both named `gtm`, with chats, a schedule's state, tags and memories kept under their paths.
 struct OldHome {

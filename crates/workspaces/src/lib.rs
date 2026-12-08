@@ -7,6 +7,7 @@
 //! byte, so the two can share a workspace directory.
 
 pub mod catalog;
+pub mod env_refs;
 pub mod external;
 pub mod generate;
 pub mod library;

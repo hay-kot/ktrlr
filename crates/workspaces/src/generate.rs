@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agents::generate_agents_files;
 use crate::catalog::Server;
+use crate::env_refs::express;
 use crate::error::Error;
 use crate::fsx::{create_dir_all_private, valid_slug, write_if_different};
 use crate::gocompat::go_quote;
@@ -24,8 +25,8 @@ pub struct GenerateInput<'a> {
     /// lives under it.
     pub dir: &'a Path,
     pub workspace: &'a Workspace,
-    /// The enabled MCP set, already resolved through the catalogue with
-    /// user-shadows-shipped applied.
+    /// The enabled MCP set by the name each agent file gives it, already
+    /// resolved by the store.
     pub servers: &'a BTreeMap<String, Server>,
     /// What the workspace's enabled packages select, already resolved and
     /// rendered. Packages are not a concept here: the generator installs the
@@ -36,8 +37,8 @@ pub struct GenerateInput<'a> {
 /// What an open reports back to the caller.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// Enabled ids that are not in the catalogue. The workspace still opens
-    /// and they are omitted from the MCP config.
+    /// Enabled ids that resolve to no server. Set by the store, which
+    /// resolves them; the workspace still opens without them.
     pub missing_mcps: Vec<String>,
     /// Enabled skill package names that `skills.yml` does not define. Set by
     /// the store, which resolves packages; [`generate`] leaves it empty.
@@ -55,18 +56,7 @@ pub struct Outcome {
 /// its bytes differ. A skill directory the generator did not install is left
 /// as it is.
 pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
-    let mut missing_mcps: Vec<String> = input
-        .workspace
-        .mcps
-        .iter()
-        .filter(|id| !input.servers.contains_key(*id))
-        .cloned()
-        .collect();
-    missing_mcps.sort();
-    let mut outcome = Outcome {
-        missing_mcps,
-        ..Outcome::default()
-    };
+    let mut outcome = Outcome::default();
 
     if let Some(problem) =
         generate_agents_files(input.dir, &input.workspace.name, &input.workspace.context)?
@@ -74,7 +64,7 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
         outcome.problems.push(problem);
     }
 
-    generate_mcp_files(input.dir, input.servers)?;
+    outcome.problems.extend(generate_mcp_files(input.dir, input.servers)?);
 
     let skill_files = skill_tree(input.skills)?;
     reconcile_skills(&input.dir.join(".claude").join("skills"), &skill_files)?;
@@ -91,9 +81,20 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
 /// the manifest's command starts. That is deliberate: a command points at
 /// whichever file its CLI reads, so generating all of them is what lets an
 /// agent this build has never heard of still receive the declared servers.
-fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>) -> Result<(), Error> {
+/// Answers the servers an agent's file had to leave out, and why.
+fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>) -> Result<Vec<String>, Error> {
+    let mut problems = Vec::new();
     for wiring in &WIRINGS {
-        let content = (wiring.render)(servers)?;
+        let mut expressed = BTreeMap::new();
+        for (id, server) in servers {
+            match express(wiring.agent, server) {
+                Ok(server) => {
+                    expressed.insert(id.clone(), server);
+                }
+                Err(why) => problems.push(format!("MCP server {} is left out of {}: {why}", go_quote(id), wiring.file)),
+            }
+        }
+        let content = (wiring.render)(&expressed)?;
         let file = Path::new(wiring.file);
         let tree_dir = file.parent().filter(|p| !p.as_os_str().is_empty());
 
@@ -107,7 +108,7 @@ fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>) -> Result<
         }
         write_if_different(&dir.join(file), &content)?;
     }
-    Ok(())
+    Ok(problems)
 }
 
 /// Maps each skill the packages selected to its `SKILL.md` body, keyed by
@@ -788,15 +789,6 @@ mod tests {
             "emptied directories are pruned"
         );
         assert_eq!(read(d.join(".codex/config.toml")), "");
-    }
-
-    #[test]
-    fn missing_mcps_are_reported_sorted() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ws = workspace();
-        ws.mcps = vec!["zzz".into(), "alpha-local".into(), "aaa".into()];
-        let outcome = run(dir.path(), &ws, &servers(), &[]).unwrap();
-        assert_eq!(outcome.missing_mcps, ["aaa", "zzz"]);
     }
 
     #[cfg(unix)]

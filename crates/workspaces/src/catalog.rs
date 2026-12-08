@@ -8,8 +8,9 @@ use crate::library::{McpLibrary, McpServer};
 
 /// How a client reaches an MCP server. It is the discriminator `.mcp.json`
 /// carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Transport {
+    #[default]
     Stdio,
     Http,
     Sse,
@@ -50,7 +51,7 @@ pub enum Stability {
 /// One MCP server's resolved launch declaration: exactly what a user sees
 /// before anything is enabled, and exactly what the generator writes into
 /// the agent config files.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Server {
     pub transport: Transport,
     pub command: String,
@@ -58,17 +59,20 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
     pub url: String,
     pub headers: BTreeMap<String, String>,
+    /// Codex only: variables of the agent's own env it passes on to a stdio server, which otherwise gets a fixed few.
+    pub env_vars: Vec<String>,
+    /// Codex only: headers whose whole value comes from a variable of the agent's env, by header name.
+    pub env_http_headers: BTreeMap<String, String>,
+    /// Codex only: the variable that holds a bearer token for the `Authorization` header.
+    pub bearer_token_env_var: String,
 }
 
 impl Server {
     pub fn stdio(command: &str, args: &[&str]) -> Self {
         Server {
-            transport: Transport::Stdio,
             command: command.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: BTreeMap::new(),
-            url: String::new(),
-            headers: BTreeMap::new(),
+            ..Server::default()
         }
     }
 }
@@ -187,7 +191,7 @@ pub fn catalogue(library: &McpLibrary, ktrl: Option<&Path>) -> Vec<CatalogueEntr
     entries.into_values().collect()
 }
 
-fn server_from_library(server: &McpServer) -> Server {
+pub(crate) fn server_from_library(server: &McpServer) -> Server {
     Server {
         // A library that failed validation has no business here; an unknown
         // type falls back to stdio the way an empty one does.
@@ -197,6 +201,7 @@ fn server_from_library(server: &McpServer) -> Server {
         env: server.env.clone(),
         url: server.url.clone(),
         headers: server.headers.clone(),
+        ..Server::default()
     }
 }
 

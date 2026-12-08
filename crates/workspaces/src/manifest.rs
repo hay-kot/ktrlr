@@ -103,8 +103,14 @@ pub struct Workspace {
     /// (see [`crate::template`]).
     #[serde(default, deserialize_with = "null_default")]
     pub command: String,
+    /// The MCP servers it loads: a bare name (its own `mcp_servers`, then its plugin's, then the shipped catalogue) or
+    /// `<plugin>:<server>` for another plugin's.
     #[serde(default, deserialize_with = "null_default")]
     pub mcps: Vec<String>,
+    /// Servers only this workspace defines, in the shape of `mcps.yaml` entries. A bad one is a problem of this workspace
+    /// when it loads that server, not a broken manifest.
+    #[serde(default, deserialize_with = "null_default")]
+    pub mcp_servers: std::collections::BTreeMap<String, crate::library::McpServer>,
     /// Skill package names defined in `skills.yml`, not individual skills:
     /// the unit a workspace enables is the package.
     #[serde(default, deserialize_with = "null_default")]
