@@ -3900,6 +3900,8 @@ wires:
   run linked to the chat. A start that fails is a failed run and shows on the
   node's row in `workflow list` sources, and it is not tried again.
 - `workflow preview` lists what would reach the node and starts nothing.
+- `ktrl workflow run <workflow> <node>` starts a node that a `cron` feeds now,
+  for testing it (Run now in the workflow's menu).
 
 A `session` node starts a code session the same way: once per message `id`,
 nothing at its first poll, at most `max_live` live, a `workflow.start` run per
@@ -3997,7 +3999,9 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   must exist (`not_found` otherwise), and its tags go when it is deleted.
 - `ktrl workflow list [--machine <name>]` shows the workflows (with their
   errors) and the nodes of each, with the time and error of a source's last
-  poll and the error of a deliver node whose inbox is missing.
+  poll and the error of a deliver node whose inbox is missing. A `cron` row
+  lists its `next` three due times, and a `chat` or `session` row that a cron
+  feeds has `runs_now: true`.
   `ktrl workflow create <title>` makes an empty workflow with a generated id,
   and `ktrl workflow delete <workflow>` removes the file and keeps the items.
 - `ktrl workflow get [<machine>/]<workflow>` prints the file as written
@@ -4024,6 +4028,15 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
 - `ktrl workflow refresh [--workflow <machine>/<id> | --inbox <machine>/<id>]`
   polls the sources of that workflow, or of the workflows that deliver to that
   inbox, now, whatever their interval.
+- `ktrl workflow run [<machine>/]<workflow> <node>` is Run now for a `chat` or
+  `session` node that a `cron` source feeds: the cron makes its message for the
+  current minute, the scripts route it as a poll would (their `kv` writes are
+  not kept), and the node starts one chat or session on the workflow's machine,
+  even when the workflow is switched off or the node is at `max_live`. It
+  answers the `session` and its `workflow.start` `run_id`. A second run of the
+  node in the same minute, or one in a minute the cron already started, is
+  `conflict`. A node no cron feeds, or whose message a script drops, is
+  `invalid`. It does not move the cron's next due time.
 - `ktrl workflow migrate [--dry-run]` turns the old `inbox/<sheet>.yaml` sheets
   into workflows and inboxes. The daemon does it once at start when
   `inbox/*.yaml` exists and `workflows/` does not: each sheet becomes a workflow

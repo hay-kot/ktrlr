@@ -298,14 +298,7 @@ fn next_times(schedule: &Schedule, now: &ZonedDateTime) -> Vec<Timestamp> {
     if schedule.disabled {
         return Vec::new();
     }
-    let mut times = Vec::new();
-    let mut cursor = now.clone();
-    while times.len() < NEXT_TIMES {
-        let Some(next) = cron.after(&cursor) else { break };
-        times.push(Timestamp(next.timestamp().as_second().saturating_mul(1_000_000_000)));
-        cursor = next;
-    }
-    times
+    cron.upcoming(now, NEXT_TIMES).iter().map(|next| Timestamp(next.timestamp().as_second().saturating_mul(1_000_000_000))).collect()
 }
 
 fn row(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, state: Option<&ScheduleState>, now: &ZonedDateTime) -> ScheduleListRow {

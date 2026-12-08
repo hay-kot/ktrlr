@@ -47284,8 +47284,19 @@
               "machine": {
                 "type": "string"
               },
+              "next": {
+                "description": "A `cron` source's next due times, in its machine's time zone, at most three. Empty for every other node.",
+                "items": {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                "type": "array"
+              },
               "node": {
                 "type": "string"
+              },
+              "runs_now": {
+                "description": "A `chat` or `session` node that a `cron` source feeds, so workflow.run can start it now.",
+                "type": "boolean"
               },
               "workflow": {
                 "type": "string"
@@ -47878,6 +47889,72 @@
         "type": "object"
       },
       "summary": "Change a workflow's title and keep the rest of its file",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
+      "guidance": "Takes a chat or session node that a cron source feeds. The cron source makes its message for the current minute, the workflow's scripts route it as a poll would, and the node starts one chat or session for what reaches it, on the machine that holds the workflow. It starts whether the workflow is switched off, the node is at max_live, or the due time is not now. Script state that the route writes is not kept. Answer with the session and the workflow.start run. A second call for the same node in the same minute fails with kind conflict, so a double click starts one; so does a call in a minute the cron already started. It does not move the cron's next due time. A node no cron source feeds, or whose message a script drops, fails with kind invalid: workflow.refresh polls the other sources.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "description": "The `chat` or `session` node to start, by its id in the workflow.",
+            "type": "string"
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow",
+          "node"
+        ],
+        "title": "WorkflowRunIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.run",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "run_id": {
+            "description": "The `workflow.start` run that records the start.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The chat or session the run started, as the machine names it.",
+            "type": "string"
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "workflow",
+          "node",
+          "session",
+          "run_id"
+        ],
+        "title": "WorkflowRunOut",
+        "type": "object"
+      },
+      "summary": "Run a workflow's chat or session node now, as if its cron came due",
       "toolset": "workflow"
     },
     {

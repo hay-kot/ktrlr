@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use clap::Args;
+use ktrlr_kernel::Timestamp;
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,12 @@ pub struct SourceRow {
     pub last_poll_at: Option<i64>,
     /// Why the last poll failed, or what is wrong with the node (a deliver node whose inbox is missing); null when it works. A failed poll leaves the inboxes as they were.
     pub error: Option<String>,
+    /// A `cron` source's next due times, in its machine's time zone, at most three. Empty for every other node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<Timestamp>,
+    /// A `chat` or `session` node that a `cron` source feeds, so workflow.run can start it now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runs_now: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -538,6 +545,62 @@ impl Op for WorkflowRefresh {
     };
     type In = WorkflowRefreshIn;
     type Out = WorkflowRefreshOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkflowRunIn {
+    /// The workflow, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub workflow: String,
+    /// The `chat` or `session` node to start, by its id in the workflow.
+    #[arg(index = 2)]
+    pub node: String,
+    /// The machine that holds the workflow. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for WorkflowRunIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_workflow(&self.workflow)?;
+        if self.node.trim().is_empty() {
+            return Err(invalid("give the node's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowRunOut {
+    pub machine: String,
+    /// The workflow, as `<machine>/<id>`.
+    pub workflow: String,
+    pub node: String,
+    /// The chat or session the run started, as the machine names it.
+    pub session: String,
+    /// The `workflow.start` run that records the start.
+    pub run_id: String,
+}
+
+pub struct WorkflowRun;
+
+impl Op for WorkflowRun {
+    const SPEC: Spec = Spec {
+        name: "workflow.run",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Run a workflow's chat or session node now, as if its cron came due",
+        guidance: "Takes a chat or session node that a cron source feeds. The cron source makes its message for the current minute, the workflow's scripts route it as a poll would, and the node starts one chat or session for what reaches it, \
+                   on the machine that holds the workflow. It starts whether the workflow is switched off, the node is at max_live, or the due time is not now. \
+                   Script state that the route writes is not kept. Answer with the session and the workflow.start run. \
+                   A second call for the same node in the same minute fails with kind conflict, so a double click starts one; so does a call in a minute the cron already started. \
+                   It does not move the cron's next due time. A node no cron source feeds, or whose message a script drops, fails with kind invalid: workflow.refresh polls the other sources.",
+    };
+    type In = WorkflowRunIn;
+    type Out = WorkflowRunOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

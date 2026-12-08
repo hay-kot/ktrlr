@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use ::inbox::notify as template;
 use ::inbox::workflow::{Chat, SessionStart, Start};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, Value, json};
 
 use crate::unattended::{self, StartRun};
@@ -91,7 +92,7 @@ fn start_within_cap(inner: &Arc<Inner>, job: &Pending, address: &str) -> Result<
             tracing::info!(node = %address, item = %id, "skipped a due time: the node is at max_live");
             continue;
         }
-        match start_one(inner, job, &machine, id, message) {
+        match start_one(inner, job, &machine, id, message).outcome {
             Ok(()) => live += 1,
             Err(error) => last_error = Some(error),
         }
@@ -110,7 +111,37 @@ fn live_sessions(inner: &Arc<Inner>, machine: &str, address: &str) -> Result<usi
         .count())
 }
 
-fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message: &Value) -> Result<(), String> {
+/// Run now: starts the job's one message whatever the node's live count, and answers the session and its run. The message id is
+/// claimed first, so a second run in the same minute, or one after the cron started that minute, is a conflict.
+pub(crate) fn run_now(inner: &Arc<Inner>, job: &Pending) -> Result<(String, String), RpcError> {
+    let address = job.address();
+    let turn = node_turn(inner, &address);
+    let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((id, message)) = job.messages.first() else {
+        return Err(RpcError::new(ErrorKind::Internal, "run now has no message to start"));
+    };
+    let claimed = inner.state().inbox.store.start_claim(&job.workflow_id, &job.node, id, crate::inbox::now_ms()).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    if !claimed {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("node {:?} already started for {id}", job.node)).hint("wait a minute to run it again"));
+    }
+    let machine = job.start.machine().unwrap_or(LOCAL).to_owned();
+    let started = start_one(inner, job, &machine, id, message);
+    match (started.outcome, started.session, started.run_id) {
+        (Ok(()), Some(session), Some(run_id)) => Ok((session, run_id)),
+        (Ok(()), Some(session), None) => Err(RpcError::new(ErrorKind::Internal, format!("started session {session}, but cannot record its run"))),
+        (Ok(()), None, _) => Err(RpcError::new(ErrorKind::Internal, "the start answered no session")),
+        (Err(error), _, _) => Err(RpcError::new(ErrorKind::Invalid, error)),
+    }
+}
+
+/// What one start did: its outcome, the session when one started, and the run that records it when that could be written.
+struct Started {
+    outcome: Result<(), String>,
+    session: Option<String>,
+    run_id: Option<String>,
+}
+
+fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message: &Value) -> Started {
     let title = message["title"].as_str().filter(|title| !title.trim().is_empty()).unwrap_or(id);
     let mut props = Map::new();
     props.insert(NODE_PROP.to_owned(), json!(job.address()));
@@ -127,17 +158,15 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     {
         outcome = assign_task(inner, task.trim(), session);
     }
-    record_run(inner, job, id, title, session.as_deref(), outcome.clone());
-    outcome
+    let run_id = record_run(inner, job, id, title, session.as_deref(), outcome.clone());
+    Started { outcome, session, run_id }
 }
 
 /// A run per start, linked to the session when one started. A run that cannot be recorded is logged: the session started anyway.
-fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, session: Option<&str>, outcome: Result<(), String>) {
+fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, session: Option<&str>, outcome: Result<(), String>) -> Option<String> {
     let kind = job.start.type_name();
     let run = StartRun { kind: RUN_KIND, title: format!("{kind} in workflow {}: {title}", job.workflow_name), step: format!("Start {kind} for {id}"), session };
-    if let Err(error) = unattended::record_run(inner, run, outcome) {
-        tracing::warn!(node = %job.address(), error = %error.message, "cannot record a workflow start run");
-    }
+    unattended::record_run(inner, run, outcome).map_err(|error| tracing::warn!(node = %job.address(), error = %error.message, "cannot record a workflow start run")).ok()
 }
 
 /// Assigns the task a session node names to the session it started. The session runs either way; a failure fails the run and shows on

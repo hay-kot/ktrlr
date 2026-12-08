@@ -2920,6 +2920,42 @@ fn two_machines_schedule_run() {
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 
+#[test]
+fn two_machines_workflow_run() {
+    let f = Scheduled::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let mornings = "name: Mornings\nnodes:\n  - { id: morning, type: cron, schedule: \"0 9 * * *\" }\n  - { id: triage, type: chat, workspace: same, prompt: good morning }\nwires:\n  - { from: morning, to: triage }\n";
+    for scratch in [local, remote] {
+        let dir = scratch.path("config/workflows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mornings.yaml"), mornings).unwrap();
+    }
+    let rows = || local.json(&["workflow", "list"])["sources"].as_array().unwrap().clone();
+    wait_for("both machines to load the workflow", || rows().len() == 4);
+    let row = |id: &str| rows().into_iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("no row {id}"));
+    assert_eq!(row("box/mornings/morning")["next"].as_array().map(Vec::len), Some(3), "a cron row lists its next due times");
+    assert_eq!(row("box/mornings/triage")["runs_now"], json!(true), "a chat node a cron feeds runs now");
+
+    // A run claims its minute, so the conflict below needs both runs in one minute. The daemons read the same system clock as this test.
+    wait_for_minute_room(Duration::from_secs(30));
+    let there = local.json(&["workflow", "run", "box/mornings", "triage"]);
+    assert_eq!((there["machine"].as_str(), there["workflow"].as_str()), (Some(REMOTE), Some("box/mornings")), "{there}");
+    assert!(there["session"].as_str().is_some_and(|id| id.starts_with("box/")) && there["run_id"].as_str().is_some_and(|id| id.starts_with("box/")), "ids name the machine: {there}");
+    let on_remote = remote.json(&["session", "list"]);
+    let started = on_remote["sessions"].as_array().unwrap();
+    assert_eq!((started.len(), started[0]["kind"].as_str(), started[0]["props"]["ktrlr.workflow"].as_str()), (1, Some("chat"), Some("mornings/triage")), "{on_remote}");
+    assert!(local.json(&["session", "list", "--machine", "local"])["sessions"].as_array().unwrap().is_empty(), "the local machine started nothing");
+
+    let again = local.run(&["workflow", "run", "box/mornings", "triage"]);
+    assert_eq!(again.status.code(), Some(4), "a second run in the minute is a conflict: {}", stderr(&again));
+    let here = local.json(&["workflow", "run", "mornings", "triage"]);
+    assert!(here["session"].as_str().is_some_and(|id| id.starts_with("local/s-")), "{here}");
+    let source = local.run(&["workflow", "run", "box/mornings", "morning"]);
+    assert_eq!(source.status.code(), Some(2), "a cron node does not run: {}", stderr(&source));
+    let missing = local.run(&["workflow", "run", "box/mornings", "nope"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
 /// A link that is down, and a cache that goes stale, say nothing about the machine's sessions: its pins stay, and stay after it comes back.
 #[test]
 fn a_machine_going_offline_keeps_its_pins() {

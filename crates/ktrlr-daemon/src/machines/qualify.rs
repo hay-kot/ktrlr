@@ -575,6 +575,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "workflow.put",
     "workflow.rename",
     "workflow.refresh",
+    "workflow.run",
     "review.clear",
     "review.comment",
     "review.dismiss",
@@ -842,6 +843,11 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
         }
         "workflow.preview" => qualify_field(machine, reply, "workflow"),
         "workflow.refresh" => qualify_node_ids(machine, reply, "sources"),
+        "workflow.run" => {
+            for key in ["workflow", "session", "run_id"] {
+                qualify_field(machine, reply, key);
+            }
+        }
         "inbox_item.list" => {
             qualify_field(machine, reply, "inbox");
             for row in reply

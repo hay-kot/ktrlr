@@ -45,15 +45,20 @@ impl CronSource {
         if self.missed == Missed::Skip && missed(&due, now) {
             return None;
         }
+        Some(self.message_at(node, &due))
+    }
+
+    /// The message of the due time `due`, which need not match the expression: Run now makes one for the current minute.
+    pub fn message_at(&self, node: &str, due: &ZonedDateTime) -> Value {
         let stamp = due.timestamp().to_string();
-        let clock = clock_text(&due);
-        Some(json!({
+        let clock = clock_text(due);
+        json!({
             "id": stamp,
             "title": format!("{node} {clock}"),
             "due": stamp,
             "updatedAt": stamp,
             "schedule": self.schedule,
-        }))
+        })
     }
 }
 

@@ -14,8 +14,7 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "workspaces";
 
-/// How many upcoming times a row lists.
-pub const NEXT_TIMES: usize = 3;
+pub use ktrlr_kernel::cron::NEXT_TIMES;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ScheduleLast {

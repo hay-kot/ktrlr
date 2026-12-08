@@ -34,10 +34,10 @@ const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 
 /// The ops that carry keys: the writes that session, run, task, kv, repo, review, workspace and schedule routing forwards, and
 /// the Drive file writes. Without the key a retry of a write whose reply was lost reports a false error: a Drive or
-/// workspace delete says `not_found`, a workspace create says its folder exists, a schedule's Run now says `conflict`.
+/// workspace delete says `not_found`, a workspace create says its folder exists, a schedule's or a workflow node's Run now says `conflict`.
 pub fn takes_key(method: &str) -> bool {
     static WRITES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete"].contains(name)).collect());
+    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete", "workflow.run"].contains(name)).collect());
     writes.contains(method)
 }
 
@@ -220,7 +220,7 @@ mod tests {
         assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec") && takes_key("repo.commit") && takes_key("review.put") && takes_key("drive.upload") && takes_key("drive.mkdir") && takes_key("drive.move") && takes_key("drive.delete"));
         assert!(["workspace.create", "workspace.update", "workspace.delete"].into_iter().all(takes_key));
         assert!(!takes_key("workspace.show") && !takes_key("workspace.list"));
-        assert!(["schedule.pause", "schedule.resume", "schedule.run"].into_iter().all(takes_key) && !takes_key("schedule.list"));
+        assert!(["schedule.pause", "schedule.resume", "schedule.run", "workflow.run"].into_iter().all(takes_key) && !takes_key("schedule.list") && !takes_key("workflow.refresh"));
         assert!(!takes_key("review.list") && !takes_key("task.list") && !takes_key("session.show") && !takes_key("machine.add") && !takes_key("terminal.send") && !takes_key("drive.read") && !takes_key("drive.show"));
     }
 }

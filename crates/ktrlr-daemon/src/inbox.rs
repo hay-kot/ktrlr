@@ -20,7 +20,7 @@ use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
 use ::inbox::notify as rules;
 use ::inbox::route::{self, NodeReport};
-use ::inbox::workflow::{self, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
+use ::inbox::workflow::{self, CronSource, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
 use ::inbox::{
     ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation,
     Outcome,
@@ -43,7 +43,7 @@ use ktrlr_ops::core::workflow::{
     WorkflowGetIn, WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut,
     WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut,
     WorkflowPutIn, WorkflowPutOut, WorkflowRefresh, WorkflowRefreshIn, WorkflowRefreshOut,
-    WorkflowRename, WorkflowRenameIn, WorkflowRow,
+    WorkflowRename, WorkflowRenameIn, WorkflowRow, WorkflowRun, WorkflowRunIn, WorkflowRunOut,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -89,6 +89,7 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind_free::<InboxDelete>(|inner, _, input| delete_inbox(inner, &input));
     // Free: the wake takes no state lock, and the poller must not find the lock held when it runs.
     router.bind_free::<WorkflowRefresh>(|inner, _, input| refresh(inner, &input));
+    router.bind_free::<WorkflowRun>(|inner, _, input| run_now(inner, &input));
     // Free: a preview polls `gh` and runs scripts, and `workflow.put` reloads the workflows, which takes the lock itself.
     router.bind_free::<WorkflowCreate>(|inner, _, input| workflow_create(inner, &input));
     router.bind_free::<WorkflowDelete>(|inner, _, input| workflow_delete(inner, &input));
@@ -1199,10 +1200,16 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
     );
     workflows.sort_by(|a, b| a.id.cmp(&b.id));
 
+    let now = (inner.options.clock)();
     let mut sources = Vec::new();
     for workflow in inbox.workflows.values() {
         for node in &workflow.nodes {
             let address = workflow.address(&node.id);
+            let next = match &node.kind {
+                NodeKind::Source(Source::Cron(cron)) => cron.cron.as_ref().map(|cron| cron.upcoming(&now, ktrlr_kernel::cron::NEXT_TIMES)).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let runs_now = matches!(node.kind, NodeKind::Start(_)) && !cron_feeds(workflow, &node.id).is_empty();
             let (kind, last_poll_at, error) = match &node.kind {
                 NodeKind::Deliver(deliver) => {
                     ("deliver".to_owned(), None, inbox.deliver_error(&workflow.id, deliver))
@@ -1234,6 +1241,8 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
                 kind,
                 last_poll_at,
                 error,
+                next: next.iter().map(|at| ktrlr_kernel::Timestamp(at.timestamp().as_second().saturating_mul(1_000_000_000))).collect(),
+                runs_now,
             });
         }
     }
@@ -1242,6 +1251,48 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
         sources,
         machines: Vec::new(),
     })
+}
+
+/// The cron sources that feed `node`, by node id.
+fn cron_feeds<'a>(workflow: &'a Workflow, node: &str) -> Vec<(&'a str, &'a CronSource)> {
+    workflow
+        .nodes
+        .iter()
+        .filter_map(|source| match &source.kind {
+            NodeKind::Source(Source::Cron(cron)) => Some((source.id.as_str(), cron)),
+            _ => None,
+        })
+        .filter(|(source, _)| workflow.starts_of(source).iter().any(|(start, _)| start.id == node))
+        .collect()
+}
+
+/// Run now: the cron sources that feed the node make their message for this minute, the scripts route it as a poll would (their
+/// `kv` writes kept in an overlay, as a preview's are), and the node starts what reaches it.
+fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, RpcError> {
+    let id = own_id(&input.workflow);
+    let workflow = inner.state().inbox.workflows.get(id).cloned().ok_or_else(|| no_workflow(id))?;
+    let node = workflow.node(&input.node).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("workflow {id} has no node {:?}", input.node)).hint("workflow.get shows its nodes"))?;
+    let NodeKind::Start(start) = &node.kind else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("node {:?} is not a chat or session node, and only those run now", input.node)));
+    };
+    let feeds = cron_feeds(&workflow, &node.id);
+    if feeds.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("no cron source feeds node {:?}", input.node)).hint("workflow.refresh polls the workflow's other sources"));
+    }
+    let now = (inner.options.clock)();
+    let minute = now.timestamp().as_second().div_euclid(60) * 60;
+    let due = jiff::Timestamp::from_second(minute).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?.to_zoned_datetime(now.time_zone().clone());
+    let sources: BTreeMap<String, Vec<Value>> = feeds.iter().map(|(source, cron)| ((*source).to_owned(), vec![cron.message_at(source, &due)])).collect();
+    let runtime = route::compile(&workflow).map_err(invalid_workflow)?;
+    let (overlay, kv) = OverlayKv::over(Rc::new(RefCell::new(StoreKv { inner: inner.clone(), workflow: workflow.id.clone() })));
+    let run = route::run(&workflow, &runtime, &sources, &kv, &mut |writes| overlay.borrow_mut().apply(writes));
+    let reached = run.started.get(&node.id).into_iter().flatten().find_map(|message| rules::occurrence(message).map(|(item, _)| (item, message.clone())));
+    let Some((item, message)) = reached else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("the cron's message for {} did not reach node {:?}: a script dropped it", ktrlr_kernel::cron::clock_text(&due), input.node)).hint("workflow.preview shows where it stops"));
+    };
+    let pending = crate::workflow_starts::Pending { workflow_id: workflow.id.clone(), workflow_name: workflow.name.clone(), node: node.id.clone(), start: start.clone(), messages: vec![(item, message)], skip_at_cap: false };
+    let (session, run_id) = crate::workflow_starts::run_now(inner, &pending)?;
+    Ok(WorkflowRunOut { machine: LOCAL.to_owned(), workflow: workflow.id.clone(), node: node.id.clone(), session, run_id })
 }
 
 fn workflow_create(

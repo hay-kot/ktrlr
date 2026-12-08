@@ -8255,6 +8255,60 @@ fn a_cron_chat_node_at_max_live_skips_the_due_time_instead_of_starting_it_late()
 }
 
 #[test]
+fn run_now_starts_a_cron_fed_chat_node_off_or_at_its_cap_once_a_minute_and_the_list_shows_next_due_times() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T10:15:30");
+    write_workflow(&h, "mornings", MORNING_CHAT);
+    wait_until("the first poll", || morning_polled_at(&mut conn).is_some());
+    let row = |conn: &mut Conn, id: &str| source_row(conn, id);
+    let next = row(&mut conn, "local/mornings/morning")["next"].clone();
+    assert_eq!(next.as_array().map(Vec::len), Some(3), "{next}");
+    assert_eq!(row(&mut conn, "local/mornings/triage")["runs_now"], json!(true));
+    assert!(row(&mut conn, "local/mornings/morning").get("runs_now").is_none(), "a source does not run now");
+
+    conn.call("plugin_job.set", json!({"job": "workflow:mornings", "on": false})).unwrap();
+    let ran = conn.call("workflow.run", json!({"workflow": "mornings", "node": "triage"})).unwrap();
+    assert_eq!(morning_chats(&mut conn), ["2026-12-07T10:15:00Z"], "a run takes the current minute, with the workflow off: {ran}");
+    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
+    assert_eq!((ran["session"].as_str(), ran["node"].as_str()), (chat["id"].as_str(), Some("triage")), "{ran}");
+    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    assert_eq!(runs["runs"][0]["id"], ran["run_id"], "{runs}");
+    let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
+    assert!(line.contains("good morning") && line.contains("ktrl session end"), "{line}");
+
+    let again = conn.call("workflow.run", json!({"workflow": "mornings", "node": "triage"})).unwrap_err();
+    assert_eq!(kind(&again), "conflict", "{again}");
+    *h.clock.lock().unwrap() = at("2026-12-07T10:16:05");
+    conn.call("workflow.run", json!({"workflow": "mornings", "node": "triage"})).unwrap();
+    assert_eq!(morning_chats(&mut conn).len(), 2, "the next minute runs again, past max_live 1");
+
+    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "mornings", "node": "morning"})).unwrap_err()), "invalid", "a source node does not run");
+    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "mornings", "node": "nope"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "nope", "node": "triage"})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn run_now_refuses_a_node_no_cron_feeds_and_one_a_script_keeps_the_message_from() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(&h, "[]");
+    let exec = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - { id: triage, type: chat, workspace: home, prompt: go }\nwires:\n  - { from: builds, to: triage }\n");
+    write_workflow(&h, "ci", &exec);
+    let dropped = "name: Quiet\nnodes:\n  - { id: morning, type: cron, schedule: \"0 9 * * *\" }\n  - id: none\n    type: script\n    code: \"return null;\"\n  - { id: triage, type: chat, workspace: home, prompt: go }\nwires:\n  - { from: morning, to: none }\n  - { from: none, to: triage }\n";
+    write_workflow(&h, "quiet", dropped);
+    wait_until("both workflows to load", || sources(&mut conn).as_array().unwrap().iter().filter(|row| row["kind"] == "chat").count() == 2);
+    assert_eq!(source_row(&mut conn, "local/ci/triage").get("runs_now"), None, "an exec-fed node does not run now");
+
+    let unfed = conn.call("workflow.run", json!({"workflow": "ci", "node": "triage"})).unwrap_err();
+    assert_eq!(kind(&unfed), "invalid", "{unfed}");
+    let blocked = conn.call("workflow.run", json!({"workflow": "quiet", "node": "triage"})).unwrap_err();
+    assert!(kind(&blocked) == "invalid" && blocked.to_string().contains("did not reach"), "{blocked}");
+    assert!(scheduled_chats(&mut conn).is_empty());
+}
+
+#[test]
 fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_task() {
     let h = Harness::start();
     let mut conn = h.conn();

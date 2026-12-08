@@ -207,6 +207,7 @@ impl Catalog {
                 info::<core::workflow::WorkflowGet>(),
                 info::<core::workflow::WorkflowPut>(),
                 info::<core::workflow::WorkflowRefresh>(),
+                info::<core::workflow::WorkflowRun>(),
                 info::<core::workflow::WorkflowPreview>(),
                 info::<core::workflow::WorkflowMigrate>(),
                 info::<core::kv::KvGet>(),

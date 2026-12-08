@@ -28,6 +28,9 @@ pub const LOOKBACK: Duration = Duration::from_secs(31 * 24 * 3600);
 /// the daemon was down or asleep: both run every minute.
 pub const MISSED_AFTER: Duration = Duration::from_secs(120);
 
+/// How many upcoming due times a schedule or a `cron` source row lists.
+pub const NEXT_TIMES: usize = 3;
+
 /// Whether `due` came while the daemon was down or asleep, as `now` sees it.
 pub fn missed(due: &ZonedDateTime, now: &ZonedDateTime) -> bool {
     let late = now.timestamp().as_second() - due.timestamp().as_second();
@@ -194,6 +197,18 @@ impl Cron {
             at = at.checked_add(1.minute()).ok()?;
         }
         None
+    }
+
+    /// The next `count` matching minutes after `now`, in `now`'s zone.
+    pub fn upcoming(&self, now: &ZonedDateTime, count: usize) -> Vec<ZonedDateTime> {
+        let mut times = Vec::new();
+        let mut cursor = now.clone();
+        while times.len() < count {
+            let Some(next) = self.after(&cursor) else { break };
+            times.push(next.clone());
+            cursor = next;
+        }
+        times
     }
 
     /// The newest matching minute after `since` (Unix seconds) and at or
