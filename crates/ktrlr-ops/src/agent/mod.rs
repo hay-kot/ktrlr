@@ -9,6 +9,7 @@ pub mod diff;
 pub mod drive;
 pub mod memory;
 pub mod pieces;
+pub mod plugin_secrets;
 pub mod plugins;
 pub mod repos;
 pub mod reviews;

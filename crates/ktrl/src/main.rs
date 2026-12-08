@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 mod input;
 mod mcp;
+mod secret_input;
 mod stdio;
 
 fn root() -> Command {
@@ -253,6 +254,9 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     }
     let (op, mut input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
+    if op.spec.name == "plugin_secret.set" {
+        input["value"] = json!(secret_input::read_value(input["plugin"].as_str().unwrap_or_default(), input["key"].as_str().unwrap_or_default())?);
+    }
     // A person's shell outside any session finds its session by the folder it stands in; ktrl runs on the daemon's machine, so the path means the same there.
     if matches!(op.spec.name, "session.show" | "drive.init" | "drive.path") && ["session", "project", "cwd"].iter().all(|key| input.get(*key).is_none_or(Value::is_null))
         && let Ok(cwd) = std::env::current_dir()

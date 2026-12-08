@@ -140,6 +140,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
         _ if method.starts_with("memory.") => super::memory_route::route(inner, caller, method, params),
         _ if method.starts_with("plugin.") || method.starts_with("plugin_collection.") => super::plugin_route::route(inner, caller, method, params),
+        _ if method.starts_with("plugin_secret.") => super::secret_route::route(inner, caller, method, params),
         _ if method.starts_with("workspace.") || method.starts_with("schedule.") => super::workspace_route::route(inner, caller, method, params),
         _ if method.starts_with("drive.") => super::drive_route::route(inner, caller, method, params),
         _ => Routed::Here(params),

@@ -97,6 +97,12 @@ pub(crate) fn default_plugin(inner: &Inner) -> Option<String> {
     lock(&inner.plugins.view).registry.collections.first().and_then(|collection| collection.default.clone())
 }
 
+/// The `plugin.yaml` of a plugin of this machine as data, `null` when it has none; `None` when there is no such plugin.
+pub(crate) fn manifest_of(inner: &Inner, plugin: &str) -> Option<Value> {
+    let view = lock(&inner.plugins.view);
+    view.registry.plugin(plugin).map(|found| found.manifest.clone().unwrap_or(Value::Null))
+}
+
 /// A job the daemon runs on a timer, as the plugin that owns it sees it.
 #[derive(Clone, Copy)]
 pub(crate) enum Piece<'a> {

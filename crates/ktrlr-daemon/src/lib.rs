@@ -43,6 +43,7 @@ mod memories;
 mod pieces;
 mod plugin_db;
 mod plugins;
+mod plugin_secrets;
 mod user;
 mod workflow_starts;
 mod reviews;
@@ -113,6 +114,7 @@ pub fn all_handlers(router: &mut Router) {
     workspace_handlers(router);
     pieces::piece_handlers(router);
     plugins::plugin_handlers(router);
+    plugin_secrets::handlers(router);
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);

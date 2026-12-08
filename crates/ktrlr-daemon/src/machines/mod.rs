@@ -22,6 +22,7 @@ mod route;
 mod session_wait;
 mod tasks;
 mod plugin_route;
+mod secret_route;
 mod workspace_route;
 pub(crate) mod drive_route;
 pub(crate) mod memory_route;
