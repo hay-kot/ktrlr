@@ -178,12 +178,14 @@ test("the nav groups its pages under headings, and a group with no shown page go
     const tree = view.navList({}, false);
     const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
     const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
-    expect(groups.map((g) => g.id)).toEqual(["st-g-general", "st-g-features", "st-g-machines", "st-g-notifications", "st-g-system"]);
-    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look"], ["st-s-features", "st-s-plugins"], ["st-s-machines"], ["st-s-alerts"], ["st-s-updates", "st-s-privacy", "st-s-config"]]);
-    expect([...renderedItems(control(tree, "st-gh-system")!)]).toContain("System");
+    expect(groups.map((g) => g.id)).toEqual(["st-g-app", "st-g-machines", "st-g-core", "st-g-system", "st-g-plugins"]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features"], ["st-s-updates", "st-s-privacy"], ["st-s-plugins"]]);
+    expect([...renderedItems(control(tree, "st-gh-core")!)]).toContain("Core features");
+    expect(texts(control(tree, "st-s-config")!)).toContain("Paths");
+    expect(texts(control(tree, "st-s-plugins")!)).toContain("All plugins");
     featureList = [];
     const all = view.navList({}, false);
-    expect(pagesOf(control(all, "st-g-features")!)).toEqual(["st-s-features", "st-s-drive", "st-s-plugins"]);
+    expect(pagesOf(control(all, "st-g-core")!)).toEqual(["st-s-features", "st-s-drive"]);
   } finally {
     record = false;
     featureList = [];
@@ -199,11 +201,12 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   const cx = { notify: () => {}, stop_propagation: () => {}, spawn: () => {} };
   const walk = (by: number, times: number) => { for (let i = 0; i < times; i++) view.step(by, cx); return view.section; };
   view.section = "look";
+  expect(walk(1, 1)).toBe("alerts");
+  expect(walk(1, 1)).toBe("machines");
+  expect(walk(1, 1)).toBe("config");
   expect(walk(1, 1)).toBe("features");
-  expect(walk(1, 1)).toBe("drive");
-  expect(walk(1, 1)).toBe("plugins");
-  expect(walk(1, 10)).toBe("config");
-  expect(walk(-1, 4)).toBe("machines");
+  expect(walk(1, 10)).toBe("plugins");
+  expect(walk(-1, 3)).toBe("drive");
   expect(walk(-1, 10)).toBe("setup");
 });
 

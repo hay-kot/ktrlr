@@ -27,25 +27,26 @@ const I = (name) => name.includes("/") ? name : `frame/settings/${name}.svg`;
 
 // The nav's headings, in order. Pages keep adding up (t-hm4bt0my), so each page names its group.
 const GROUPS = [
-  { id: "general", title: "General" },
-  { id: "features", title: "Features" },
+  { id: "app", title: "App" },
   { id: "machines", title: "Machines" },
-  { id: "notifications", title: "Notifications" },
+  { id: "core", title: "Core features" },
   { id: "system", title: "System" },
+  { id: "plugins", title: "Plugins" },
 ];
 
 const SECTIONS = [
-  { id: "setup", title: "Setup", icon: "check", group: "general" },
-  { id: "look", title: "Look", icon: "palette", group: "general" },
-  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard", group: "general" }] : []),
-  { id: "features", title: "Features", icon: "layers", group: "features" },
-  { id: "drive", title: "Drive", icon: "drive", group: "features" },
-  { id: "plugins", title: "Plugins", icon: "puzzle", group: "features" },
+  { id: "setup", title: "Setup", icon: "check", group: "app" },
+  { id: "look", title: "Look", icon: "palette", group: "app" },
+  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard", group: "app" }] : []),
+  { id: "alerts", title: "Alerts", icon: "bell", group: "app" },
   { id: "machines", title: "Machines", icon: "server", group: "machines" },
-  { id: "alerts", title: "Alerts", icon: "bell", group: "notifications" },
+  // Titled Paths, id kept: callers open it as `config`, and the page lists what each machine's daemon reports.
+  { id: "config", title: "Paths", icon: "icons/ui/files.svg", group: "machines" },
+  { id: "features", title: "Features", icon: "layers", group: "core" },
+  { id: "drive", title: "Drive", icon: "drive", group: "core" },
   { id: "updates", title: "Updates", icon: "refresh", group: "system" },
   { id: "privacy", title: "Privacy", icon: "shield", group: "system" },
-  { id: "config", title: "Config", icon: "icons/ui/files.svg", group: "system" },
+  { id: "plugins", title: "All plugins", icon: "puzzle", group: "plugins" },
 ];
 
 // A section a feature adds shows only while that feature is on. In nav order, group by group, so Up and Down
