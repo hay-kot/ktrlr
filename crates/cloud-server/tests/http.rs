@@ -556,6 +556,55 @@ async fn every_answer_carries_the_security_headers() {
     server.stop().await;
 }
 
+// One request with a long address used to crash the server through the policy glob (the cloud security audit,
+// H2): an address is held to 254 bytes and a sign-in body to 4 KiB before any limiter or policy sees it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_takes_only_a_short_address_and_a_small_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let long = format!("{}@example.com", "a".repeat(20_000));
+    for path in ["/api/v1/auth/code", "/api/v1/auth/verify"] {
+        let asked = client
+            .post(
+                path,
+                &[],
+                &format!(
+                    r#"{{"email": "{}@example.com", "code": "1"}}"#,
+                    "a".repeat(1_000)
+                ),
+            )
+            .await;
+        assert_eq!(asked.status, 400, "{path}: {}", asked.body);
+        assert!(
+            asked.body.contains("enter an email address"),
+            "{}",
+            asked.body
+        );
+        let huge = client
+            .post(path, &[], &format!(r#"{{"email": "{long}", "code": "1"}}"#))
+            .await;
+        assert_eq!(huge.status, 413, "{path}: {}", huge.body);
+    }
+    for bad in ["ada", "a@b@example.com", "@example.com"] {
+        let asked = client
+            .post(
+                "/api/v1/auth/code",
+                &[],
+                &format!(r#"{{"email": "{bad}"}}"#),
+            )
+            .await;
+        assert_eq!(asked.status, 400, "{bad}: {}", asked.body);
+    }
+    assert_eq!(client.get("/healthz", &[]).await.status, 200);
+    let asked = client
+        .post("/api/v1/auth/code", &[], r#"{"email": "ada@example.com"}"#)
+        .await;
+    assert_eq!(asked.status, 202, "{}", asked.body);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sign_in_is_rate_limited_by_email_and_client_and_trusted_proxies_reload_live() {
     let dir = tempfile::tempdir().unwrap();

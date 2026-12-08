@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Ktrlr Cloud refuses a sign-in address longer than 254 bytes, or one without a single `@`, before any other check, and a sign-in request over 4 KiB. One request with a very long address could crash the server. Policy globs need an `@`: write `*@example.com`, or `*@*` for every address.
+
 ## [0.1.166] - 2026-12-08
 
 ### Features

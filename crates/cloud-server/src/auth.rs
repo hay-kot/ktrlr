@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
 
-use crate::config::{Config, Policy, normalize_email, policy_for};
+use crate::config::{Config, Policy, checked_email, normalize_email, policy_for};
 use crate::store::{Store, new_id};
 
 pub const CODE_DIGITS: u32 = 8;
@@ -27,6 +27,11 @@ pub const TOKEN_PREFIX: &str = "kc_";
 
 /// Unix milliseconds. Tests move it by hand.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The answer to an address that is not one: too long, or not one `@` with text on both sides.
+pub fn not_an_email() -> AuthError {
+    AuthError::Invalid("enter an email address".into())
+}
 
 pub fn system_clock() -> Clock {
     Arc::new(|| jiff::Timestamp::now().as_millisecond())
@@ -175,10 +180,9 @@ impl Auth {
     /// Queues a sign-in code for `email` when a policy admits it. Returns Ok either way, so the answer never says
     /// which addresses can sign in. A new code replaces the last one.
     pub fn start_sign_in(&self, email: &str) -> Result<()> {
-        let email = normalize_email(email);
-        if !email.contains('@') {
-            return Err(AuthError::Invalid("enter an email address".into()));
-        }
+        let Some(email) = checked_email(email) else {
+            return Err(not_an_email());
+        };
         let Some(policy) = self.policy(&email) else {
             tracing::info!("sign-in code not sent: the email matches no policy");
             return Ok(());

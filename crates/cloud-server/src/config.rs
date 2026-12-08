@@ -95,16 +95,50 @@ pub fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-fn glob_match(glob: &[u8], text: &[u8]) -> bool {
-    match (glob.first(), text.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => {
-            glob_match(&glob[1..], text) || (!text.is_empty() && glob_match(glob, &text[1..]))
-        }
-        (Some(b'?'), Some(_)) => glob_match(&glob[1..], &text[1..]),
-        (Some(g), Some(t)) if g == t => glob_match(&glob[1..], &text[1..]),
-        _ => false,
+/// The longest address a mail path carries (RFC 5321). A caller's address is held to it before any limiter keeps
+/// it as a key or a policy glob walks it.
+pub const MAX_EMAIL_BYTES: usize = 254;
+
+/// `email` normalized, when it reads as one address: at most [`MAX_EMAIL_BYTES`], one `@` with text on both sides.
+pub fn checked_email(email: &str) -> Option<String> {
+    if email.len() > 4 * MAX_EMAIL_BYTES {
+        return None;
     }
+    let email = normalize_email(email);
+    let one_address = email.len() <= MAX_EMAIL_BYTES
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        });
+    one_address.then_some(email)
+}
+
+/// Whether `text` matches `glob`, where `*` is any run of bytes and `?` one byte. Iterative, with backtracking only
+/// to the last `*`: O(glob x text) at worst and no recursion, since the text is the caller's.
+fn glob_match(glob: &[u8], text: &[u8]) -> bool {
+    let (mut g, mut t) = (0, 0);
+    // Where to resume after the last `*`: the glob just past it, and the text it has swallowed up to.
+    let mut last_star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match glob.get(g) {
+            Some(b'*') => {
+                g += 1;
+                last_star = Some((g, t));
+            }
+            Some(&c) if c == b'?' || c == text[t] => {
+                g += 1;
+                t += 1;
+            }
+            _ => match last_star {
+                Some((after, swallowed)) => {
+                    g = after;
+                    t = swallowed + 1;
+                    last_star = Some((after, t));
+                }
+                None => return false,
+            },
+        }
+    }
+    glob[g..].iter().all(|&c| c == b'*')
 }
 
 impl Default for Config {
@@ -187,6 +221,17 @@ impl Config {
             if policy.matches.iter().all(|m| m.trim().is_empty()) {
                 return Err(format!(
                     "policies[{at}] ({}) needs at least one email glob in matches",
+                    policy.name
+                ));
+            }
+            // Without an `@`, `*example.com` would admit `evil-example.com` too.
+            if let Some(glob) = policy
+                .matches
+                .iter()
+                .find(|m| !m.trim().is_empty() && !m.contains('@'))
+            {
+                return Err(format!(
+                    "policies[{at}] ({}): {glob:?} needs an @, such as *@example.com, or *@* for every address",
                     policy.name
                 ));
             }
@@ -401,8 +446,12 @@ mod tests {
             ),
             (r#"{"smtp": {"url": "smtps://mail"}}"#, "from"),
             (
-                r#"{"policies": [{"name": "", "matches": ["*"]}]}"#,
+                r#"{"policies": [{"name": "", "matches": ["*@*"]}]}"#,
                 "needs a name",
+            ),
+            (
+                r#"{"policies": [{"name": "team", "matches": ["*example.com"]}]}"#,
+                "needs an @",
             ),
             (
                 r#"{"policies": [{"name": "team", "matches": []}]}"#,
@@ -450,7 +499,7 @@ mod tests {
     fn policies_match_email_globs_without_case_first_match_wins() {
         let policies: Vec<Policy> = serde_json::from_str(
             r#"[{"name": "team", "matches": ["*@Example.com", "guest-??@other.org"], "sign_up": false},
-                {"name": "all", "matches": ["*"]}]"#,
+                {"name": "all", "matches": ["*@*"]}]"#,
         )
         .unwrap();
         assert_eq!(
@@ -469,5 +518,65 @@ mod tests {
             policy_for(&[], "ada@example.com").is_none(),
             "no policies admits nobody"
         );
+    }
+
+    #[test]
+    fn globs_match_stars_and_marks_like_the_shell() {
+        for (glob, text, matches) in [
+            ("*", "", true),
+            ("*@*", "a@b", true),
+            ("a*b*c", "aXbYbZc", true),
+            ("a*b*c", "aXbYbZ", false),
+            ("*@*.example.com", "ada@team.example.com", true),
+            ("*@*.example.com", "ada@example.com", false),
+            ("??@x", "ab@x", true),
+            ("??@x", "abc@x", false),
+            ("a**", "abc", true),
+            ("", "", true),
+            ("", "a", false),
+            ("ab", "a", false),
+        ] {
+            assert_eq!(
+                glob_match(glob.as_bytes(), text.as_bytes()),
+                matches,
+                "{glob} {text}"
+            );
+        }
+    }
+
+    // A recursive matcher overflowed the stack on a long address, and backtracked into minutes of work with two
+    // stars (the cloud security audit, H2).
+    #[test]
+    fn a_long_text_matches_in_linear_time_without_recursion() {
+        let long = "@".repeat(100_000);
+        let started = std::time::Instant::now();
+        assert!(!glob_match(b"*@*.example.com", long.as_bytes()));
+        assert!(glob_match(b"*@*", long.as_bytes()));
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_email_is_one_address_of_at_most_254_bytes() {
+        assert_eq!(
+            checked_email(" Ada@Example.COM ").as_deref(),
+            Some("ada@example.com")
+        );
+        let longest = format!("{}@x.io", "a".repeat(MAX_EMAIL_BYTES - 5));
+        assert!(checked_email(&longest).is_some());
+        for bad in [
+            format!("{}@x.io", "a".repeat(MAX_EMAIL_BYTES - 4)),
+            "a".repeat(20_000),
+            "ada".into(),
+            "@example.com".into(),
+            "ada@".into(),
+            "a@b@c".into(),
+            "".into(),
+        ] {
+            assert_eq!(checked_email(&bad), None, "{}", &bad[..bad.len().min(40)]);
+        }
     }
 }

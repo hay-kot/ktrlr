@@ -35,7 +35,7 @@ Copy `deploy/cloud` to the VPS, then in that folder:
     sudo chown -R 65532:65532 data
     ```
 
-3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `usercontent_url` is `https://` plus your `USERCONTENT_DOMAIN`, `policies` say whose email may sign in, and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's.
+3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `usercontent_url` is `https://` plus your `USERCONTENT_DOMAIN`, `policies` say whose email may sign in (each glob needs an `@`: `*@example.com`, or `*@*` for every address), and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's.
 4. Put the SMTP password in `secrets/smtp_password`, readable by the server:
 
     ```sh

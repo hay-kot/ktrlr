@@ -21,7 +21,7 @@ use tokio::sync::watch;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, AuthError, Clock, Principal, SESSION_TTL_MS, Scope, Via};
-use crate::config::{Config, normalize_email};
+use crate::config::{Config, checked_email};
 use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
 use crate::live::{Change, Hub};
@@ -57,6 +57,8 @@ fn page_csp(config: &Config) -> HeaderValue {
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const MAX_DISPLAY_NAME: usize = 64;
+/// The largest sign-in request body: an address of at most 254 bytes and a code, with room for JSON escapes.
+const AUTH_BODY_BYTES: usize = 4 * 1024;
 
 /// Per-key budgets, after Hive's `core/limits.go`.
 pub struct Limits {
@@ -101,8 +103,15 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/healthz", get(healthz))
         .route("/version", get(version))
-        .route("/api/v1/auth/code", post(start_code))
-        .route("/api/v1/auth/verify", post(verify_code))
+        // An address and a code fit in far less; the default 2 MiB let one request plant a huge limiter key.
+        .route(
+            "/api/v1/auth/code",
+            post(start_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/auth/verify",
+            post(verify_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)),
+        )
         .route("/api/v1/auth/sign-out", post(sign_out))
         .route("/api/v1/me", get(me).patch(update_me))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
@@ -319,7 +328,11 @@ impl From<AuthError> for ApiFail {
 
 impl From<JsonRejection> for ApiFail {
     fn from(e: JsonRejection) -> Self {
-        ApiFail::new(StatusCode::BAD_REQUEST, e.body_text())
+        let status = match e.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        ApiFail::new(status, e.body_text())
     }
 }
 
@@ -469,10 +482,11 @@ async fn start_code(
     body: Result<Json<SignInStart>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let Json(body) = body?;
+    let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     state.limit(&state.limits.code_per_ip, &state.client(peer, &headers))?;
-    state.limit(&state.limits.code_per_email, &normalize_email(&body.email))?;
+    state.limit(&state.limits.code_per_email, &email)?;
     let auth = state.auth.clone();
-    blocking(move || auth.start_sign_in(&body.email)).await?;
+    blocking(move || auth.start_sign_in(&email)).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -483,14 +497,12 @@ async fn verify_code(
     body: Result<Json<SignInVerify>, JsonRejection>,
 ) -> ApiResult<Response> {
     let Json(body) = body?;
+    let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     state.limit(&state.limits.verify_per_ip, &state.client(peer, &headers))?;
-    state.limit(
-        &state.limits.verify_per_email,
-        &normalize_email(&body.email),
-    )?;
+    state.limit(&state.limits.verify_per_email, &email)?;
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
-        let value = auth.verify(&body.email, &body.code)?;
+        let value = auth.verify(&email, &body.code)?;
         let principal = auth.resolve_session(&value)?;
         Ok((value, principal))
     })
