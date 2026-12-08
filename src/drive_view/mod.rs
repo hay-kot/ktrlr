@@ -24,7 +24,7 @@ mod upload;
 pub mod web;
 mod words;
 
-pub(crate) use actions::agent_choices;
+pub(crate) use actions::{Suggest, agent_choices};
 pub(crate) use dialogs::{DialogEvent, SendToAgentDialog};
 
 use crate::markdown::{doc_links, fences, mermaid, reader};
@@ -131,6 +131,8 @@ pub struct DriveView {
     /// Stands in for the daemon's sessions and chats, which are process-wide state a test cannot own.
     #[cfg(test)]
     agent_source: Option<Rc<dyn Fn() -> (std::collections::BTreeMap<String, Value>, bool)>>,
+    /// The session whose space holds this reader: Send suggests it first.
+    beside: Option<String>,
     /// Where the "..." buttons were drawn, so their menu hangs from them.
     anchors: ui::Anchors,
     /// F2 renames the open document only while this view has the keyboard.
@@ -319,6 +321,7 @@ impl DriveView {
             save_chooser: None,
             #[cfg(test)]
             agent_source: None,
+            beside: None,
             dialog: None,
             anchors: ui::Anchors::default(),
             focus: cx.focus_handle(),
@@ -905,11 +908,33 @@ impl DriveView {
         (items, many)
     }
 
+    /// Which agents a send of a document in `project` suggests: the one this reader sits beside, then the project's.
+    pub(super) fn suggest(&self, project: &str) -> actions::Suggest {
+        let project = self.project_record(project).and_then(|p| {
+            let kind = match p.kind {
+                data::ProjectKind::Repo => actions::SuggestProject::Repo(p.name.clone()),
+                data::ProjectKind::Workspace => actions::SuggestProject::Workspace(p.name.clone()),
+                data::ProjectKind::Shared | data::ProjectKind::Personal => return None,
+            };
+            Some((p.machine.clone(), kind))
+        });
+        actions::Suggest { beside: self.beside.clone(), project }
+    }
+
+    /// The window names the session whose space holds this reader, if any.
+    pub fn set_beside(&mut self, session: Option<String>) {
+        self.beside = session;
+    }
+
+    pub fn beside(&self) -> Option<&str> {
+        self.beside.as_deref()
+    }
+
     /// Opens Send to agent for the document at `path`.
     pub fn open_send(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
         let (items, many) = self.agent_items();
-        let choices = actions::agent_choices(&items, many, Some(&self.facts(&project, false).machine));
+        let choices = actions::agent_choices(&items, many, Some(&self.facts(&project, false).machine), &self.suggest(&project));
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         let entity = cx.new(|cx| SendToAgentDialog::new(&name, choices, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
@@ -3675,6 +3700,36 @@ mod tests {
 
     fn ui_row() -> f32 {
         crate::ui::tree::ROW_HEIGHT
+    }
+
+    /// t-wlio0z5o: Hayden sent a review to the wrong chat. The reader's own session is preselected under Suggested with
+    /// its reason; with none beside it, the document's repo sessions lead.
+    #[gpui::test]
+    fn send_preselects_the_session_beside_the_reader_then_the_documents_repo(cx: &mut gpui::TestAppContext) {
+        let (_shelf, view, _events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        let repo = |(id, mut item): (String, serde_json::Value), repo: &str| {
+            item["repo"] = json!(repo);
+            (id, item)
+        };
+        running(&view, vec![
+            repo(agent("s-1", "alpha", "local", "", "idle"), "acme/other"),
+            repo(agent("s-2", "ktrlr work", "local", "", "idle"), "hay-kot/ktrlr"),
+            agent("c-1", "Orchestrator", "local", "local/workspace/orc:orchestration", "idle"),
+            agent("c-2", "Reviewer", "local", "local/workspace/orc:orchestration", "idle"),
+        ], false, cx);
+        view.update(cx, |v, _| v.set_beside(Some("c-2".into())));
+        open_send(&view, cx);
+        let dialog = send_dialog(&view, cx);
+        let (order, picked) = dialog.read_with(cx, |d, _| (d.choices_for_test().iter().map(|c| (c.id.clone(), c.reason)).collect::<Vec<_>>(), d.highlighted_id_for_test().map(str::to_owned)));
+        assert_eq!(picked.as_deref(), Some("c-2"), "the session beside the reader is preselected");
+        assert_eq!(order[..2], [("c-2".to_owned(), Some(super::Suggest::OPEN_BESIDE)), ("s-2".to_owned(), Some(super::Suggest::SAME_PROJECT))]);
+        assert!(cx.debug_bounds("drive-send-reason-c-2").is_some(), "the reason shows on the row");
+        view.update_in(cx, |v, window, cx| v.close_dialog(window, cx));
+
+        view.update(cx, |v, _| v.set_beside(None));
+        open_send(&view, cx);
+        let picked = send_dialog(&view, cx).read_with(cx, |d, _| d.highlighted_id_for_test().map(str::to_owned));
+        assert_eq!(picked.as_deref(), Some("s-2"), "no session beside it: the repo's session leads");
     }
 
     /// t-rb0s3yr9: chips of different widths moved the machine label row by row, the highlight ran past the

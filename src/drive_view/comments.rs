@@ -941,7 +941,7 @@ impl DriveView {
             return;
         }
         let (items, many) = self.agent_items();
-        let choices = actions::agent_choices(&items, many, None);
+        let choices = actions::agent_choices(&items, many, None, &self.suggest(&project));
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         let entity = cx.new(|cx| SendToAgentDialog::for_comments(&name, count, choices, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));

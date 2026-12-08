@@ -4,6 +4,7 @@
 
 ### Features
 
+- The Drive send dialogs suggest the likely agent first and pick it: the session the document is open beside, then sessions of the document's own project, each with its reason.
 - At most three toasts show at once, with a "+N more" row that opens the notifications list. Toasts leave on their own after 8 seconds, or 16 for ones that need you, and a pointer on one holds it. Notifications that arrive late, after a reconnect or from another machine, go to the list without a toast. `notifications.toasts` in settings.json sets the numbers.
 
 ### Fixes

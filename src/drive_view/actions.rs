@@ -198,6 +198,43 @@ pub struct AgentChoice {
     pub status: Option<&'static str>,
     /// Why the row cannot be picked.
     pub disabled: Option<String>,
+    /// Why the row is suggested for this document ("Open beside", "Same project"); suggested rows come first.
+    pub reason: Option<&'static str>,
+}
+
+/// What tells which agent a document is most likely for (t-wlio0z5o): the session whose space the reader sits in
+/// (it was opened beside that agent, or by its `drive show`), then sessions of the document's own Drive project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Suggest {
+    /// The id of the session whose space holds the reader.
+    pub beside: Option<String>,
+    /// The document's project: its machine, and the repo (`owner/name`) or agent workspace name it is the Drive of.
+    pub project: Option<(String, SuggestProject)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SuggestProject {
+    Repo(String),
+    Workspace(String),
+}
+
+impl Suggest {
+    pub const OPEN_BESIDE: &'static str = "Open beside";
+    pub const SAME_PROJECT: &'static str = "Same project";
+
+    fn reason(&self, id: &str, item: &Value, machine: &str) -> Option<&'static str> {
+        if self.beside.as_deref() == Some(id) {
+            return Some(Self::OPEN_BESIDE);
+        }
+        let (project_machine, project) = self.project.as_ref()?;
+        let same = project_machine == machine
+            && match project {
+                SuggestProject::Repo(repo) => item["repo"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(repo)),
+                // `<machine>/workspace/<name>`, or `<plugin>:<name>` for a plugin's workspace.
+                SuggestProject::Workspace(name) => item["workspace"].as_str().and_then(|w| w.rsplit('/').next()).is_some_and(|w| w.rsplit(':').next() == Some(name.as_str())),
+            };
+        same.then_some(Self::SAME_PROJECT)
+    }
 }
 
 impl AgentChoice {
@@ -229,7 +266,7 @@ fn agent_status(item: &Value) -> Option<&'static str> {
 /// The rows of Send to agent: the active sessions and chats of every machine, sessions first. A path means
 /// something only on the document's machine, so with `path_machine` the rows of any other machine stay listed,
 /// faded. Comments carry their quotes and take `None`: every machine's agent can act on them.
-pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, path_machine: Option<&str>) -> Vec<AgentChoice> {
+pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, path_machine: Option<&str>, suggest: &Suggest) -> Vec<AgentChoice> {
     let mut rows: Vec<AgentChoice> = items
         .iter()
         .filter(|(_, item)| item["state"] == "active")
@@ -247,6 +284,7 @@ pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, path_
                 machine: many_machines.then(|| crate::new_session::machine_label(machine).to_owned()),
                 status,
                 disabled,
+                reason: suggest.reason(id, item, machine),
             }
         })
         .collect();
@@ -255,7 +293,14 @@ pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, path_
     if rows.iter().all(|r| Some(&r.machine) == first.as_ref()) {
         rows.iter_mut().for_each(|r| r.machine = None);
     }
-    rows.sort_by_cached_key(|r| (r.chat, r.name.to_lowercase()));
+    let rank = |r: &AgentChoice| match r.reason {
+        Some(Suggest::OPEN_BESIDE) => 0,
+        Some(_) => 1,
+        None => 2,
+    };
+    // Suggested rows: the most recently active first. The rest keep their order: code before chats, by name.
+    let recent = |r: &AgentChoice| if r.reason.is_some() { items.get(&r.id).and_then(|i| i["updated_at"].as_str()).unwrap_or_default().to_owned() } else { String::new() };
+    rows.sort_by_cached_key(|r| (rank(r), std::cmp::Reverse(recent(r)), r.chat, r.name.to_lowercase()));
     rows
 }
 
@@ -429,7 +474,7 @@ mod tests {
     }
 
     fn rows(list: Vec<(String, Value)>, many: bool) -> Vec<AgentChoice> {
-        agent_choices(&list.into_iter().collect(), many, Some("local"))
+        agent_choices(&list.into_iter().collect(), many, Some("local"), &Suggest::default())
     }
 
     #[test]
@@ -444,6 +489,42 @@ mod tests {
         let out = rows(list, false);
         assert_eq!(out.iter().map(|r| (r.name.as_str(), r.chat)).collect::<Vec<_>>(), [("Alpha", false), ("zeta", false), ("notes", true)]);
         assert!(out.iter().all(|r| r.machine.is_none()), "one machine shows no label");
+    }
+
+    /// t-wlio0z5o: the agent the reader is open beside comes first, then the document project's sessions and chats, the
+    /// most recently active first, then the rest in their usual order.
+    #[test]
+    fn the_session_beside_the_reader_then_the_projects_sessions_come_first_with_a_reason() {
+        let at = |(id, mut item): (String, Value), repo: &str, updated: &str| {
+            item["repo"] = serde_json::json!(repo);
+            item["updated_at"] = serde_json::json!(updated);
+            (id, item)
+        };
+        let list = || {
+            vec![
+                at(session("s-1", "Alpha", "local", "active", "", "idle"), "acme/other", "2026-12-08T09:00:00Z"),
+                at(session("s-2", "older", "local", "active", "", "idle"), "Acme/Recipes", "2026-12-08T07:00:00Z"),
+                at(session("s-3", "newer", "local", "active", "", "idle"), "acme/recipes", "2026-12-08T08:00:00Z"),
+                at(session("c-1", "Orchestrator", "local", "active", "local/workspace/orc:orchestration", "idle"), "", "2026-12-08T09:30:00Z"),
+                at(session("c-2", "Recipes chat", "local", "active", "local/workspace/orc:orchestration", "idle"), "", "2026-12-08T06:00:00Z"),
+                at(session("b-1", "remote", "box", "active", "", "idle"), "acme/recipes", "2026-12-08T09:59:00Z"),
+            ]
+        };
+        let order = |suggest: &Suggest| {
+            agent_choices(&list().into_iter().collect(), false, None, suggest).iter().map(|r| (r.name.clone(), r.reason)).collect::<Vec<_>>()
+        };
+        let repo = Some(("local".to_owned(), SuggestProject::Repo("acme/recipes".into())));
+        let (beside, same) = (Some(Suggest::OPEN_BESIDE), Some(Suggest::SAME_PROJECT));
+        let owned = |rows: &[(&str, Option<&'static str>)]| rows.iter().map(|(n, r)| ((*n).to_owned(), *r)).collect::<Vec<_>>();
+        assert_eq!(
+            order(&Suggest { beside: Some("c-2".into()), project: repo.clone() }),
+            owned(&[("Recipes chat", beside), ("newer", same), ("older", same), ("Alpha", None), ("remote", None), ("Orchestrator", None)]),
+            "beside first, then the project's by recent activity; a session of the repo on another machine is not the document's"
+        );
+        assert_eq!(order(&Suggest { beside: None, project: repo }), owned(&[("newer", same), ("older", same), ("Alpha", None), ("remote", None), ("Orchestrator", None), ("Recipes chat", None)]));
+        let workspace = Some(("local".to_owned(), SuggestProject::Workspace("orchestration".into())));
+        assert_eq!(order(&Suggest { beside: None, project: workspace })[..2], owned(&[("Orchestrator", same), ("Recipes chat", same)])[..], "a workspace's chats, plugin workspaces too");
+        assert_eq!(order(&Suggest::default()), owned(&[("Alpha", None), ("newer", None), ("older", None), ("remote", None), ("Orchestrator", None), ("Recipes chat", None)]), "no hint: today's order");
     }
 
     #[test]

@@ -1237,7 +1237,11 @@ The main ones:
   The top bar's Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS;
   faded with no draft) opens Send comments, a list of the running agents of
   every machine (the text carries its quotes, so no machine is faded; an agent
-  waiting on a prompt is). `drive.send_comments {path?, session?, note?}` types the
+  waiting on a prompt is). Both send dialogs list Suggested agents first and
+  pick the top one: the session whose space the reader is open in ("Open
+  beside", also where `ktrl drive show` put it), then the sessions and chats of
+  the document's repo or agent workspace ("Same project"), the most recently
+  active first. `drive.send_comments {path?, session?, note?}` types the
   draft into that session's agent (`box/s-1a2b` on another machine), after `note`
   (a comment on the whole document, not kept in the draft; the dialog's Note
   field sends the same with Cmd+Enter), and answers

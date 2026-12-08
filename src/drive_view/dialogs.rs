@@ -440,7 +440,7 @@ impl SendToAgentDialog {
     }
 
     fn starts_group(&self, row: usize) -> bool {
-        row == 0 || self.choices[row].chat != self.choices[row - 1].chat
+        row == 0 || group_label(&self.choices[row]) != group_label(&self.choices[row - 1])
     }
 
     /// The list's height when it shows `AGENT_ROWS_SHOWN` rows and the labels among them: it ends on a whole row,
@@ -539,7 +539,9 @@ fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentCho
         .id(SharedString::from(format!("drive-send-row-{index}")))
         .debug_selector(|| format!("drive-send-row-{}", choice.id))
         .w_full()
-        .when_some(choice.disabled.clone(), |d, why| d.child(div().flex_none().max_w(z(200.0)).flex().child(detail(why.into()))))
+        .when_some(choice.disabled.clone().or_else(|| choice.reason.map(str::to_owned)), |d, why| {
+            d.child(div().debug_selector(|| format!("drive-send-reason-{}", choice.id)).flex_none().max_w(z(200.0)).flex().child(detail(why.into())))
+        })
         .when(machines, |d| {
             let machine = div().debug_selector(|| format!("drive-send-machine-{}", choice.id)).flex_none().w(z(MACHINE_COLUMN)).flex().justify_end();
             d.child(machine.when_some(choice.machine.clone(), |m, label| m.child(detail(label.into()))))
@@ -558,6 +560,15 @@ fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentCho
             }
         });
     })
+}
+
+/// Suggested rows (open beside, same project) head the list in a group of their own, whatever their kind.
+fn group_label(choice: &AgentChoice) -> &'static str {
+    match (choice.reason, choice.chat) {
+        (Some(_), _) => "Suggested",
+        (None, true) => "Chats",
+        (None, false) => "Code",
+    }
 }
 
 fn group_header(label: &'static str, first: bool) -> Div {
@@ -584,7 +595,7 @@ impl Render for SendToAgentDialog {
         let machines = self.choices.iter().any(|c| c.machine.is_some());
         for (i, choice) in self.choices.iter().enumerate() {
             if self.starts_group(i) {
-                rows.push(group_header(if choice.chat { "Chats" } else { "Code" }, i == 0).into_any_element());
+                rows.push(group_header(group_label(choice), i == 0).into_any_element());
             }
             rows.push(agent_row(&dialog, i, choice, self.highlighted == Some(i), machines).into_any_element());
         }

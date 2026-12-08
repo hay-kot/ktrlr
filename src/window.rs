@@ -2339,6 +2339,13 @@ impl AppWindow {
             });
             self.drive_views.insert(pane, (view, subscription));
         }
+        // A reader in a session's space is reviewed with that agent: its Send dialogs suggest it first (t-wlio0z5o).
+        for (pane, (view, _)) in &self.drive_views {
+            let beside = self.model.space_of(pane).map(|space| space.id.clone());
+            if view.read(cx).beside() != beside.as_deref() {
+                view.update(cx, |view, _| view.set_beside(beside));
+            }
+        }
         if self.drive_page.is_none() && self.shown_chrome().visible_blocks().iter().any(|n| is_drive(n)) {
             self.ensure_drive_page(window, cx);
         }
@@ -6939,7 +6946,7 @@ impl AppWindow {
         self.close_inbox_send(window, cx);
         let items = crate::daemon::with_sessions(|s| s.items.clone());
         let linked = crate::daemon::with_machines(|m| m.list());
-        let choices = crate::drive_view::agent_choices(&items, crate::tasks_view::many_machines(&items, &linked), None);
+        let choices = crate::drive_view::agent_choices(&items, crate::tasks_view::many_machines(&items, &linked), None, &crate::drive_view::Suggest::default());
         let label = crate::inbox_view::handoff::item_label(&item);
         let dialog = cx.new(|cx| crate::drive_view::SendToAgentDialog::sends("Send to session", &format!("Sends {label}: its title, link and a summary"), choices, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &crate::drive_view::DialogEvent, window, cx| match event {
