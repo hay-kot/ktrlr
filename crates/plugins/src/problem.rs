@@ -17,6 +17,10 @@ pub mod kind {
     /// One of the plugin's piece files does not load (a workflow that does not parse, or whose id another file holds). The daemon sets
     /// these when it reads the files; this crate never does.
     pub const PIECE: &str = "piece";
+    /// `requires.ktrlr` leaves out this machine's ktrlr.
+    pub const REQUIRES_KTRLR: &str = "requires_ktrlr";
+    /// A plugin `requires.plugins` names is missing here or does not load. `piece` names it.
+    pub const REQUIRES_PLUGIN: &str = "requires_plugin";
 }
 
 /// What is wrong with a collection, a plugin entry or one of a plugin's pieces.
@@ -39,8 +43,9 @@ impl Problem {
     }
 
     /// Whether the plugin cannot load because of it. A broken `plugin.yaml` and a failed job leave the plugin's pieces loadable:
-    /// the manifest only adds to what the folder's conventions give, and its last good copy stays in force.
+    /// the manifest only adds to what the folder's conventions give, and its last good copy stays in force. A missing plugin it needs
+    /// leaves the pieces that do not name it working.
     pub fn blocks(&self) -> bool {
-        !matches!(self.kind.as_str(), kind::PLUGIN_YAML | kind::JOB)
+        !matches!(self.kind.as_str(), kind::PLUGIN_YAML | kind::JOB | kind::REQUIRES_PLUGIN)
     }
 }

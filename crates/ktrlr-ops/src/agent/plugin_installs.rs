@@ -63,6 +63,10 @@ pub struct PluginAdds {
     pub skills: Vec<String>,
     /// Executables its plugin.yaml puts on PATH.
     pub bin: Vec<String>,
+    /// The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on
+    /// the machine is a `requires_plugin` problem on its row.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

@@ -11,6 +11,7 @@ pub mod index;
 pub mod manifest;
 pub mod problem;
 pub mod provides;
+pub mod requires;
 pub mod scan;
 pub mod secrets;
 

@@ -89,6 +89,7 @@ pub struct Provides {
     pub drive: Vec<DriveSpec>,
     /// Executables in the plugin's folder (`bin/orc`) that its processes, and the chats of workspaces that use it, find on PATH.
     pub bin: Vec<String>,
+    pub requires: crate::requires::Requires,
 }
 
 impl Provides {
@@ -232,6 +233,9 @@ pub fn read(manifest: &Value) -> (Provides, Vec<Problem>) {
             Err(message) => problems.push(problem(message)),
         }
     }
+    let (requires, requires_problems) = crate::requires::read(manifest);
+    provides.requires = requires;
+    problems.extend(requires_problems);
     (provides, problems)
 }
 

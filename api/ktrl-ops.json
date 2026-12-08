@@ -21275,6 +21275,14 @@
                 },
                 "type": "array"
               },
+              "requires": {
+                "default": [],
+                "description": "The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on\nthe machine is a `requires_plugin` problem on its row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "schedules": {
                 "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
                 "items": {

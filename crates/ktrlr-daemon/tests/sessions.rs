@@ -10333,6 +10333,38 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert_eq!((sources["sources"][0]["removed"].clone(), sources["sources"][0]["installed"].clone()), (json!(["graveyard"]), json!([])), "{sources}");
 }
 
+/// `requires` in plugin.yaml: an install or update whose `requires.ktrlr` leaves this daemon out is refused before anything changes,
+/// and a plugin it needs that the machine lacks is a problem row with the command that installs it.
+#[test]
+fn an_installed_plugin_needs_its_ktrlr_and_names_the_plugins_it_requires() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let repo = h.dir.path().join("needs");
+    for (name, manifest) in [("needy", "schema: 1\nrequires:\n  plugins: [feed@github.com/me/feed, ktrlr]\n"), ("future", "schema: 1\nrequires: { ktrlr: \">=99.0.0\" }\n")] {
+        std::fs::create_dir_all(repo.join(name)).unwrap();
+        std::fs::write(repo.join(name).join("plugin.yaml"), manifest).unwrap();
+    }
+    std::fs::write(repo.join("ktrlr-plugins.yaml"), "schema: 1\nname: needs\nplugins:\n  - {name: needy, folder: needy, description: d}\n  - {name: future, folder: future, description: d}\n").unwrap();
+
+    let asked = conn.call("plugin.install", json!({"spec": format!("needy@{}", repo.display())})).unwrap();
+    assert_eq!(asked["needs_trust"]["adds"]["requires"], json!(["feed@github.com/me/feed", "ktrlr"]), "the trust prompt names what it needs: {asked}");
+    let refused = conn.call("plugin.install", json!({"spec": format!("future@{}", repo.display())})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("needs ktrlr >=99.0.0"), "{refused}");
+    let sources = conn.call("plugin_source.list", json!({})).unwrap();
+    assert_eq!(sources["sources"][0]["pending"], json!(["needy"]), "a refused install leaves no pending row: {sources}");
+
+    conn.call("plugin_source.trust", json!({"source": repo})).unwrap();
+    let row = plugin_row(&mut conn, "needy");
+    let problems: Vec<(Value, Value)> = row["problems"].as_array().unwrap().iter().map(|p| (p["kind"].clone(), p["message"].clone())).collect();
+    assert_eq!(problems, [(json!("requires_plugin"), json!("needs plugin feed: install it with ktrl plugin install feed@github.com/me/feed"))], "the built-in ktrlr counts as there: {row}");
+    assert_eq!(row["enabled"], true, "a missing plugin does not block: {row}");
+
+    std::fs::write(repo.join("needy/plugin.yaml"), "schema: 1\nrequires: { ktrlr: \">=99.0.0\" }\n").unwrap();
+    let update = conn.call("plugin.update", json!({"plugin": "needy"})).unwrap_err();
+    assert!(update["message"].as_str().unwrap().contains("needs ktrlr >=99.0.0"), "{update}");
+    assert!(std::fs::read_to_string(h.paths.data_home.join("plugins/needs/needy/plugin.yaml")).unwrap().contains("feed"), "the copy stays as it was");
+}
+
 /// `plugins.installed` reloads live: once daemon.json names another folder, the next install goes there.
 #[test]
 fn the_installed_folder_follows_a_live_daemon_json_edit() {

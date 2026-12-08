@@ -3394,6 +3394,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   copy whose id a collection later takes shows a `duplicate` problem. A source entry
   with an outside `path:` cannot be installed. Try it:
   `ktrl plugin install lab@github.com/acme/plugins:1.2.0 --machine box`.
+  `requires` in `plugin.yaml` says what a plugin needs: `ktrlr: ">=0.2.0"` (a semver
+  range) and `plugins: [feed, feed@hay-kot]`. A ktrlr outside the range is a
+  `requires_ktrlr` problem that keeps the plugin from loading, and `plugin install` and
+  `plugin update` refuse such a copy before anything changes. A needed plugin the
+  machine lacks, or that does not load there, is a `requires_plugin` problem (its
+  `piece` is the needed plugin) that leaves the plugin on; when the entry names a source
+  the message gives the `ktrl plugin install` command. `ktrlr` (the built-in plugin) is
+  always there.
   `ktrl plugin catalog <source> [--machine box]` lists what a source offers (name,
   description, version, the id it has on the machine, a `problem` when it cannot be
   installed) and `ktrl plugin versions <id | plugin@source> [--machine box]` lists the
@@ -3409,7 +3417,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Trust is per machine and per source (the normalized URL or the folder). A machine
   that has not trusted the source installs nothing: `plugin install` answers
   `needs_trust` with what the plugin adds (workspaces and their commands, workflows and
-  their node types, schedules, MCP servers, mods, skills, bin) and keeps a pending row.
+  their node types, schedules, MCP servers, mods, skills, bin, and the plugins it
+  `requires`) and keeps a pending row.
   `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
   pending installs (`failed` lists any that did not go through, and they stay pending).
   `ktrl plugin source untrust <source>` drops the trust and the pending installs;

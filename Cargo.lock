@@ -4833,6 +4833,7 @@ name = "ktrlr-plugins"
 version = "0.1.0"
 dependencies = [
  "ktrlr-spawn",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",

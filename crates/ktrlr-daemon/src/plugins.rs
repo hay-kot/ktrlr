@@ -693,7 +693,8 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         tracing::error!(error = %e, "cannot read the installs in plugins.db");
         Vec::new()
     }).into_iter().map(|install| (install.id.clone(), install)).collect();
-    let registry = ::plugins::scan::scan_all(&sources, &installs.values().map(installed_copy).collect::<Vec<_>>());
+    let mut registry = ::plugins::scan::scan_all(&sources, &installs.values().map(installed_copy).collect::<Vec<_>>());
+    ::plugins::requires::check(&mut registry, env!("CARGO_PKG_VERSION"));
     let (switches, switches_error) = read_switches(&inner.options.paths.config_home, &previous_switches);
     let defaults = {
         let listed: Vec<(String, String, Vec<String>)> = sources

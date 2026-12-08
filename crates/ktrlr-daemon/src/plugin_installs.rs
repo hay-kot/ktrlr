@@ -332,9 +332,11 @@ fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Re
     }
     let probe = scratch(inner)?.join(format!("probe-{id}-{}", unique()));
     let fetched = fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &probe, &scratch(inner)?, &home()).map_err(unavailable);
+    let refused = too_new(&probe);
     let adds = adds_of(&probe);
     let _ = std::fs::remove_dir_all(&probe);
     let fetched = fetched?;
+    refused?;
     let pending = Pending { id: id.clone(), spec: format!("{}@{}{}", spec.plugin, resolved.source, spec_suffix(&spec.want)), source: resolved.source.clone(), source_key: resolved.key.clone(), requested_at: now() };
     with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
     let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds };
@@ -356,6 +358,10 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
     std::fs::create_dir_all(&root).map_err(|e| unavailable(format!("cannot make {}: {e}", root.display())))?;
     let staging = root.join(format!(".staging-{id}-{}", unique()));
     let fetched = fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &staging, &scratch(inner)?, &home()).map_err(unavailable)?;
+    if let Err(e) = too_new(&staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
     let folder = root.join(&fetched.collection).join(id);
     let placed = if folder.exists() {
         Err(invalid(format!("{} exists already", folder.display())).hint("remove the folder, or install with --as"))
@@ -398,6 +404,14 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
     row_of(inner, id)
 }
 
+/// Refuses a fetched copy whose `requires.ktrlr` leaves out this daemon, before it replaces anything.
+fn too_new(folder: &Path) -> Result<(), RpcError> {
+    match ::plugins::requires::folder_refusal(folder, env!("CARGO_PKG_VERSION")) {
+        Some(why) => Err(invalid(why)),
+        None => Ok(()),
+    }
+}
+
 /// Reads the plugins, the workflows and the workspaces again now, so the next step sees the copy as it is.
 fn settle(inner: &Arc<Inner>) {
     reload(inner);
@@ -436,6 +450,7 @@ fn adds_of(folder: &Path) -> PluginAdds {
     }
     adds.mods = dir_names(&folder.join("mods"));
     adds.skills = dir_names(&folder.join("skills"));
+    adds.requires = ::plugins::requires::read(&manifest).0.plugins.into_iter().map(|needed| needed.spec.unwrap_or(needed.name)).collect();
     adds.bin = manifest.get("bin").and_then(Value::as_array).map(|bin| bin.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
     adds
 }
@@ -531,6 +546,10 @@ fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Resu
     }
     let staging = copy.with_file_name(format!(".staging-{id}-{}", unique()));
     let fetched = fetch::fetch(&location, &install.plugin, &want, &staging, &scratch(inner)?, &home()).map_err(unavailable)?;
+    if let Err(e) = too_new(&staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e.hint(format!("the installed copy stays as it is; update ktrlr, or pick an older version with ktrl plugin update {id} --version <version>")));
+    }
     let changed = fetched.digest != install.digest || !copy.is_dir();
     let stopped = if changed { handle_live_chats(inner, &id, "update", input.stop)? } else { Vec::new() };
     if changed {
