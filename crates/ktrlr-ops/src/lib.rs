@@ -301,6 +301,7 @@ impl Catalog {
                 info::<agent::plugins::PluginModRoots>(),
                 info::<agent::plugin_bindings::PluginBindingList>(),
                 info::<agent::plugin_bindings::PluginBindingSet>(),
+                info::<agent::plugin_bindings::PluginBindingUnset>(),
                 info::<agent::plugin_bindings::PluginInputList>(),
                 info::<agent::plugin_bindings::PluginInputSet>(),
                 info::<agent::plugin_secrets::PluginSecretSet>(),

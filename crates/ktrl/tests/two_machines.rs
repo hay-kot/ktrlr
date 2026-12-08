@@ -5888,6 +5888,26 @@ fn two_machines_plugin_binding_set() {
 }
 
 #[test]
+fn two_machines_plugin_binding_unset() {
+    let machines = binding_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    wait_for("the remote to bind lab's inbox", || !binding_row(&local.json(&["plugin", "binding", "list", "--machine", REMOTE]), REMOTE, "inbox.alerts")["target"].is_null());
+    let alerts = binding_row(&local.json(&["plugin", "binding", "list", "--machine", REMOTE]), REMOTE, "inbox.alerts")["target"].as_str().unwrap().to_owned();
+    remote.write_file("config/plugins/personal/lab/plugin.yaml", "schema: 1\ninboxes:\n  - { key: pager, title: Pager }\n");
+    wait_for("the remote's old key to show as orphaned", || binding_row(&local.json(&["plugin", "binding", "list", "--machine", REMOTE]), REMOTE, "inbox.alerts")["orphaned"] == true);
+
+    let refused = local.run(&["plugin", "binding", "unset", "lab", "inbox.pager", "--machine", REMOTE]);
+    assert_ne!(refused.status.code(), Some(0), "a key the plugin declares is not released");
+    let released = local.json(&["plugin", "binding", "unset", "lab", "inbox.alerts", "--machine", REMOTE]);
+    assert_eq!((released["machine"].as_str(), released["target"].as_str()), (Some(REMOTE), Some(alerts.as_str())), "{released}");
+    let rows = local.json(&["plugin", "binding", "list", "--machine", REMOTE]);
+    assert!(!rows["bindings"].as_array().unwrap().iter().any(|row| row["binding"] == "inbox.alerts"), "{rows}");
+    assert!(remote.json(&["inbox", "list"]).to_string().contains(&alerts), "the inbox stays");
+    assert!(!binding_row(&local.json(&["plugin", "binding", "list", "--machine", "local"]), "local", "inbox.alerts")["target"].is_null(), "the local binding stays");
+    assert_eq!(local.run(&["plugin", "binding", "unset", "lab", "inbox.alerts", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
 fn two_machines_plugin_move() {
     let machines = binding_machines();
     let (local, remote) = (&machines.local, &machines.remote);

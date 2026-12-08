@@ -7,13 +7,19 @@
 //! a plugin keeps its items and unread marks; else the pass makes the inbox. A Drive key makes its folder under `drive.root`. A key whose
 //! inbox was deleted stays bound and shows a problem until `plugin_binding.set` points it elsewhere: making a new one silently would
 //! hide that the old items are gone.
+//!
+//! A binding is orphaned when its plugin left the index, or its plugin loads and no longer declares the key (a rename in
+//! plugin.yaml). An orphan stops holding its inbox at once, so another key can take that inbox over, which drops the orphan's row. The
+//! row itself is not deleted on a reload: a plugin that is gone only for a while (a branch switch, a sync) finds its keys bound as
+//! before. A plugin that is listed but does not load (a broken plugin.yaml) keeps its bindings held, since what it declares is unknown.
+//! `plugin_binding.unset` releases an orphan for good.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use ::plugins::{DriveSpec, InboxSpec, InputType};
-use ktrlr_ops::agent::plugin_bindings::{BindingListIn, BindingListOut, BindingRow, BindingSetIn, InputListIn, InputListOut, InputRow, InputSetIn, PluginBindingList, PluginBindingSet, PluginInputList, PluginInputSet};
+use ktrlr_ops::agent::plugin_bindings::{BindingListIn, BindingListOut, BindingRow, BindingSetIn, BindingUnsetIn, InputListIn, InputListOut, InputRow, InputSetIn, PluginBindingList, PluginBindingSet, PluginBindingUnset, PluginInputList, PluginInputSet};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
@@ -29,6 +35,35 @@ pub(crate) const PIECE_PREFIX: &str = "binding:";
 
 fn piece(kind: &str, key: &str) -> String {
     format!("{PIECE_PREFIX}{kind}.{key}")
+}
+
+/// Which plugins declare which keys on this machine, to tell an orphaned binding from a held one.
+struct Declared {
+    loading: Vec<Bindable>,
+    listed: BTreeSet<String>,
+}
+
+impl Declared {
+    fn of(inner: &Inner) -> Self {
+        Declared { loading: plugins::bindable(inner), listed: plugins::listed_ids(inner) }
+    }
+
+    fn orphaned(&self, binding: &Binding) -> bool {
+        match self.loading.iter().find(|plugin| plugin.name == binding.plugin) {
+            Some(plugin) => match binding.kind.as_str() {
+                INBOX => plugin.provides.inbox(&binding.key).is_none(),
+                DRIVE => plugin.provides.drive(&binding.key).is_none(),
+                _ => true,
+            },
+            None => !self.listed.contains(&binding.plugin),
+        }
+    }
+}
+
+/// The bindings among `bindings` whose plugin or key is no longer declared: they hold no inbox.
+pub(crate) fn orphans(inner: &Inner, bindings: &[Binding]) -> Vec<Binding> {
+    let declared = Declared::of(inner);
+    bindings.iter().filter(|binding| declared.orphaned(binding)).cloned().collect()
 }
 
 /// What a pass decided for one inbox key.
@@ -69,13 +104,15 @@ pub(crate) fn drive_folder(inner: &Inner, target: &str) -> PathBuf {
 /// Brings the bindings in line with what the plugins declare, and hands the inbox map to the poller. Returns the bindings after the pass.
 pub(crate) fn reconcile(inner: &Arc<Inner>) -> Vec<Binding> {
     let _turn = lock(&inner.plugins.binding_turn);
-    let plugins = plugins::bindable(inner);
+    let declared = Declared::of(inner);
+    let plugins = &declared.loading;
     let mut bindings = plugins::with_db(inner, |db| db.bindings()).unwrap_or_else(|e| {
         tracing::error!(error = %e, "cannot read the plugin bindings");
         Vec::new()
     });
     let mut problems: Vec<(String, String, String)> = Vec::new();
     let mut made: Vec<(String, String, String, String, bool)> = Vec::new();
+    let mut released: Vec<Binding> = Vec::new();
     {
         let mut state = inner.state();
         let (inboxes, folders) = match crate::inbox::inboxes_and_folders(&state) {
@@ -85,8 +122,8 @@ pub(crate) fn reconcile(inner: &Arc<Inner>) -> Vec<Binding> {
                 return bindings;
             }
         };
-        let mut taken: BTreeSet<String> = bindings.iter().filter(|binding| binding.kind == INBOX).map(|binding| binding.target.clone()).collect();
-        for plugin in &plugins {
+        let mut taken: BTreeSet<String> = bindings.iter().filter(|binding| binding.kind == INBOX && !declared.orphaned(binding)).map(|binding| binding.target.clone()).collect();
+        for plugin in plugins {
             for spec in &plugin.provides.inboxes {
                 let bound = bindings.iter().find(|binding| binding.plugin == plugin.name && binding.kind == INBOX && binding.key == spec.key);
                 if let Some(bound) = bound {
@@ -101,6 +138,7 @@ pub(crate) fn reconcile(inner: &Arc<Inner>) -> Vec<Binding> {
                 match decide(spec, &inboxes, &folders, &taken) {
                     Decision::Adopt(id) => {
                         taken.insert(id.clone());
+                        released.extend(bindings.iter().filter(|binding| binding.kind == INBOX && binding.target == id && declared.orphaned(binding)).cloned());
                         made.push((plugin.name.clone(), INBOX.to_owned(), spec.key.clone(), id, true));
                     }
                     Decision::Make => match crate::inbox::make_inbox(&mut state, &spec.title, spec.folder.as_deref()) {
@@ -135,6 +173,9 @@ pub(crate) fn reconcile(inner: &Arc<Inner>) -> Vec<Binding> {
     }
     if !made.is_empty() {
         let written = plugins::with_db(inner, |db| {
+            for orphan in &released {
+                db.remove_binding(&orphan.plugin, &orphan.kind, &orphan.key)?;
+            }
             for (plugin, kind, key, target, adopted) in &made {
                 db.set_binding(plugin, kind, key, target, *adopted)?;
             }
@@ -144,11 +185,14 @@ pub(crate) fn reconcile(inner: &Arc<Inner>) -> Vec<Binding> {
             Ok(now) => bindings = now,
             Err(e) => tracing::error!(error = %e, "cannot write the plugin bindings"),
         }
+        for orphan in &released {
+            tracing::info!(plugin = %orphan.plugin, key = %orphan.key, target = %orphan.target, "released an orphaned binding: another key took its inbox");
+        }
         for (plugin, kind, key, target, adopted) in &made {
             tracing::info!(%plugin, %kind, %key, %target, adopted, "bound a plugin key");
         }
     }
-    publish_inbox_map(inner, &plugins, &bindings);
+    publish_inbox_map(inner, plugins, &bindings);
     plugins::set_piece_problems(inner, PIECE_PREFIX, problems);
     bindings
 }
@@ -318,17 +362,43 @@ fn binding_row(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, bindings
         label,
         adopted: bound.is_some_and(|binding| binding.adopted),
         problem,
+        orphaned: false,
+    }
+}
+
+fn orphan_row(inner: &Inner, binding: &Binding, declared: &Declared, inboxes: &[::inbox::InboxRecord]) -> BindingRow {
+    let label = match binding.kind.as_str() {
+        INBOX => inboxes.iter().find(|inbox| inbox.id == binding.target).map(|inbox| inbox.title.clone()),
+        _ => Some(drive_folder(inner, &binding.target).to_string_lossy().into_owned()),
+    };
+    let why = if declared.loading.iter().any(|plugin| plugin.name == binding.plugin) {
+        format!("plugin {} no longer declares {}.{}", binding.plugin, binding.kind, binding.key)
+    } else {
+        format!("plugin {} is no longer in any collection of this machine", binding.plugin)
+    };
+    let what = if binding.kind == INBOX { "its inbox is free for another key" } else { "its folder stays" };
+    BindingRow {
+        machine: LOCAL.to_owned(),
+        plugin: binding.plugin.clone(),
+        binding: format!("{}.{}", binding.kind, binding.key),
+        target: Some(binding.target.clone()),
+        label,
+        adopted: binding.adopted,
+        problem: Some(format!("{why}; {what}: release the binding with ktrl plugin binding unset {} {}.{}", binding.plugin, binding.kind, binding.key)),
+        orphaned: true,
     }
 }
 
 fn binding_rows(inner: &Inner, wanted: Option<&str>) -> Vec<BindingRow> {
     let bindings = plugins::with_db(inner, |db| db.bindings()).unwrap_or_default();
     let inboxes = crate::inbox::inboxes_and_folders(&inner.state()).map(|(inboxes, _)| inboxes).unwrap_or_default();
+    let declared = Declared::of(inner);
     let mut rows = Vec::new();
-    for plugin in plugins::bindable(inner).iter().filter(|plugin| wanted.is_none_or(|name| name == plugin.name)) {
+    for plugin in declared.loading.iter().filter(|plugin| wanted.is_none_or(|name| name == plugin.name)) {
         rows.extend(plugin.provides.inboxes.iter().map(|spec| binding_row(inner, plugin, INBOX, &spec.key, &bindings, &inboxes)));
         rows.extend(plugin.provides.drive.iter().map(|spec| binding_row(inner, plugin, DRIVE, &spec.key, &bindings, &inboxes)));
     }
+    rows.extend(bindings.iter().filter(|binding| wanted.is_none_or(|name| name == binding.plugin) && declared.orphaned(binding)).map(|binding| orphan_row(inner, binding, &declared, &inboxes)));
     rows.sort_by(|a, b| (&a.plugin, &a.binding).cmp(&(&b.plugin, &b.binding)));
     rows
 }
@@ -353,22 +423,59 @@ fn set_binding(inner: &Arc<Inner>, input: &BindingSetIn) -> Result<BindingRow, R
     {
         let _turn = lock(&inner.plugins.binding_turn);
         let bindings = plugins::with_db(inner, |db| db.bindings()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read plugins.db: {e}")))?;
+        let declared = Declared::of(inner);
+        let mut released: Vec<&Binding> = Vec::new();
         let (target, adopted) = match input.to.as_deref().map(|to| to.trim().rsplit_once('/').map_or(to.trim(), |(_, id)| id).to_owned()) {
             Some(to) => {
                 if !inner.state().inbox.has_inbox(&to) {
                     return Err(RpcError::new(ErrorKind::NotFound, format!("no inbox {to:?} on this machine; nothing changed")).hint("inbox.list shows the inboxes"));
                 }
-                if let Some(holder) = bindings.iter().find(|binding| binding.kind == INBOX && binding.target == to && !(binding.plugin == name && binding.key == key)) {
+                let others = bindings.iter().filter(|binding| binding.kind == INBOX && binding.target == to && !(binding.plugin == name && binding.key == key));
+                let (orphans, holders): (Vec<&Binding>, Vec<&Binding>) = others.partition(|binding| declared.orphaned(binding));
+                released = orphans;
+                if let Some(holder) = holders.first() {
                     return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {to} is bound to inbox.{} of plugin {}; nothing changed", holder.key, holder.plugin)).hint("an inbox takes one key: bind the other key elsewhere first"));
                 }
                 (to, true)
             }
             None => (crate::inbox::make_inbox(&mut inner.state(), &spec.title, spec.folder.as_deref()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot make the inbox: {e}; nothing changed")))?, false),
         };
-        plugins::with_db(inner, |db| db.set_binding(name, INBOX, key, &target, adopted)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}")))?;
+        plugins::with_db(inner, |db| {
+            for orphan in &released {
+                db.remove_binding(&orphan.plugin, &orphan.kind, &orphan.key)?;
+            }
+            db.set_binding(name, INBOX, key, &target, adopted)
+        })
+        .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}")))?;
     }
     reconcile(inner);
     binding_rows(inner, Some(name)).into_iter().find(|row| row.binding == format!("inbox.{key}")).ok_or_else(|| not_found(name))
+}
+
+fn unset_binding(inner: &Arc<Inner>, input: &BindingUnsetIn) -> Result<BindingRow, RpcError> {
+    this_machine(&input.machine)?;
+    let name = input.plugin.trim();
+    let Some((kind, key)) = input.binding.trim().split_once('.') else { return Err(RpcError::new(ErrorKind::Invalid, "use inbox.<key> or drive.<key>; nothing changed")) };
+    let row = {
+        let _turn = lock(&inner.plugins.binding_turn);
+        let bindings = plugins::with_db(inner, |db| db.bindings()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read plugins.db: {e}")))?;
+        let binding = bindings
+            .iter()
+            .find(|binding| binding.plugin == name && binding.kind == kind && binding.key == key)
+            .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("plugin {name:?} has no binding {kind}.{key} on this machine; nothing changed")).hint("ktrl plugin binding list shows the bindings"))?;
+        let declared = Declared::of(inner);
+        if !declared.orphaned(binding) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} still declares {kind}.{key}, so this machine would bind it again at once; nothing changed"))
+                .hint(format!("point it at another inbox with ktrl plugin binding set {name} inbox.{key} --to <inbox>, or drop the key from plugin.yaml first")));
+        }
+        let inboxes = crate::inbox::inboxes_and_folders(&inner.state()).map(|(inboxes, _)| inboxes).unwrap_or_default();
+        let row = orphan_row(inner, binding, &declared, &inboxes);
+        plugins::with_db(inner, |db| db.remove_binding(name, kind, key)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}")))?;
+        tracing::info!(plugin = %name, %kind, %key, target = %binding.target, "released an orphaned binding");
+        row
+    };
+    reconcile(inner);
+    Ok(BindingRow { problem: None, ..row })
 }
 
 fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
@@ -441,6 +548,7 @@ fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcErro
 pub fn handlers(router: &mut Router) {
     router.bind_free::<PluginBindingList>(|inner, _, input| list_bindings(inner, &input));
     router.bind_free::<PluginBindingSet>(|inner, _, input| set_binding(inner, &input));
+    router.bind_free::<PluginBindingUnset>(|inner, _, input| unset_binding(inner, &input));
     router.bind_free::<PluginInputList>(|inner, _, input| list_inputs(inner, &input));
     router.bind_free::<PluginInputSet>(|inner, _, input| set_input(inner, &input));
 }

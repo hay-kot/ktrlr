@@ -106,6 +106,7 @@ fn find_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {
 /// The file with every inbox id of this machine's deliver nodes as a key of `target`, and paths into its folder as `$KTRLR_PLUGIN_PATH`.
 fn rewrite(inner: &Inner, target: &Bindable, workflow: &Workflow, text: &str) -> Result<Rewrite, RpcError> {
     let bindings = plugins::with_db(inner, |db| db.bindings()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read plugins.db: {e}")))?;
+    let orphans = crate::plugin_bindings::orphans(inner, &bindings);
     let inboxes = crate::inbox::inboxes_and_folders(&inner.state()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read the inboxes: {e}")))?;
     let (records, folders) = inboxes;
     let mut keyed: Vec<KeyedInbox> = Vec::new();
@@ -131,7 +132,8 @@ fn rewrite(inner: &Inner, target: &Bindable, workflow: &Workflow, text: &str) ->
                 let record = records.iter().find(|record| record.id == id).ok_or_else(|| {
                     RpcError::new(ErrorKind::NotFound, format!("node {:?} delivers to {id}, which is not an inbox of this machine; nothing changed", node.id)).hint("fix the deliver node first")
                 })?;
-                let holder = bindings.iter().find(|binding| binding.kind == INBOX && binding.target == id);
+                // Another plugin's orphaned binding holds nothing: declare_inboxes drops it when the key takes the inbox.
+                let holder = bindings.iter().find(|binding| binding.kind == INBOX && binding.target == id && (binding.plugin == target.name || !orphans.contains(binding)));
                 let (key, added) = match holder {
                     Some(binding) if binding.plugin == target.name => (binding.key.clone(), target.provides.inbox(&binding.key).is_none()),
                     Some(binding) => {
@@ -208,7 +210,12 @@ fn declare_inboxes(inner: &Arc<Inner>, target: &Bindable, inboxes: &[KeyedInbox]
     }
     {
         let _turn = lock(&inner.plugins.binding_turn);
+        let bindings = plugins::with_db(inner, |db| db.bindings()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read plugins.db: {e}; nothing changed")))?;
+        let orphans = crate::plugin_bindings::orphans(inner, &bindings);
         for keyed in inboxes {
+            for orphan in orphans.iter().filter(|orphan| orphan.kind == INBOX && orphan.target == keyed.inbox) {
+                plugins::with_db(inner, |db| db.remove_binding(&orphan.plugin, &orphan.kind, &orphan.key)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}")))?;
+            }
             plugins::with_db(inner, |db| db.set_binding(&target.name, INBOX, &keyed.key, &keyed.inbox, true)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}; nothing changed")))?;
         }
     }

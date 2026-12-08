@@ -53,6 +53,11 @@ pub struct BindingRow {
     /// Why the key does not work on the machine. Absent when it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The plugin no longer lists the key (its entry left the index, or plugin.yaml dropped or renamed the key). The binding no
+    /// longer holds its inbox: another key may take it, which drops this row, and plugin_binding.unset releases it. If the key comes
+    /// back first, it is bound as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orphaned: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
@@ -89,6 +94,7 @@ impl Op for PluginBindingList {
         guidance: "A plugin's plugin.yaml declares inboxes and Drive folders by key; its workflows deliver with `inbox: $inbox.<key>` and its processes get `KTRLR_INBOX_<KEY>` and `KTRLR_DRIVE_<KEY>`. \
                    Each machine binds the keys of an enabled plugin itself: an inbox key takes over the inbox with the same title in a folder of that name when exactly one is free (adopted: true, its items stay), else it makes one. \
                    target is null while a key is unbound; problem says why a key does not work (two inboxes could be it, or the bound inbox was deleted). \
+                   A row with orphaned: true is a binding whose plugin or key is no longer declared: its inbox is free for another key, and plugin_binding.unset releases the row. \
                    The list merges every linked machine. machine and plugin narrow it.",
     };
     type In = BindingListIn;
@@ -137,6 +143,48 @@ impl Op for PluginBindingSet {
                    The binding is per machine; the plugin's files do not change. Refused for a key the plugin does not declare and for an inbox another key holds.",
     };
     type In = BindingSetIn;
+    type Out = BindingRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct BindingUnsetIn {
+    /// The machine whose binding goes. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The plugin's id, as plugin_binding.list shows it. It may be a plugin that no longer loads.
+    #[arg(index = 1)]
+    pub plugin: String,
+    /// The key: `inbox.<key>` or `drive.<key>`, as plugin_binding.list shows it.
+    #[arg(index = 2)]
+    pub binding: String,
+}
+
+impl Validate for BindingUnsetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, &self.plugin)?;
+        let binding = self.binding.trim();
+        if !(binding.starts_with("inbox.") || binding.starts_with("drive.")) {
+            return Err(invalid(format!("{binding:?} is not a key: use inbox.<key> or drive.<key>")).hint("plugin_binding.list shows the keys"));
+        }
+        Ok(())
+    }
+}
+
+pub struct PluginBindingUnset;
+
+impl Op for PluginBindingUnset {
+    const SPEC: Spec = Spec {
+        name: "plugin_binding.unset",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Release a plugin's binding that its plugin no longer declares",
+        guidance: "Removes the binding row of an orphaned key (orphaned: true in plugin_binding.list): one whose plugin left the index or whose plugin.yaml no longer lists the key. \
+                   The inbox and its items stay, and so does a Drive folder; only the binding goes. Answers the released row. \
+                   Refused for a key the plugin still declares, since the machine would bind it again at once: point it elsewhere with plugin_binding.set, or drop the key from plugin.yaml first.",
+    };
+    type In = BindingUnsetIn;
     type Out = BindingRow;
 }
 

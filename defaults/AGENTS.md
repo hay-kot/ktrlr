@@ -4390,6 +4390,11 @@ that does not exist): the daemon's problems in step 8 have the last word.
        env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }
    ```
    `name`, `description` and `version` belong in the index, never here.
+   Renaming an inbox key keeps its inbox only when the title stays the same:
+   the new key takes over the old key's inbox by title. Otherwise the old key
+   lists as `orphaned` in `ktrl plugin binding list`; point the new key at its
+   inbox with `ktrl plugin binding set <id> inbox.<new> --to <inbox>`, or
+   release it with `ktrl plugin binding unset <id> inbox.<old>`.
 4. A workspace is `workspaces/<name>/` with an `agent-workspace.yaml` and the
    `AGENTS.md` its agent reads:
    ```yaml
@@ -4715,7 +4720,15 @@ use as a release.
   `target` (the inbox id or `<project>/<path>`; null while unbound), `label`,
   `adopted` and `problem`. `ktrl plugin binding set <plugin> inbox.<key> [--to <inbox>]
   [--machine box]` points the key at an inbox of that machine (it takes over its
-  items), or without `--to` at a new one. `ktrl plugin input list [--machine box]
+  items), or without `--to` at a new one. A binding whose plugin left the index,
+  or whose key `plugin.yaml` no longer declares (a rename), lists with
+  `orphaned: true`: it no longer holds its inbox, so another key may take that
+  inbox over (by title, or with `binding set --to`), which drops the orphan's row.
+  Until then a key that comes back finds its binding as before.
+  `ktrl plugin binding unset <plugin> inbox.<key>|drive.<key> [--machine box]`
+  releases an orphan for good; the inbox and its items stay. It refuses a key the
+  plugin still declares, since the machine would bind it again at once.
+  `ktrl plugin input list [--machine box]
   [--plugin p]` shows each input with `type`, `default`, the machine's `value` and
   `set` (for a secret only whether one is stored). `ktrl plugin input set <plugin>
   <key> [<value>] [--machine box]` writes the machine's value (a number or

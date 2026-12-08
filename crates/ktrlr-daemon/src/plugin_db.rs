@@ -236,6 +236,11 @@ impl PluginDb {
             .map(drop)
     }
 
+    /// Removes one binding. Answers whether there was one.
+    pub fn remove_binding(&self, plugin: &str, kind: &str, key: &str) -> rusqlite::Result<bool> {
+        self.conn.execute("DELETE FROM bindings WHERE machine = ? AND plugin = ? AND kind = ? AND key = ?", params![LOCAL, plugin, kind, key]).map(|n| n > 0)
+    }
+
     /// Every plugin this machine installed, by id.
     pub fn installs(&self) -> rusqlite::Result<Vec<Install>> {
         let mut statement = self.conn.prepare(&format!("SELECT {INSTALL_COLUMNS} FROM installs WHERE machine = ? ORDER BY id"))?;

@@ -12,6 +12,10 @@
 - Agents may now run `ktrl plugin new`: an agent in the Ktrlr workspace makes the plugin it drafts itself. `ktrl plugin add`, collections, installs, trust and secrets stay yours to run.
 - Settings > Updates lists every release's notes under the update section, newest first: the installed version is marked, and a release past it stands out. What's new opens that page at the notes instead of a separate window; a release with a spotlight still opens its window once after an update.
 
+### Fixes
+
+- A plugin that leaves its collection, or an inbox key renamed in `plugin.yaml`, no longer keeps its inbox locked. Its binding lists as orphaned in `ktrl plugin binding list`, another plugin or key can take the inbox over with its items, and `ktrl plugin binding unset` releases it.
+
 ## [0.1.172] - 2026-12-08
 
 ### Improvements

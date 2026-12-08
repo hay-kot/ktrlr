@@ -23558,7 +23558,7 @@
     },
     {
       "effect": "read",
-      "guidance": "A plugin's plugin.yaml declares inboxes and Drive folders by key; its workflows deliver with `inbox: $inbox.<key>` and its processes get `KTRLR_INBOX_<KEY>` and `KTRLR_DRIVE_<KEY>`. Each machine binds the keys of an enabled plugin itself: an inbox key takes over the inbox with the same title in a folder of that name when exactly one is free (adopted: true, its items stay), else it makes one. target is null while a key is unbound; problem says why a key does not work (two inboxes could be it, or the bound inbox was deleted). The list merges every linked machine. machine and plugin narrow it.",
+      "guidance": "A plugin's plugin.yaml declares inboxes and Drive folders by key; its workflows deliver with `inbox: $inbox.<key>` and its processes get `KTRLR_INBOX_<KEY>` and `KTRLR_DRIVE_<KEY>`. Each machine binds the keys of an enabled plugin itself: an inbox key takes over the inbox with the same title in a folder of that name when exactly one is free (adopted: true, its items stay), else it makes one. target is null while a key is unbound; problem says why a key does not work (two inboxes could be it, or the bound inbox was deleted). A row with orphaned: true is a binding whose plugin or key is no longer declared: its inbox is free for another key, and plugin_binding.unset releases the row. The list merges every linked machine. machine and plugin narrow it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -23605,6 +23605,10 @@
               },
               "machine": {
                 "type": "string"
+              },
+              "orphaned": {
+                "description": "The plugin no longer lists the key (its entry left the index, or plugin.yaml dropped or renamed the key). The binding no\nlonger holds its inbox: another key may take it, which drops this row, and plugin_binding.unset releases it. If the key comes\nback first, it is bound as before.",
+                "type": "boolean"
               },
               "plugin": {
                 "type": "string"
@@ -23807,6 +23811,10 @@
           "machine": {
             "type": "string"
           },
+          "orphaned": {
+            "description": "The plugin no longer lists the key (its entry left the index, or plugin.yaml dropped or renamed the key). The binding no\nlonger holds its inbox: another key may take it, which drops this row, and plugin_binding.unset releases it. If the key comes\nback first, it is bound as before.",
+            "type": "boolean"
+          },
           "plugin": {
             "type": "string"
           },
@@ -23836,6 +23844,93 @@
         "type": "object"
       },
       "summary": "Point a plugin's inbox key at an inbox of a machine, or at a new one",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Removes the binding row of an orphaned key (orphaned: true in plugin_binding.list): one whose plugin left the index or whose plugin.yaml no longer lists the key. The inbox and its items stay, and so does a Drive folder; only the binding goes. Answers the released row. Refused for a key the plugin still declares, since the machine would bind it again at once: point it elsewhere with plugin_binding.set, or drop the key from plugin.yaml first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "binding": {
+            "description": "The key: `inbox.<key>` or `drive.<key>`, as plugin_binding.list shows it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose binding goes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin_binding.list shows it. It may be a plugin that no longer loads.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin",
+          "binding"
+        ],
+        "title": "BindingUnsetIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_binding.unset",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One key of a plugin's `inboxes` or `drive` on one machine.",
+        "properties": {
+          "adopted": {
+            "description": "The key took over an inbox that was there before, with its items.",
+            "type": "boolean"
+          },
+          "binding": {
+            "description": "`inbox.<key>` or `drive.<key>`, as `$inbox.<key>` and `KTRLR_DRIVE_<KEY>` name it.",
+            "type": "string"
+          },
+          "label": {
+            "default": null,
+            "description": "The inbox's title, or the Drive folder's path on the machine. Null when the target is gone or unbound.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "orphaned": {
+            "description": "The plugin no longer lists the key (its entry left the index, or plugin.yaml dropped or renamed the key). The binding no\nlonger holds its inbox: another key may take it, which drops this row, and plugin_binding.unset releases it. If the key comes\nback first, it is bound as before.",
+            "type": "boolean"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "problem": {
+            "description": "Why the key does not work on the machine. Absent when it does.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "default": null,
+            "description": "What it points at on the machine: an inbox id (`in-3k9x0abq`), or a Drive folder `<project>/<path>`. Null while the key is\nunbound: its plugin is disabled there, or two inboxes could be it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "plugin",
+          "binding",
+          "adopted"
+        ],
+        "title": "BindingRow",
+        "type": "object"
+      },
+      "summary": "Release a plugin's binding that its plugin no longer declares",
       "toolset": "plugins"
     },
     {

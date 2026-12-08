@@ -7454,6 +7454,69 @@ fn team_collection(h: &Harness, conn: &mut Conn, plugins: &[&str]) -> std::path:
     collection
 }
 
+fn binding_rows(conn: &mut Conn) -> Vec<Value> {
+    conn.call("plugin_binding.list", json!({})).unwrap()["bindings"].as_array().unwrap().clone()
+}
+
+fn binding_target(conn: &mut Conn, plugin: &str, binding: &str) -> Option<String> {
+    binding_rows(conn).into_iter().find(|row| row["plugin"] == plugin && row["binding"] == binding).and_then(|row| row["target"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn an_orphaned_binding_frees_its_inbox_for_another_key_and_unset_releases_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["a", "b"]);
+    let a_yaml = team.join("a/plugin.yaml");
+    // Every file edit comes before the index change: that change swaps the folder watcher, and an edit right after it can be missed.
+    std::fs::write(&a_yaml, "schema: 1\ninboxes:\n  - { key: x, title: Alerts }\n").unwrap();
+    std::fs::write(team.join("b/plugin.yaml"), "schema: 1\ninboxes:\n  - { key: y, title: Bee }\n").unwrap();
+    wait_until("both keys to bind", || binding_target(&mut conn, "a", "inbox.x").is_some() && binding_target(&mut conn, "b", "inbox.y").is_some());
+    let alerts = binding_target(&mut conn, "a", "inbox.x").unwrap();
+    let bee = binding_target(&mut conn, "b", "inbox.y").unwrap();
+
+    // A key renamed in plugin.yaml with the same title: the new key takes over the old key's inbox, and the old row goes.
+    std::fs::write(&a_yaml, "schema: 1\ninboxes:\n  - { key: x2, title: Alerts }\n").unwrap();
+    wait_until("the renamed key to take the inbox", || binding_target(&mut conn, "a", "inbox.x2").as_deref() == Some(alerts.as_str()));
+    assert!(!binding_rows(&mut conn).iter().any(|row| row["binding"] == "inbox.x"), "the old key's row went with its inbox");
+
+    // A rename to a key with another title: the old key stays as an orphan until unset releases it.
+    std::fs::write(&a_yaml, "schema: 1\ninboxes:\n  - { key: w, title: Fresh }\n").unwrap();
+    wait_until("the old key to show as orphaned", || binding_rows(&mut conn).iter().any(|row| row["binding"] == "inbox.x2" && row["orphaned"] == true));
+    let orphan = binding_rows(&mut conn).into_iter().find(|row| row["binding"] == "inbox.x2").unwrap();
+    assert!(orphan["problem"].as_str().unwrap().contains("ktrl plugin binding unset a inbox.x2"), "{orphan}");
+    wait_until("the new key to bind", || binding_target(&mut conn, "a", "inbox.w").is_some());
+    let declared = conn.call("plugin_binding.unset", json!({"plugin": "a", "binding": "inbox.w"})).unwrap_err();
+    assert_eq!(kind(&declared), "invalid", "a declared key is not released: {declared}");
+    let released = conn.call("plugin_binding.unset", json!({"plugin": "a", "binding": "inbox.x2"})).unwrap();
+    assert_eq!((released["target"].as_str(), released["orphaned"].as_bool()), (Some(alerts.as_str()), Some(true)), "{released}");
+    assert!(!binding_rows(&mut conn).iter().any(|row| row["binding"] == "inbox.x2"));
+    let has_inbox = |conn: &mut Conn, id: &str| inbox_rows(conn).0.iter().any(|row| row["id"].as_str().is_some_and(|row_id| row_id.ends_with(id)));
+    assert!(has_inbox(&mut conn, &alerts), "the released inbox stays, with its items");
+    let gone = conn.call("plugin_binding.unset", json!({"plugin": "a", "binding": "inbox.x2"})).unwrap_err();
+    assert_eq!(kind(&gone), "not_found", "{gone}");
+
+    // Plugin a leaves the index: its bindings show as orphaned and hold their inboxes no more.
+    std::fs::write(&a_yaml, "schema: 1\ninboxes:\n  - { key: v, title: Other }\n  - { key: u, title: Used }\n").unwrap();
+    wait_until("a's new keys to bind", || binding_target(&mut conn, "a", "inbox.v").is_some() && binding_target(&mut conn, "a", "inbox.u").is_some());
+    let other = binding_target(&mut conn, "a", "inbox.v").unwrap();
+    let used = binding_target(&mut conn, "a", "inbox.u").unwrap();
+    std::fs::write(team.join("ktrlr-plugins.yaml"), "schema: 1\nname: team\nplugins:\n  - {name: b, folder: b, description: \"b plugin\"}\n").unwrap();
+    wait_until("a's bindings to show as orphaned", || binding_rows(&mut conn).iter().filter(|row| row["plugin"] == "a" && row["orphaned"] == true).count() == 3);
+    let set = conn.call("plugin_binding.set", json!({"plugin": "b", "binding": "inbox.y", "to": other})).unwrap();
+    assert_eq!((set["target"].as_str(), set["adopted"].as_bool()), (Some(other.as_str()), Some(true)), "b takes the orphan's inbox: {set}");
+    assert!(!binding_rows(&mut conn).iter().any(|row| row["plugin"] == "a" && row["binding"] == "inbox.v"), "taking the inbox drops the orphan's row");
+    assert!(has_inbox(&mut conn, &bee), "the inbox b left stays");
+
+    // plugin.move into another plugin takes an inbox an orphan points at, and drops the orphan.
+    set_listing(&h, r#"[{"id": "r1", "title": "Soup"}]"#);
+    conn.call("workflow.put", json!({"workflow": "feed", "text": exec_workflow(&h, EXEC_LISTING, "5s", &used)})).unwrap();
+    conn.call("plugin.new", json!({"name": "kitchen"})).unwrap();
+    let moved = conn.call("plugin.move", json!({"kind": "workflow", "piece": "feed", "to": "kitchen"})).unwrap();
+    assert_eq!(moved["inboxes"][0]["inbox"], used.as_str(), "{moved}");
+    assert!(!binding_rows(&mut conn).iter().any(|row| row["plugin"] == "a" && row["binding"] == "inbox.u"), "the orphan went when kitchen took its inbox");
+}
+
 fn plugin_problems(conn: &mut Conn, plugin: &str) -> Vec<(String, String)> {
     let listed = conn.call("plugin.list", json!({})).unwrap();
     let row = listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == plugin).unwrap_or_else(|| panic!("no plugin {plugin} in {listed}")).clone();

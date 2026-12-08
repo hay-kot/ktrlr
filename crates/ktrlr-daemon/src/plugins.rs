@@ -173,6 +173,11 @@ pub(crate) struct Bindable {
     pub provides: ::plugins::Provides,
 }
 
+/// The id of every plugin the collections of this machine list, whether it loads or not.
+pub(crate) fn listed_ids(inner: &Inner) -> BTreeSet<String> {
+    lock(&inner.plugins.view).registry.plugins.iter().map(|plugin| plugin.name.clone()).collect()
+}
+
 /// Every plugin of this machine that loads, switched on or not.
 pub(crate) fn bindable(inner: &Inner) -> Vec<Bindable> {
     let view = lock(&inner.plugins.view);
