@@ -12,7 +12,7 @@ use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
-use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, Well, dropped_order, group_slots, wells};
+use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, dropped_order, group_slots, spaced_groups};
 use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
@@ -38,16 +38,37 @@ const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
-/// The gaps between the parts of a group row and of a terminal row; a session row takes the tree's.
-const GROUP_GAP: f32 = 7.0;
-/// A session's colour square.
+/// Puts the colours people picked for groups on their rows, for their letter tiles.
+fn stored_group_colors(rows: &mut [Row]) {
+    crate::daemon::with_group_colors(|colors| crate::sessions::tree::apply_stored_colors(rows, &|machine, key| colors.get(machine, key).map(str::to_owned)));
+}
+
+/// Hayden's aligned columns (option 4 of `design-docs/sidebar-hierarchy-v3-2026-12-07.html`, t-5wkczafk): every repo,
+/// workspace and session row starts with this slot. A group's letter tile fills it and a session's colour square sits
+/// centred in it, or it stays empty, so group and session names start on one edge.
+const LEAD_SLOT: f32 = 16.0;
 const SESSION_SQUARE: f32 = 8.0;
+/// How far a name sits right of its row's start: the slot and the gap after it. A terminal under a session moves
+/// right by as much, so its connector hangs from the session's name.
+const SESSION_LEAD: f32 = LEAD_SLOT + tree::SESSIONS.part_gap();
+/// The gap between the parts of a terminal row; group and session rows take the tree's.
 const TERMINAL_GAP: f32 = 6.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 pub(super) fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
     json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
+}
+/// The popup of a repo or workspace group: `items` and a Color row. `id` and `machine` say which group `group.color` marks.
+fn group_menu(kind: &str, id: &str, machine: Option<&str>, color: Option<&str>, items: &[(String, &str, &str, Value, bool)]) -> Value {
+    let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
+    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "group", "kind": kind, "id": id, "machine": machine, "color": color, "items": rows } })
+}
+
+/// The colour picked for a repo or workspace group, for the check in its menu's Color row.
+fn picked_group_color(node: &NodeId) -> Option<String> {
+    let (machine, key) = crate::sessions::tree::group_kv_key(node)?;
+    crate::daemon::with_group_colors(|colors| colors.get(machine.as_deref(), &key).map(str::to_owned))
 }
 
 /// What Pinned says while nothing is pinned, so the feature can be found.
@@ -74,7 +95,7 @@ pub(super) struct TreeDrag {
 impl Render for TreeDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
-        let row = terminal_row_body(div().debug_selector(|| "sessions-drag".into()).flex().items_center(), &self.row, label.into_any_element(), false, 0.0);
+        let row = terminal_row_body(div().debug_selector(|| "sessions-drag".into()).flex().items_center(), &self.row, label.into_any_element(), false);
         ui::lifted_row(row.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
 }
@@ -96,7 +117,7 @@ impl Render for PinDrag {
         let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
         let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center();
         let held = match self.row.id {
-            NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false, 0.0),
+            NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false),
             _ => held.h(z(tree::ROW_HEIGHT)).px(z(tree::SESSIONS.indent(0))).child(label),
         };
         ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
@@ -313,7 +334,8 @@ impl AppWindow {
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
         let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
+        let mut rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
+        stored_group_colors(&mut rows);
         (chats, rows)
     }
 
@@ -362,7 +384,8 @@ impl AppWindow {
         } else {
             self.sync_code_filter_fields(cx);
             let sessions = self.tree_sessions();
-            let rows = self.session_tree.rows(&sessions);
+            let mut rows = self.session_tree.rows(&sessions);
+            stored_group_colors(&mut rows);
             (sessions, rows, &self.session_tree)
         };
         let (place, focus, keys, scroll) = if chats {
@@ -375,14 +398,14 @@ impl AppWindow {
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
-            let wells = wells(&rows);
-            let span = self.rows_in_view(&rows, &wells, scroll);
+            let spaced = spaced_groups(&rows);
+            let span = self.rows_in_view(&rows, &spaced, scroll);
             let groups = group_slots(&rows);
             div()
                 .flex()
                 .flex_col()
                 .child(div().flex_none().h(px(span.above)))
-                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), place, None, groups.get(&i).cloned(), wells[i], cx)))
+                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), place, None, groups.get(&i).cloned(), spaced[i], cx)))
                 .child(div().flex_none().h(px(span.below)))
         };
         let focus_on_click = focus.clone();
@@ -418,9 +441,9 @@ impl AppWindow {
     }
 
     /// The rows of a scrolled tree to build now, from where the last frame left its scroll.
-    fn rows_in_view(&self, rows: &[Row], wells: &[Option<Well>], scroll: &ScrollHandle) -> row_window::InView {
+    fn rows_in_view(&self, rows: &[Row], spaced: &[bool], scroll: &ScrollHandle) -> row_window::InView {
         let zoom = settings::zoom();
-        let heights: Vec<f32> = rows.iter().zip(wells).map(|(r, w)| row_window::row_height(r, *w) * zoom).collect();
+        let heights: Vec<f32> = rows.iter().zip(spaced).map(|(r, spaced)| row_window::row_height(r, *spaced) * zoom).collect();
         let viewport = f32::from(scroll.bounds().size.height);
         let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * zoom };
         row_window::in_view(&heights, -f32::from(scroll.offset().y), viewport)
@@ -502,7 +525,7 @@ impl AppWindow {
                     heads += 1;
                     PinSlot { at: heads - 1, keys: keys.clone() }
                 });
-                self.tree_row(row, cursor == Some(i), Place::Pinned, slot, None, None, cx)
+                self.tree_row(row, cursor == Some(i), Place::Pinned, slot, None, false, cx)
             });
             div().flex().flex_col().children(items.collect::<Vec<_>>())
         };
@@ -710,7 +733,7 @@ impl AppWindow {
         let (kind, id) = key.split_once(':').map(|(k, i)| (k.to_owned(), i.to_owned())).unwrap_or_default();
         let tip = format!("This {kind} is not loaded. Its machine may be offline, or it may have ended.");
         let unpin_id = format!("pinned-unpin-{key}");
-        tree_shape(el, 0, 0.0)
+        tree_shape(el, 0)
             .pr(z(8.0))
             .text_color(c("muted"))
             .opacity(tokens::fade::INACTIVE)
@@ -933,8 +956,7 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn tree_row(&self, row: &Row, cursor: bool, place: Place, pin: Option<PinSlot>, group: Option<GroupSlot>, well: Option<Well>, cx: &mut Context<Self>) -> AnyElement {
-        let inset = if well.is_some() { row_window::WELL_INSET } else { 0.0 };
+    fn tree_row(&self, row: &Row, cursor: bool, place: Place, pin: Option<PinSlot>, group: Option<GroupSlot>, spaced: bool, cx: &mut Context<Self>) -> AnyElement {
         let clicked = row.clone();
         let key = place.key(&row.id);
         let el = div()
@@ -968,9 +990,9 @@ impl AppWindow {
                 cx.notify();
             }));
         let el = match &row.id {
-            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, inset, cx),
+            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, spaced, cx),
             NodeId::Session(_) => {
-                let el = self.session_row(el, row, place, inset, cx);
+                let el = self.session_row(el, row, place, cx);
                 let el = match group {
                     Some(slot) => self.session_reorder(el, slot, row, cx),
                     None => el,
@@ -978,7 +1000,7 @@ impl AppWindow {
                 self.row_actions(el, row, place, cx)
             }
             NodeId::Terminal { session, pane } => {
-                let el = self.terminal_row(el, row, place, inset, cx);
+                let el = self.terminal_row(el, row, place, cx);
                 let el = if place == Place::Pinned { el } else { self.row_reorder(el, session, pane, row, cx) };
                 self.row_actions(el, row, place, cx)
             }
@@ -988,7 +1010,7 @@ impl AppWindow {
             Some(slot) => self.pin_reorder(el, slot, row, cx),
             None => el,
         };
-        in_well(el.when(cursor, ui::keyboard_focus).into_any_element(), well)
+        el.when(cursor, ui::keyboard_focus).into_any_element()
     }
 
     /// What a session or terminal row shares with its tab (ui-design skill,
@@ -1020,6 +1042,7 @@ impl AppWindow {
             .h(z(sidebar_icons::ROW_BUTTON))
             .flex()
             .gap(z(2.0))
+            .when(row.stopped && matches!(row.id, NodeId::Session(_)), |d| d.child(self.start_button(&row.id, row.offline.as_ref().map(Offline::reason), cx)))
             // Hive's session row: + adds a terminal or agent to it.
             .when(matches!(row.id, NodeId::Session(_)) && !making, |d| {
                 let NodeId::Session(space) = &row.id else { return d };
@@ -1113,8 +1136,9 @@ impl AppWindow {
                     ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false),
                     (strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true),
                 ];
-                Some(items_menu(&items))
+                Some(group_menu("workspace", id, crate::sessions::tree::workspace_place(id)?.0, picked_group_color(node).as_deref(), &items))
             }
+            NodeId::Repo { machine, repo: Some(repo) } => Some(group_menu("repo", repo, machine.as_deref(), picked_group_color(node).as_deref(), &[])),
             _ => None,
         }
     }
@@ -1410,11 +1434,10 @@ impl AppWindow {
     /// A machine or tag heading: a quiet label, with the count, what needs the person and a chevron only while it
     /// is folded. Its box is a row's (`session_row`, sheet-side/rows.js): square, full bleed, the same height and inset.
     ///
-    /// A repo or workspace heads its well (Hayden's Well layout, t-qerkojzh,
-    /// `design-docs/sidebar-hierarchy-v4-2026-12-07.html`): a taller row with the name larger and bolder than a
-    /// session's, at full brightness or in the colour picked for the group, a repo's owner dim, and no count or
-    /// mark. The wells part the groups, with no rule between them (Hayden: "I don't like the line dividers there").
-    fn group_row(&self, el: Stateful<Div>, row: &Row, inset: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A repo or workspace group in Hayden's aligned columns (t-5wkczafk): its letter tile in the lead slot, the name in
+    /// one tone, bold, at the session names' size, no count, and extra room above it (`spaced`) instead of a rule
+    /// (Hayden: "I don't like the line dividers there").
+    fn group_row(&self, el: Stateful<Div>, row: &Row, spaced: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let marked = matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_));
         let open = row.expanded == Some(true);
         let offline = row.offline.as_ref().map(Offline::reason);
@@ -1433,12 +1456,12 @@ impl AppWindow {
         let fold = row.id.is_older_fold();
         let menu = self.row_menu(&row.id).filter(|_| marked).map(|_| row.id.clone());
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
-        tree_shape(el.group(BAND), row.depth, inset)
-            .gap(z(GROUP_GAP))
+        tree_shape(el.group(BAND), row.depth)
             .flex_none()
             .text_color(c("dim"))
             .text_size(z(tokens::text::DETAIL))
-            .when(marked, |d| d.mt_0().h(z(row_window::WELL_HEADER)).rounded_t(z(tokens::radius::LG)).text_size(z(tokens::text::BODY)))
+            .when(spaced, |d| d.mt(z(tree::SESSIONS.gap_above() + row_window::GROUP_SPACE)))
+            .when(marked, |d| d.text_size(z(tokens::text::BODY)))
             .hover(|s| s.bg(c("row_step")))
             .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(menu, |d, node| {
@@ -1447,6 +1470,7 @@ impl AppWindow {
                     this.open_row_menu(&node, window, cx);
                 }))
             })
+            .when(marked, |d| d.child(group_mark(row)))
             .child(self.group_label(row, cx))
             .when(!marked && !open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
@@ -1457,15 +1481,11 @@ impl AppWindow {
 
     /// A group's name. A workspace's name opens its editor and the rest of the row folds it.
     fn group_label(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = div().min_w_0().truncate().font_weight(FontWeight::MEDIUM);
-        // Groups carry no colour (Hayden, t-qerkojzh): the name is the session names' size, in bold.
-        let name = c("foreground");
+        let key = row.id.key();
+        let label = div().debug_selector(move || format!("sessions-group-label-{key}")).min_w_0().truncate().font_weight(FontWeight::MEDIUM);
+        // One tone: a picked colour goes on the tile, never on the name (Hayden, t-5wkczafk).
         let label = match &row.id {
-            NodeId::Repo { repo: Some(_), .. } => match row.label.rsplit_once('/') {
-                Some((owner, _)) => label.font_weight(FontWeight::SEMIBOLD).child(StyledText::new(row.label.clone()).with_highlights([(owner.len() + 1..row.label.len(), HighlightStyle { color: Some(name), font_weight: Some(FontWeight::BOLD), ..Default::default() })])),
-                None => label.font_weight(FontWeight::BOLD).text_color(name).child(row.label.clone()),
-            },
-            NodeId::Repo { .. } | NodeId::Workspace(_) => label.font_weight(FontWeight::BOLD).text_color(name).child(row.label.clone()),
+            NodeId::Repo { .. } | NodeId::Workspace(_) => label.font_weight(FontWeight::BOLD).text_color(c("foreground")).child(row.label.clone()),
             _ => label.child(row.label.clone()),
         };
         let NodeId::Workspace(id) = &row.id else { return label.into_any_element() };
@@ -1524,18 +1544,18 @@ impl AppWindow {
 
     /// A session's colour is a small square ahead of its name. Its slot stays when there is no colour, so every name
     /// in a group starts on one edge (Hayden, t-qerkojzh).
-    fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, inset: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
         let closes = self.has_actions(&row.id);
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
         let offline = row.offline.as_ref().map(Offline::reason);
         let dim = row.stopped || busy || offline.is_some();
-        tree_shape(el, row.depth.saturating_sub(1), inset)
+        tree_shape(el, row.depth.saturating_sub(1))
             .text_color(if dim { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
-            .child(div().flex_none().size(z(SESSION_SQUARE)).rounded(z(2.0)).when_some(row.color.clone(), |d, color| d.bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE))))
+            .child(div().flex_none().w(z(LEAD_SLOT)).flex().justify_center().children(row.color.clone().map(|color| div().size(z(SESSION_SQUARE)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE)))))
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
@@ -1586,22 +1606,18 @@ impl AppWindow {
             })
             .when_some(age_badge(row), |d, badge| d.child(if closes { ui::hidden_on_hover(badge, ROW) } else { badge }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
-            .when(row.stopped, |d| d.child(ui::hover_only(div().flex_none().child(self.start_button(&row.id, offline, cx)), ROW)))
             .when(row.stopped, |d| d.child(asleep_mark(row)))
     }
 
-    /// A stopped session's Start, in the row's trailing slot. It sits left of
-    /// the hover X (18 px at 8 px from the edge) so both stay reachable.
-    /// `offline`: why the machine cannot do it now. The button stays, faded.
+    /// A stopped session's Start, first among the row's hover actions, so it keeps their even 2 px spacing (Hayden,
+    /// t-5wkczafk). `offline`: why the machine cannot do it now. The button stays, faded.
     fn start_button(&self, node: &NodeId, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let NodeId::Session(id) = node else { return div().into_any_element() };
         let id = id.clone();
         let tip = offline.clone().unwrap_or_else(|| "Start".into());
-        // Clear of the hover + and ⋮: two row buttons 2 px apart, 8 px from the
-        // row's edge, and 2 px more; the row's own 12 px right padding is already there.
-        let clear = 8.0 + 2.0 * sidebar_icons::ROW_BUTTON + 2.0 * 2.0 - 12.0;
-        sidebar_icons::row_button(SharedString::from(format!("sessions-start-{id}")), Icon::Play)
-            .mr(z(clear))
+        let key = format!("sessions-start-{id}");
+        sidebar_icons::row_button(SharedString::from(key.clone()), Icon::Play)
+            .debug_selector(move || key.clone())
             .when(offline.is_none(), |d| d.cursor_pointer())
             .when(offline.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
@@ -1617,9 +1633,9 @@ impl AppWindow {
 
     /// A terminal under its session, on a connector line: an agent with its
     /// program's icon, a shell as `>_`, and the agent's status on the right.
-    fn terminal_row(&self, el: Stateful<Div>, row: &Row, place: Place, inset: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn terminal_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let closes = self.has_actions(&row.id);
-        terminal_row_body(el, row, self.row_label(row, true, place, cx), closes, inset)
+        terminal_row_body(el, row, self.row_label(row, true, place, cx), closes)
             .text_color(if row.active { c("foreground") } else { c("muted") })
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
@@ -1835,19 +1851,23 @@ fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {
 /// Working spins; blocked asks; done and idle are a check (brighter while unseen).
 /// A terminal row's connector, icon, label and status, shared by the row and its
 /// drag preview so the row in hand looks like the row.
-/// `inset`: how far the row's well takes in from the sidebar's edges, so its text stays where it is outside one.
-fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool, inset: f32) -> E {
+fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool) -> E {
     let mono = settings::get().font_family.clone();
     let mark = match &row.icon {
         Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
         None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(">_").into_any_element(),
     };
     // A pinned terminal stands alone: it has no session row to hang its connector from.
-    let el = if row.depth > 0 { el.child(tree::SESSIONS.stem(row.last)) } else { el };
+    let (el, lead) = if row.depth > 0 {
+        let key = row.id.key();
+        (el.child(tree::SESSIONS.stem(row.last).debug_selector(move || format!("sessions-stem-{key}"))), SESSION_LEAD)
+    } else {
+        (el, 0.0)
+    };
     el.relative()
         .h(z(tree::SESSIONS.leaf_height()))
-        .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(2)) - inset))
-        .pr(z(tree::SESSIONS.right() - inset))
+        .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(2)) + lead))
+        .pr(z(tree::SESSIONS.right()))
         .gap(z(TERMINAL_GAP))
         .child(mark)
         .child(label)
@@ -1857,31 +1877,37 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
 
 /// The box a group, session or missing-pin row shares (`tree::SESSIONS`): `tree::ROW_HEIGHT` tall with the
 /// tree's gap above it, indented `depth` levels. It is built here rather than with `Tree::row` because the
-/// callers' rows are already a `Stateful` with their own parts. `inset`: how far the row's well takes in from the
-/// sidebar's edges, so its text stays where it is outside one.
-fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize, inset: f32) -> E {
+/// callers' rows are already a `Stateful` with their own parts.
+fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
     el.relative()
         .mt(z(tree::SESSIONS.gap_above()))
         .h(z(tree::ROW_HEIGHT))
-        .pl(z(tree::SESSIONS.indent(depth) - inset))
-        .pr(z(tree::SESSIONS.right() - inset))
+        .pl(z(tree::SESSIONS.indent(depth)))
+        .pr(z(tree::SESSIONS.right()))
         .gap(z(tree::SESSIONS.part_gap()))
 }
 
-/// A row of a repo's or workspace's well (Hayden's Well layout, t-qerkojzh): the well's fill around it, inset from
-/// the sidebar's edges, its top rounded on the group's header and its bottom on the group's last row. Each row draws
-/// its own slice, so the windowed list builds a well in pieces; `row_window::row_height` counts the same gaps.
-fn in_well(row: AnyElement, well: Option<Well>) -> AnyElement {
-    let Some(well) = well else { return row };
-    let radius = z(tokens::radius::LG);
+/// A repo's or workspace's letter tile in the row's lead slot: the colour picked for the group, else the same neutral
+/// `chip` for every group (Hayden, t-5wkczafk: no automatic colours).
+fn group_mark(row: &Row) -> Div {
+    let (fill, ink) = match row.color.as_deref() {
+        Some(color) => (c(color), ui::button::ink_on(c(color))),
+        None => (c("chip"), c("chip_foreground")),
+    };
+    let name = row.label.rsplit('/').next().unwrap_or(&row.label);
+    let letter = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
     div()
+        .size(z(LEAD_SLOT))
         .flex_none()
-        .mx(z(row_window::WELL_INSET))
-        .bg(c("group_well"))
-        .when(well.top, |d| d.mt(z(row_window::WELL_GAP)).rounded_t(radius))
-        .when(well.bottom, |d| d.pb(z(row_window::WELL_END)).rounded_b(radius))
-        .child(row)
-        .into_any_element()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(z(tokens::radius::SM))
+        .bg(fill)
+        .text_color(ink)
+        .text_size(z(tokens::text::CAPTION))
+        .font_weight(FontWeight::BOLD)
+        .child(letter)
 }
 
 /// A stopped session's or chat's zzz in the status column, dim like its row, with "Stopped" on hover.

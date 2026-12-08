@@ -259,13 +259,13 @@ fn kv_writes_publish_kv_changed_and_a_no_op_delete_does_not() {
     let mut subscriber = h.greeted(None);
     subscriber.call("events.subscribe", json!({"topics": ["kv"]})).unwrap();
 
-    writer.call("kv.set", json!({"ns": "ktrlr.example", "key": "repo:acme/api", "value": "swatch_red"})).unwrap();
+    writer.call("kv.set", json!({"ns": "ktrlr.group_color", "key": "repo:acme/api", "value": "swatch_red"})).unwrap();
     let (_, kind, data) = subscriber.event();
     assert_eq!(kind, "kv.changed");
-    assert_eq!((data["machine"].as_str(), data["ns"].as_str(), data["key"].as_str(), data["value"].as_str()), (Some("local"), Some("ktrlr.example"), Some("repo:acme/api"), Some("swatch_red")), "{data}");
+    assert_eq!((data["machine"].as_str(), data["ns"].as_str(), data["key"].as_str(), data["value"].as_str()), (Some("local"), Some("ktrlr.group_color"), Some("repo:acme/api"), Some("swatch_red")), "{data}");
 
-    writer.call("kv.delete", json!({"ns": "ktrlr.example", "key": "repo:none"})).unwrap();
-    writer.call("kv.delete", json!({"ns": "ktrlr.example", "key": "repo:acme/api"})).unwrap();
+    writer.call("kv.delete", json!({"ns": "ktrlr.group_color", "key": "repo:none"})).unwrap();
+    writer.call("kv.delete", json!({"ns": "ktrlr.group_color", "key": "repo:acme/api"})).unwrap();
     let (_, kind, data) = subscriber.event();
     assert_eq!((kind.as_str(), data["key"].as_str(), data["value"].clone()), ("kv.changed", Some("repo:acme/api"), Value::Null), "the delete of nothing published nothing: {data}");
 

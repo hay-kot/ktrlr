@@ -96,7 +96,7 @@ impl Tree {
     }
 
     /// The gap between a row's parts.
-    pub fn part_gap(&self) -> f32 {
+    pub const fn part_gap(&self) -> f32 {
         self.part_gap
     }
 

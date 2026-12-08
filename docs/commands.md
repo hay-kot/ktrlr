@@ -68,6 +68,17 @@ Mark a session (default: the shown one) with a color: a swatch token (swatch_red
 | `id` | no |
 | `color` | no |
 
+## `group.color`
+
+Mark a repo or workspace group in the sidebar with a color: a swatch token (swatch_red ... swatch_slate, the Color row), another theme token such as ansi6, or #rrggbb; empty goes back to the swatch its name picks. kind is repo (id is the repo, like acme/api, and machine its machine, default this computer) or workspace (id is the workspace id, like local/workspace/homelab, which names its machine). The machine keeps it, so every client of that machine shows it.
+
+| Argument | Required |
+|---|---|
+| `kind` | yes |
+| `id` | yes |
+| `machine` | no |
+| `color` | no |
+
 ## `sound.set`
 
 Choose the one sound every notification plays: path is a sound file (.wav .aiff .aif .mp3 .m4a .caf). It is copied into the app home's sounds/ folder, so it survives the original moving, and settings.json `sounds.file` and `sounds.enabled: true` are written. macOS plays all of them; Linux needs ffplay or mpv for mp3 and m4a (paplay and pw-play play wav and aiff); Windows plays wav and mp3. A file that cannot play falls back to Ktrlr's sound and Settings says why. Without path (or null) it goes back to Ktrlr's own sounds and deletes the copy.
@@ -203,7 +214,7 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 
 ## `conversation.switch`
 
-Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.
+Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent is refused unless force is true, which stops its turn; from the pane's Terminal View button the app asks first.
 
 | Argument | Required |
 |---|---|

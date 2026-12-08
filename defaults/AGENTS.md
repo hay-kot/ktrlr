@@ -872,6 +872,11 @@ The main ones:
   swatch_indigo, swatch_violet, swatch_magenta, swatch_pink, swatch_slate; any other theme token
   such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
+  `group.color {kind, id, machine?, color}` (the Color row of a repo or workspace group in the sidebar:
+  kind `repo` with the repo as id, plus its machine unless it is this computer, or kind `workspace` with
+  the workspace id like `local/workspace/homelab`; the same tokens as `session.color`; "" clears it, and
+  the group's letter mark goes back to a neutral tone. The machine of the group keeps it in `kv` namespace
+  `ktrlr.group_color`, so every client of that machine shows it),
   `session.edit {id?}` (Edit session or Edit chat: the name and the tags in one dialog,
   and the remote of a failed create, saved as one update; the row menu's Edit... and
   Shift-F2's rename open it too, and a failed session's menu has Edit beside Retry),

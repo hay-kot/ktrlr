@@ -6977,6 +6977,24 @@ impl AppWindow {
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
+            "group.color" => {
+                let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("group.color needs kind and id") };
+                let color = Self::arg(a, "color").unwrap_or_default();
+                let (machine, key, color) = match crate::sessions::tree::group_color_target(kind, id, Self::arg(a, "machine"), color) {
+                    Ok(target) => target,
+                    Err(e) => return self.fail(e),
+                };
+                crate::daemon::note_group_color(machine.as_deref(), &key, color.as_deref());
+                let mut params = json!({ "ns": crate::daemon::GROUP_COLOR_NS, "key": key, "machine": machine.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE) });
+                let method = match color {
+                    Some(color) => {
+                        params["value"] = json!(color);
+                        "kv.set"
+                    }
+                    None => "kv.delete",
+                };
+                self.daemon_write(method, params, window, cx);
+            }
             "sound.set" => {
                 let dir = mods::app_dir();
                 let previous = self.person.sounds.file.clone();
@@ -12705,8 +12723,8 @@ mod tests {
         draw(cx);
         draw(cx);
         let rows = view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()));
-        let wells = crate::sessions::tree::wells(&rows);
-        assert!(wells.iter().any(|w| w.is_some_and(|w| w.top)), "the repo groups draw wells");
+        let spaced = crate::sessions::tree::spaced_groups(&rows);
+        assert!(spaced.iter().any(|s| *s), "the repo groups get room above them");
         let bounds = |cx: &mut gpui::VisualTestContext, row: &crate::sessions::tree::Row| cx.debug_bounds(Box::leak(format!("sessions-row-{}", row.id.key()).into_boxed_str()));
         let built = |cx: &mut gpui::VisualTestContext| rows.iter().enumerate().filter(|(_, r)| bounds(cx, r).is_some()).map(|(i, _)| i).collect::<Vec<_>>();
         let at_top = built(cx);
@@ -12718,9 +12736,7 @@ mod tests {
         for pair in at_top.windows(2) {
             let (a, b) = (bounds(cx, &rows[pair[0]]).unwrap(), bounds(cx, &rows[pair[1]]).unwrap());
             let step = f32::from(b.bottom() - a.bottom());
-            // A well's room under its last row lies after that row's bottom, so it falls in the next row's step.
-            let end = |i: usize| if wells[i].is_some_and(|w| w.bottom) { super::row_window::WELL_END } else { 0.0 };
-            let want = (super::row_window::row_height(&rows[pair[1]], wells[pair[1]]) - end(pair[1]) + end(pair[0])) * zoom;
+            let want = super::row_window::row_height(&rows[pair[1]], spaced[pair[1]]) * zoom;
             assert!((step - want).abs() < 0.5, "row {} ({:?}) is {step} px, row_height says {want}", pair[1], rows[pair[1]].id);
         }
 
@@ -12731,6 +12747,47 @@ mod tests {
         let at_bottom = built(cx);
         assert!(at_bottom.contains(&(rows.len() - 1)), "scrolled to the end, the last row is built");
         assert!(!at_bottom.contains(&0) && at_bottom.len() < rows.len() / 3, "and the first is not: {at_bottom:?}");
+    }
+
+    /// t-5wkczafk: group and session names start on one edge, and a session's terminals hang one level under its name,
+    /// with or without a colour square ahead of it.
+    #[test]
+    fn a_sessions_terminals_hang_from_its_name_with_or_without_a_colour() {
+        in_own_process_with("terminals_hang_from_the_name", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    #[gpui::test]
+    fn terminals_hang_from_the_name(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("terminals_hang_from_the_name") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":"sessions"}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let session = |id: &str, props: serde_json::Value| json!({"id": id, "name": id, "state": "active", "path": format!("/r/{id}"), "repo": "org/app", "machine": "local", "props": props,
+            "terminals": [{"name": "agent", "role": "agent", "address": format!("{id}a")}, {"name": "shell", "role": "shell", "address": format!("{id}b")}]});
+        crate::daemon::set_sessions_for_test(vec![session("s-1", json!({"ktrlr.color": "swatch_red"})), session("s-2", json!({}))]);
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let rows = view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()));
+        let left = |cx: &mut gpui::VisualTestContext, selector: String| f32::from(cx.debug_bounds(Box::leak(selector.clone().into_boxed_str())).unwrap_or_else(|| panic!("no {selector:?}")).left());
+        let group = rows.iter().find(|r| matches!(r.id, NodeId::Repo { .. })).expect("the repo's group row");
+        let group_name = left(cx, format!("sessions-group-label-{}", group.id.key()));
+        let mut checked = 0;
+        for (i, row) in rows.iter().enumerate() {
+            let NodeId::Session(_) = row.id else { continue };
+            let name = left(cx, format!("sessions-label-{}", row.id.key()));
+            assert!((name - group_name).abs() < 0.5, "{:?}: aligned columns put the session name ({name}) on the group name's edge ({group_name})", row.id);
+            for terminal in rows[i + 1..].iter().take_while(|r| matches!(r.id, NodeId::Terminal { .. })) {
+                let stem = left(cx, format!("sessions-stem-{}", terminal.id.key()));
+                assert!((stem - name).abs() < 0.5, "{:?}: the connector starts at {stem}, the session name at {name}", terminal.id);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 4, "both sessions' terminals: {rows:?}");
     }
 
     #[test]

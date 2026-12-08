@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Sessions and Chats line up in two columns instead of boxes: each repo or workspace group has its letter tile and each session its colour square in the same slot, so every group and session name starts on one edge. Group names are one colour, and each group gets a little room above it.
+- Group colours are back: right-click a repo or workspace group, or use its ⋮, for a Color row. A picked colour fills the group's letter tile; every other tile stays neutral. `group.color` sets it from a command.
+
+### Fixes
+
+- A session's terminals and panes sit one level under its name again, with or without a colour square, instead of under the square.
+- A stopped session's Start button sits evenly beside + and ⋮, without a gap.
+
 ## [0.1.158] - 2026-12-08
 
 ### Features
