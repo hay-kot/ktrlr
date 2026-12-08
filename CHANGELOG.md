@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.161] - 2026-12-08
+
 ### Features
 
-- `ktrl piece rename workflow|workspace <from> <to>` changes a workflow's id or a workspace's folder name and takes everything with it: inbox items and read marks, tags, schedule state, chats, memories and the workspace's Drive documents. It backs up the databases first. It refuses while the workflow has live sessions, or while the workspace has chats you could still resume, and names them.
+- [CLI only] `ktrl piece rename workflow|workspace <from> <to>` changes a workflow's id or a workspace's folder name and takes everything with it: inbox items and read marks, tags, schedule state, chats, memories and the workspace's Drive documents. It backs up the databases first. It refuses while the workflow has live sessions, or while the workspace has chats you could still resume, and names them. Try it: `ktrl piece rename workflow wf-old wf-new`
 
 ### Improvements
 
