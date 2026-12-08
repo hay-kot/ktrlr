@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.166] - 2026-12-08
+
 ### Features
 
 - Settings > Alerts has a Toasts group: how many toasts show at once, how long they stay, and how old a notification can be and still pop up.
