@@ -1736,6 +1736,16 @@ pi runs its tools without asking, so a pi conversation has no Allow and
 Decline, and an extension's dialogs are cancelled. Only one of the two runs at
 a time.
 
+The conversation runs the agent's own official CLI under the person's own
+login, as the terminal does, and reads only that CLI's output: claude's
+stream-json and its own transcript under `~/.claude/projects`, codex's
+app-server events and `thread/resume`, pi's rpc events and `get_messages`.
+ktrlr never reads, stores or passes on an agent's login or subscription token
+(`~/.claude/.credentials.json`, the keychain, `~/.codex/auth.json`, pi's auth
+files), sets no `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, and calls no model
+provider's API itself. What the CLI doesn't print (usage, limits), the view
+doesn't show.
+
 - The pane that shows the session's agent offers "Conversation View" in its
   right-click menu, and the conversation pane offers "Terminal View" there and
   as a button in its header. Either switches the same pane in place; the

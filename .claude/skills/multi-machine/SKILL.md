@@ -77,6 +77,16 @@ Anything written for an agent to read (review feedback, archives, logs, handoff 
 - "Machine" means one thing. Nothing else in the CLI, ops or UI is a server or host (Hive mistake 11: `--server` meant a remote hive host and a Drive server).
 - The CLI, MCP, the app and mods all reach the daemon through the op catalog. `ktrl` serves MCP from the same catalog, so a `machine` input on an op reaches every surface at once. A new surface that calls a store or a service directly is a finding (Hive mistake 5: MCP and the desktop never reached servers).
 
+### 11. An agent runs as its own CLI, under the person's own login
+
+Hayden, 2026-12-07 (t-6wxnoz5v), following T3 Code: ktrlr drives an agent only through its official CLI, spawned on the session's machine under the login that machine's user already has, and reads only that CLI's own output. The full rule, with what each agent reads and writes, is in `.hive/design-docs/2026-12-07-rich-chat-view.md` ("Rule: the agent's own CLI, the person's own login").
+
+- Spawn the CLI (`claude -p --input-format stream-json ...`, `codex app-server`, `pi --mode rpc`) or its TUI in a core terminal. No agent SDK that takes a token from ktrlr.
+- Read its stdout, its own transcript (`~/.claude/projects/<cwd>/<id>.jsonl` on the session's machine) or its own history request (`thread/resume`, `get_messages`). Nothing else.
+- Never read, copy, store or forward an agent's credentials: `~/.claude/.credentials.json`, the macOS keychain entry, `~/.codex/auth.json`, pi's auth files. Never set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` for an agent.
+- Never call a model provider's API from the daemon or the app. A feature that needs what the CLI does not print (usage, rate limits, a model list) shows what the CLI says, or nothing.
+- Why: Anthropic's terms bar subscription OAuth in third-party products (February 2026), and OpenCode removed its Claude Pro/Max login for that reason.
+
 ## Hive's patterns, and where each one is checked
 
 From `.hive/research/hive-remote-machine-mistakes.md`. The numbers in brackets are the checklist sections above.
@@ -122,6 +132,7 @@ For each new or changed op, table, event, config read, path, spawn, create flow 
 4. Is anything machine-specific left unnamed or hidden (7)?
 5. Is agent-facing data written where the agent runs (8)?
 6. Does a call to another machine have a deadline, and does a failure leave nothing half-made (9)?
+7. Does it reach an agent other than through its own CLI and output, or touch an agent's credentials or a model provider's API (11)?
 
 A finding goes on the hc item that owns the commit, with the file and line and the checklist number.
 
