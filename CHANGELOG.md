@@ -10,6 +10,7 @@
 
 ### Improvements
 
+- Each plugin has its own page in Settings, listed under All plugins: its switch, inputs, inboxes and Drive, jobs, and version and source, for one machine at a time with a picker of the machines that have it. All plugins lists each plugin once with where it is on and its problems, and opens its page.
 - Settings' page list is regrouped: App (Setup, Look, Keyboard, Alerts), Machines (Machines, and Config, now called Paths), Core features (Features, Drive), System (Updates, Privacy) and Plugins last.
 
 ## [0.1.166] - 2026-12-08

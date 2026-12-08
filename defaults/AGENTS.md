@@ -3386,28 +3386,32 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   true } } }, "jobs": { "schedule:/Users/me/code/gtm#weekly": false } }`, the top
   level for jobs of no plugin); a hand edit applies live. Deleting a workflow or a
   schedule through an op drops its switch, and `piece rename` moves it. `workflow
-  list` and `schedule list` rows carry `job`, `on` and `new` too. Settings > Plugins
-  lists each plugin's jobs under it with a switch per machine, "Runs on ..." or
+  list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
+  Settings lists its jobs in a table with a switch per machine, "Runs on ..." or
   "Runs on no linked machine", and a "New on <machine>" line for a job no one
-  switched yet. A job added with `plugin add` (an outside folder) starts off too.
+  switched yet; jobs of no plugin are on All plugins. A job added with `plugin add` (an outside folder) starts off too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
   `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection
   is the person's call: an agent's session is refused, and asks the person to run it.
-  Settings > Plugins shows each collection with its plugins on every machine, their
-  problems, and a switch per plugin and machine; it reads and switches, and does not
-  add collections yet. Its Installed group lists installed plugins with their source and
-  Version (a picker of the source's tags: picking one updates or rolls back to it and
-  pins it there), Update and Remove (Remove always asks; Update and a version pick ask
-  when they would stop live chats), and
-  Waiting for trust lists each source with installs waiting, what they add, and Trust
-  and install or Dismiss. Under each group, Inputs lists every input per machine
-  (Edit, a switch for a bool, Use default; a secret opens a masked dialog that sets,
-  replaces or removes it and never shows the value), and Inboxes and Drive folders
-  lists every key per machine with what it points at and its problem, with a picker
-  that points an inbox key at another inbox of that machine or a new one. Each
-  plugin row shows its folder. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
+  Settings has a Plugins group: All plugins, then a page per plugin that is on for a
+  reachable machine or has a problem or a new arrival (Scratch first; the set stays
+  fixed while Settings is open, and an entry that no longer qualifies fades).
+  All plugins shows Waiting for trust (each source with installs waiting, what they
+  add, Trust and install or Dismiss), then each collection, Installed and Built-in
+  with one row per plugin: where it is on, its problem count, and a click to its page.
+  It reads and opens, and does not add collections yet. A plugin's page shows one
+  machine at a time (a picker of the machines that have it; it opens on the first one
+  with a problem, else this computer): its problems, its switch there and where it is
+  on elsewhere, Inputs (Edit, a switch for a bool, Use default; a secret opens a masked
+  dialog that sets, replaces or removes it and never shows the value), Inboxes and
+  Drive (each key with what it points at and its problem, with a picker that points an
+  inbox key at another inbox of that machine or a new one), Jobs, and Version and
+  source (its folder; an installed plugin's source, Version picker of the source's
+  tags, Update and Remove: Remove always asks, Update and a version pick ask when they
+  would stop live chats). `app.settings {"section": "plugin:<id>"}` opens a plugin's
+  page. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
 - **Installed plugins** are read-only copies of one plugin folder from a git
