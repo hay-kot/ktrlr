@@ -523,6 +523,68 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Moves everything of `machine` keyed by the agent workspace `from` to `to`, in one transaction: its chats (their workspace,
+    /// and their path when it is the folder `from_dir`, which the caller renames to `to_dir`), its schedules' states, and the tags on
+    /// the workspace and on its schedules (`<key>#<schedule>`). Refuses a `to` that already holds any of these, so two workspaces'
+    /// rows never merge. Returns how many rows moved.
+    pub fn rename_workspace(&mut self, machine: &str, (from, from_dir): (&str, &str), (to, to_dir): (&str, &str)) -> Result<usize, SessionError> {
+        if from == to {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let held: i64 = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM sessions WHERE machine = ?1 AND kind = 'chat' AND workspace = ?2)
+                  + (SELECT COUNT(*) FROM schedule_state WHERE machine = ?1 AND workspace = ?2)
+                  + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND ((kind = 'workspace' AND target = ?2) OR (kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#')))",
+            params![machine, to],
+            |row| row.get(0),
+        )?;
+        if held > 0 {
+            return Err(SessionError::Conflict(format!("workspace {to:?} already has chats, schedule state or tags; pick another name")));
+        }
+        let mut moved = tx.execute(
+            "UPDATE sessions SET workspace = ?3, path = CASE WHEN path = ?4 THEN ?5 ELSE path END WHERE machine = ?1 AND kind = 'chat' AND workspace = ?2",
+            params![machine, from, to, from_dir, to_dir],
+        )?;
+        moved += tx.execute("UPDATE schedule_state SET workspace = ?3 WHERE machine = ?1 AND workspace = ?2", params![machine, from, to])?;
+        moved += tx.execute("UPDATE item_tags SET target = ?3 WHERE machine = ?1 AND kind = 'workspace' AND target = ?2", params![machine, from, to])?;
+        moved += tx.execute(
+            "UPDATE item_tags SET target = ?3 || substr(target, length(?2) + 1) WHERE machine = ?1 AND kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#'",
+            params![machine, from, to],
+        )?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// Moves everything of `machine` keyed by the workflow id `from` to `to`, in one transaction: the workflow's tags, and the session
+    /// prop `node_prop` (`<workflow>/<node>`) of the sessions its start nodes made, which their live count reads. Refuses a `to` that
+    /// already holds either. Returns how many rows moved.
+    pub fn rename_workflow(&mut self, machine: &str, from: &str, to: &str, node_prop: &str) -> Result<usize, SessionError> {
+        if from == to {
+            return Ok(0);
+        }
+        // The prop name holds a dot, so the JSON path quotes it.
+        let path = format!("$.\"{node_prop}\"");
+        let tx = self.conn.transaction()?;
+        let held: i64 = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND kind = 'workflow' AND target = ?2)
+                  + (SELECT COUNT(*) FROM sessions WHERE machine = ?1 AND substr(json_extract(props, ?3), 1, length(?2) + 1) = ?2 || '/')",
+            params![machine, to, path],
+            |row| row.get(0),
+        )?;
+        if held > 0 {
+            return Err(SessionError::Conflict(format!("workflow {to:?} already has tags or sessions; pick another id")));
+        }
+        let mut moved = tx.execute("UPDATE item_tags SET target = ?3 WHERE machine = ?1 AND kind = 'workflow' AND target = ?2", params![machine, from, to])?;
+        moved += tx.execute(
+            "UPDATE sessions SET props = json_set(props, ?4, ?3 || substr(json_extract(props, ?4), length(?2) + 1))
+             WHERE machine = ?1 AND substr(json_extract(props, ?4), 1, length(?2) + 1) = ?2 || '/'",
+            params![machine, from, to, path],
+        )?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
     /// Marks every session still `creating` as `failed`. A create runs on a thread of the
     /// daemon that started it, so one left from before a restart will never finish.
     pub fn fail_creating(&mut self, now: Timestamp) -> Result<Vec<Session>, SessionError> {
@@ -1280,6 +1342,76 @@ mod tests {
         assert!(store.schedule_state("local", "gtm", "daily").unwrap().is_some() && store.schedule_state("box", "home", "daily").unwrap().is_some());
         store.retain_schedule_states("local", "home", &[]).unwrap();
         assert_eq!(store.schedule_states("local").unwrap().len(), 1);
+    }
+
+    fn chat(id: &str, workspace: &str, path: &str) -> Session {
+        let mut s = session(id, id, State::Active, 1);
+        s.kind = Kind::Chat;
+        s.workspace = Some(workspace.into());
+        s.path = path.into();
+        s
+    }
+
+    fn tags_of(store: &SessionStore, kind: ItemKind) -> Vec<String> {
+        store.tagged(kind).unwrap().into_iter().map(|(machine, target, _)| format!("{machine}:{target}")).collect()
+    }
+
+    #[test]
+    fn renaming_a_workspace_moves_its_chats_schedule_state_and_tags_and_nothing_else() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        for s in [chat("s-a", "home", "/w/home"), chat("s-b", "homes", "/w/homes")] {
+            store.save(&s).unwrap();
+        }
+        for state in [ScheduleState::new("local", "home", "daily", 1), ScheduleState::new("local", "homes", "daily", 1), ScheduleState::new("box", "home", "daily", 1)] {
+            store.save_schedule_state(&state).unwrap();
+        }
+        let tag = TagChanges { add: vec!["x".into()], remove: vec![] };
+        for key in [("local", ItemKind::Workspace, "home"), ("local", ItemKind::Schedule, "home#daily"), ("local", ItemKind::Schedule, "homes#daily"), ("box", ItemKind::Workspace, "home")] {
+            store.edit_item_tags(key, &tag).unwrap();
+        }
+
+        assert_eq!(store.rename_workspace("local", ("home", "/w/home"), ("lab", "/w/lab")).unwrap(), 4);
+        let moved = store.get("s-a").unwrap();
+        assert_eq!((moved.workspace.as_deref(), moved.path.as_str()), (Some("lab"), "/w/lab"));
+        assert_eq!(store.get("s-b").unwrap().workspace.as_deref(), Some("homes"), "a workspace whose key only starts the same stays");
+        let states: Vec<(String, String)> = store.schedule_states("local").unwrap().into_iter().map(|s| (s.workspace, s.schedule_id)).collect();
+        assert_eq!(states, [("homes".into(), "daily".into()), ("lab".into(), "daily".into())]);
+        assert!(store.schedule_state("box", "home", "daily").unwrap().is_some(), "another machine's state stays");
+        assert_eq!(tags_of(&store, ItemKind::Workspace), ["box:home", "local:lab"]);
+        assert_eq!(tags_of(&store, ItemKind::Schedule), ["local:homes#daily", "local:lab#daily"]);
+
+        assert!(matches!(store.rename_workspace("local", ("lab", "/w/lab"), ("homes", "/w/homes")), Err(SessionError::Conflict(_))), "a target with state is refused");
+        assert_eq!(store.get("s-a").unwrap().workspace.as_deref(), Some("lab"), "a refused rename changes nothing");
+        assert_eq!(store.rename_workspace("local", ("lab", "/w/lab"), ("lab", "/w/lab")).unwrap(), 0);
+    }
+
+    #[test]
+    fn renaming_a_workflow_moves_its_tags_and_its_start_sessions_node_prop() {
+        const PROP: &str = "ktrlr.workflow";
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let started = |id: &str, node: &str| {
+            let mut s = session(id, id, State::Active, 1);
+            s.props.insert(PROP.into(), Value::String(node.into()));
+            s.props.insert("other".into(), Value::String("ci/triage".into()));
+            s
+        };
+        for s in [started("s-a", "ci/triage"), started("s-b", "cio/triage"), session("s-c", "c", State::Active, 1)] {
+            store.save(&s).unwrap();
+        }
+        let tag = TagChanges { add: vec!["x".into()], remove: vec![] };
+        for key in [("local", ItemKind::Workflow, "ci"), ("local", ItemKind::Workflow, "cio")] {
+            store.edit_item_tags(key, &tag).unwrap();
+        }
+
+        assert_eq!(store.rename_workflow("local", "ci", "builds", PROP).unwrap(), 2);
+        let moved = store.get("s-a").unwrap();
+        assert_eq!((moved.props[PROP].as_str(), moved.props["other"].as_str()), (Some("builds/triage"), Some("ci/triage")), "only the node prop changes");
+        assert_eq!(store.get("s-b").unwrap().props[PROP], "cio/triage", "a workflow whose id only starts the same stays");
+        assert!(store.get("s-c").unwrap().props.is_empty());
+        assert_eq!(tags_of(&store, ItemKind::Workflow), ["local:builds", "local:cio"]);
+
+        assert!(matches!(store.rename_workflow("local", "builds", "cio", PROP), Err(SessionError::Conflict(_))), "a target with state is refused");
+        assert_eq!(store.rename_workflow("local", "builds", "builds", PROP).unwrap(), 0);
     }
 
     #[test]
