@@ -249,27 +249,34 @@ export function SharedPage(props: { slug: string }) {
                   sha256={doc().sha256}
                   onDocumentChanged={() => void load(props.slug)}
                 >
-                  <Reader
-                    kind={doc().kind}
-                    content={doc().content}
-                    frameUrl={doc().frame_url}
-                    path={doc().name}
-                    siblings={new Map()}
-                    head={
-                      <header class="reader-head">
-                        <p class="label">shared{doc().owner ? ` by ${doc().owner}` : ""}</p>
-                        <p class="reader-path" id="reader-path">
-                          {doc().title || doc().name}
-                        </p>
-                        <p class="reader-meta">
-                          <Show when={doc().title}>
-                            <span>{doc().name}</span>
-                          </Show>
-                          <span>updated {when(doc().updated_at)}</span>
-                        </p>
-                      </header>
-                    }
-                  />
+                  {(comment) => (
+                    <Reader
+                      kind={doc().kind}
+                      content={doc().content}
+                      frameUrl={doc().frame_url}
+                      path={doc().name}
+                      siblings={new Map()}
+                      head={
+                        <header class="reader-head">
+                          <div class="reader-head-row">
+                            <div class="reader-head-text">
+                              <p class="label">shared{doc().owner ? ` by ${doc().owner}` : ""}</p>
+                              <p class="reader-path" id="reader-path">
+                                {doc().title || doc().name}
+                              </p>
+                              <p class="reader-meta">
+                                <Show when={doc().title}>
+                                  <span>{doc().name}</span>
+                                </Show>
+                                <span>updated {when(doc().updated_at)}</span>
+                              </p>
+                            </div>
+                            {comment()}
+                          </div>
+                        </header>
+                      }
+                    />
+                  )}
                 </Commented>
               )}
             </Match>

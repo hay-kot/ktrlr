@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { type Document, type DocumentBody, type Share, api } from "../api";
 import type { Siblings } from "../markdown/links";
@@ -297,14 +298,16 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
                         sha256={body().document.sha256}
                         onDocumentChanged={() => void load(body().document.id)}
                       >
-                        <Reader
-                          kind={body().document.kind}
-                          content={body().content}
-                          frameUrl={body().frame_url}
-                          path={body().document.path}
-                          siblings={siblings()}
-                          head={<OwnerHead document={body().document} />}
-                        />
+                        {(comment) => (
+                          <Reader
+                            kind={body().document.kind}
+                            content={body().content}
+                            frameUrl={body().frame_url}
+                            path={body().document.path}
+                            siblings={siblings()}
+                            head={<OwnerHead document={body().document} comment={comment} />}
+                          />
+                        )}
                       </Commented>
                     )}
                   </Match>
@@ -321,7 +324,7 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
   );
 }
 
-function OwnerHead(props: { document: Document }) {
+function OwnerHead(props: { document: Document; comment: () => JSX.Element }) {
   return (
     <header class="reader-head">
       <div class="reader-head-row">
@@ -337,6 +340,7 @@ function OwnerHead(props: { document: Document }) {
             <span>updated {when(props.document.updated_at)}</span>
           </p>
         </div>
+        {props.comment()}
         <ShareControl document={props.document} />
       </div>
     </header>

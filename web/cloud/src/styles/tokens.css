@@ -41,7 +41,6 @@
   --paper: #ffffff;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --col: 1180px;
   --pad: clamp(20px, 3vw, 32px);
   --list-width: 280px;
 }

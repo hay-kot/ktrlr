@@ -75,39 +75,16 @@ p {
   flex-direction: column;
 }
 
-/* Bands run edge to edge; the column keeps its side lines, so the page reads
-   as one ruled sheet, like the site. */
+/* The app fills the window (Hayden, t-xl8k5h71): the list and the comments stand at its edges and the reader takes
+   the rest. Only the document's text keeps a reading width, inside the reader. */
 .band {
   border-bottom: 1px solid var(--line);
   overflow-x: clip;
 }
 .wrap {
-  max-width: var(--col);
-  margin: 0 auto;
-  border-left: 1px solid var(--line);
-  border-right: 1px solid var(--line);
+  width: 100%;
   background: var(--app);
   position: relative;
-}
-/* Small crosses where the column lines meet a band rule. */
-.body-band > .wrap::before,
-.body-band > .wrap::after {
-  content: "";
-  position: absolute;
-  top: -6px;
-  width: 11px;
-  height: 11px;
-  background:
-    linear-gradient(var(--dim), var(--dim)) center / 1px 100% no-repeat,
-    linear-gradient(var(--dim), var(--dim)) center / 100% 1px no-repeat;
-  z-index: 2;
-  pointer-events: none;
-}
-.body-band > .wrap::before {
-  left: -6px;
-}
-.body-band > .wrap::after {
-  right: -6px;
 }
 
 .bar-band {

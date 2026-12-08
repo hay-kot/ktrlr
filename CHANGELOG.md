@@ -11,6 +11,10 @@
 - Icons in a plugin's mods draw again. A plugin mod's `mods/<name>/...` asset paths, and its own view icon, now read from the plugin's folder.
 - A workflow copied into a plugin no longer delivers its script items a second time when it takes over from the original. The copy finds the items the original made, and an item that ends leaves the inbox whichever of the two delivered it.
 
+### Improvements
+
+- Ktrlr Cloud uses the whole window: the document list and the comments stand at its edges and the document takes the rest, with its text kept at a reading width. The comments column shows only once a document has comments; start one with Comment in the document's header, next to Share, or select text as before.
+
 ## [0.1.164] - 2026-12-08
 
 ### Features

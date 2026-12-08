@@ -12,6 +12,7 @@ import {
 import { follow } from "../router";
 import { quoteRects, selectionAnchor } from "./anchor";
 import { callFrame, parseFrameMessage, showInFrame } from "./frame";
+import { railShown } from "./rail";
 import { ThreadCard, composerKeys } from "./ThreadCard";
 
 const CARD_GAP = 8;
@@ -37,7 +38,8 @@ export function Commented(props: {
   at: ThreadsAt;
   sha256: string;
   onDocumentChanged: () => void;
-  children: JSX.Element;
+  /** The document, given the control that starts a comment on the whole of it, for its header. */
+  children: (commentControl: () => JSX.Element) => JSX.Element;
 }) {
   const [list, setList] = createSignal<ThreadList | undefined>(undefined);
   const [loadError, setLoadError] = createSignal("");
@@ -80,6 +82,14 @@ export function Commented(props: {
   const viewer = () => list()?.viewer ?? { is_owner: false, can_comment: false };
   const signInHref = () =>
     "link" in props.at ? `/sign-in?next=${encodeURIComponent(`/s/${props.at.link}`)}` : null;
+  const writingOnDocument = () => !!composer() && !composer()!.anchor;
+  const shown = () =>
+    railShown({
+      loaded: !!list(),
+      threads: threads().length,
+      writingOnDocument: writingOnDocument(),
+      notice: closed() || !!loadError(),
+    });
 
   let loading = 0;
   const reload = async () => {
@@ -372,11 +382,36 @@ export function Commented(props: {
     </form>
   );
 
+  const commentControl = () => (
+    <Show
+      when={viewer().can_comment}
+      fallback={
+        <Show when={list() && !viewer().account && signInHref()}>
+          {(href) => (
+            <a class="head-sign-in" href={href()} onClick={(e) => follow(e, href())}>
+              Sign in to comment
+            </a>
+          )}
+        </Show>
+      }
+    >
+      <button
+        type="button"
+        class="quiet head-comment"
+        disabled={writingOnDocument()}
+        title={writingOnDocument() ? "A comment on the document is open beside it" : undefined}
+        onClick={() => startComposer({ top: 0, left: 0 })}
+      >
+        Comment
+      </button>
+    </Show>
+  );
+
   return (
-    <div class="commented">
+    <div class={{ commented: true, "has-rail": shown() }}>
       <div class="commented-frame" ref={(el) => (frame = el)}>
         <div class="commented-doc" ref={(el) => (doc = el)} onClick={onDocClick}>
-          {props.children}
+          {props.children(commentControl)}
         </div>
         <div class="thread-marks" aria-hidden="true">
           <For each={marks()} keyed={(m) => m.id}>
@@ -414,7 +449,7 @@ export function Commented(props: {
         <Show when={composer()?.anchor}>{composerForm(true)}</Show>
       </div>
 
-      <aside class="rail" aria-label="Comments">
+      <aside class="rail" aria-label="Comments" hidden={!shown()}>
         <div class="rail-head">
           <p class="label">comments</p>
           <Show when={list()}>
@@ -435,48 +470,13 @@ export function Commented(props: {
             {loadError()}
           </p>
         </Show>
-        <Show
-          when={viewer().can_comment}
-          fallback={
-            <Show when={list() && !viewer().account && signInHref()}>
-              {(href) => (
-                <p class="fine rail-sign-in">
-                  <a href={href()} onClick={(e) => follow(e, href())}>
-                    Sign in
-                  </a>{" "}
-                  to comment.
-                </p>
-              )}
-            </Show>
-          }
-        >
-          <Show
-            when={composer() && !composer()!.anchor}
-            fallback={
-              <div class="rail-actions">
-                <button
-                  type="button"
-                  class="quiet small"
-                  onClick={() => startComposer({ top: 0, left: 0 })}
-                >
-                  Comment on the document
-                </button>
-                <span class="fine">or select text to comment on it.</span>
-              </div>
-            }
-          >
-            {composerForm(false)}
-          </Show>
-        </Show>
+        <Show when={writingOnDocument()}>{composerForm(false)}</Show>
 
         <div class="rail-open" ref={(el) => (openBox = el)}>
           <For each={open()} keyed={(t) => t.id}>
             {card}
           </For>
         </div>
-        <Show when={list() && !threads().length}>
-          <p class="fine rail-empty">No comments yet.</p>
-        </Show>
         <Show when={general().length}>
           <section class="rail-section">
             <h2 class="rail-title">General</h2>

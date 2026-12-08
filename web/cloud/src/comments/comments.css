@@ -21,16 +21,18 @@
   margin: 0 auto;
   min-width: 0;
 }
-/* Wide enough for both: the rail stands beside the document and its open threads line up with their text. */
+/* A shared HTML page brings its own measure, so it takes the reader's whole width. */
+.commented-frame:has(.html-frame) {
+  max-width: none;
+}
+/* Wide enough for both, and the document has comments: the rail stands at the reader's right edge, its open threads
+   level with their text, and the document stays centred in the rest. */
 @container (min-width: 760px) {
-  .commented {
+  .commented.has-rail {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 300px;
     gap: 32px;
     align-items: start;
-  }
-  .commented-frame {
-    margin: 0;
   }
 }
 
@@ -128,6 +130,9 @@
 }
 
 /* The rail. */
+.rail[hidden] {
+  display: none;
+}
 .rail {
   display: flex;
   flex-direction: column;
@@ -150,26 +155,19 @@
   font: 12px var(--mono);
   color: var(--dim);
 }
-.rail-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-.rail-actions .quiet {
+/* Beside Share in the document's header: a comment on the whole document, or the way to sign in for one. */
+.head-comment {
+  flex: none;
   border-color: var(--line-strong);
 }
-.rail-actions .fine,
-.rail-sign-in,
-.rail-empty {
-  margin: 0;
-  font-size: 13px;
-}
-.rail-sign-in a {
+.head-sign-in {
+  flex: none;
+  align-self: center;
+  font: 12px var(--mono);
   color: var(--amber-deep);
 }
 @media (prefers-color-scheme: dark) {
-  .rail-sign-in a {
+  .head-sign-in {
     color: var(--amber);
   }
 }
