@@ -23,8 +23,23 @@ notes-check version:
 
 check: test
 
+# Each session checkout is its own clone, and git keeps merge drivers and the
+# hooks path in the clone's config, so the recipes every session runs set
+# them: the CHANGELOG.md driver keeps [Unreleased] lines out of a release a
+# rebase passes over, and the pre-push hook refuses one that got there anyway.
+# A hooks path someone already set is left alone.
+[private]
+[unix]
+git-setup:
+    @git config merge.changelog.driver 'bun "{{justfile_directory()}}/scripts/changelog.ts" merge %O %A %B'
+    @[ -n "$(git config core.hooksPath)" ] || git config core.hooksPath .githooks
+
+[private]
+[windows]
+git-setup:
+
 # Any cargo command under the build caps: `just cargo test -p ktrlr-daemon`.
-cargo *args:
+cargo *args: git-setup
     {{cargo}} {{args}}
 
 notices:
@@ -84,7 +99,7 @@ pre-release: test docs-check
     fi
     echo "review: the mod guide (defaults/AGENTS.md), README.md and docs/ describe the changes above."
 
-build:
+build: git-setup
     {{cargo}} build --locked --workspace
 
 # A PNG of the running window, read back from the app (starts a scratch one if needed).
@@ -115,7 +130,7 @@ test-base *args:
     {{nice}} bash scripts/test-base {{args}}
 
 [linux]
-test:
+test: git-setup
     bun install --frozen-lockfile
     bun run test:scripts
     {{cargo}} test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}} {{lib_pkgs}}
@@ -125,7 +140,7 @@ test:
 # Windows and predate the fork.
 [macos]
 [windows]
-test:
+test: git-setup
     bun install --frozen-lockfile
     bun run test:scripts
     {{cargo}} test --locked -p ktrlr {{ktrl_pkgs}} {{lib_pkgs}}

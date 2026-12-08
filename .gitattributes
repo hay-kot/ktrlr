@@ -2,3 +2,5 @@
 # shell scripts read files as committed. Terminal captures keep their CRLF bytes.
 * text=auto eol=lf
 *.bin -text
+# Keeps [Unreleased] lines out of a release that a rebase passes over (scripts/changelog.ts).
+CHANGELOG.md merge=changelog
