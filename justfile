@@ -132,6 +132,7 @@ test-base *args:
 [linux]
 test: git-setup
     bun install --frozen-lockfile
+    bun install --frozen-lockfile --cwd web/cloud
     bun run test:scripts
     {{cargo}} test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}} {{lib_pkgs}}
     {{nice}} bash scripts/test-base
@@ -142,6 +143,7 @@ test: git-setup
 [windows]
 test: git-setup
     bun install --frozen-lockfile
+    bun install --frozen-lockfile --cwd web/cloud
     bun run test:scripts
     {{cargo}} test --locked -p ktrlr {{ktrl_pkgs}} {{lib_pkgs}}
 

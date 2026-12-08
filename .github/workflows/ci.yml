@@ -191,6 +191,7 @@ jobs:
         if: matrix.platform == 'linux-x86_64'
         run: |
           bun install --frozen-lockfile
+          bun install --frozen-lockfile --cwd web/cloud
           bun run test:scripts
       - name: Check documentation
         if: matrix.platform == 'linux-x86_64'
