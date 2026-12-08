@@ -20337,6 +20337,288 @@
       "toolset": "plugins"
     },
     {
+      "effect": "read",
+      "guidance": "A plugin's plugin.yaml declares inboxes and Drive folders by key; its workflows deliver with `inbox: $inbox.<key>` and its processes get `KTRLR_INBOX_<KEY>` and `KTRLR_DRIVE_<KEY>`. Each machine binds the keys of an enabled plugin itself: an inbox key takes over the inbox with the same title in a folder of that name when exactly one is free (adopted: true, its items stay), else it makes one. target is null while a key is unbound; problem says why a key does not work (two inboxes could be it, or the bound inbox was deleted). The list merges every linked machine. machine and plugin narrow it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's bindings: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plugin": {
+            "description": "Only this plugin's bindings.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "BindingListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_binding.list",
+      "output_schema": {
+        "$defs": {
+          "BindingRow": {
+            "description": "One key of a plugin's `inboxes` or `drive` on one machine.",
+            "properties": {
+              "adopted": {
+                "description": "The key took over an inbox that was there before, with its items.",
+                "type": "boolean"
+              },
+              "binding": {
+                "description": "`inbox.<key>` or `drive.<key>`, as `$inbox.<key>` and `KTRLR_DRIVE_<KEY>` name it.",
+                "type": "string"
+              },
+              "label": {
+                "default": null,
+                "description": "The inbox's title, or the Drive folder's path on the machine. Null when the target is gone or unbound.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "problem": {
+                "description": "Why the key does not work on the machine. Absent when it does.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {
+                "default": null,
+                "description": "What it points at on the machine: an inbox id (`in-3k9x0abq`), or a Drive folder `<project>/<path>`. Null while the key is\nunbound: its plugin is disabled there, or two inboxes could be it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "machine",
+              "plugin",
+              "binding",
+              "adopted"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "bindings": {
+            "description": "Local bindings first, then each linked machine's, each sorted by plugin and binding.",
+            "items": {
+              "$ref": "#/$defs/BindingRow"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bindings"
+        ],
+        "title": "BindingListOut",
+        "type": "object"
+      },
+      "summary": "List what each plugin's inbox and Drive keys point at on every machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "With to, the key takes over that inbox of the machine, with its items and unread marks: use it to pick between two candidates, or to move a key whose inbox was deleted. Without to, the machine makes a new inbox with the title and folder plugin.yaml gives. The binding is per machine; the plugin's files do not change. Refused for a key the plugin does not declare and for an inbox another key holds.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "binding": {
+            "description": "The key: `inbox.<key>`, as plugin_binding.list shows it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose binding changes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin.list shows it.",
+            "type": "string"
+          },
+          "to": {
+            "description": "An inbox of that machine to point the key at (`in-3k9x0abq`). Without it, a new inbox is made with the title and folder plugin.yaml gives.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "plugin",
+          "binding"
+        ],
+        "title": "BindingSetIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_binding.set",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One key of a plugin's `inboxes` or `drive` on one machine.",
+        "properties": {
+          "adopted": {
+            "description": "The key took over an inbox that was there before, with its items.",
+            "type": "boolean"
+          },
+          "binding": {
+            "description": "`inbox.<key>` or `drive.<key>`, as `$inbox.<key>` and `KTRLR_DRIVE_<KEY>` name it.",
+            "type": "string"
+          },
+          "label": {
+            "default": null,
+            "description": "The inbox's title, or the Drive folder's path on the machine. Null when the target is gone or unbound.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "problem": {
+            "description": "Why the key does not work on the machine. Absent when it does.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "default": null,
+            "description": "What it points at on the machine: an inbox id (`in-3k9x0abq`), or a Drive folder `<project>/<path>`. Null while the key is\nunbound: its plugin is disabled there, or two inboxes could be it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "plugin",
+          "binding",
+          "adopted"
+        ],
+        "title": "BindingRow",
+        "type": "object"
+      },
+      "summary": "Point a plugin's inbox key at an inbox of a machine, or at a new one",
+      "toolset": "plugins"
+    },
+    {
       "effect": "write",
       "guidance": "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
       "input_schema": {
@@ -20679,6 +20961,285 @@
         "type": "object"
       },
       "summary": "Stop loading a plugin collection on a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "Inputs are what a plugin's plugin.yaml declares under `inputs`; processes of the plugin get them as `KTRLR_INPUT_<KEY>`. value is the machine's own (plugins.json), null when the default applies. A secret never shows a value: set says whether the machine stores one. The list merges every linked machine. machine and plugin narrow it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's inputs. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plugin": {
+            "description": "Only this plugin's inputs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "InputListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_input.list",
+      "output_schema": {
+        "$defs": {
+          "InputRow": {
+            "description": "One input of a plugin on one machine.",
+            "properties": {
+              "default": {
+                "default": null,
+                "description": "plugin.yaml's default. Null for a secret."
+              },
+              "env": {
+                "description": "The env name processes of the plugin get it under.",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "set": {
+                "description": "Whether the input has a value on the machine: its own, a default, or for a secret a stored one.",
+                "type": "boolean"
+              },
+              "title": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "string, number, bool, cron or secret.",
+                "type": "string"
+              },
+              "value": {
+                "default": null,
+                "description": "The machine's own value, from its plugins.json. Null when it has none (the default applies) and always for a secret."
+              }
+            },
+            "required": [
+              "machine",
+              "plugin",
+              "key",
+              "type",
+              "set",
+              "env"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "#/$defs/InputRow"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "inputs"
+        ],
+        "title": "InputListOut",
+        "type": "object"
+      },
+      "summary": "List the inputs of each plugin with each machine's value",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, and for a secret: the person sets those with ktrl plugin secret set.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "key": {
+            "description": "The input's key, as plugin.yaml declares it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose value changes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin.list shows it.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value, of the input's type. Absent: drop the machine's value, so the default applies. On the command line a number or\ntrue/false reads as one; anything else is text."
+          }
+        },
+        "required": [
+          "plugin",
+          "key"
+        ],
+        "title": "InputSetIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_input.set",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One input of a plugin on one machine.",
+        "properties": {
+          "default": {
+            "default": null,
+            "description": "plugin.yaml's default. Null for a secret."
+          },
+          "env": {
+            "description": "The env name processes of the plugin get it under.",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "set": {
+            "description": "Whether the input has a value on the machine: its own, a default, or for a secret a stored one.",
+            "type": "boolean"
+          },
+          "title": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "description": "string, number, bool, cron or secret.",
+            "type": "string"
+          },
+          "value": {
+            "default": null,
+            "description": "The machine's own value, from its plugins.json. Null when it has none (the default applies) and always for a secret."
+          }
+        },
+        "required": [
+          "machine",
+          "plugin",
+          "key",
+          "type",
+          "set",
+          "env"
+        ],
+        "title": "InputRow",
+        "type": "object"
+      },
+      "summary": "Set or clear a plugin's input on a machine",
       "toolset": "plugins"
     },
     {

@@ -160,6 +160,11 @@ pub(crate) fn bindable(inner: &Inner) -> Vec<Bindable> {
         .collect()
 }
 
+/// The load problem of one piece of a plugin, such as a binding (`binding:inbox.alerts`).
+pub(crate) fn piece_problem(inner: &Inner, plugin: &str, piece: &str) -> Option<String> {
+    lock(&inner.plugins.view).piece_problems.get(&(plugin.to_owned(), piece.to_owned())).cloned()
+}
+
 /// This machine's values of a plugin's non-secret inputs, as `plugins.json` holds them.
 pub(crate) fn input_values(inner: &Inner, plugin: &str) -> BTreeMap<String, Value> {
     lock(&inner.plugins.view).switches.plugins.get(plugin).map(|switch| switch.inputs.clone()).unwrap_or_default()
@@ -826,6 +831,18 @@ fn edit_state_file(config_home: &Path, edit: impl FnOnce(&mut Value)) -> Result<
     std::fs::create_dir_all(config_home).map_err(|e| refuse(format!("cannot create {}: {e}", config_home.display())))?;
     let staged = config_home.join(format!("{STATE_FILE}.tmp"));
     std::fs::write(&staged, text).and_then(|()| std::fs::rename(&staged, &path)).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
+}
+
+/// Writes `plugins.<plugin>.inputs.<key>`, or with `None` removes it, keeping every other entry of the file.
+pub(crate) fn write_input(config_home: &Path, plugin: &str, key: &str, value: Option<Value>) -> Result<(), RpcError> {
+    edit_state_file(config_home, |document| match value {
+        Some(value) => document["plugins"][plugin]["inputs"][key] = value,
+        None => {
+            if let Some(inputs) = document.get_mut("plugins").and_then(|plugins| plugins.get_mut(plugin)).and_then(|switch| switch.get_mut("inputs")).and_then(Value::as_object_mut) {
+                inputs.remove(key);
+            }
+        }
+    })
 }
 
 pub(crate) fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Result<(), RpcError> {

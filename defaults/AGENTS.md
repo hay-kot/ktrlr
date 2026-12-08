@@ -3380,7 +3380,17 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (`{ "plugins": { "homelab": { "inputs": { "gitea_repo": "me/infra" } } } }`, a hand
   edit applies live), else the default. The node's own `env` wins. A bound inbox
   that is deleted is not made again: it shows as a `piece` problem
-  `binding:inbox.<key>` on the plugin.
+  `binding:inbox.<key>` on the plugin. `ktrl plugin binding list [--machine box]
+  [--plugin p]` shows each key (`inbox.alerts`, `drive.notes`) on every machine with
+  `target` (the inbox id or `<project>/<path>`; null while unbound), `label`,
+  `adopted` and `problem`. `ktrl plugin binding set <plugin> inbox.<key> [--to <inbox>]
+  [--machine box]` points the key at an inbox of that machine (it takes over its
+  items), or without `--to` at a new one. `ktrl plugin input list [--machine box]
+  [--plugin p]` shows each input with `type`, `default`, the machine's `value` and
+  `set` (for a secret only whether one is stored). `ktrl plugin input set <plugin>
+  <key> [<value>] [--machine box]` writes the machine's value (a number or
+  true/false reads as one, a string input takes it as text); without a value the
+  default applies again. Secrets are refused there.
 - **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
   (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
   keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS

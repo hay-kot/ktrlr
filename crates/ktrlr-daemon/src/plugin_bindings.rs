@@ -12,11 +12,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ::plugins::{DriveSpec, InboxSpec};
+use ::plugins::{DriveSpec, InboxSpec, InputType};
+use ktrlr_ops::agent::plugin_bindings::{BindingListIn, BindingListOut, BindingRow, BindingSetIn, InputListIn, InputListOut, InputRow, InputSetIn, PluginBindingList, PluginBindingSet, PluginInputList, PluginInputSet};
+use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
+use serde_json::Value;
 
 use crate::plugin_db::Binding;
 use crate::plugins::{self, Bindable};
-use crate::{Inner, lock};
+use crate::{Inner, Router, lock};
 
 pub(crate) const INBOX: &str = "inbox";
 pub(crate) const DRIVE: &str = "drive";
@@ -174,9 +178,9 @@ fn env_key(key: &str) -> String {
     key.to_ascii_uppercase()
 }
 
-fn input_text(value: &serde_json::Value) -> String {
+fn input_text(value: &Value) -> String {
     match value {
-        serde_json::Value::String(text) => text.clone(),
+        Value::String(text) => text.clone(),
         other => other.to_string(),
     }
 }
@@ -207,4 +211,163 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
         }
     }
     Some((env, found.folder))
+}
+
+// ---- Ops ----------------------------------------------------------------------------------------------------------------------
+
+fn this_machine(machine: &str) -> Result<(), RpcError> {
+    if machine != LOCAL {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"));
+    }
+    Ok(())
+}
+
+fn not_found(plugin: &str) -> RpcError {
+    RpcError::new(ErrorKind::NotFound, format!("no plugin {plugin:?} that loads on this machine; nothing changed")).hint("ktrl plugin list shows the plugins and their problems")
+}
+
+fn find_plugin(inner: &Inner, plugin: &str) -> Result<Bindable, RpcError> {
+    plugins::bindable(inner).into_iter().find(|candidate| candidate.name == plugin).ok_or_else(|| not_found(plugin))
+}
+
+fn binding_row(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, bindings: &[Binding], inboxes: &[::inbox::InboxRecord]) -> BindingRow {
+    let bound = bindings.iter().find(|binding| binding.plugin == plugin.name && binding.kind == kind && binding.key == key);
+    let label = bound.and_then(|binding| match kind {
+        INBOX => inboxes.iter().find(|inbox| inbox.id == binding.target).map(|inbox| inbox.title.clone()),
+        _ => Some(drive_folder(inner, &binding.target).to_string_lossy().into_owned()),
+    });
+    let problem = plugins::piece_problem(inner, &plugin.name, &piece(kind, key)).or_else(|| (bound.is_none() && !plugin.enabled).then(|| format!("plugin {} is disabled on this machine, so the key is not bound here", plugin.name)));
+    BindingRow {
+        machine: LOCAL.to_owned(),
+        plugin: plugin.name.clone(),
+        binding: format!("{kind}.{key}"),
+        target: bound.map(|binding| binding.target.clone()),
+        label,
+        adopted: bound.is_some_and(|binding| binding.adopted),
+        problem,
+    }
+}
+
+fn binding_rows(inner: &Inner, wanted: Option<&str>) -> Vec<BindingRow> {
+    let bindings = plugins::with_db(inner, |db| db.bindings()).unwrap_or_default();
+    let inboxes = crate::inbox::inboxes_and_folders(&inner.state()).map(|(inboxes, _)| inboxes).unwrap_or_default();
+    let mut rows = Vec::new();
+    for plugin in plugins::bindable(inner).iter().filter(|plugin| wanted.is_none_or(|name| name == plugin.name)) {
+        rows.extend(plugin.provides.inboxes.iter().map(|spec| binding_row(inner, plugin, INBOX, &spec.key, &bindings, &inboxes)));
+        rows.extend(plugin.provides.drive.iter().map(|spec| binding_row(inner, plugin, DRIVE, &spec.key, &bindings, &inboxes)));
+    }
+    rows.sort_by(|a, b| (&a.plugin, &a.binding).cmp(&(&b.plugin, &b.binding)));
+    rows
+}
+
+fn list_bindings(inner: &Arc<Inner>, input: &BindingListIn) -> Result<BindingListOut, RpcError> {
+    if let Some(machine) = input.machine.as_deref() {
+        this_machine(machine)?;
+    }
+    Ok(BindingListOut { bindings: binding_rows(inner, input.plugin.as_deref()), machines: Vec::new() })
+}
+
+fn set_binding(inner: &Arc<Inner>, input: &BindingSetIn) -> Result<BindingRow, RpcError> {
+    this_machine(&input.machine)?;
+    let name = input.plugin.trim();
+    let key = input.binding.trim().trim_start_matches("inbox.");
+    let plugin = find_plugin(inner, name)?;
+    let spec = plugin.provides.inbox(key).cloned().ok_or_else(|| {
+        let declared: Vec<String> = plugin.provides.inboxes.iter().map(|inbox| format!("inbox.{}", inbox.key)).collect();
+        RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} declares no inbox {key:?}; it has {}; nothing changed", if declared.is_empty() { "none".to_owned() } else { declared.join(", ") }))
+            .hint("declare it in the plugin's plugin.yaml: inboxes: [{ key, title, folder }]")
+    })?;
+    {
+        let _turn = lock(&inner.plugins.binding_turn);
+        let bindings = plugins::with_db(inner, |db| db.bindings()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read plugins.db: {e}")))?;
+        let (target, adopted) = match input.to.as_deref().map(|to| to.trim().rsplit_once('/').map_or(to.trim(), |(_, id)| id).to_owned()) {
+            Some(to) => {
+                if !inner.state().inbox.has_inbox(&to) {
+                    return Err(RpcError::new(ErrorKind::NotFound, format!("no inbox {to:?} on this machine; nothing changed")).hint("inbox.list shows the inboxes"));
+                }
+                if let Some(holder) = bindings.iter().find(|binding| binding.kind == INBOX && binding.target == to && !(binding.plugin == name && binding.key == key)) {
+                    return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {to} is bound to inbox.{} of plugin {}; nothing changed", holder.key, holder.plugin)).hint("an inbox takes one key: bind the other key elsewhere first"));
+                }
+                (to, true)
+            }
+            None => (crate::inbox::make_inbox(&mut inner.state(), &spec.title, spec.folder.as_deref()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot make the inbox: {e}; nothing changed")))?, false),
+        };
+        plugins::with_db(inner, |db| db.set_binding(name, INBOX, key, &target, adopted)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}")))?;
+    }
+    reconcile(inner);
+    binding_rows(inner, Some(name)).into_iter().find(|row| row.binding == format!("inbox.{key}")).ok_or_else(|| not_found(name))
+}
+
+fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
+    let secrets = ::plugins::secrets::Secrets::new(&inner.options.paths.data_home);
+    let mut rows = Vec::new();
+    for plugin in plugins::bindable(inner).iter().filter(|plugin| wanted.is_none_or(|name| name == plugin.name)) {
+        let values = plugins::input_values(inner, &plugin.name);
+        let stored = secrets.names(&plugin.name).unwrap_or_default();
+        for input in plugin.provides.inputs.values() {
+            let secret = input.kind == InputType::Secret;
+            let value = if secret { Value::Null } else { values.get(&input.key).cloned().unwrap_or(Value::Null) };
+            let set = if secret { stored.contains(&input.key) } else { !value.is_null() || input.default.is_some() };
+            rows.push(InputRow {
+                machine: LOCAL.to_owned(),
+                plugin: plugin.name.clone(),
+                key: input.key.clone(),
+                kind: input.kind.name().to_owned(),
+                title: input.title.clone(),
+                default: input.default.clone().unwrap_or(Value::Null),
+                value,
+                set,
+                env: ::plugins::secrets::env_name(&input.key),
+            });
+        }
+    }
+    rows
+}
+
+fn list_inputs(inner: &Arc<Inner>, input: &InputListIn) -> Result<InputListOut, RpcError> {
+    if let Some(machine) = input.machine.as_deref() {
+        this_machine(machine)?;
+    }
+    Ok(InputListOut { inputs: input_rows(inner, input.plugin.as_deref()), machines: Vec::new() })
+}
+
+/// The value as the input's type takes it: the command line reads `15` as a number, which a string input takes as text.
+fn typed(kind: InputType, value: Value) -> Result<Value, String> {
+    match (kind, value) {
+        (InputType::String | InputType::Cron, Value::Number(n)) => Ok(Value::String(n.to_string())),
+        (InputType::String | InputType::Cron, Value::Bool(b)) => Ok(Value::String(b.to_string())),
+        (InputType::Cron, Value::String(text)) => ktrlr_kernel::cron::Cron::parse(text.trim()).map(|_| Value::String(text.trim().to_owned())).map_err(|e| format!("not a cron expression: {e}")),
+        (InputType::Number, Value::String(text)) => text.trim().parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).ok_or_else(|| format!("{text:?} is not a number")),
+        (InputType::Bool, Value::String(text)) => match text.trim() {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => Err(format!("{text:?} is not true or false")),
+        },
+        (kind, value) if kind.accepts(&value) => Ok(value),
+        (kind, value) => Err(format!("{value} is not a {}", kind.name())),
+    }
+}
+
+fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcError> {
+    this_machine(&input.machine)?;
+    let (name, key) = (input.plugin.trim(), input.key.trim());
+    let plugin = find_plugin(inner, name)?;
+    let declared = plugin.provides.inputs.get(key).ok_or_else(|| {
+        let keys: Vec<&str> = plugin.provides.inputs.keys().map(String::as_str).collect();
+        RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has no input {key:?}; it has {}; nothing changed", if keys.is_empty() { "none".to_owned() } else { keys.join(", ") })).hint("plugin_input.list shows the inputs")
+    })?;
+    if declared.kind == InputType::Secret {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("input {key:?} of plugin {name:?} is a secret; nothing changed")).hint("the person sets it: ktrl plugin secret set <plugin> <key> reads the value from stdin"));
+    }
+    let value = input.value.clone().map(|value| typed(declared.kind, value)).transpose().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
+    plugins::write_input(&inner.options.paths.config_home, name, key, value)?;
+    plugins::reload(inner);
+    input_rows(inner, Some(name)).into_iter().find(|row| row.key == key).ok_or_else(|| not_found(name))
+}
+
+pub fn handlers(router: &mut Router) {
+    router.bind_free::<PluginBindingList>(|inner, _, input| list_bindings(inner, &input));
+    router.bind_free::<PluginBindingSet>(|inner, _, input| set_binding(inner, &input));
+    router.bind_free::<PluginInputList>(|inner, _, input| list_inputs(inner, &input));
+    router.bind_free::<PluginInputSet>(|inner, _, input| set_input(inner, &input));
 }

@@ -5698,3 +5698,118 @@ fn two_machines_cloud_shares() {
     let rows = only_box["shares"].as_array().unwrap();
     assert_eq!((rows.len(), rows[0]["machine"].as_str()), (1, Some("box")), "{only_box}");
 }
+
+// ---- plugin bindings and inputs: each machine binds a plugin's keys and keeps its input values itself ----
+
+/// Both machines list `lab`, which declares the inbox `alerts`, a Drive folder `notes` and two inputs.
+fn binding_machines() -> Machines {
+    let machines = Machines::new();
+    for scratch in [&machines.local, &machines.remote] {
+        std::fs::create_dir_all(scratch.path("config/plugins/personal/lab")).unwrap();
+        scratch.write_file("config/plugins/personal/ktrlr-plugins.yaml", "schema: 1\nname: personal\nplugins:\n  - {name: lab, folder: lab, description: Lab}\n");
+        scratch.write_file(
+            "config/plugins/personal/lab/plugin.yaml",
+            "schema: 1\ninputs:\n  repo: { type: string, default: me/infra }\n  days: { type: number }\n  token: { type: secret }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Lab }\ndrive:\n  - { key: notes, project: shared, path: lab }\n",
+        );
+    }
+    machines.link(json!({}));
+    machines
+}
+
+fn binding_row<'a>(listed: &'a Value, machine: &str, binding: &str) -> &'a Value {
+    listed["bindings"].as_array().unwrap().iter().find(|row| row["machine"] == machine && row["binding"] == binding).unwrap_or_else(|| panic!("no {machine} {binding} in {listed}"))
+}
+
+#[test]
+fn two_machines_plugin_binding_list() {
+    let machines = binding_machines();
+    let local = &machines.local;
+    wait_for("both machines to bind lab's keys", || {
+        let listed = local.json(&["plugin", "binding", "list"]);
+        listed["bindings"].as_array().unwrap().iter().filter(|row| !row["target"].is_null()).count() == 4
+    });
+    let listed = local.json(&["plugin", "binding", "list"]);
+    let here = binding_row(&listed, "local", "inbox.alerts")["target"].as_str().unwrap().to_owned();
+    let there = binding_row(&listed, REMOTE, "inbox.alerts")["target"].as_str().unwrap().to_owned();
+    let remote_inboxes = machines.remote.json(&["inbox", "list"]).to_string();
+    assert!(remote_inboxes.contains(&there) && !remote_inboxes.contains(&here), "each machine binds the key to an inbox of its own: {listed}");
+    let notes = binding_row(&listed, REMOTE, "drive.notes");
+    assert_eq!(notes["target"], "shared/lab");
+    assert!(notes["label"].as_str().unwrap().starts_with(machines.remote.path("").to_str().unwrap()), "the folder is on the remote: {notes}");
+    let only_box = local.json(&["plugin", "binding", "list", "--machine", REMOTE, "--plugin", "lab"]);
+    assert!(only_box["bindings"].as_array().unwrap().iter().all(|row| row["machine"] == REMOTE), "{only_box}");
+    assert_eq!(local.run(&["plugin", "binding", "list", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_plugin_binding_set() {
+    let machines = binding_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    wait_for("the remote to bind lab's inbox", || !binding_row(&local.json(&["plugin", "binding", "list", "--machine", REMOTE]), REMOTE, "inbox.alerts")["target"].is_null());
+    let made = remote.json(&["inbox", "create", "Pager"]);
+    let pager = made["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+
+    let set = local.json(&["plugin", "binding", "set", "lab", "inbox.alerts", "--to", &format!("{REMOTE}/{pager}"), "--machine", REMOTE]);
+    assert_eq!((set["machine"].as_str(), set["target"].as_str(), set["label"].as_str(), set["adopted"].as_bool()), (Some(REMOTE), Some(pager.as_str()), Some("Pager"), Some(true)), "{set}");
+    let local_row = binding_row(&local.json(&["plugin", "binding", "list", "--machine", "local"]), "local", "inbox.alerts").clone();
+    assert_ne!(local_row["target"].as_str(), Some(pager.as_str()), "the local binding stays as it was");
+
+    let fresh = local.json(&["plugin", "binding", "set", "lab", "inbox.alerts", "--machine", REMOTE]);
+    let fresh_id = fresh["target"].as_str().unwrap();
+    assert!(fresh_id != pager && fresh["label"] == "Alerts" && fresh["adopted"] == false, "without --to the machine makes a new inbox: {fresh}");
+    assert!(remote.json(&["inbox", "list"]).to_string().contains(fresh_id));
+
+    for (args, why) in [
+        (vec!["plugin", "binding", "set", "lab", "inbox.nope", "--machine", REMOTE], "an undeclared key"),
+        (vec!["plugin", "binding", "set", "lab", "inbox.alerts", "--to", "in-nowhere0", "--machine", REMOTE], "a missing inbox"),
+        (vec!["plugin", "binding", "set", "lab", "drive.notes", "--machine", REMOTE], "a Drive key"),
+    ] {
+        assert_ne!(local.run(&args).status.code(), Some(0), "{why}");
+    }
+    assert_eq!(local.run(&["plugin", "binding", "set", "lab", "inbox.alerts", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+fn input_row<'a>(listed: &'a Value, machine: &str, key: &str) -> &'a Value {
+    listed["inputs"].as_array().unwrap().iter().find(|row| row["machine"] == machine && row["key"] == key).unwrap_or_else(|| panic!("no {machine} {key} in {listed}"))
+}
+
+#[test]
+fn two_machines_plugin_input_list() {
+    let machines = binding_machines();
+    let local = &machines.local;
+    machines.remote.write_file("config/plugins.json", r#"{"plugins": {"lab": {"inputs": {"repo": "box/infra"}}}}"#);
+    wait_for("the remote's value to load", || input_row(&local.json(&["plugin", "input", "list"]), REMOTE, "repo")["value"] == "box/infra");
+    let listed = local.json(&["plugin", "input", "list"]);
+    let here = input_row(&listed, "local", "repo");
+    assert_eq!((here["value"].clone(), here["default"].clone(), here["set"].clone(), here["env"].clone()), (Value::Null, json!("me/infra"), json!(true), json!("KTRLR_INPUT_REPO")), "{listed}");
+    assert_eq!(input_row(&listed, "local", "days")["set"], false, "no value and no default");
+    let token = input_row(&listed, REMOTE, "token");
+    assert_eq!((token["type"].as_str(), token["value"].clone(), token["set"].as_bool()), (Some("secret"), Value::Null, Some(false)), "{token}");
+    let only_box = local.json(&["plugin", "input", "list", "--machine", REMOTE]);
+    assert!(only_box["inputs"].as_array().unwrap().iter().all(|row| row["machine"] == REMOTE), "{only_box}");
+    assert_eq!(local.run(&["plugin", "input", "list", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_plugin_input_set() {
+    let machines = binding_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    let set = local.json(&["plugin", "input", "set", "lab", "days", "15", "--machine", REMOTE]);
+    assert_eq!((set["machine"].as_str(), set["value"].clone()), (Some(REMOTE), json!(15)), "{set}");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(remote.path("config/plugins.json")).unwrap()).unwrap();
+    assert_eq!(file["plugins"]["lab"]["inputs"]["days"], json!(15), "the value lands in the remote's plugins.json");
+    assert!(std::fs::read_to_string(local.path("config/plugins.json")).map_or(true, |text| !text.contains("days")), "the local machine keeps its own");
+    let text = local.json(&["plugin", "input", "set", "lab", "repo", "2026", "--machine", REMOTE]);
+    assert_eq!(text["value"], "2026", "a string input takes a number as text");
+
+    for (args, why) in [
+        (vec!["plugin", "input", "set", "lab", "days", "soon", "--machine", REMOTE], "a value of another type"),
+        (vec!["plugin", "input", "set", "lab", "token", "abc", "--machine", REMOTE], "a secret"),
+        (vec!["plugin", "input", "set", "lab", "nope", "x", "--machine", REMOTE], "an undeclared key"),
+    ] {
+        assert_ne!(local.run(&args).status.code(), Some(0), "{why}");
+    }
+    let cleared = local.json(&["plugin", "input", "set", "lab", "days", "--machine", REMOTE]);
+    assert_eq!((cleared["value"].clone(), cleared["set"].clone()), (Value::Null, json!(false)), "{cleared}");
+    assert_eq!(local.run(&["plugin", "input", "set", "lab", "days", "1", "--machine", "nowhere"]).status.code(), Some(3));
+}

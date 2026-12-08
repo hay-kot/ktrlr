@@ -124,6 +124,7 @@ pub fn all_handlers(router: &mut Router) {
     plugin_index::plugin_index_handlers(router);
     jobs::job_handlers(router);
     plugin_secrets::handlers(router);
+    plugin_bindings::handlers(router);
     cloud::handlers(router);
     rules_handlers(router);
     schedule_handlers(router);
