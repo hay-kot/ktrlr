@@ -60,6 +60,7 @@ function recordElement() {
         return Reflect.get(target, method);
       }
       if (method === "child") return (item: Rendered | string) => { node.items.push(item); return proxy; };
+      if (method === "content") return (item: Rendered) => { node.items.push(item); return proxy; };
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
@@ -92,6 +93,7 @@ let daemonList: any[] = [];
 const daemonCalls: [string, any][] = [];
 let daemonAnswers: Record<string, any> = {};
 let pluginsChanged = 0;
+const overlays: any[] = [];
 const values: Record<string, any> = {
   shell: () => shellStub(),
   View: class {},
@@ -99,7 +101,8 @@ const values: Record<string, any> = {
   h_flex: makeElement,
   v_flex: makeElement,
   svg: makeElement,
-  Popup: { new: makeElement },
+  Popup: { new: (id: string, trigger: Rendered) => makeElement().id(id).child(trigger) },
+  Input: { new: makeElement },
   Switch: { new: (id: string) => makeElement().id(id) },
   SwitchFace: { new: makeElement },
   Chip: { new: (id: string, props: { label: string }) => makeElement().id(id).child(props.label) },
@@ -129,6 +132,7 @@ const values: Record<string, any> = {
   layoutOptions: () => ({}),
   unavailableLayoutOptions: () => unavailable,
   shared: () => shown.name,
+  openOverlay: (spec: any) => { overlays.push(spec); return "o1"; },
   appHome: () => "/home",
   notify: (n: any) => { disk.toasts.push(n); },
   readTextFile: async () => {
@@ -816,9 +820,16 @@ const installedRow = (over: any = {}) => pluginRow({ name: "graveyard", collecti
 const texts = (tree: Rendered) => [...renderedItems(tree)].filter((item): item is string => typeof item === "string");
 const pluginsView = () => {
   const view = new Settings();
-  Object.assign(view, { section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, jobPending: {}, installBusy: {}, installConfirm: null });
+  Object.assign(view, {
+    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, jobPending: {}, installBusy: {}, installConfirm: null,
+    inputEdit: null, inputBusy: {}, inboxChoices: {}, handle: { focus: () => {} }, inputField: fakeField(),
+  });
   return view;
 };
+function fakeField() {
+  let text = "";
+  return { value: () => text, set_value: (next: string) => { text = next; }, focus: () => {} };
+}
 const plainCx = { notify: () => {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: () => {} }) };
 
 test("a source that waits for trust says what each install adds, and Trust goes to its machine", async () => {
@@ -912,6 +923,117 @@ test("a first Plugins read that fails draws the error instead of breaking the pa
     view.readShownSection(plainCx);
     await drain();
     expect(texts(view.pluginsSection({}, plainCx))).toContain("no ktrl daemon answers");
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+const inputRow = (over: any = {}) => ({ machine: "local", plugin: "standup", key: "host", type: "string", set: true, env: "KTRLR_INPUT_HOST", title: "Host", default: "a.lan", value: null, ...over });
+const bindingRow = (over: any = {}) => ({ machine: "local", plugin: "standup", binding: "inbox.alerts", adopted: true, label: "Alerts", target: "in-1", problem: null, ...over });
+
+test("a plugin's inputs show each machine's value, and edits go to that machine", async () => {
+  daemonCalls.length = 0;
+  overlays.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true })], undefined, machines);
+  daemonAnswers["plugin_input.list"] = { ok: true, result: { machines, inputs: [
+    inputRow(),
+    inputRow({ machine: "box", value: "box.lan" }),
+    inputRow({ key: "quiet", type: "bool", title: null, default: false, env: "KTRLR_INPUT_QUIET" }),
+    inputRow({ key: "token", type: "secret", title: "API token", default: null, set: false, env: "KTRLR_INPUT_TOKEN" }),
+    inputRow({ key: "limit", type: "number", title: null, default: null, set: false, env: "KTRLR_INPUT_LIMIT" }),
+  ] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let tree = view.pluginsSection({}, plainCx);
+    const text = texts(tree);
+    expect(text).toContain("standup · string · Default: a.lan");
+    expect(text).toContain("standup · string · Set here: box.lan");
+    expect(text).toContain("standup · secret · Not set");
+    expect(text).toContain("KTRLR_INPUT_TOKEN");
+
+    control(tree, "st-input-edit-local/standup/host")!.click!(null, plainCx);
+    expect(view.inputField.value()).toBe("a.lan");
+    view.inputField.set_value("b.lan");
+    tree = view.pluginsSection({}, plainCx);
+    control(tree, "st-input-save-local/standup/host")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "local", plugin: "standup", key: "host", value: "b.lan" }]);
+    expect(view.inputEdit).toBe(null);
+
+    control(view.pluginsSection({}, plainCx), "st-input-reset-box/standup/host")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "box", plugin: "standup", key: "host" }]);
+
+    control(view.pluginsSection({}, plainCx), "st-input-sw-local/standup/quiet")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "local", plugin: "standup", key: "quiet", value: true }]);
+
+    view.editInput(inputRow({ key: "limit", type: "number" }), plainCx);
+    view.inputField.set_value("ten");
+    view.saveTypedInput(plainCx);
+    expect(daemonCalls.filter(([m, a]) => m === "plugin_input.set" && a.key === "limit")).toEqual([]);
+    expect(disk.toasts).toEqual([{ title: "Couldn't change the input", body: "limit takes a number.", level: "needs" }]);
+    view.inputField.set_value("10");
+    view.saveTypedInput(plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "local", plugin: "standup", key: "limit", value: 10 }]);
+
+    control(view.pluginsSection({}, plainCx), "st-input-secret-local/standup/token")!.click!(null, plainCx);
+    expect(overlays).toEqual([{ mod: "plugin-secret", kind: "dialog", modal: true, width: 440, props: { machine: "local", plugin: "standup", key: "token", title: "API token", env: "KTRLR_INPUT_TOKEN", set: false } }]);
+    expect(daemonCalls.filter(([m]) => m.startsWith("plugin_secret."))).toEqual([]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("a plugin's inbox keys show what they point at, and the picker binds on the key's machine", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true })], undefined, machines);
+  daemonAnswers["plugin_binding.list"] = { ok: true, result: { machines, bindings: [
+    bindingRow(),
+    bindingRow({ machine: "box", adopted: false, label: null, target: null, problem: "two inboxes could be it: in-a, in-b" }),
+    bindingRow({ binding: "drive.notes", adopted: false, label: "/drive/notes", target: "drive/notes" }),
+  ] } };
+  daemonAnswers["inbox.list"] = { ok: true, result: { folders: [], machines, inboxes: [
+    { machine: "box", id: "box/in-a", title: "Alerts" },
+    { machine: "box", id: "box/in-b", title: "Alerts (old)" },
+  ] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let tree = view.pluginsSection({}, plainCx);
+    const text = texts(tree);
+    expect(text).toContain("standup · Inbox Alerts, kept with its items");
+    expect(text).toContain("standup · Not bound here");
+    expect(text).toContain("two inboxes could be it: in-a, in-b");
+    expect(text).toContain("standup · Folder /drive/notes");
+    expect(control(tree, "st-bind-pick-local/standup/drive.notes")).toBeUndefined();
+
+    control(tree, "st-bind-pick-box/standup/inbox.alerts")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["inbox.list", { machine: "box" }]);
+    tree = view.pluginsSection({}, plainCx);
+    expect(texts(tree)).toContain("Alerts (old)");
+    control(tree, "st-bind-pick-box/standup/inbox.alerts-in-b")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_binding.set", { machine: "box", plugin: "standup", binding: "inbox.alerts", to: "in-b" }]);
+    expect(view.picking).toBe(null);
+
+    view.picking = "st-bind-pick-box/standup/inbox.alerts";
+    control(view.pluginsSection({}, plainCx), "st-bind-pick-box/standup/inbox.alerts-new")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_binding.set", { machine: "box", plugin: "standup", binding: "inbox.alerts" }]);
   } finally {
     record = false;
     daemonAnswers = {};

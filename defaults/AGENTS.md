@@ -3383,7 +3383,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   add collections yet. Its Installed group lists installed plugins with their source and
   Update and Remove (Remove always asks; Update asks when it would stop live chats), and
   Waiting for trust lists each source with installs waiting, what they add, and Trust
-  and install or Dismiss. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
+  and install or Dismiss. Under each group, Inputs lists every input per machine
+  (Edit, a switch for a bool, Use default; a secret opens a masked dialog that sets,
+  replaces or removes it and never shows the value), and Inboxes and Drive folders
+  lists every key per machine with what it points at and its problem, with a picker
+  that points an inbox key at another inbox of that machine or a new one. Each
+  plugin row shows its folder. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
 - **Installed plugins** are read-only copies of one plugin folder from a git

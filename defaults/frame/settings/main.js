@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, shell } from "ktrlr";
 import { SideWidth } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -19,6 +19,9 @@ const CONTROL_COLUMN = 260;
 const PAGE_WIDTH = 820;
 const COLUMN = { column: true };
 const BELOW = { below: true };
+
+// The plugin-secret dialog moves this after a write; the secret ops send no event to read the inputs again on.
+const SECRET_SAVED = "settings.plugin-secret-saved";
 
 const I = (name) => name.includes("/") ? name : `frame/settings/${name}.svg`;
 
@@ -200,6 +203,14 @@ export default class Settings extends View {
     this.jobPending = {}; // "machine/job" -> the state a job switch is going to
     this.installBusy = {}; // "machine/plugin" or "machine/source key" -> the action running on it
     this.installConfirm = null; // { key, action } of the installed plugin whose row asks before it acts
+    this.inputEdit = null; // { machine, plugin, key, type } of the input whose value is being typed
+    this.inputBusy = {}; // "machine/plugin/key" or "machine/plugin/binding" -> true while its write runs
+    this.inputField = InputState.new();
+    this.inputField.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
+    this.inputField.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
+    this.inputField.on("submit", (_e, cx) => this.saveTypedInput(cx));
+    this.inboxChoices = {}; // machine -> { inboxes, error } for a binding's picker
+    this.secretsSeen = shared(SECRET_SAVED);
     this.wslDistros = [];
     this.wslListError = null;
     this.handle = cx.focus_handle();
@@ -931,18 +942,26 @@ export default class Settings extends View {
   loadPlugins(cx) {
     const token = ++this.pluginToken;
     this.pluginsSeen = plugins().changed;
+    this.secretsSeen = shared(SECRET_SAVED);
     cx.spawn(async (cx) => {
       let next;
       try {
-        const [collections, list, jobs, sources] = await Promise.all([daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {}), daemonCall("plugin_job.list", {}), daemonCall("plugin_source.list", {})]);
+        const [collections, list, jobs, sources, inputs, bindings] = await Promise.all([
+          daemonCall("plugin_collection.list", {}), daemonCall("plugin.list", {}), daemonCall("plugin_job.list", {}), daemonCall("plugin_source.list", {}),
+          daemonCall("plugin_input.list", {}), daemonCall("plugin_binding.list", {}),
+        ]);
         for (const answer of [collections, list, jobs]) if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
         const machines = [...list.result.machines];
         for (const m of [...collections.result.machines, ...(jobs.result.machines ?? [])]) if (!machines.some((x) => x.name === m.name)) machines.push(m);
         // A daemon without installs answers no sources; the rest of the page still reads.
-        next = { collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs, sources: sources.ok ? sources.result.sources ?? [] : [], machines, error: null };
+        next = {
+          collections: collections.result.collections, plugins: list.result.plugins, jobs: jobs.result.jobs, sources: sources.ok ? sources.result.sources ?? [] : [],
+          inputs: inputs.ok ? inputs.result.inputs ?? [] : this.pluginData?.inputs ?? [], bindings: bindings.ok ? bindings.result.bindings ?? [] : this.pluginData?.bindings ?? [],
+          machines, error: null,
+        };
       } catch (e) {
         // A first read that fails has no last good one to keep: draw empty lists under the error.
-        next = { collections: [], plugins: [], jobs: [], sources: [], machines: [], ...this.pluginData, error: String(e?.message ?? e) };
+        next = { collections: [], plugins: [], jobs: [], sources: [], inputs: [], bindings: [], machines: [], ...this.pluginData, error: String(e?.message ?? e) };
       }
       if (token !== this.pluginToken) return;
       this.pluginData = next;
@@ -1199,6 +1218,231 @@ export default class Settings extends View {
       .child(this.pluginSwitch(t, row, down));
   }
 
+  // Inputs and bindings ----------------------------------------------------
+
+  inputId(i) {
+    return `${i.machine}/${i.plugin}/${i.key}`;
+  }
+
+  shownValue(v) {
+    return typeof v === "string" ? v : JSON.stringify(v);
+  }
+
+  // What the input holds on its machine, in words; a secret only says whether one is stored.
+  inputState(i) {
+    if (i.type === "secret") return i.set ? "Stored" : "Not set";
+    if (i.value !== null && i.value !== undefined) return `Set here: ${this.shownValue(i.value)}`;
+    if (i.default !== null && i.default !== undefined) return `Default: ${this.shownValue(i.default)}`;
+    return "Not set";
+  }
+
+  writeInput(i, value, cx) {
+    const id = this.inputId(i);
+    if (this.inputBusy[id]) return;
+    this.inputBusy[id] = true;
+    cx.notify();
+    cx.spawn(async () => {
+      const answer = await daemonCall("plugin_input.set", { machine: i.machine, plugin: i.plugin, key: i.key, ...(value === undefined ? {} : { value }) });
+      delete this.inputBusy[id];
+      if (!answer.ok) {
+        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
+        notify({ title: "Couldn't change the input", body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+      } else if (this.inputEdit && this.inputId(this.inputEdit) === id) {
+        this.inputEdit = null;
+        this.handle.focus();
+      }
+      this.loadPlugins(cx);
+      cx.notify();
+    });
+  }
+
+  editInput(i, cx) {
+    this.inputEdit = { machine: i.machine, plugin: i.plugin, key: i.key, type: i.type };
+    const now = i.value ?? i.default;
+    this.inputField.set_value(now === null || now === undefined ? "" : this.shownValue(now));
+    this.inputField.focus();
+    cx.notify();
+  }
+
+  // A number input refuses text the daemon would refuse too, so the field keeps what was typed.
+  saveTypedInput(cx) {
+    const edit = this.inputEdit;
+    if (!edit) return;
+    const text = this.inputField.value();
+    if (edit.type === "number") {
+      const n = Number(text.trim());
+      if (!text.trim() || !Number.isFinite(n)) {
+        notify({ title: "Couldn't change the input", body: `${edit.key} takes a number.`, level: "needs" });
+        return;
+      }
+      return this.writeInput(edit, n, cx);
+    }
+    this.writeInput(edit, text, cx);
+  }
+
+  openSecret(i) {
+    openOverlay({
+      mod: "plugin-secret", kind: "dialog", modal: true, width: 440,
+      props: { machine: i.machine, plugin: i.plugin, key: i.key, title: i.title ?? null, env: i.env, set: i.set },
+    });
+  }
+
+  inputControl(t, i, down) {
+    const id = this.inputId(i);
+    const busy = Boolean(this.inputBusy[id]);
+    const off = down || busy;
+    const own = i.value !== null && i.value !== undefined;
+    const reset = own ? [this.button(t, `st-input-reset-${id}`, i.default !== null && i.default !== undefined ? "Use default" : "Clear", (_e, cx) => this.writeInput(i, undefined, cx), off)] : [];
+    const slot = h_flex().id(`st-input-ctl-${id}`).flex_none().gap(8).items_center().when(down, (el) => el.tooltip("This machine isn't reachable now"));
+    if (i.type === "secret") {
+      return slot.child(this.button(t, `st-input-secret-${id}`, i.set ? "Replace..." : "Set...", () => this.openSecret(i), off));
+    }
+    if (i.type === "bool") {
+      const on = Boolean(i.value ?? i.default);
+      const sw = Switch.new(`st-input-sw-${id}`).checked(on).disabled(off)
+        .on_change((_next, cx) => this.writeInput(i, !on, cx))
+        .flex_none().rounded_full().border_1().border_color("#00000000")
+        .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+        .child(SwitchFace.new(`st-input-sw-${id}-face`, { on }));
+      return slot.children(reset).child(div().when(off, (el) => el.opacity(busy ? FADE.inactive : FADE.disabled)).child(sw));
+    }
+    return slot.children(reset).child(this.button(t, `st-input-edit-${id}`, "Edit", (_e, cx) => this.editInput(i, cx), off));
+  }
+
+  inputRow(t, i, named, down) {
+    const id = this.inputId(i);
+    const editing = this.inputEdit && this.inputId(this.inputEdit) === id;
+    const title = h_flex().gap(8).items_center().flex_wrap()
+      .child(i.title || i.key)
+      .when(named, (el) => el.child(Chip.new(`st-input-m-${id}`, { label: this.machineLabel(i.machine) })));
+    const about = v_flex().gap(2)
+      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${i.plugin} · ${i.type} · ${this.inputState(i)}`))
+      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(i.env));
+    const row = v_flex().id(`st-input-row-${id}`).w_full().when(down, (el) => el.opacity(FADE.inactive))
+      .child(this.row(t, title, about, this.inputControl(t, i, down)));
+    if (!editing) return row;
+    const busy = Boolean(this.inputBusy[id]);
+    return row.child(h_flex().px(SETTING.padX).pb(SETTING.padY).gap(6).items_center()
+      .child(Input.new(this.inputField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+      .child(this.button(t, `st-input-cancel-${id}`, "Cancel", (_e, cx) => { this.inputEdit = null; this.handle.focus(); cx.notify(); }))
+      .child(this.button(t, `st-input-save-${id}`, busy ? "Saving..." : "Save", (_e, cx) => this.saveTypedInput(cx), busy, true)));
+  }
+
+  inputsBlock(t, id, inputs, named, down) {
+    if (!inputs.length) return null;
+    return v_flex().id(id).w_full().pt(10)
+      .child(div().px(2).pb(6).text_size(TEXT.body).text_color(t.dim).child("Inputs: each machine keeps its own values. The plugin's commands and chats get them as env."))
+      .child(this.card(t, inputs.map((i) => this.inputRow(t, i, named || i.machine !== "local", down.has(i.machine)))));
+  }
+
+  bindingId(b) {
+    return `${b.machine}/${b.plugin}/${b.binding}`;
+  }
+
+  bindingText(b) {
+    if (b.label) return `${b.binding.startsWith("drive.") ? "Folder" : "Inbox"} ${b.label}${b.adopted ? ", kept with its items" : ""}`;
+    return b.target ? `Points at ${b.target}` : "Not bound here";
+  }
+
+  loadInboxes(machine, cx) {
+    this.inboxChoices[machine] = { inboxes: this.inboxChoices[machine]?.inboxes ?? null, error: null };
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("inbox.list", { machine });
+      this.inboxChoices[machine] = answer.ok
+        ? { inboxes: (answer.result.inboxes ?? []).filter((i) => i.machine === machine), error: null }
+        : { inboxes: [], error: answer.error?.message || "The daemon didn't answer." };
+      cx.notify();
+    });
+  }
+
+  // An inbox id as the binding's machine names it: inbox.list names another machine's ids with the machine in front.
+  bareInbox(id) {
+    const slash = id.indexOf("/");
+    return slash < 0 ? id : id.slice(slash + 1);
+  }
+
+  bind(b, to, cx) {
+    const id = this.bindingId(b);
+    this.picking = null;
+    this.handle.focus();
+    if (this.inputBusy[id]) return;
+    this.inputBusy[id] = true;
+    cx.notify();
+    cx.spawn(async () => {
+      const answer = await daemonCall("plugin_binding.set", { machine: b.machine, plugin: b.plugin, binding: b.binding, ...(to ? { to } : {}) });
+      delete this.inputBusy[id];
+      if (!answer.ok) {
+        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
+        notify({ title: "Couldn't change the inbox", body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+      }
+      this.loadPlugins(cx);
+      cx.notify();
+    });
+  }
+
+  // A popover list under a button, like the WSL picker: `choices` are [key, label, onPick, chosen].
+  pickerList(t, id, choices, note) {
+    return v_flex().id(`${id}-list`).min_w(200).max_h(280).overflow_y_scroll().mt(4).p(4)
+      .rounded(RADIUS.lg).border_1().border_color(t.border).bg(t.popover).shadow_md()
+      .when(Boolean(note), (el) => el.child(div().px(10).py(6).text_size(TEXT.body).text_color(t.dim).child(note)))
+      .children(choices.map(([key, label, onPick, chosen]) => h_flex().id(`${id}-${key}`).px(10).py(6).gap(12).items_center().justify_between()
+        .rounded(RADIUS.md).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => onPick(cx))
+        .child(div().text_size(TEXT.field).text_color(chosen ? t.foreground : t.muted).child(label))
+        .when(Boolean(chosen), (el) => el.child(svg("icons/ui/check.svg").size(12).text_color(t.accent)))));
+  }
+
+  pickerButton(t, id, label, disabled, onOpen) {
+    const open = this.picking === id;
+    const trigger = h_flex().id(id).flex_none().h(28).px(12).gap(8).items_center()
+      .rounded(RADIUS.control).border_1().border_color(open ? t.accent : t.ring)
+      .text_size(TEXT.field).text_color(disabled ? t.dim : t.foreground)
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+        this.picking = open ? null : id;
+        if (open) this.handle.focus();
+        else onOpen?.(cx);
+        cx.notify();
+      }))
+      .child(label)
+      .child(svg("icons/ui/chevron-down.svg").size(12).text_color(t.muted));
+    return { open, trigger };
+  }
+
+  bindingControl(t, b, down) {
+    // plugin.yaml fixes a Drive key's folder; only an inbox key can point elsewhere.
+    if (!b.binding.startsWith("inbox.")) return div();
+    const id = this.bindingId(b);
+    const busy = Boolean(this.inputBusy[id]);
+    const pick = `st-bind-pick-${id}`;
+    const { open, trigger } = this.pickerButton(t, pick, busy ? "Changing..." : "Inbox", down || busy, (cx) => this.loadInboxes(b.machine, cx));
+    const known = this.inboxChoices[b.machine];
+    const choices = [
+      ["new", "A new inbox", (cx) => this.bind(b, null, cx), false],
+      ...(known?.inboxes ?? []).map((i) => [this.bareInbox(i.id), i.title, (cx) => this.bind(b, this.bareInbox(i.id), cx), this.bareInbox(i.id) === b.target]),
+    ];
+    const note = known?.error ? `Couldn't list the inboxes: ${known.error}` : known?.inboxes ? null : "Reading...";
+    return div().id(`${pick}-slot`).flex_none().when(down, (el) => el.tooltip("This machine isn't reachable now"))
+      .child(Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, note))));
+  }
+
+  bindingRow(t, b, named, down) {
+    const id = this.bindingId(b);
+    const title = h_flex().gap(8).items_center().flex_wrap()
+      .child(div().font_family(mono()).child(b.binding))
+      .when(named, (el) => el.child(Chip.new(`st-bind-m-${id}`, { label: this.machineLabel(b.machine) })));
+    const about = v_flex().gap(2)
+      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${b.plugin} · ${this.bindingText(b)}`))
+      .when(Boolean(b.problem), (el) => el.child(div().id(`st-bind-p-${id}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(b.problem)));
+    return div().id(`st-bind-row-${id}`).w_full().when(down, (el) => el.opacity(FADE.inactive)).child(this.row(t, title, about, this.bindingControl(t, b, down)));
+  }
+
+  bindingsBlock(t, id, bindings, named, down) {
+    if (!bindings.length) return null;
+    return v_flex().id(id).w_full().pt(10)
+      .child(div().px(2).pb(6).text_size(TEXT.body).text_color(t.dim).child("Inboxes and Drive folders: what each key of the plugin points at on each machine."))
+      .child(this.card(t, bindings.map((b) => this.bindingRow(t, b, named || b.machine !== "local", down.has(b.machine)))));
+  }
+
   // Sources that wait for trust ---------------------------------------------
 
   listOf(one, many, items) {
@@ -1283,7 +1527,7 @@ export default class Settings extends View {
 
   pluginsSection(t, cx) {
     // Read again once when the daemon says something changed; no timer.
-    if (this.pluginsSeen !== plugins().changed) this.loadPlugins(cx);
+    if (this.pluginsSeen !== plugins().changed || this.secretsSeen !== shared(SECRET_SAVED)) this.loadPlugins(cx);
     const data = this.pluginData;
     if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
     const down = new Set(data.machines.filter((m) => m.state !== "connected").map((m) => m.name));
@@ -1294,6 +1538,14 @@ export default class Settings extends View {
     const machineNames = data.machines.map((m) => m.name);
     const jobs = this.jobGroups(data.jobs);
     const jobsOf = (id, rows) => this.jobsBlock(t, id, [...new Set(rows.map((r) => r.name))].flatMap((name) => jobs.get(name) ?? []), machineNames, down);
+    const extrasOf = (id, rows) => {
+      const names = new Set(rows.map((r) => r.name));
+      return [
+        jobsOf(`st-pjobs-${id}`, rows),
+        this.inputsBlock(t, `st-pinputs-${id}`, (data.inputs ?? []).filter((i) => names.has(i.plugin)), named, down),
+        this.bindingsBlock(t, `st-pbinds-${id}`, (data.bindings ?? []).filter((b) => names.has(b.plugin)), named, down),
+      ].filter(Boolean);
+    };
     const blocks = [
       ...(waiting.length ? [v_flex().id("st-pgroup-waiting").w_full()
         .child(this.heading(t, "Waiting for trust"))
@@ -1303,15 +1555,15 @@ export default class Settings extends View {
       ...groups.map((g) => v_flex().id(`st-pgroup-${g.name}`).w_full()
         .child(this.pluginHeading(t, g, named))
         .child(g.rows.length ? this.card(t, rowsOf(g.rows)) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection."))
-        .children([jobsOf(`st-pjobs-${g.name}`, g.rows)].filter(Boolean))),
+        .children(extrasOf(g.name, g.rows))),
       ...(installed.length ? [v_flex().id("st-pgroup-installed").w_full()
         .child(this.heading(t, "Installed"))
         .child(this.card(t, rowsOf(installed)))
-        .children([jobsOf("st-pjobs-installed", installed)].filter(Boolean))] : []),
+        .children(extrasOf("installed", installed))] : []),
       ...(builtIn.length ? [v_flex().id("st-pgroup-built-in").w_full()
         .child(this.heading(t, "Built-in"))
         .child(this.card(t, rowsOf(builtIn)))
-        .children([jobsOf("st-pjobs-built-in", builtIn)].filter(Boolean))] : []),
+        .children(extrasOf("built-in", builtIn))] : []),
       ...(jobs.get(null)?.length ? [v_flex().id("st-pgroup-other-jobs").w_full()
         .child(this.heading(t, "Jobs of no plugin"))
         .child(this.jobsBlock(t, "st-pjobs-none", jobs.get(null), machineNames, down))] : []),
@@ -2120,8 +2372,8 @@ export default class Settings extends View {
       .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
-        if (this.machineEdit) {
-          if (k === "escape") this.machineEdit = null;
+        if (this.machineEdit || this.inputEdit) {
+          if (k === "escape") { this.machineEdit = null; this.inputEdit = null; }
           else return;
           this.handle.focus();
           cx.stop_propagation();
