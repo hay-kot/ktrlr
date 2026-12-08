@@ -1,0 +1,118 @@
+//! The hub's HTTP client of a Ktrlr Cloud server: every call the daemon makes to it. `crates/ktrlr-daemon/tests/cloud.rs` runs each
+//! against the real server.
+//!
+//! Every call has a deadline and follows no redirect, so the token goes only to the address in `cloud.url`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ktrlr_cloud_proto::{Account, ApiError, DocumentPush, DocumentPushed};
+use ktrlr_proto::{ErrorKind, RpcError};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+/// A status check answers quickly or says the server is slow; a push may carry a few MiB.
+const STATUS_DEADLINE: Duration = Duration::from_secs(10);
+const PUSH_DEADLINE: Duration = Duration::from_secs(60);
+const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
+
+pub struct Client {
+    base: String,
+    token: String,
+}
+
+/// What went wrong with a call, kept apart so an op can say "nothing changed" or "sign in again".
+#[derive(Debug)]
+pub enum CallError {
+    /// The server refused the token: 401, or 403 for a token without the scope.
+    Refused(u16, String),
+    /// The server answered with another error status.
+    Server(u16, String),
+    /// No answer: the address is wrong, the server is down, or the deadline passed.
+    Unreachable(String),
+}
+
+impl CallError {
+    pub fn into_rpc(self, after: &str) -> RpcError {
+        match self {
+            CallError::Refused(status, message) => RpcError::new(ErrorKind::Invalid, format!("Ktrlr Cloud refused the token ({status}: {message}){after}")).hint("make a token with scope push on the cloud's account page, then run `ktrl cloud login`"),
+            CallError::Server(status, message) => RpcError::new(if status == 404 { ErrorKind::NotFound } else { ErrorKind::Invalid }, format!("Ktrlr Cloud answered {status}: {message}{after}")),
+            CallError::Unreachable(reason) => RpcError::new(ErrorKind::Unavailable, format!("Ktrlr Cloud did not answer: {reason}{after}")).hint("check cloud.url in daemon.json and that the server runs"),
+        }
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CallError::Refused(status, message) => write!(f, "the server refused the token ({status}: {message})"),
+            CallError::Server(status, message) => write!(f, "the server answered {status}: {message}"),
+            CallError::Unreachable(reason) => write!(f, "the server did not answer: {reason}"),
+        }
+    }
+}
+
+// rustls deprecates ring for lacking post-quantum key exchange and points at aws-lc-rs, which needs cmake and a C toolchain on every
+// build machine. The workspace builds on ring (lettre, reqwest), so this does too.
+#[allow(deprecated)]
+fn agent(deadline: Duration) -> ureq::Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::WebPki)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(deadline))
+        .timeout_connect(Some(CONNECT_DEADLINE))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent(concat!("ktrl/", env!("CARGO_PKG_VERSION")))
+        .tls_config(tls)
+        .build()
+        .into()
+}
+
+impl Client {
+    /// `base` is the server's address without a trailing `/`.
+    pub fn new(base: &str, token: &str) -> Self {
+        Client { base: base.trim_end_matches('/').to_owned(), token: token.trim().to_owned() }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+
+    /// `GET /api/v1/me`: the account the token belongs to.
+    pub fn me(&self) -> Result<Account, CallError> {
+        let response = agent(STATUS_DEADLINE).get(self.url("/api/v1/me")).header("Authorization", self.bearer()).call();
+        answer(response)
+    }
+
+    /// `PUT /api/v1/documents`: add or replace the document from this source.
+    pub fn push(&self, push: &DocumentPush) -> Result<DocumentPushed, CallError> {
+        let response = agent(PUSH_DEADLINE).put(self.url("/api/v1/documents")).header("Authorization", self.bearer()).send_json(push);
+        answer(response)
+    }
+
+    /// The document's page on the server.
+    pub fn document_url(&self, document: &str) -> String {
+        self.url(&format!("/documents/{document}"))
+    }
+}
+
+fn answer<T: serde::de::DeserializeOwned>(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<T, CallError> {
+    let mut response = response.map_err(|e| CallError::Unreachable(e.to_string()))?;
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().map_err(|e| CallError::Unreachable(format!("cannot read the answer: {e}")))?;
+    if (200..300).contains(&status) {
+        return serde_json::from_str(&text).map_err(|e| CallError::Server(status, format!("an answer this ktrl cannot read ({e}); is cloud.url a Ktrlr Cloud server?")));
+    }
+    let message = serde_json::from_str::<ApiError>(&text).map(|e| e.error).unwrap_or_else(|_| if (300..400).contains(&status) { "a redirect, which ktrl does not follow: check cloud.url".to_owned() } else { "no error text".to_owned() });
+    Err(match status {
+        401 | 403 => CallError::Refused(status, message),
+        _ => CallError::Server(status, message),
+    })
+}

@@ -47,6 +47,8 @@ pub struct Config {
     pub user: Option<String>,
     /// The plugin collections this machine loads.
     pub plugins: PluginsConfig,
+    /// The Ktrlr Cloud server this machine pushes Drive documents to.
+    pub cloud: CloudConfig,
 }
 
 impl Config {
@@ -121,6 +123,51 @@ pub struct PluginsConfig {
     /// Absent: the daemon makes a default collection and writes it here. `[]`: no collections. An entry that is empty, not absolute or
     /// listed twice is not refused here: it shows as a problem on its own row and the rest load, so one bad entry never rejects the file.
     pub collections: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CloudConfig {
+    /// The server's address, `https://cloud.example.com`. Plain `http://` only for a loopback host, so a token never crosses a
+    /// network in the clear. `cloud.login` writes it.
+    pub url: Option<String>,
+    /// The file that holds the API token. Default: `cloud-token` in the config home. `~` expands. Never the token itself: the
+    /// config file is the person's to edit and share, the token file is the daemon's, mode 0600.
+    pub token_file: Option<String>,
+}
+
+impl CloudConfig {
+    /// The server's address without a trailing `/`, when one is set.
+    pub fn base_url(&self) -> Option<String> {
+        self.url.as_deref().map(|url| url.trim().trim_end_matches('/').to_owned()).filter(|url| !url.is_empty())
+    }
+
+    pub fn token_path(&self, config_home: &Path) -> std::path::PathBuf {
+        match &self.token_file {
+            Some(file) => crate::paths::expand_home(file),
+            None => config_home.join("cloud-token"),
+        }
+    }
+}
+
+/// Refuses an address the daemon could not push to safely: not http(s), or plain http to a host that is not this computer.
+pub fn check_cloud_url(url: &str) -> Result<(), String> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| format!("{url:?} is not an http(s) address"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    };
+    if name.is_empty() {
+        return Err(format!("{url:?} has no host"));
+    }
+    match scheme {
+        "https" => Ok(()),
+        "http" if name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) => Ok(()),
+        "http" => Err(format!("{url:?} is plain http: use https, so the token is not sent in the clear (http is for localhost only)")),
+        _ => Err(format!("{url:?} is not an http(s) address")),
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -235,7 +282,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), user: None, plugins: PluginsConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), user: None, plugins: PluginsConfig::default(), cloud: CloudConfig::default() }
     }
 }
 
@@ -508,6 +555,14 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         crate::forge::Forge::parse(forge).map_err(|reason| format!("{}: forges.{host}: {reason}", path.display()))?;
     }
     config.tasks.archive_after().map_err(|reason| format!("{}: {reason}", path.display()))?;
+    if let Some(url) = &config.cloud.url {
+        check_cloud_url(url).map_err(|reason| format!("{}: cloud.url: {reason}", path.display()))?;
+    }
+    if let Some(file) = &config.cloud.token_file
+        && !crate::paths::expand_home(file).is_absolute()
+    {
+        return Err(format!("{}: cloud.token_file {file:?} must be an absolute path or start with ~", path.display()));
+    }
     Ok(config)
 }
 
@@ -697,6 +752,25 @@ mod tests {
         write(dir.path(), r#"{"log": "ktrlr_daemon=debug"}"#);
         assert_eq!(load(dir.path(), &Config::default()).log, "ktrlr_daemon=debug");
         assert_eq!(error_file(dir.path()), None);
+    }
+
+    #[test]
+    fn cloud_urls_must_be_https_or_loopback_http() {
+        for good in ["https://cloud.example.com", "https://cloud.example.com:8443/", "http://localhost:8080", "http://127.0.0.1:9", "http://[::1]:80"] {
+            assert!(check_cloud_url(good).is_ok(), "{good}");
+        }
+        for bad in ["http://cloud.example.com", "ftp://x", "cloud.example.com", "https://", "http://localhost.evil.com"] {
+            assert!(check_cloud_url(bad).is_err(), "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"cloud": {"url": "http://cloud.example.com"}}"#);
+        assert!(load_with_error(dir.path(), &Config::default()).1.unwrap().contains("cloud.url"));
+        write(dir.path(), r#"{"cloud": {"token_file": "relative/token"}}"#);
+        assert!(load_with_error(dir.path(), &Config::default()).1.unwrap().contains("cloud.token_file"));
+        write(dir.path(), r#"{"cloud": {"url": "https://cloud.example.com/"}}"#);
+        let (config, error) = load_with_error(dir.path(), &Config::default());
+        assert_eq!((config.cloud.base_url().as_deref(), error), (Some("https://cloud.example.com"), None));
+        assert_eq!(config.cloud.token_path(dir.path()), dir.path().join("cloud-token"));
     }
 
     #[test]

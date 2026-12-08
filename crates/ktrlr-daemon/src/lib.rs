@@ -12,6 +12,9 @@ mod chats;
 mod conversation;
 mod diff;
 mod claude_trust;
+mod cloud;
+mod cloud_client;
+mod cloud_uploads;
 pub mod config;
 mod config_file;
 mod contain;
@@ -115,6 +118,7 @@ pub fn all_handlers(router: &mut Router) {
     pieces::piece_handlers(router);
     plugins::plugin_handlers(router);
     plugin_secrets::handlers(router);
+    cloud::handlers(router);
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
@@ -267,6 +271,8 @@ struct Inner {
     drive_watch: drive::DriveWatch,
     file_watch: file_watch::FileWatch,
     drive_index: drive::Indexer,
+    /// What this hub pushed to Ktrlr Cloud (`cloud.db`).
+    cloud_uploads: cloud_uploads::Uploads,
     scheduler: scheduler::Scheduler,
     runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
@@ -352,6 +358,7 @@ impl Daemon {
             drive_watch: drive::DriveWatch::default(),
             file_watch: file_watch::FileWatch::default(),
             drive_index: drive::Indexer::open(&options.paths.data_home.join("drive-index.db"))?,
+            cloud_uploads: cloud_uploads::Uploads::open(&options.paths.data_home.join("cloud.db"))?,
             scheduler: scheduler::Scheduler::new(&options.paths.data_home),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),

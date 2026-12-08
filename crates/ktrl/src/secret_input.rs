@@ -1,6 +1,6 @@
-//! `ktrl plugin secret set`: the value comes from stdin, never from an argument, so it stays out of `ps`, shell history and agent
-//! transcripts. A pipe gives it whole (`op read ... | ktrl plugin secret set homelab grafana_token`); a terminal asks for one line
-//! with echo off, which is how a person enters it over ssh on a headless machine.
+//! `ktrl plugin secret set` and `ktrl cloud login`: the secret comes from stdin, never from an argument, so it stays out of `ps`,
+//! shell history and agent transcripts. A pipe gives it whole (`op read ... | ktrl plugin secret set homelab grafana_token`); a
+//! terminal asks for one line with echo off, which is how a person enters it over ssh on a headless machine.
 
 use std::io::{BufRead, IsTerminal, Read, Write};
 
@@ -10,11 +10,12 @@ fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
 }
 
-/// The value read from stdin, without the one line ending a pipe or a typed line adds.
-pub fn read_value(plugin: &str, key: &str) -> Result<String, RpcError> {
+/// The value read from stdin, without the one line ending a pipe or a typed line adds. `prompt` names what a terminal asks for;
+/// `empty_hint` says what to do instead of giving nothing.
+pub fn read_value(prompt: &str, empty_hint: &str) -> Result<String, RpcError> {
     let stdin = std::io::stdin();
     let raw = if stdin.is_terminal() {
-        eprint!("Value for {plugin} {key} (not shown): ");
+        eprint!("{prompt} (not shown): ");
         let _ = std::io::stderr().flush();
         let echo = Echo::off();
         let mut line = String::new();
@@ -29,7 +30,7 @@ pub fn read_value(plugin: &str, key: &str) -> Result<String, RpcError> {
     .map_err(|e| invalid(format!("cannot read the value from stdin: {e}")))?;
     let value = strip_line_ending(&raw);
     if value.is_empty() {
-        return Err(invalid("no value on stdin: pipe it in, or type it when asked").hint("ktrl plugin secret unset removes a secret"));
+        return Err(invalid("no value on stdin: pipe it in, or type it when asked").hint(empty_hint));
     }
     Ok(value.to_owned())
 }

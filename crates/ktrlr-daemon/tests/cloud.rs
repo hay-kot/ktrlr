@@ -1,0 +1,293 @@
+//! Ktrlr Cloud from the daemon: every call `cloud_client` makes, against a real `ktrlr-cloud` server in this process, through the
+//! `cloud.*` ops over the socket. The two-machine push is in `crates/ktrl/tests/two_machines.rs`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use ktrlr_cloud_server::Server;
+use ktrlr_cloud_server::auth::Scope;
+use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
+use ktrlr_proto::{GENERATION, Paths};
+use serde_json::{Value, json};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Cloud {
+    runtime: tokio::runtime::Runtime,
+    server: Option<Server>,
+    _data: tempfile::TempDir,
+}
+
+impl Cloud {
+    fn start() -> Self {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("cloud.json"), r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let server = runtime.block_on(Server::start(data.path(), None)).unwrap();
+        Cloud { runtime, server: Some(server), _data: data }
+    }
+
+    fn server(&self) -> &Server {
+        self.server.as_ref().unwrap()
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.server().local_addr())
+    }
+
+    /// A token for `email`'s account, made as the operator CLI makes one.
+    fn token(&self, email: &str, scope: Scope) -> String {
+        let account = self.server().store().create_account(email).unwrap();
+        self.server().auth().mint_token(&account.id, "hub", scope, "").unwrap().0
+    }
+
+    fn documents(&self, email: &str) -> Vec<ktrlr_cloud_proto::Document> {
+        let account = self.server().store().account_by_email(email).unwrap().unwrap();
+        self.server().store().documents(&account.id).unwrap()
+    }
+}
+
+impl Drop for Cloud {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.runtime.block_on(server.stop());
+        }
+    }
+}
+
+struct Harness {
+    paths: Paths,
+    daemon: Daemon,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    fn start() -> Self {
+        let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+        let dir = tempfile::Builder::new().prefix("kc").tempdir_in(tmp).unwrap();
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.run_dir).unwrap();
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        let mut options = DaemonOptions::new(paths.clone());
+        options.seed_builtins = false;
+        let daemon = Daemon::open(options).unwrap();
+        let listener = Listener::bind(&paths.socket).unwrap();
+        let serving = daemon.clone();
+        std::thread::spawn(move || serving.serve(listener));
+        Harness { paths, daemon, _dir: dir }
+    }
+
+    fn conn(&self) -> Conn {
+        let stream = Stream::connect(&self.paths.socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+        conn.call("hello", json!({"generation": GENERATION})).unwrap();
+        conn
+    }
+
+    fn drive(&self, relative: &str, text: &str) {
+        let path = self.paths.data_home.join("drive").join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn token_file(&self) -> PathBuf {
+        self.paths.config_home.join("cloud-token")
+    }
+
+    fn daemon_json(&self) -> PathBuf {
+        self.paths.config_home.join("daemon.json")
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.daemon.stop();
+    }
+}
+
+struct Conn {
+    stream: Stream,
+    reader: BufReader<Stream>,
+    next_id: u64,
+}
+
+impl Conn {
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
+        assert!(n > 0, "the connection closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
+        loop {
+            let mut reply = self.read();
+            if reply["id"] != json!(id) {
+                continue;
+            }
+            return match reply.get_mut("error") {
+                Some(error) => Err(error.take()),
+                None => Ok(reply["result"].take()),
+            };
+        }
+    }
+
+    fn event_until(&mut self, kind: &str) -> Value {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            let line = self.read();
+            if line["method"] == "event" && line["params"]["type"] == kind {
+                return line["params"]["data"].clone();
+            }
+        }
+        panic!("no {kind} event");
+    }
+}
+
+fn message(error: &Value) -> &str {
+    error["message"].as_str().unwrap_or_default()
+}
+
+#[test]
+fn login_status_push_and_logout_against_the_real_server() {
+    let cloud = Cloud::start();
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.drive("shared/plan.md", "---\ntitle: The plan\n---\n# Plan\n");
+    h.drive("shared/page.html", "<!doctype html><title>Page</title><p>hi</p>");
+    h.drive("shared/dot.png", "\u{89}PNG");
+
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    assert!(status["error"].as_str().unwrap().contains("cloud.url is not set"), "{status}");
+    assert_eq!(status["has_token"], false);
+
+    // A refused token saves nothing.
+    let refused = conn.call("cloud.login", json!({"url": cloud.url(), "token": "kc_wrong"})).unwrap_err();
+    assert!(message(&refused).contains("refused the token") && message(&refused).contains("nothing was saved"), "{refused}");
+    assert!(!h.token_file().exists());
+    assert!(!std::fs::read_to_string(h.daemon_json()).unwrap_or_default().contains("cloud"), "no cloud.url saved");
+
+    // GET /api/v1/me
+    let token = cloud.token("ada@example.com", Scope::Push);
+    let login = conn.call("cloud.login", json!({"url": format!("{}/", cloud.url()), "token": token})).unwrap();
+    assert_eq!((login["url"].as_str(), login["account"]["email"].as_str()), (Some(cloud.url().as_str()), Some("ada@example.com")), "{login}");
+    assert!(!login.to_string().contains(&token), "no reply carries the token");
+    assert_eq!(std::fs::read_to_string(h.token_file()).unwrap().trim(), token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(h.token_file()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(h.daemon_json()).unwrap()).unwrap();
+    assert_eq!(saved["cloud"], json!({"url": cloud.url()}));
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    assert_eq!((status["account"]["email"].as_str(), status["error"].as_str()), (Some("ada@example.com"), None), "{status}");
+
+    // PUT /api/v1/documents
+    let pushed = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    assert_eq!((pushed["skipped"].as_bool(), pushed["changed"].as_bool(), pushed["version"].as_u64()), (Some(false), Some(true), Some(1)), "{pushed}");
+    assert_eq!((pushed["machine"].as_str(), pushed["project"].as_str()), (Some("local"), Some("local/drive/shared")));
+    let document = pushed["document"].as_str().unwrap().to_owned();
+    assert_eq!(pushed["url"], format!("{}/documents/{document}", cloud.url()));
+    let on_server = cloud.documents("ada@example.com");
+    assert_eq!(on_server.len(), 1);
+    let source = &on_server[0];
+    assert_eq!((source.project.as_str(), source.path.as_str(), source.title.as_deref()), ("shared", "plan.md", Some("The plan")));
+    assert!(source.machine != "local" && !source.machine.is_empty(), "the hub's own documents go up under its host name, not `local`: {}", source.machine);
+    assert_eq!(cloud.server().store().document_content(&cloud.server().store().account_by_email("ada@example.com").unwrap().unwrap().id, &document).unwrap().as_deref(), Some("---\ntitle: The plan\n---\n# Plan\n"), "the file goes up byte for byte, front matter included");
+
+    let again = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    assert_eq!((again["skipped"].as_bool(), again["changed"].as_bool(), again["document"].as_str()), (Some(true), Some(false), Some(document.as_str())), "unchanged content is skipped: {again}");
+    let forced = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md", "force": true})).unwrap();
+    assert_eq!((forced["skipped"].as_bool(), forced["changed"].as_bool(), forced["version"].as_u64()), (Some(false), Some(false), Some(1)), "the server already had it: {forced}");
+
+    h.drive("shared/plan.md", "# Plan, edited\n");
+    let edited = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    assert_eq!((edited["changed"].as_bool(), edited["version"].as_u64(), edited["document"].as_str()), (Some(true), Some(2), Some(document.as_str())), "{edited}");
+    let page = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "page.html"})).unwrap();
+    assert_eq!(page["changed"], true, "{page}");
+    assert_eq!(cloud.documents("ada@example.com").len(), 2);
+
+    let image = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "dot.png"})).unwrap_err();
+    assert!(message(&image).contains("only Markdown and HTML"), "{image}");
+    let bare = conn.call("cloud.push", json!({"project": "shared", "path": "plan.md"})).unwrap_err();
+    assert!(message(&bare).contains("not a Drive project id"), "{bare}");
+
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    let uploads = status["uploads"].as_array().unwrap();
+    assert_eq!(uploads.len(), 2, "{status}");
+    assert!(uploads.iter().all(|u| u["machine"] == "local" && u["project"] == "local/drive/shared" && u["server"] == cloud.url()), "{status}");
+    assert_eq!(conn.call("cloud.status", json!({"machine": "box"})).unwrap()["uploads"], json!([]));
+
+    // A read token signs in but cannot push, and the refusal changes nothing.
+    let reader = cloud.token("bo@example.com", Scope::Read);
+    let login = conn.call("cloud.login", json!({"token": reader})).unwrap();
+    assert_eq!(login["account"]["email"], "bo@example.com");
+    assert_eq!(conn.call("cloud.status", json!({})).unwrap()["uploads"], json!([]), "another account's uploads are forgotten");
+    let refused = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap_err();
+    assert!(message(&refused).contains("403") && message(&refused).contains("nothing changed"), "{refused}");
+    assert!(cloud.documents("bo@example.com").is_empty());
+
+    let logout = conn.call("cloud.logout", json!({})).unwrap();
+    assert_eq!(logout["removed"], true);
+    assert!(!h.token_file().exists());
+    assert_eq!(conn.call("cloud.logout", json!({})).unwrap()["removed"], false);
+    let signed_out = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap_err();
+    assert!(message(&signed_out).contains("no Ktrlr Cloud token"), "{signed_out}");
+}
+
+#[test]
+fn a_server_that_does_not_answer_fails_fast_and_records_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.drive("shared/plan.md", "# Plan\n");
+    // A port that was free a moment ago: nothing listens there.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    std::fs::write(h.daemon_json(), json!({"cloud": {"url": format!("http://127.0.0.1:{port}")}}).to_string()).unwrap();
+    std::fs::write(h.token_file(), "kc_any\n").unwrap();
+    let started = Instant::now();
+    let deadline = Instant::now() + TIMEOUT;
+    let error = loop {
+        match conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})) {
+            Err(e) if message(&e).contains("did not answer") => break e,
+            other => {
+                assert!(Instant::now() < deadline, "the config never applied: {other:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    assert!(message(&error).contains("pushing again is safe"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(conn.call("cloud.status", json!({})).unwrap()["uploads"], json!([]));
+}
+
+#[test]
+fn cloud_settings_in_daemon_json_apply_live_and_a_bad_edit_keeps_the_last_good_ones() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let other_token = h.paths.config_home.join("tokens/cloud");
+    std::fs::create_dir_all(other_token.parent().unwrap()).unwrap();
+    std::fs::write(&other_token, "kc_other\n").unwrap();
+
+    std::fs::write(h.daemon_json(), json!({"cloud": {"url": "https://cloud.example.com/", "token_file": other_token}}).to_string()).unwrap();
+    sub.event_until("config.changed");
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    assert_eq!((status["url"].as_str(), status["token_file"].as_str(), status["has_token"].as_bool()), (Some("https://cloud.example.com"), other_token.to_str(), Some(true)), "applied without a restart: {status}");
+
+    std::fs::write(h.daemon_json(), json!({"cloud": {"url": "http://cloud.example.com"}}).to_string()).unwrap();
+    let invalid = sub.event_until("config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("cloud.url"), "{invalid}");
+    assert_eq!(conn.call("cloud.status", json!({})).unwrap()["url"], "https://cloud.example.com", "the last good config stays");
+
+    std::fs::write(h.daemon_json(), "{}").unwrap();
+    sub.event_until("config.changed");
+    let status = conn.call("cloud.status", json!({})).unwrap();
+    assert_eq!((status["url"].clone(), status["token_file"].as_str()), (Value::Null, h.token_file().to_str()), "{status}");
+}

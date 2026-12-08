@@ -4,15 +4,15 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
-    Account, AccountUpdate, ApiError, ApiToken, Health, SignInStart, SignInVerify, TokenCreate,
-    TokenCreated, Version,
+    Account, AccountUpdate, ApiError, ApiToken, Document, DocumentPush, DocumentPushed, Health,
+    SignInStart, SignInVerify, TokenCreate, TokenCreated, Version,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -20,6 +20,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, AuthError, Clock, Principal, SESSION_TTL_MS, Scope, Via};
 use crate::config::{Config, normalize_email};
+use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
 use crate::store::{self, Store};
 
@@ -42,6 +43,8 @@ pub struct Limits {
     verify_per_email: Limiter,
     verify_per_ip: Limiter,
     writes_per_account: Limiter,
+    /// A hub pushes a whole Drive folder at once, so pushes get their own, larger budget.
+    pushes_per_account: Limiter,
 }
 
 impl Default for Limits {
@@ -52,6 +55,7 @@ impl Default for Limits {
             verify_per_email: Limiter::new(10, 10 * 60 * 1000),
             verify_per_ip: Limiter::new(30, 10 * 60 * 1000),
             writes_per_account: Limiter::new(60, HOUR_MS),
+            pushes_per_account: Limiter::new(600, HOUR_MS),
         }
     }
 }
@@ -75,6 +79,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/me", get(me).patch(update_me))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
+        .route(
+            "/api/v1/documents",
+            put(push_document)
+                .get(list_documents)
+                // JSON escapes can grow a document's text; the handler holds it to MAX_CONTENT_BYTES.
+                .layer(DefaultBodyLimit::max(4 * documents::MAX_CONTENT_BYTES)),
+        )
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -485,6 +496,43 @@ async fn revoke_token(
     let auth = state.auth.clone();
     blocking(move || auth.revoke_token(&principal.account.id, &id)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn push_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<DocumentPush>, JsonRejection>,
+) -> ApiResult<Response> {
+    let principal = state.principal(&headers).await?;
+    principal.require(Scope::Push)?;
+    let Json(push) = body?;
+    state.limit(&state.limits.pushes_per_account, &principal.account.id)?;
+    documents::check(&push)?;
+    let store = state.store.clone();
+    let account = principal.account.id.clone();
+    let pushed = blocking(move || Ok(store.push_document(&principal.account.id, &push)?)).await?;
+    let status = if pushed.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    let body = DocumentPushed {
+        document: pushed.document,
+        account,
+        changed: pushed.changed,
+    };
+    Ok((status, Json(body)).into_response())
+}
+
+async fn list_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<Document>>> {
+    let principal = state.principal(&headers).await?;
+    let store = state.store.clone();
+    Ok(Json(
+        blocking(move || Ok(store.documents(&principal.account.id)?)).await?,
+    ))
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {

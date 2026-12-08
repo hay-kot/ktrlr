@@ -39,6 +39,8 @@ const PENDING: &[(&str, &str)] = &[
     ("pin.list", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("pin.move", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("pin.remove", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
+    ("cloud.login", "home-only: signs the hub itself in, and no machine is asked; used by two_machines_cloud_push, covered in crates/ktrlr-daemon/tests/cloud.rs"),
+    ("cloud.logout", "home-only: removes the hub's own token, and no machine is asked; covered in crates/ktrlr-daemon/tests/cloud.rs"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.read", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
     ("session.send", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
@@ -5486,4 +5488,103 @@ fn two_machines_plugin_secret_list() {
     assert!(!listed.to_string().contains("token-0123"), "the list holds a value: {listed}");
     assert_eq!(rows(&local.json(&["plugin", "secret", "list", "--machine", REMOTE])).len(), 1);
     assert!(rows(&local.json(&["plugin", "secret", "list", "--plugin", "other"])).is_empty());
+}
+
+/// A `ktrlr-cloud` server in this process, with one account that may push.
+struct Cloud {
+    runtime: tokio::runtime::Runtime,
+    server: Option<ktrlr_cloud_server::Server>,
+    _data: tempfile::TempDir,
+}
+
+impl Cloud {
+    fn start() -> Self {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("cloud.json"), r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let server = runtime.block_on(ktrlr_cloud_server::Server::start(data.path(), None)).unwrap();
+        Cloud { runtime, server: Some(server), _data: data }
+    }
+
+    fn server(&self) -> &ktrlr_cloud_server::Server {
+        self.server.as_ref().unwrap()
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.server().local_addr())
+    }
+
+    fn documents(&self) -> Vec<ktrlr_cloud_proto::Document> {
+        let account = self.server().store().create_account("ada@example.com").unwrap();
+        self.server().store().documents(&account.id).unwrap()
+    }
+
+    /// Signs `scratch`'s daemon in with `ktrl cloud login`, the token on stdin.
+    fn login(&self, scratch: &Scratch) {
+        let account = self.server().store().create_account("ada@example.com").unwrap();
+        let (token, _) = self.server().auth().mint_token(&account.id, "hub", ktrlr_cloud_server::auth::Scope::Push, "").unwrap();
+        let mut child = scratch.command(&["cloud", "login", "--url", &self.url()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(format!("{token}\n").as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+    }
+}
+
+impl Drop for Cloud {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.runtime.block_on(server.stop());
+        }
+    }
+}
+
+#[test]
+fn two_machines_cloud_push() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+
+    let there = local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    assert_eq!((there["machine"].as_str(), there["project"].as_str(), there["changed"].as_bool()), (Some("box"), Some("box/drive/shared"), Some(true)), "{there}");
+    let here = local.json(&["cloud", "push", "local/drive/shared", "notes.md"]);
+    assert_eq!((here["machine"].as_str(), here["changed"].as_bool()), (Some("local"), Some(true)), "{here}");
+    assert_ne!(there["document"], here["document"], "the same path on two machines is two documents");
+
+    let documents = cloud.documents();
+    let box_doc = documents.iter().find(|d| d.machine == "box").expect("the box's document names the box");
+    assert_eq!((box_doc.project.as_str(), box_doc.path.as_str(), box_doc.sha256.as_str()), ("shared", "notes.md", there["sha256"].as_str().unwrap()));
+    assert_eq!(documents.len(), 2, "{documents:?}");
+    assert!(documents.iter().any(|d| d.machine != "box" && d.sha256 == here["sha256"].as_str().unwrap()), "the hub's own document holds its own text");
+    assert!(!machines.remote.path("config/cloud-token").exists(), "the box needs no token: the hub pushed for it");
+
+    let again = local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    assert_eq!((again["skipped"].as_bool(), again["document"].clone()), (Some(true), there["document"].clone()), "{again}");
+    drive_doc(&machines.remote, "shared/notes.md", "# There, edited\n");
+    let edited = local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    assert_eq!((edited["skipped"].as_bool(), edited["version"].as_u64()), (Some(false), Some(2)), "{edited}");
+    assert_eq!(cloud.documents().len(), 2);
+
+    let gone = local.run(&["cloud", "push", "box/drive/shared", "missing.md"]);
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+}
+
+#[test]
+fn two_machines_cloud_status() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+    local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    local.json(&["cloud", "push", "local/drive/shared", "notes.md"]);
+
+    let all = local.json(&["cloud", "status"]);
+    assert_eq!(all["account"]["email"], "ada@example.com", "{all}");
+    let mut sources: Vec<&str> = all["uploads"].as_array().unwrap().iter().map(|u| u["project"].as_str().unwrap()).collect();
+    sources.sort();
+    assert_eq!(sources, ["box/drive/shared", "local/drive/shared"]);
+    let only_box = local.json(&["cloud", "status", "--machine", "box"]);
+    let rows = only_box["uploads"].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["machine"].as_str()), (1, Some("box")), "{only_box}");
 }

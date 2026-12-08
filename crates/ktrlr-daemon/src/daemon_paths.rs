@@ -13,7 +13,7 @@ pub fn daemon_paths_handlers(router: &mut Router) {
 }
 
 /// The databases the daemon opens in its data home, in the order `Daemon::open` opens them. `ktrlr.db` (tasks) comes from `Paths::database`.
-const DATABASES: &[&str] = &["sessions.db", "runs.db", "kv.db", "reviews.db", "memories.db", "inbox.db", "op_ids.db", "drive-index.db"];
+const DATABASES: &[&str] = &["sessions.db", "runs.db", "kv.db", "reviews.db", "memories.db", "inbox.db", "op_ids.db", "drive-index.db", "cloud.db"];
 
 /// Files the app and the daemon read from the config home. `keys.json` is the app's one keys file on every platform.
 const CONFIG_FILES: &[&str] = &["settings.json", "daemon.json", "features.json", "keys.json", "actions.yml", "AGENTS.local.md"];

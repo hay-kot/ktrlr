@@ -30,6 +30,9 @@ serde_json = "1"
 
 [dev-dependencies]
 base64 = "0.22"
+ktrlr-cloud-proto = { path = "../cloud-proto" }
+ktrlr-cloud-server = { path = "../cloud-server" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 libc = "0.2"
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-inbox = { path = "../inbox" }

@@ -100,7 +100,7 @@ fn machine_id(data_home: &Path) -> String {
 
 /// The name of this computer, for people to read. It is display only: ownership goes by the machine id.
 /// `KTRLR_HOST_NAME` replaces it, so screenshots and recordings never show the real computer's name.
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     if let Some(name) = std::env::var("KTRLR_HOST_NAME").ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
         return name;
     }

@@ -1,0 +1,324 @@
+//! Documents pushed from ktrlr. A document's source is `(machine, project, path)` within its owner's account, so a
+//! push from the same source replaces it and two machines never collide. Content lives once per SHA-256 in `blobs`.
+
+use ktrlr_cloud_proto::{Document, DocumentKind, DocumentPush};
+use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+use crate::auth::AuthError;
+use crate::store::{Store, new_id};
+
+/// A pushed document's largest size. The daemon reads at most 2 MiB of text from Drive.
+pub const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_NAME: usize = 1024;
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn invalid(message: impl Into<String>) -> AuthError {
+    AuthError::Invalid(message.into())
+}
+
+/// Checks a push before anything is written: a source part that is empty, too long or not one line, a path that
+/// climbs out with `..`, content over the limit, or a hash that does not match the content.
+pub fn check(push: &DocumentPush) -> Result<(), AuthError> {
+    for (name, value) in [
+        ("machine", &push.machine),
+        ("project", &push.project),
+        ("path", &push.path),
+    ] {
+        if value.trim().is_empty() {
+            return Err(invalid(format!("{name} is empty")));
+        }
+        if value.len() > MAX_NAME || value.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "{name} is one line of at most {MAX_NAME} bytes"
+            )));
+        }
+    }
+    if push.machine.contains('/') {
+        return Err(invalid("machine is a machine's name, without /"));
+    }
+    if push.path.starts_with('/')
+        || push
+            .path
+            .split('/')
+            .any(|part| part == ".." || part.is_empty())
+    {
+        return Err(invalid(
+            "path is relative to the project, with no .. and no empty part",
+        ));
+    }
+    if push.content.len() > MAX_CONTENT_BYTES {
+        return Err(invalid(format!(
+            "the document is {} bytes; the limit is {MAX_CONTENT_BYTES}",
+            push.content.len()
+        )));
+    }
+    if sha256_hex(push.content.as_bytes()) != push.sha256 {
+        return Err(invalid(
+            "sha256 does not match the content: nothing was stored",
+        ));
+    }
+    Ok(())
+}
+
+const COLUMNS: &str =
+    "id, machine, project, path, kind, title, sha256, size, version, created_at, updated_at";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Document> {
+    let kind: String = r.get(4)?;
+    Ok(Document {
+        id: r.get(0)?,
+        machine: r.get(1)?,
+        project: r.get(2)?,
+        path: r.get(3)?,
+        kind: if kind == "html" {
+            DocumentKind::Html
+        } else {
+            DocumentKind::Markdown
+        },
+        title: r.get(5)?,
+        sha256: r.get(6)?,
+        size: r.get::<_, i64>(7)? as u64,
+        version: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
+fn kind_text(kind: DocumentKind) -> &'static str {
+    match kind {
+        DocumentKind::Markdown => "markdown",
+        DocumentKind::Html => "html",
+    }
+}
+
+/// What a push did.
+pub struct Pushed {
+    pub document: Document,
+    pub created: bool,
+    pub changed: bool,
+}
+
+impl Store {
+    /// Adds or replaces the account's document from this source, in one transaction. The same content again writes
+    /// nothing, not even the title, so a repeated push never moves `updated_at`.
+    pub fn push_document(&self, account_id: &str, push: &DocumentPush) -> anyhow::Result<Pushed> {
+        let id = new_id("d")?;
+        let now = jiff::Timestamp::now().to_string();
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let existing = tx
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM documents WHERE account_id = ?1 AND machine = ?2 AND project = ?3 AND path = ?4"),
+                params![account_id, push.machine, push.project, push.path],
+                row,
+            )
+            .optional()?;
+        if let Some(document) = &existing
+            && document.sha256 == push.sha256
+            && document.kind == push.kind
+        {
+            return Ok(Pushed {
+                document: document.clone(),
+                created: false,
+                changed: false,
+            });
+        }
+        tx.execute(
+            "INSERT INTO blobs (sha256, content) VALUES (?1, ?2) ON CONFLICT(sha256) DO NOTHING",
+            params![push.sha256, push.content.as_bytes()],
+        )?;
+        let size = push.content.len() as i64;
+        let kind = kind_text(push.kind);
+        let id = match &existing {
+            Some(document) => {
+                tx.execute(
+                    "UPDATE documents SET kind = ?2, title = ?3, sha256 = ?4, size = ?5, version = version + 1, updated_at = ?6 WHERE id = ?1",
+                    params![document.id, kind, push.title, push.sha256, size, now],
+                )?;
+                document.id.clone()
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO documents (id, account_id, machine, project, path, kind, title, sha256, size, version, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10)",
+                    params![id, account_id, push.machine, push.project, push.path, kind, push.title, push.sha256, size, now],
+                )?;
+                id
+            }
+        };
+        // A blob no document names any more goes with the push that let it go.
+        tx.execute(
+            "DELETE FROM blobs WHERE NOT EXISTS (SELECT 1 FROM documents WHERE documents.sha256 = blobs.sha256)",
+            [],
+        )?;
+        let document = tx.query_row(
+            &format!("SELECT {COLUMNS} FROM documents WHERE id = ?1"),
+            [&id],
+            row,
+        )?;
+        tx.commit()?;
+        Ok(Pushed {
+            document,
+            created: existing.is_none(),
+            changed: true,
+        })
+    }
+
+    /// The account's documents, newest change first.
+    pub fn documents(&self, account_id: &str) -> anyhow::Result<Vec<Document>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {COLUMNS} FROM documents WHERE account_id = ?1 ORDER BY updated_at DESC, id"
+            ))?;
+            let rows = stmt.query_map([account_id], row)?;
+            rows.collect()
+        })
+    }
+
+    /// A document's text, when the account owns it.
+    pub fn document_content(&self, account_id: &str, id: &str) -> anyhow::Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT blobs.content FROM documents JOIN blobs ON blobs.sha256 = documents.sha256 WHERE documents.account_id = ?1 AND documents.id = ?2",
+                params![account_id, id],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+        })
+        .map(|bytes| bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(path: &str, content: &str) -> DocumentPush {
+        DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: path.into(),
+            kind: DocumentKind::Markdown,
+            title: Some("Plan".into()),
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        }
+    }
+
+    #[test]
+    fn a_push_from_the_same_source_replaces_and_the_same_content_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let a = store.create_account("ada@example.com").unwrap();
+        let first = store
+            .push_document(&a.id, &push("plan.md", "# one"))
+            .unwrap();
+        assert!(first.created && first.changed);
+        assert_eq!(first.document.version, 1);
+
+        let again = store
+            .push_document(&a.id, &push("plan.md", "# one"))
+            .unwrap();
+        assert!(!again.created && !again.changed);
+        assert_eq!(again.document, first.document);
+
+        let edited = store
+            .push_document(&a.id, &push("plan.md", "# two"))
+            .unwrap();
+        assert!(!edited.created && edited.changed);
+        assert_eq!(
+            (edited.document.id.clone(), edited.document.version),
+            (first.document.id.clone(), 2)
+        );
+        assert_eq!(
+            store
+                .document_content(&a.id, &first.document.id)
+                .unwrap()
+                .as_deref(),
+            Some("# two")
+        );
+        let blobs: i64 = store
+            .with(|c| c.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(blobs, 1, "the replaced content is gone");
+    }
+
+    #[test]
+    fn the_same_path_on_two_machines_or_two_accounts_is_two_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let a = store.create_account("ada@example.com").unwrap();
+        let b = store.create_account("bo@example.com").unwrap();
+        store
+            .push_document(&a.id, &push("plan.md", "# box"))
+            .unwrap();
+        let local = DocumentPush {
+            machine: "laptop".into(),
+            ..push("plan.md", "# laptop")
+        };
+        store.push_document(&a.id, &local).unwrap();
+        store
+            .push_document(&b.id, &push("plan.md", "# box"))
+            .unwrap();
+        let mut machines: Vec<String> = store
+            .documents(&a.id)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.machine)
+            .collect();
+        machines.sort();
+        assert_eq!(machines, ["box", "laptop"]);
+        assert_eq!(store.documents(&b.id).unwrap().len(), 1);
+        let theirs = &store.documents(&b.id).unwrap()[0];
+        assert_eq!(
+            store.document_content(&a.id, &theirs.id).unwrap(),
+            None,
+            "an account reads only its own"
+        );
+    }
+
+    #[test]
+    fn bad_pushes_are_refused() {
+        let good = push("notes/plan.md", "# x");
+        assert!(check(&good).is_ok());
+        for bad in [
+            DocumentPush {
+                sha256: "0".repeat(64),
+                ..good.clone()
+            },
+            DocumentPush {
+                path: "../x.md".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                path: "/x.md".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                path: "a//x.md".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                machine: "a/b".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                project: " ".into(),
+                ..good.clone()
+            },
+            DocumentPush {
+                path: "a\nb.md".into(),
+                ..good.clone()
+            },
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+    }
+}

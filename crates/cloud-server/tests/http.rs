@@ -692,3 +692,98 @@ async fn removing_a_policy_locks_out_its_sessions_and_tokens_at_once() {
     );
     server.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
+    use ktrlr_cloud_proto::{Document, DocumentKind, DocumentPush, DocumentPushed};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let token = |email: &str, scope: Scope| {
+        let account = server.store().create_account(email).unwrap();
+        server
+            .auth()
+            .mint_token(&account.id, "hub", scope, "")
+            .unwrap()
+            .0
+    };
+    let (pusher, reader) = (
+        token("ada@example.com", Scope::Push),
+        token("bo@example.com", Scope::Read),
+    );
+    let body = |machine: &str, content: &str| {
+        serde_json::to_string(&DocumentPush {
+            machine: machine.into(),
+            project: "shared".into(),
+            path: "plan.md".into(),
+            kind: DocumentKind::Markdown,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        })
+        .unwrap()
+    };
+    let put = |bearer: String, body: String| {
+        let client = &client;
+        async move {
+            let auth = format!("Bearer {bearer}");
+            client
+                .call(
+                    "PUT",
+                    "/api/v1/documents",
+                    &[("Authorization", &auth)],
+                    &body,
+                )
+                .await
+        }
+    };
+
+    let anonymous = client
+        .call("PUT", "/api/v1/documents", &[], &body("box", "# a"))
+        .await;
+    assert_eq!(anonymous.status, 401, "{}", anonymous.body);
+    let read_only = put(reader.clone(), body("box", "# a")).await;
+    assert_eq!(read_only.status, 403, "{}", read_only.body);
+
+    let made = put(pusher.clone(), body("box", "# a")).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made: DocumentPushed = made.json();
+    assert!(made.changed);
+    let same = put(pusher.clone(), body("box", "# a")).await;
+    assert_eq!(same.status, 200);
+    assert!(!same.json::<DocumentPushed>().changed);
+    let other_machine = put(pusher.clone(), body("laptop", "# a")).await;
+    assert_eq!(
+        other_machine.status, 201,
+        "another machine is another source"
+    );
+
+    let mut tampered: DocumentPush = serde_json::from_str(&body("box", "# a")).unwrap();
+    tampered.content = "# b".into();
+    let tampered = put(pusher.clone(), serde_json::to_string(&tampered).unwrap()).await;
+    assert_eq!(tampered.status, 400, "{}", tampered.body);
+
+    let auth = format!("Bearer {pusher}");
+    let listed: Vec<Document> = client
+        .get("/api/v1/documents", &[("Authorization", &auth)])
+        .await
+        .json();
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .any(|d| d.id == made.document.id && d.machine == "box")
+    );
+    let auth = format!("Bearer {reader}");
+    let theirs: Vec<Document> = client
+        .get("/api/v1/documents", &[("Authorization", &auth)])
+        .await
+        .json();
+    assert!(theirs.is_empty(), "an account lists only its own documents");
+    server.stop().await;
+}

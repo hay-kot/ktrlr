@@ -1,0 +1,229 @@
+//! `cloud.*`: this hub's sign-in to a Ktrlr Cloud server and its pushes of Drive documents (Ktrlr Cloud slice 4).
+//!
+//! Home-only: the hub keeps the token and makes every call to the server (decision 6), so a linked machine needs no credentials and
+//! no way out. A document on a linked machine is read through the hub with `drive.read` and `drive.file`, and the server records it
+//! under that machine's name. The token lives in its own 0600 file, never in daemon.json, a reply, an event or a log.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine;
+use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush};
+use ktrlr_kernel::Timestamp;
+use ktrlr_ops::agent::cloud::{CloudAccount, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPush, CloudPushIn, CloudPushOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
+use ktrlr_ops::core::drive::{DriveFileOut, DriveReadOut, EntryKind};
+use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::cloud_client::{CallError, Client};
+use crate::cloud_uploads::Upload;
+use crate::config::{self, CloudConfig};
+use crate::{Caller, Inner, Router, lock};
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// The token decides whose account the hub writes to, so signing in or out is the person's call, as `plugin_secret.set` is.
+fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
+    if caller.is_some_and(|caller| caller.verified) {
+        return Err(invalid(PERSON_ONLY).hint(PERSON_ONLY_HINT));
+    }
+    Ok(())
+}
+
+fn settings(inner: &Inner) -> (CloudConfig, PathBuf) {
+    let cloud = lock(&inner.config).cloud.clone();
+    let file = cloud.token_path(&inner.options.paths.config_home);
+    (cloud, file)
+}
+
+fn read_token(file: &Path) -> Option<String> {
+    std::fs::read_to_string(file).ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// The server and token a call needs, or why the hub cannot make one.
+fn ready(inner: &Inner) -> Result<(String, String), RpcError> {
+    let (cloud, file) = settings(inner);
+    let base = cloud.base_url().ok_or_else(|| invalid("cloud.url is not set").hint("run `ktrl cloud login --url <address>`"))?;
+    let token = read_token(&file).ok_or_else(|| invalid(format!("no Ktrlr Cloud token in {}", file.display())).hint("run `ktrl cloud login`"))?;
+    Ok((base, token))
+}
+
+fn account(account: Account) -> CloudAccount {
+    CloudAccount { account: account.id, email: account.email, display_name: account.display_name }
+}
+
+/// Writes the token next to its final place with mode 0600, so a failed config write can drop it and leave the old token.
+fn stage_token(file: &Path, token: &str) -> Result<PathBuf, RpcError> {
+    let failed = |e: std::io::Error| RpcError::new(ErrorKind::Internal, format!("cannot write {}: {e}; nothing was saved", file.display()));
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let staged = file.with_extension("new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(&staged).map_err(failed)?;
+    // A file that already existed keeps its mode through open, so set it again.
+    #[cfg(unix)]
+    std::fs::set_permissions(&staged, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(failed)?;
+    out.write_all(format!("{token}\n").as_bytes()).map_err(failed)?;
+    out.sync_all().map_err(failed)?;
+    Ok(staged)
+}
+
+fn login(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudLoginIn) -> Result<CloudLoginOut, RpcError> {
+    refuse_agent(caller)?;
+    let token = input.token.trim();
+    if token.is_empty() {
+        return Err(invalid("no token: pipe it to `ktrl cloud login`, or type it when asked").hint("make a token with scope push on the cloud's account page"));
+    }
+    let (cloud, file) = settings(inner);
+    let base = match input.url.as_deref().map(str::trim) {
+        Some(url) => url.trim_end_matches('/').to_owned(),
+        None => cloud.base_url().ok_or_else(|| invalid("cloud.url is not set: give the server's address").hint("ktrl cloud login --url https://cloud.example.com"))?,
+    };
+    config::check_cloud_url(&base).map_err(|e| invalid(format!("{e}; nothing was saved")))?;
+    let who = Client::new(&base, token).me().map_err(|e| e.into_rpc("; nothing was saved"))?;
+    let staged = stage_token(&file, token)?;
+    if cloud.base_url().as_deref() != Some(base.as_str()) {
+        let mut value = json!({ "url": base });
+        if let Some(token_file) = &cloud.token_file {
+            value["token_file"] = json!(token_file);
+        }
+        if let Err(e) = config::write_key(&inner.options.paths.config_home, "cloud", &value, |c| *lock(&inner.config) = c.clone()) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(invalid(format!("{e}; nothing was saved")));
+        }
+    }
+    std::fs::rename(&staged, &file).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot move the token into {}: {e}", file.display())))?;
+    inner.cloud_uploads.forget_other_accounts(&base, &who.id).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;
+    Ok(CloudLoginOut { url: base, account: account(who), token_file: file.display().to_string() })
+}
+
+fn logout(inner: &Arc<Inner>, caller: Option<&Caller>) -> Result<CloudLogoutOut, RpcError> {
+    refuse_agent(caller)?;
+    let (_, file) = settings(inner);
+    let removed = match std::fs::remove_file(&file) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(RpcError::new(ErrorKind::Internal, format!("cannot remove {}: {e}; nothing changed", file.display()))),
+    };
+    Ok(CloudLogoutOut { token_file: file.display().to_string(), removed })
+}
+
+fn status(inner: &Arc<Inner>, input: CloudStatusIn) -> Result<CloudStatusOut, RpcError> {
+    let (cloud, file) = settings(inner);
+    let token = read_token(&file);
+    let (account, error) = match (cloud.base_url(), &token) {
+        (None, _) => (None, Some("cloud.url is not set: run `ktrl cloud login --url <address>`".to_owned())),
+        (Some(_), None) => (None, Some(format!("no token in {}: run `ktrl cloud login`", file.display()))),
+        (Some(base), Some(token)) => match Client::new(&base, token).me() {
+            Ok(who) => (Some(self::account(who)), None),
+            Err(e) => (None, Some(e.to_string())),
+        },
+    };
+    let machine = input.machine.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let uploads = inner.cloud_uploads.list(machine).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;
+    let uploads = uploads
+        .into_iter()
+        .map(|u| CloudUpload {
+            project: format!("{}/drive/{}", u.machine, u.project),
+            url: Client::new(&u.server, "").document_url(&u.document),
+            machine: u.machine,
+            path: u.path,
+            server: u.server,
+            document: u.document,
+            sha256: u.sha256,
+            version: u.version,
+            pushed_at: u.pushed_at.to_string(),
+        })
+        .collect();
+    Ok(CloudStatusOut { url: cloud.base_url(), token_file: file.display().to_string(), has_token: token.is_some(), account, error, uploads })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(method: &str, value: serde_json::Value) -> Result<T, RpcError> {
+    serde_json::from_value(value).map_err(|e| RpcError::new(ErrorKind::Internal, format!("{method} answered an unexpected shape: {e}")))
+}
+
+fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Result<CloudPushOut, RpcError> {
+    let (machine, project) = crate::machines::drive_route::split(input.project.trim()).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (machine, project) = (machine.to_owned(), project.to_owned());
+    let (base, token) = ready(inner)?;
+    let target = json!({ "project": input.project.trim(), "path": input.path.trim() });
+    let read: DriveReadOut = decode("drive.read", crate::call(inner, caller, "drive.read", target.clone())?)?;
+    let kind = match read.kind {
+        EntryKind::Markdown => DocumentKind::Markdown,
+        EntryKind::Html => DocumentKind::Html,
+        other => return Err(invalid(format!("{} is {}: only Markdown and HTML documents push", read.path, kind_words(other)))),
+    };
+    let file: DriveFileOut = decode("drive.file", crate::call(inner, caller, "drive.file", target)?)?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(&file.data).map_err(|e| RpcError::new(ErrorKind::Internal, format!("drive.file answered bad base64: {e}")))?;
+    let content = String::from_utf8(bytes).map_err(|_| invalid(format!("{} is not UTF-8 text", read.path)))?;
+    let sha256: String = Sha256::digest(content.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let path = read.path;
+    let client = Client::new(&base, &token);
+    let recorded = inner.cloud_uploads.get(&base, &machine, &project, &path).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;
+    if !input.force
+        && let Some(upload) = recorded.filter(|u| u.sha256 == sha256)
+    {
+        return Ok(CloudPushOut { url: client.document_url(&upload.document), machine, project: input.project.trim().to_owned(), path, document: upload.document, sha256, version: upload.version, skipped: true, changed: false });
+    }
+    // The server keeps sources from every hub of the account, where `local` would mean a different computer each time.
+    let source = if machine == LOCAL { crate::scheduler::host_name() } else { machine.clone() };
+    let body = DocumentPush { machine: source, project: project.clone(), path: path.clone(), kind, title: read.title, content, sha256: sha256.clone() };
+    let pushed = client.push(&body).map_err(|e| match e {
+        CallError::Unreachable(_) => e.into_rpc("; the hub recorded nothing, and pushing again is safe"),
+        _ => e.into_rpc("; nothing changed"),
+    })?;
+    let document = pushed.document;
+    let upload = Upload { server: base, machine: machine.clone(), project, path: path.clone(), account: pushed.account, document: document.id.clone(), sha256, version: document.version, pushed_at: Timestamp::now() };
+    inner.cloud_uploads.put(&upload).map_err(|e| RpcError::new(ErrorKind::Internal, format!("the server has the document, but cloud.db did not record it: {e}")))?;
+    Ok(CloudPushOut { url: client.document_url(&document.id), machine, project: input.project.trim().to_owned(), path, document: document.id, sha256: upload.sha256, version: document.version, skipped: false, changed: pushed.changed })
+}
+
+fn kind_words(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Dir => "a folder",
+        EntryKind::Image => "an image",
+        _ => "not a document",
+    }
+}
+
+pub fn handlers(router: &mut Router) {
+    router.bind_free::<CloudLogin>(login);
+    router.bind_free::<CloudLogout>(|inner, caller, _| logout(inner, caller));
+    router.bind_free::<CloudStatus>(|inner, _, input| status(inner, input));
+    router.bind_free::<CloudPush>(push);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_cannot_sign_the_hub_in_or_out() {
+        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
+        assert_eq!(refuse_agent(Some(&agent)).unwrap_err().message, PERSON_ONLY);
+        assert!(refuse_agent(Some(&Caller::free("s-1"))).is_ok());
+        assert!(refuse_agent(None).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_token_is_readable_only_by_its_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cloud-token");
+        std::fs::write(file.with_extension("new"), "old").unwrap();
+        std::fs::set_permissions(file.with_extension("new"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let staged = stage_token(&file, "kc_1").unwrap();
+        assert_eq!(std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "kc_1\n");
+    }
+}

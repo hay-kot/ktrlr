@@ -120,6 +120,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("drive.send_comments", "the project id and the session id each carry their machine; the daemon asked runs the steps on each"),
     ("drive.delete", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.resolve", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
+    ("cloud.push", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub reads the document there and pushes it itself (Ktrlr Cloud decision 6)"),
     ("schedule.pause", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.resume", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.run", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
@@ -149,6 +150,8 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("run.retry", "hc-aceg60lv: run ids are bare"),
     ("run.show", "hc-aceg60lv: run ids are bare"),
     ("session.end", "acts on the token-verified caller's own session, on the daemon the caller is connected to"),
+    ("cloud.login", "home-only: the hub keeps the Ktrlr Cloud token and makes every call to the server, so linked machines need no credentials (Ktrlr Cloud decision 6)"),
+    ("cloud.logout", "home-only: removes the hub's own Ktrlr Cloud token (Ktrlr Cloud decision 6)"),
 ];
 
 #[test]
@@ -209,6 +212,7 @@ const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("accounts", "Ktrlr Cloud's people who sign in to the web app (cloud.db): server records, not a machine's; what they share names its source machine"),
     ("sign_in_codes", "Ktrlr Cloud's pending sign-in codes, keyed by email: server records, not a machine's"),
     ("mail_outbox", "Ktrlr Cloud's queued sign-in mail: server records, not a machine's"),
+    ("blobs", "Ktrlr Cloud's document content by SHA-256: shared by documents, each of which names its source machine"),
 ];
 
 /// The newest definition of every table in the store crates. A migration's

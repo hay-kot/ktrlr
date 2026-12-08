@@ -113,7 +113,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
     ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
-    ("ktrlr-daemon", &["ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-plugins", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    ("ktrlr-daemon", &["ktrlr-cloud-proto", "ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-plugins", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
     ("ktrlr-ops", &["ktrlr-proto", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
     ("ktrlr-client", &["ktrlr-proto"]),
     ("ktrlr-core-client", &["ktrlr-spawn"]),

@@ -59,6 +59,28 @@ const MIGRATIONS: &[&str] = &[
         sent_at INTEGER,
         created_at INTEGER NOT NULL
     );",
+    // 3: documents pushed from ktrlr. The source (machine, project, path) is unique within an account; content is
+    // stored once per SHA-256.
+    "CREATE TABLE blobs (
+        sha256 TEXT PRIMARY KEY,
+        content BLOB NOT NULL
+    );
+    CREATE TABLE documents (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        machine TEXT NOT NULL,
+        project TEXT NOT NULL,
+        path TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT,
+        sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        version INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (account_id, machine, project, path)
+    );
+    CREATE INDEX documents_sha256 ON documents(sha256);",
 ];
 
 pub fn schema_version() -> u32 {
@@ -106,8 +128,11 @@ impl Store {
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> anyhow::Result<T> {
-        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(f(&conn)?)
+        Ok(f(&self.lock())?)
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn check(&self) -> anyhow::Result<()> {

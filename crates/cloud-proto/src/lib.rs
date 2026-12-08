@@ -100,3 +100,63 @@ pub struct TokenCreated {
     pub secret: String,
     pub token: ApiToken,
 }
+
+/// What a pushed document is: the kinds a Drive reader renders as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentKind {
+    Markdown,
+    Html,
+}
+
+/// `PUT /api/v1/documents`, with a `push` token: adds a document, or replaces the one the account already has from
+/// the same source. The source is `(machine, project, path)`, so two machines' documents with the same path never
+/// meet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentPush {
+    /// The machine whose Drive holds the document, as the pushing hub names it.
+    pub machine: String,
+    /// The Drive project on that machine: `shared`, `workspaces/<name>` or `<owner>/<repo>`.
+    pub project: String,
+    /// The document's path in the project.
+    pub path: String,
+    pub kind: DocumentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The file's text, exactly as it is on disk.
+    pub content: String,
+    /// The lowercase hex SHA-256 of `content`'s bytes. The server checks it, so a document that changed on the way
+    /// is refused rather than stored.
+    pub sha256: String,
+}
+
+/// A document as its owner sees it, without its content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
+    pub id: String,
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    pub kind: DocumentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub sha256: String,
+    /// Bytes.
+    pub size: u64,
+    /// 1 for the first push; each push that changes the content adds one.
+    pub version: u32,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    /// RFC 3339, UTC: the last push that changed the content.
+    pub updated_at: String,
+}
+
+/// The answer to [`DocumentPush`]: 201 for a new document, 200 for one that existed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentPushed {
+    pub document: Document,
+    /// The account that owns the document: the token's.
+    pub account: String,
+    /// False when the server already had this content for this source: nothing was written.
+    pub changed: bool,
+}

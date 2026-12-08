@@ -3333,6 +3333,17 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   list [--machine box] [--plugin <id>]` shows which keys have a value, never the
   values. Setting and unsetting a secret is the person's call: an agent's session is
   refused, and asks the person to run the command.
+- **Ktrlr Cloud** is a web app that shares Drive documents. The hub signs in once
+  and pushes every machine's documents; other machines need no token.
+  `ktrl cloud login --url https://cloud.example.com` reads an API token with scope
+  `push` (made on the cloud's account page) from stdin, checks it with the server and
+  keeps it in `cloud-token` in this folder (mode 0600; `cloud.token_file` moves it).
+  `ktrl cloud push <project> <path>` sends one Markdown or HTML document, by the
+  project id `drive projects` shows (`box/drive/hay-kot/ktrlr`), and answers its
+  `url`; unchanged content is skipped (`--force` sends it anyway). `ktrl cloud status
+  [--machine box]` says whether the hub can push and lists what it pushed. `ktrl
+  cloud logout` removes the token. Signing in and out is the person's call: an
+  agent's session is refused. Never put a token in a command line or a file.
 - Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a
   chat there is for setting up ktrlr itself. It runs claude in ask mode with the
   `ktrl` MCP server and the `ktrlr` skill package. The daemon also adds two
@@ -3521,6 +3532,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   overrides of an external workspace, keyed by its folder path or folder name),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
+  `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token" }`:
+  the Ktrlr Cloud server this machine pushes to, `https://` or `http://` to localhost
+  only; `ktrl cloud login` writes `url`; the token file defaults to `cloud-token` in
+  this folder and never belongs in daemon.json),
   `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
   the plugin collections this machine loads, in order, `~` expands; absent, the
   daemon makes `plugins/personal` in this folder (or beside the workspace root when it

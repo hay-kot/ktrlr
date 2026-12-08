@@ -718,6 +718,349 @@
     },
     {
       "effect": "write",
+      "guidance": "Checks the token with the server, then keeps it in the token file (`cloud.token_file` in daemon.json, default `cloud-token` in the config home, mode 0600) and saves url as `cloud.url`. Nothing is saved when the server refuses the token. Make the token on the cloud's account page with scope push. `ktrl cloud login --url <address>` reads the token from stdin. Run it on the hub: it pushes every machine's documents, so other machines need no token. The person's call: a caller that is an agent's session is refused.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "token": {
+            "description": "An API token with scope push, made on the cloud's account page. `ktrl cloud login` reads it from stdin, so it never shows in a\ncommand line or a shell's history.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The server's address, `https://cloud.example.com`; plain `http://` only for localhost. Saved as `cloud.url` in daemon.json.\nDefault: the `cloud.url` already there.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "CloudLoginIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.login",
+      "output_schema": {
+        "$defs": {
+          "CloudAccount": {
+            "description": "The account a token belongs to, as the server tells it.",
+            "properties": {
+              "account": {
+                "description": "The account's id on the server.",
+                "type": "string"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "email": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "account",
+              "email"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "account": {
+            "$ref": "#/$defs/CloudAccount"
+          },
+          "token_file": {
+            "description": "Where the token is kept: a file only this machine's user can read.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The server the hub now pushes to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "account",
+          "token_file"
+        ],
+        "title": "CloudLoginOut",
+        "type": "object"
+      },
+      "summary": "Sign this hub in to a Ktrlr Cloud server with an API token",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
+      "guidance": "Deletes the token file; `removed` is false when there was none. cloud.url stays, and the token stays valid on the server until it is revoked on the account page. The person's call: a caller that is an agent's session is refused.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CloudLogoutIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.logout",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "removed": {
+            "description": "Whether there was a token to remove.",
+            "type": "boolean"
+          },
+          "token_file": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token_file",
+          "removed"
+        ],
+        "title": "CloudLogoutOut",
+        "type": "object"
+      },
+      "summary": "Remove this hub's Ktrlr Cloud token",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
+      "guidance": "Reads the document on its project's machine and sends it from the hub, so a document on a linked machine needs nothing on that machine. Only Markdown and HTML documents push. The server keeps one document per source (machine, project, path) and replaces it on the next push. The hub skips a document whose content it already pushed to this server (by SHA-256) and answers skipped; force sends it anyway. Needs `ktrl cloud login` first. A push that fails changed nothing on the server.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "default": false,
+            "description": "Push even when the hub already pushed this exact content to this server.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The document's path in the project: a Markdown or HTML file.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The Drive project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "CloudPushIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.push",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "changed": {
+            "description": "True when the server stored new content. False for a skip, and for a push the server already had.",
+            "type": "boolean"
+          },
+          "document": {
+            "description": "The document's id on the server.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose Drive holds the document.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "skipped": {
+            "description": "True when the hub had already pushed this content here, so it sent nothing.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "The document's page on the server.",
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "document",
+          "url",
+          "sha256",
+          "version",
+          "skipped",
+          "changed"
+        ],
+        "title": "CloudPushOut",
+        "type": "object"
+      },
+      "summary": "Push one Drive document to Ktrlr Cloud",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "read",
+      "guidance": "Asks the server who the token belongs to, with a short deadline, and lists the uploads this hub recorded, each with the machine whose Drive holds the document. error says what is missing or wrong. machine narrows the uploads to one machine's documents.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only uploads of documents from this machine: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "CloudStatusIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.status",
+      "output_schema": {
+        "$defs": {
+          "CloudAccount": {
+            "description": "The account a token belongs to, as the server tells it.",
+            "properties": {
+              "account": {
+                "description": "The account's id on the server.",
+                "type": "string"
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "email": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "account",
+              "email"
+            ],
+            "type": "object"
+          },
+          "CloudUpload": {
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose Drive holds the document.",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project's id: `<machine>/drive/<project>`.",
+                "type": "string"
+              },
+              "pushed_at": {
+                "description": "RFC 3339, UTC.",
+                "type": "string"
+              },
+              "server": {
+                "description": "The server it went to.",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "The lowercase hex SHA-256 of what was pushed.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              },
+              "version": {
+                "description": "The server's version of the document after the push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "machine",
+              "project",
+              "path",
+              "server",
+              "document",
+              "url",
+              "sha256",
+              "version",
+              "pushed_at"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloudAccount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account the token belongs to, when the server answered."
+          },
+          "error": {
+            "description": "Why the hub cannot push now: no url, no token, a refused token or a server that does not answer. Absent when it can.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_token": {
+            "description": "Whether the token file holds a token.",
+            "type": "boolean"
+          },
+          "token_file": {
+            "type": "string"
+          },
+          "uploads": {
+            "description": "What this hub pushed, newest first.",
+            "items": {
+              "$ref": "#/$defs/CloudUpload"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "`cloud.url` from daemon.json; absent until it is set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "token_file",
+          "has_token",
+          "uploads"
+        ],
+        "title": "CloudStatusOut",
+        "type": "object"
+      },
+      "summary": "Show whether this hub can push to Ktrlr Cloud, and what it pushed",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
       "guidance": "Answer the approval a tool call item waits on (status asking, with request). allow lets it run; without allow it is declined with message. Fails with kind not_found when no tool waits on that request. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
