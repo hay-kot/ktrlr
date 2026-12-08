@@ -6,7 +6,8 @@ repo_url = "https://github.com/hay-kot/ktrlr"
 repo_name = "hay-kot/ktrlr"
 docs_dir = "docs"
 site_dir = "build"
-extra_css = ["assets/stylesheets/ktrlr.css"]
+extra_css = ["assets/stylesheets/ktrlr.css", "assets/stylesheets/releases.css"]
+extra_javascript = ["assets/javascripts/releases.js"]
 
 # Top-level sections show as tabs. Page files keep their paths under docs/,
 # so links from the landing page and between pages do not change.
@@ -22,10 +23,10 @@ nav = [
     { "Deploy Ktrlr Cloud" = "docs/cloud-deploy.md" },
   ] },
   { "Blog" = "blog/index.md" },
+  { "Release notes" = "docs/releases.md" },
   { "Development" = [
     { "Contributing" = "docs/contributing.md" },
     { "Upstream" = "docs/upstream.md" },
-    { "Changelog" = "docs/changelog.md" },
   ] },
 ]
 

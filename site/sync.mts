@@ -6,10 +6,12 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, posix, relative } from "node:path";
+import { parseChangelog, renderReleases } from "./releases.mts";
 
 const root = join(import.meta.dirname, "..");
 const out = join(import.meta.dirname, "docs");
-const github = "https://github.com/hay-kot/ktrlr/blob/main/";
+const repoUrl = "https://github.com/hay-kot/ktrlr";
+const github = `${repoUrl}/blob/main/`;
 
 // Repo path -> site path, relative to site/docs.
 const pages: Record<string, string> = {
@@ -23,7 +25,13 @@ const pages: Record<string, string> = {
   "defaults/AGENTS.md": "docs/guide.md",
   "UPSTREAM.md": "docs/upstream.md",
   "CONTRIBUTING.md": "docs/contributing.md",
-  "CHANGELOG.md": "docs/changelog.md",
+  "CHANGELOG.md": "docs/releases.md",
+};
+
+// Pages generated from a repo file instead of copied. Links to the repo file
+// still land on its page.
+const generated: Record<string, (text: string) => string> = {
+  "CHANGELOG.md": (text) => renderReleases(parseChangelog(text), repoUrl),
 };
 
 const assets: Record<string, string> = {
@@ -66,8 +74,30 @@ function transform(repoPath: string, text: string): string {
 for (const [src, dest] of Object.entries(pages)) {
   const target = join(out, dest);
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, transform(src, readFileSync(join(root, src), "utf8")));
+  const text = readFileSync(join(root, src), "utf8");
+  writeFileSync(target, generated[src] ? generated[src](text) : transform(src, text));
 }
+
+// The changelog used to be copied to docs/changelog.md. That address stays
+// so old links still work, and sends readers to the release notes. Its
+// anchors were slugs of "[0.1.170] - 2026-12-08" with the dots dropped
+// (#01170-2026-12-08); every release so far is 0.1.x, so they map back.
+writeFileSync(
+  join(out, "docs/changelog.md"),
+  `---
+title: Changelog
+search:
+  exclude: true
+---
+
+<script>location.replace("../releases/" + location.hash.replace(/^#01([0-9]+)-.*/, "#v0.1.$1"))</script>
+<noscript><meta http-equiv="refresh" content="0; url=../releases/"></noscript>
+
+# Changelog
+
+The changelog moved to [Release notes](releases.md).
+`,
+);
 
 // The landing page flattens agent icons to one tone. Codex draws its glyph on
 // a white tile, which would flatten into a plain square, so the tile goes.

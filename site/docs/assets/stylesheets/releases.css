@@ -1,0 +1,126 @@
+/* The release notes page (docs/releases.md). Colors come from the theme's
+   variables, so the page follows whichever scheme the site uses. */
+
+/* Set on the page, not :root: the scheme's variables live on body, so a
+   :root var() would pick up the theme's default accent instead. */
+.md-typeset {
+  --rn-features: var(--md-accent-fg-color);
+  --rn-fixes: #3fae7a;
+  --rn-improvements: #5b9bd5;
+  --rn-changes: var(--md-default-fg-color--light);
+}
+
+.md-typeset .rn-filter {
+  position: sticky;
+  top: 2.4rem;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+  margin: 1rem 0 1.5rem;
+  padding: .6rem 0;
+  background: var(--md-default-bg-color);
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+}
+.md-typeset .rn-filter[hidden] { display: none; }
+
+.md-typeset .rn-filter input[type="search"] {
+  flex: 1 1 14rem;
+  min-width: 0;
+  padding: .35rem .6rem;
+  font: inherit;
+  font-size: .75rem;
+  color: var(--md-default-fg-color);
+  background: var(--md-code-bg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0;
+  outline: none;
+}
+.md-typeset .rn-filter input[type="search"]:focus { border-color: var(--md-accent-fg-color); }
+
+.md-typeset .rn-kinds { display: flex; flex-wrap: wrap; gap: .25rem .9rem; }
+.md-typeset .rn-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .7rem;
+  color: var(--md-default-fg-color--light);
+  cursor: pointer;
+  user-select: none;
+}
+.md-typeset .rn-kind input { margin: 0; accent-color: var(--md-accent-fg-color); }
+
+.md-typeset .rn-count { margin: 0; font-size: .7rem; color: var(--md-default-fg-color--lighter); }
+.md-typeset .rn-count:empty { display: none; }
+.md-typeset .rn-empty { color: var(--md-default-fg-color--light); }
+
+.md-typeset h2.rn-day {
+  margin: 2.2rem 0 .1rem;
+  color: var(--md-default-fg-color);
+  font-size: 1rem;
+}
+.md-typeset .rn-day-count {
+  margin: 0 0 .8rem;
+  font-size: .7rem;
+  color: var(--md-default-fg-color--lighter);
+}
+
+.md-typeset .rn-release {
+  margin: 0 0 1rem;
+  padding: .7rem 1rem .2rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  background: var(--md-code-bg-color);
+}
+.md-typeset .rn-release:target,
+.md-typeset .rn-release:has(h3:target) { border-color: var(--md-accent-fg-color); }
+
+/* Anchor jumps land below the header and the sticky filter bar. */
+.md-typeset .rn-release h3,
+.md-typeset h2.rn-day { scroll-margin-top: 6.5rem; }
+
+.md-typeset .rn-release h3 {
+  margin: 0;
+  font-family: var(--md-code-font-family);
+  font-size: .85rem;
+  font-weight: 600;
+}
+.md-typeset .rn-meta {
+  margin: .1rem 0 .4rem;
+  font-size: .65rem;
+  color: var(--md-default-fg-color--lighter);
+}
+
+.md-typeset .rn-section-title {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin: .6rem 0 .2rem;
+  font-size: .6rem;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset .rn-section-title::before {
+  content: "";
+  width: .45rem;
+  height: .45rem;
+  background: var(--rn-kind-color, var(--rn-changes));
+}
+.md-typeset .rn-section[data-kind="features"] { --rn-kind-color: var(--rn-features); }
+.md-typeset .rn-section[data-kind="fixes"] { --rn-kind-color: var(--rn-fixes); }
+.md-typeset .rn-section[data-kind="improvements"] { --rn-kind-color: var(--rn-improvements); }
+
+.md-typeset .rn-section ul { margin-top: .2rem; }
+.md-typeset .rn-section li { margin-bottom: .35em; }
+.md-typeset .rn-release [hidden] { display: none; }
+
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .rn-release { padding: .6rem .7rem .1rem; margin-left: -.4rem; margin-right: -.4rem; }
+  /* On a phone the bar wraps to two rows and would cover a fifth of the
+     screen, so it scrolls away; the theme's contents button still jumps. */
+  .md-typeset .rn-filter { position: static; }
+  .md-typeset .rn-release h3,
+  .md-typeset h2.rn-day { scroll-margin-top: 3.4rem; }
+}
