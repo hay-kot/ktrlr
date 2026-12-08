@@ -2337,6 +2337,35 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Ktrlr's; duplicate with `mod.clone` before editing.
 
+### A mod in a plugin
+
+A mod that belongs to a plugin (see Plugins) lives in the plugin's folder, so
+it syncs, installs and switches off with the rest of it:
+
+```
+<plugin folder>/mods/<name>/
+  mod.json      { "place": "right", "size": 320 }
+  main.js       the view (see "A mod" below)
+```
+
+1. Write `mod.json` and `main.js`. While the plugin is on, the app loads the
+   mod as `<plugin>:<name>` and docks it where `place` says the first time it
+   sees it. `ktrlr do tab.new '{"mod": "lab:<name>"}'` opens a copy in a tab,
+   and a layout of the plugin's `layouts/` names it `{ "mod": "lab:<name>" }`.
+2. Run `ktrlr check <plugin folder>/mods/<name>` after every change. It loads
+   and renders the view and exits nonzero with the error.
+3. The API is `ktrlr.d.ts` (the `ktrlr` module) and `gpui-kit.d.ts` in this
+   folder: read them before you guess a function. The app writes
+   `gpui-kit.d.ts` and a `jsconfig.json` into each mod folder it loads, so an
+   editor checks the code too; leave them out of git.
+4. Keep logic that needs no window (parsing, sorting, state) in a module of
+   its own (`./model.js`) that imports nothing from `gpui-kit` or `ktrlr`, and
+   test it with any JavaScript test runner (`bun test`), the way ktrlr tests
+   its own mods.
+5. `ktrlr status` lists a mod that failed to load with its error, and
+   `ktrl plugin list` lists a broken `mod.json` or a folder with no `main.js`
+   or `link.js` as a problem on the plugin.
+
 ### Terminal link handlers
 
 In `mod.json`, declare what the mod can open:
@@ -3309,319 +3338,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   workspaces. The root is `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
-- **Plugins** are bundles of workspaces, workflows and the rest, listed in
-  collections. A collection is a folder with a `ktrlr-plugins.yaml` (`schema: 1`,
-  `name`, an optional `default` plugin, and `plugins`: entries of `name`, one of
-  `folder` or `path`, `description`, and optional `version` and `renamed_from`) and
-  the plugins as folders. A folder may hold a `plugin.yaml` (`schema: 1`, `requires`,
-  `inputs`, `inboxes`, `drive`, `bin`, `mcps`, `workspaces`; `name`, `description` and
-  `version` belong to the index). Each machine reads its own collections, in the order
-  of `plugins.collections` in its `daemon.json`; the first is the person's own and
-  its `default` plugin (`scratch`) takes loose pieces. A bad entry, a missing or
-  unreadable folder, a broken `plugin.yaml`, an outside `path` in a collection that
-  is not the first and an id listed twice are each a problem on that row; the other
-  plugins load, and an index that does not read keeps its last good copy.
-  `ktrl plugin list [--machine box]` lists the plugins of every machine (or one) with
-  `origin` (`mine`, `collection`, `installed`, `built-in`), `enabled`, `new`, `state` (`ok`,
-  `disabled`, `problem`) and `problems` (`kind`, `message`, `section` and `settings`);
-  the built-in `ktrlr` plugin is always on. A problem's `settings` is the target that
-  opens its plugin's Settings page at the section that fixes it, on its machine:
-  `ktrlr do app.settings:plugin:<id>#<section>@<machine>`. `ktrl plugin show <plugin> [--machine box]` adds the index
-  entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
-  `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
-  machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this
-  computer's enabled plugins, which the app loads (local only). The switches live in
-  `plugins.json` in the config folder
-  (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
-  `overrides` gives a workspace this machine's agent command, `built_in.removed` lists
-  the built-in pieces deleted here; a hand edit applies live, a
-  bad one keeps the last good and writes `plugins.error`; so does an empty file, and a
-  deleted one keeps the last good switches too, and an op that writes the file then
-  writes them back with its change: write `{}` to reset them). A plugin that shows up in
-  a collection the machine already knew (a sync, a pull) starts disabled with
-  `new: true`; the plugins of a collection added by the person start enabled. A
-  plugin with a blocking problem cannot be switched. A plugin's workspaces are its
-  folders `workspaces/<name>/` with an `agent-workspace.yaml`, keyed `<plugin>:<name>`
-  (`local/workspace/lab:ops`); the default plugin's keep bare keys (`scratch:loose`
-  and `loose` name one workspace, stored as `loose`). A plugin listed by `path` whose
-  folder has an `agent-workspace.yaml` at its top is one workspace `<plugin>:<plugin>`,
-  read-only like an external one. Only an enabled plugin's workspaces load. A root
-  folder with the same bare key wins, and the plugin's shows as a problem on it.
-  Rows carry `plugin`, each gets the Drive project `workspaces/<plugin>--<name>`, and
-  a workflow's chat node names one by key (`workspace: orchestration:orchestration`).
-  `ktrl plugin add <path> [--name N] [--description D] [--machine box]` lists a folder
-  outside the collection as a plugin of that machine's own collection (an entry with
-  `path:`, written `~/...` under the home folder) and switches it on there; the id
-  defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
-  makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
-  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id, and are the
-  person's call like collection changes. Deleting the workspace at the top of an
-  outside path removes its plugin's entry; the folder stays. The root's old
-  `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
-  an outside-path plugin named after the folder (two folders with one name get the
-  folder above in front, `ktrlr-gtm` and `recipinned-gtm`), moves the chats, schedule
-  state, tags and memories kept under the folder's path to `<plugin>:<plugin>`, moves
-  `agent_workspaces.external.<key>.command` into `overrides`, and deletes the file. It
-  copies everything it changes into `migrations/<time>-plugins-workspaces/` in the
-  data folder first. The old id `<machine>/workspace/<folder path>` stays an alias
-  of `<plugin>:<plugin>` in every op that takes a workspace or schedule id; lists
-  show the new id.
-  For now `scratch` (the default plugin) holds every workflow and every schedule of a
-  workspace in the root (not an external one); a plugin workspace's schedules are
-  its plugin's. Disabling a plugin on a machine stops those workflows and
-  schedules there: nothing new starts, chats that already run finish, and
-  `workflow list` and `schedule list` show `stopped` with the reason. A workflow or
-  schedule that fails shows as a `job` problem on its plugin in `plugin list`.
-  **Jobs**: a job is one whole workflow (`workflow:<id>`) or one workspace schedule
-  (`schedule:<workspace key>#<schedule id>`), and each machine has its own switch per
-  job, so a folder two machines share (an iCloud root) runs a job only where it is
-  on. A job made through an op of the machine (`workflow create`, `workflow put` of a
-  new file, `workspace create` or `update` adding a schedule) starts on there; one
-  that arrives any other way (a sync, a pull, a file written by hand) starts off with
-  `new: true` until someone switches it. `ktrl plugin job list [--machine box]
-  [--plugin p]` lists every machine's jobs with `plugin` (null for a schedule of an
-  external workspace), `kind`, `title`, `on`, `new` and `stopped` (its plugin is
-  disabled there); the rows of one job id across machines say where it runs, and one
-  that is off everywhere runs nowhere (linked machines only). `ktrl plugin job set
-  <job> --on true|false [--machine box]` switches it on that machine. The switches
-  live in `plugins.json` (`{ "plugins": { "scratch": { "jobs": { "workflow:wf-1a2b":
-  true } } }, "jobs": { "schedule:/Users/me/code/gtm#weekly": false } }`, the top
-  level for jobs of no plugin); a hand edit applies live. Deleting a workflow or a
-  schedule through an op drops its switch, and `piece rename` moves it. `workflow
-  list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
-  Settings lists its jobs in a table with a switch per machine, "Runs on ..." or
-  "Runs on no linked machine", and a "New on <machine>" line for a job no one
-  switched yet; All plugins lists every job by plugin, and the ones of no plugin last. A job added with `plugin add` (an outside folder) starts off too.
-  `ktrl plugin collection list`,
-  `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
-  (each takes `--machine box`; the path is on that machine and needs a
-  `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection
-  is the person's call: an agent's session is refused, and asks the person to run it.
-  Settings has a Plugins group: All plugins, then a page per plugin that is on for a
-  reachable machine or has a problem or a new arrival (Scratch first; the set stays
-  fixed while Settings is open, and an entry that no longer qualifies fades). Each
-  plugin entry counts its problems (red) and what waits for a yes (amber), and the
-  Plugins heading sums them. The Filter row over the page list keeps the pages whose
-  title or plugin id matches; typing while the list has the keyboard goes there, Esc
-  clears it, and Up and Down walk only the pages it shows.
-  All plugins shows four sections. Needs you, on every machine, each row with its
-  machine: plugin problems (Open goes to the plugin's page on that machine),
-  collection problems, sources that wait for trust (what each install adds, Trust and
-  install or Dismiss), and plugins and jobs that arrived by sync and stay off (their
-  switch); "Nothing needs you." when empty. Installed: one row per plugin under its
-  group (Yours or Collection, Installed, Built-in), with a dot per machine (on, off as
-  a ring, a problem) and a click to its page. Jobs by machine: every job with a switch
-  per machine. Sources: collections and install sources, and where each is trusted.
-  It reads and opens, and does not add collections yet. A plugin's page shows one
-  machine at a time (a picker of the machines that have it; it opens on the first one
-  with a problem, else this computer): its problems, its switch there and where it is
-  on elsewhere, Inputs (Edit, a switch for a bool, Use default; a secret opens a masked
-  dialog that sets, replaces or removes it and never shows the value), Inboxes and
-  Drive (each key with what it points at and its problem, with a picker that points an
-  inbox key at another inbox of that machine or a new one), Jobs, and Version and
-  source (its folder; an installed plugin's source, Version picker of the source's
-  tags, Update and Remove: Remove always asks, Update and a version pick ask when they
-  would stop live chats). `app.settings {"section": "plugin:<id>"}` opens a plugin's
-  page; `anchor` (`problems`, `machine`, `inputs`, `bindings`, `jobs`, `source`) scrolls
-  that section to the top and marks it for a moment, and `machine` picks the machine
-  the page shows. The short form `app.settings:plugin:<id>#<anchor>@<machine>` is what
-  a problem's `settings` field gives. A plugin problem that appears on any machine while
-  the app runs raises one toast whose Open goes there; what was wrong at start, or when
-  a machine connects, shows only in Settings. A plugin no machine has opens All plugins, an
-  anchor the page lacks opens its top, and a machine without the plugin gets the usual
-  pick. Each problem on the page links to its section, and Needs you's Open goes
-  there. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
-  changed; read it again. A page mod gets the same news as the `plugins().changed`
-  counter.
-- **Installed plugins** are read-only copies of one plugin folder from a git
-  repository or a folder, fetched onto one machine. `ktrl plugin install
-  <plugin>@<source>[:<version>|#<ref>] [--as <id>] [--machine box]` does it. The source
-  is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name or
-  key of a source that machine already knows. `:<version>` fetches the tag
-  `<plugin>-v<semver>` (one repo holds many plugins, each with its own tags), `#<ref>`
-  a branch or commit, and neither follows the default branch. Only that plugin's folder
-  is fetched, into `<plugins.installed>/<collection>/<id>/`, and the install switches
-  the plugin and its jobs (workflows, workspace schedules) on for that machine only.
-  The row has `origin: installed` and `installed: { source, plugin, git_ref, commit,
-  pinned }`. An id a collection already holds is refused (pass `--as`); an installed
-  copy whose id a collection later takes shows a `duplicate` problem. A source entry
-  with an outside `path:` cannot be installed. Try it:
-  `ktrl plugin install lab@github.com/acme/plugins:1.2.0 --machine box`.
-  `requires` in `plugin.yaml` says what a plugin needs: `ktrlr: ">=0.2.0"` (a semver
-  range) and `plugins: [feed, feed@hay-kot]`. A ktrlr outside the range is a
-  `requires_ktrlr` problem that keeps the plugin from loading, and `plugin install` and
-  `plugin update` refuse such a copy before anything changes. A needed plugin the
-  machine lacks, or that does not load there, is a `requires_plugin` problem (its
-  `piece` is the needed plugin) that leaves the plugin on; when the entry names a source
-  the message gives the `ktrl plugin install` command. `ktrlr` (the built-in plugin) is
-  always there.
-  `ktrl plugin catalog <source> [--machine box]` lists what a source offers (name,
-  description, version, the id it has on the machine, a `problem` when it cannot be
-  installed) and `ktrl plugin versions <id | plugin@source> [--machine box]` lists the
-  plugin's tagged versions, oldest first, and the installed one. Neither installs or
-  trusts anything.
-  The copy is never written. A workspace of an installed plugin runs in
-  `<data home>/plugin-state/<id>/workspaces/<name>/`: its row's `run_path`. The generated
-  agent files, the `AGENTS.md` copy and the agent's output go there, chats start there,
-  and the folder stays across updates. `KTRLR_PLUGIN_PATH` still points at the copy.
-  Editing a workspace of an installed plugin (`workspace update`, `workspace delete`)
-  and its workflows is refused with the way out: copy it into one of your plugins with
-  `ktrl plugin copy`, change its inputs, or remove the plugin.
-  Trust is per machine and per source (the normalized URL or the folder). A machine
-  that has not trusted the source installs nothing: `plugin install` answers
-  `needs_trust` with what the plugin adds (workspaces and their commands, workflows and
-  their node types, schedules, MCP servers, mods, skills, bin, and the plugins it
-  `requires`) and keeps a pending row.
-  `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
-  pending installs (`failed` lists any that did not go through, and they stay pending).
-  `ktrl plugin source untrust <source>` drops the trust and the pending installs;
-  installed plugins stay. `ktrl plugin source list [--machine box]` shows each source
-  with `trusted`, `pending`, `installed` and `removed` ids, and `waiting`: each pending
-  install with its `spec` and the `adds` of its trust prompt. An installed row's
-  `installed.live_chats` lists its chats that are live on the machine.
-  `ktrl plugin update <id> [--version X] [--force] [--stop] [--machine box]` fetches
-  again: a pinned plugin moves to the newest tag, an unpinned one to the default branch.
-  `--version` moves to any version, older too (that is how to roll back), and pins it.
-  It is refused while the plugin's chats are live (the error lists them; `--stop` stops
-  them first) and when the copy was edited by hand (the error names the files; `--force`
-  replaces them). Switches, inputs, secrets, bindings, state and run folders stay, so
-  ended chats resume. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
-  or lets it follow the default branch again; nothing is fetched.
-  `ktrl plugin remove <id> [--stop] [--purge] [--machine box]` deletes the copy and its
-  switches, inputs and secrets, and keeps inboxes, items, runs and Drive folders.
-  `--purge` also deletes `plugin-state/<id>`. The id then shows under `removed` in
-  `plugin source list`. `plugins.installed` in `daemon.json` sets where the copies go
-  (default `plugins` in the data home, `~` expands, absolute; applies on the next
-  install or update).
-  Install, update, pin, remove and `source trust|untrust` are the person's call: an
-  agent's session is refused (at the hub too), and asks the person to run it.
-- **Plugin inputs, inboxes and Drive folders** are what a plugin's `plugin.yaml`
-  declares for each machine to fill in, so its files hold no inbox id and no path:
-  ```yaml
-  inputs:
-    gitea_repo: { type: string, default: hay-kot/infra }  # string, number, bool, cron, secret
-  inboxes:
-    - { key: alerts, title: Alerts, folder: Homelab }      # folder optional: top level
-  drive:
-    - { key: notes, project: workspaces/homelab, path: notes }  # path optional
-  ```
-  A bad entry is a `plugin_yaml` problem on the plugin and the other entries load.
-  Each machine binds the keys of an enabled plugin on its own, in its `plugins.db`:
-  an inbox key takes over the inbox with that title in a folder of that name (top
-  level without one) when exactly one such inbox is free, keeping its items and
-  unread marks; otherwise it makes the inbox (and the folder). Two candidates are a
-  problem until you pick one. A Drive key makes `<project>/<path>` under
-  `drive.root`. A workflow of the plugin delivers with `inbox: $inbox.alerts`. Its
-  exec nodes start in the plugin's folder (unless the node sets `cwd`) and get env:
-  `KTRLR_PLUGIN_PATH` (the folder; call scripts as
-  `'"$KTRLR_PLUGIN_PATH/scripts/x.sh"'`), `KTRLR_PLUGIN_STATE`
-  (`<data home>/plugin-state/<plugin>`, per machine), `KTRLR_INBOX_<KEY>` (the bound
-  inbox id), `KTRLR_DRIVE_<KEY>` (the bound folder) and `KTRLR_INPUT_<KEY>` for each
-  non-secret input: this machine's value in `plugins.json`
-  (`{ "plugins": { "homelab": { "inputs": { "gitea_repo": "me/infra" } } } }`, a hand
-  edit applies live), else the default. The node's own `env` wins. Chats in the
-  plugin's workspaces (from the app, a schedule or a chat node) get the same env plus
-  `KTRLR_WORKSPACE_PATH`. A chat or session node of the plugin's workflow names a
-  workspace of its plugin as `workspace: $workspace.<name>`, and its `prompt` may use
-  `{{inputs.<key>}}`, and when the chat runs on this machine `{{inbox.<key>}}` (the
-  inbox id) and `{{drive.<key>}}` (the folder); a secret in a prompt fails the start
-  with the reason on the node (the chat has it as env). A `cron` node of the plugin
-  may take its schedule from an input (`schedule: $inputs.when`, an input of type
-  `cron` or `string`): each machine's value applies, and a new value applies live;
-  no value and no default refuses the workflow with the reason. `workflow put` refuses
-  a deliver node that names, by id, an inbox its plugin binds: write
-  `$inbox.<key>`. A bound inbox
-  that is deleted is not made again: it shows as a `piece` problem
-  `binding:inbox.<key>` on the plugin. `ktrl plugin binding list [--machine box]
-  [--plugin p]` shows each key (`inbox.alerts`, `drive.notes`) on every machine with
-  `target` (the inbox id or `<project>/<path>`; null while unbound), `label`,
-  `adopted` and `problem`. `ktrl plugin binding set <plugin> inbox.<key> [--to <inbox>]
-  [--machine box]` points the key at an inbox of that machine (it takes over its
-  items), or without `--to` at a new one. `ktrl plugin input list [--machine box]
-  [--plugin p]` shows each input with `type`, `default`, the machine's `value` and
-  `set` (for a secret only whether one is stored). `ktrl plugin input set <plugin>
-  <key> [<value>] [--machine box]` writes the machine's value (a number or
-  true/false reads as one, a string input takes it as text); without a value the
-  default applies again. Secrets are refused there.
-- **Moving a workflow into a plugin**: `ktrl plugin move workflow <id> --to <plugin>
-  [--machine box]` puts it in the plugin's `workflows/` as `<plugin>:<stem>` (the
-  plugin must be a folder of your own collection). Each deliver node's inbox id
-  becomes `$inbox.<key>` (the key from the inbox title), the key goes into the
-  plugin's `plugin.yaml` `inboxes:` and is bound to that same inbox, so its items
-  and unread marks stay; then items, script state, runs and the job switch move to
-  the new id, after a backup. Paths into the plugin's folder become
-  `$KTRLR_PLUGIN_PATH`; other home-folder paths stay and show in `notes`. Refused
-  while the workflow has active sessions, for an inbox another plugin's key holds,
-  for a `$inbox.<key>` the plugin does not declare, and for a `plugin.yaml` with
-  comments that already has `inboxes:` (the error gives the lines to add).
-  `ktrl plugin copy workflow <id> --to <plugin>` writes the same file and keeps the
-  original; the copy starts switched off everywhere. On this machine the copy finds the
-  original's script and cron items, so switching the copy on and the original off
-  delivers nothing twice: whichever runs owns those items. `ktrl plugin move workspace
-  <key> --to <plugin>` moves a workspace folder into the plugin's `workspaces/` as
-  `<plugin>:<name>`; its chats, schedule state and switches, memories and Drive
-  project follow. It is refused while a chat could be resumed (delete it first: the
-  agent finds a conversation by its folder). `ktrl plugin copy workspace` copies
-  the authored files, not the generated ones or `docs/`, and its schedules start off.
-- **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
-  (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
-  keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS
-  and Linux). The plugin's exec nodes and the chats in its workspaces get them as
-  env (`KTRLR_INPUT_GRAFANA_TOKEN`); refer to that, as `${KTRLR_INPUT_GRAFANA_TOKEN}`
-  in an MCP server's env. A stored value is refused wherever it would be written:
-  `workflow put` and `workspace create`/`update` refuse text that holds it, a
-  workspace whose manifest, MCP servers or skills hold it generates no agent files
-  and starts no chat, and a workflow or schedule prompt that holds it (from the file
-  or a fetched item) starts nothing. The refusal names the secret, never its value.
-  `ktrl plugin secret set <plugin> <key>` reads the
-  value from stdin (pipe it, or type it with echo off); never pass a value as an MCP
-  tool argument, which keeps it in the transcript. `ktrl plugin secret unset
-  <plugin> <key>` removes it (both take `--machine box`), and `ktrl plugin secret
-  list [--machine box] [--plugin <id>]` shows which keys have a value, never the
-  values. Setting and unsetting a secret is the person's call: an agent's session is
-  refused, and asks the person to run the command.
-- **MCP servers of plugins and workspaces.** A plugin defines servers under `mcps:`
-  in its `plugin.yaml`, and a workspace defines its own under `mcp_servers:` in its
-  `agent-workspace.yaml`, in the shape of `mcps.yaml` entries (`command`, `args`,
-  `env`, or `type: http|sse` with `url` and `headers`, plus `title`). A workspace's
-  `mcps:` names what it loads: a bare name is its own `mcp_servers` entry, then its
-  plugin's, then the shipped catalogue (`ktrl`, `playwright`, `chrome-devtools`);
-  only a root workspace or one of the default plugin also sees `mcps.yaml`.
-  `<plugin>:<server>` loads another plugin's (`homelab:grafana`). Each agent file
-  names a server by its own name, so a bare name wins over another plugin's server
-  of that name. Write secrets and paths as references, never values:
-  `env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }`,
-  `args: [--allow-path, "${KTRLR_WORKSPACE_PATH}"]`. Claude's `.mcp.json` keeps
-  them; Codex's `.codex/config.toml` and pi's `.pi/mcp.json` start such a server
-  through `sh -c` so the shell expands them (Codex also gets `env_vars`, and a header
-  that is all `${NAME}` or `Bearer ${NAME}` goes to `env_http_headers` or
-  `bearer_token_env_var`). A server an agent's file cannot carry is left out of that
-  file with a problem. A bad definition is a problem on its plugin (piece
-  `mcp:<server>`) and on the workspaces that load it, never on other plugins'
-  workspaces; a server of a plugin that is off or missing on that machine is a
-  problem on the workspace that names it, which still opens without it.
-  `ktrl workspace library` lists plugin servers as `<plugin>:<server>`.
-- **Skills of plugins.** A plugin's skills are its folders `skills/<name>/SKILL.md`,
-  and its `skills.yml` (the root's format) holds packages over them and the shipped
-  skills. A workspace's `skills:` names packages or single skills: a bare name is its
-  plugin's package or skill, then (root and default-plugin workspaces only) the root's
-  `skills.yml` package or `.shared/skills` skill, then a shipped skill of that name;
-  `<plugin>:<name>` is another plugin's (`skills: [solidcraft, feed:agent-feed]`).
-  Skills install under their own name in `.claude/skills` and `.agents/skills`, so
-  no symlink or copy is needed. When two sources install a skill of one name, the
-  workspace's own plugin wins and a shipped skill loses; otherwise neither installs
-  and the workspace shows why. A plugin whose `skills.yml` does not load has a
-  problem (piece `skills:skills.yml`), and so do the workspaces that use it.
-  `ktrl workspace library` lists plugin packages as `<plugin>:<package>`.
-- **Commands of plugins.** `bin: [bin/ktrl-feed]` in a `plugin.yaml` lists files in
-  the plugin's folder to put on PATH (each must be executable; a missing or plain
-  one is a `plugin_yaml` problem, and two entries may not share a file name). The
-  plugin's exec nodes, the chats in its workspaces and the chats of any workspace
-  that takes one of its skills (`skills: [feed:agent-feed]`) find them by name. Only
-  the listed files go on PATH: the daemon keeps a folder of links,
-  `plugin-bin/<plugin>/` in its data folder, in step with the list at each start
-  (on Windows the entries' own folders go on PATH). Its tool state belongs in
-  `$KTRLR_PLUGIN_STATE`, never in the plugin's folder.
+- Plugins bundle workspaces, workflows, mods, layouts, skills and commands,
+  and turn on per machine (`ktrl plugin ...`), including the built-in `ktrlr`
+  plugin with the Ktrlr workspace: see Plugins below.
 - **Ktrlr Cloud** is a web app that shares Drive documents. The hub signs in once
   and pushes every machine's documents; other machines need no token.
   `ktrl cloud login --url https://cloud.example.com` reads an API token with scope
@@ -3650,27 +3369,6 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   server cannot be reached it still removes the file, and `revoke_error` says to
   revoke the token on the account page. Signing in and out is the person's call: an
   agent's session is refused. Never put a token in a command line or a file.
-- The built-in `ktrlr` plugin gives each machine the **Ktrlr** workspace
-  (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs claude in
-  ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
-  also has two packages: `ktrlr` (every `ktrlr-*` skill: setup, layouts, keys,
-  mods, daemon, remote-access, mcp; the first six are this guide's sections) and
-  `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). Any workspace
-  enables them as `ktrlr:ktrlr` or `ktrlr:ktrlr-mcp-only`; a bare `ktrlr` works
-  too when its own plugin and the root's `skills.yml` have no package of that
-  name. The daemon writes the plugin into `built-in/ktrlr` in its data folder at
-  each start, so an edit there does not last: `ktrl plugin copy workspace
-  ktrlr:ktrlr --to <plugin>` makes a copy of your own, and `overrides` in
-  `plugins.json` changes its command on one machine. `ktrl workspace update`
-  refuses it. A confirmed `ktrl workspace delete local/workspace/ktrlr:ktrlr`
-  deletes its chats and lists it in that machine's `plugins.json`
-  (`{ "built_in": { "removed": ["workspace:ktrlr"] } }`), so it stays gone across
-  restarts; take the entry out to get it back at once. A root that an older
-  daemon seeded (its `.ktrlr-seeded` lists `workspace ktrlr`) keeps its own
-  bare `ktrlr` workspace, and the built-in one starts removed there. On every
-  daemon start, workspaces that enable a built-in package get this version's
-  skills; generation replaces only the skills it installed, listed in
-  `.claude/skills/.ktrlr-installed`.
 - Schedules are the `schedules:` of a workspace manifest (`id`, `name`, `cron`,
   `prompt`, `disabled`, `on_missed: run|skip`). Each machine's daemon fires the
   schedules of the workspaces it serves: when one comes due it starts a chat in
@@ -4582,6 +4280,485 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   (`port.forward`) and opens the link on the forward here, path kept. A link
   handler mod that takes the link runs instead; a failed forward shows a toast
   with ssh's reason.
+
+## Plugins: `ktrlr-plugins.yaml` and `plugin.yaml`
+
+A plugin is a folder that bundles agent workspaces, workflows, mods, layouts,
+skills, scripts and commands, so one idea (a homelab, a project's agents) lives
+in one place, syncs or installs as one piece, and switches on and off per
+machine. Plugins are listed in collections: the person's own collection
+(`plugins/personal` with its `scratch` plugin, unless `plugins.collections` in
+`daemon.json` says otherwise), collections other people share, and installed
+copies fetched from git.
+
+### Writing a plugin
+
+The steps below draft a plugin in the person's own collection and test it on
+this machine. Write the files with your file tools: the daemon reads every save
+live, and nothing here needs a restart.
+
+1. Find the own collection: `ktrl plugin collection list` (the first row; its
+   `path` holds `ktrlr-plugins.yaml`). Making the plugin's entry is the
+   person's call: ask them to run `ktrl plugin new <id> --description "..."`
+   (an agent's session is refused). It makes `<id>/workspaces/`, adds the entry
+   and switches the plugin on here. Don't add the entry to the index by hand to
+   get around that. The id is `[a-z0-9-]`, no `--`, not `scratch` or `ktrlr`,
+   and it stays: workspace keys (`<id>:<name>`), workflow ids
+   (`<id>:<stem>`), job switches, inputs, secrets, inbox bindings and Drive
+   projects (`workspaces/<id>--<name>`) are all keyed by it.
+2. The index entry (in `ktrlr-plugins.yaml`) is the plugin's name card:
+   ```yaml
+   schema: 1
+   name: personal
+   default: scratch
+   plugins:
+     - name: lab                    # the id
+       folder: lab                  # or path: ~/code/lab for a folder elsewhere
+       description: Homelab agents and alerts.
+       version: 0.1.0               # optional semver
+       renamed_from: [homelab]      # optional, see below
+   ```
+   `renamed_from` lists ids the plugin had before. ktrlr checks that each is a
+   plugin id and keeps it on the entry, and nothing reads it yet: renaming an
+   id moves none of the state keyed by the old one, so the plugin comes back
+   switched off, with new keys and without its inputs, secrets, bindings or
+   job switches. Keep the id and change `description` instead. To rename a
+   single workflow or workspace with its state, use `ktrl piece rename`.
+3. `plugin.yaml` in the plugin's folder is optional. It says what each machine
+   fills in for the plugin, so its files hold no inbox id, path or token:
+   ```yaml
+   schema: 1
+   requires: { ktrlr: ">=0.1.0" }
+   inputs:
+     repo: { type: string, default: me/infra }
+     when: { type: cron, default: "0 8 * * 1-5" }
+     grafana_token: { type: secret, title: Grafana token }
+   inboxes:
+     - { key: alerts, title: Alerts, folder: Lab }
+   drive:
+     - { key: notes, project: workspaces/lab--ops, path: notes }
+   bin: [bin/lab-status]
+   mcps:
+     grafana:
+       command: mcp-grafana
+       env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }
+   ```
+   `name`, `description` and `version` belong in the index, never here.
+4. A workspace is `workspaces/<name>/` with an `agent-workspace.yaml` and the
+   `AGENTS.md` its agent reads:
+   ```yaml
+   version: 6
+   name: Ops
+   # the claude-ask preset's command, as `ktrl workspace library` prints it
+   command: "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
+   mcps: [ktrl, grafana]      # grafana: this plugin's server
+   skills: [lab-runbooks, ktrlr:ktrlr-mcp-only]
+   context: You look after the homelab. Ask before you restart anything.
+   schedules:
+     - { id: morning, name: Morning check, cron: "0 8 * * *", prompt: "Check the alerts inbox and summarize.", on_missed: skip }
+   ```
+   Copy `command` from a preset whole: chats resume and schedules pass their
+   prompt through its template, and a workspace with schedules whose command
+   drops `{{ .Prompt }}` does not load.
+   It loads as `<id>:<name>` (`local/workspace/lab:ops`). At each daemon start
+   and each time the workspace opens, ktrlr generates the agent files beside
+   it (`AGENTS.gen.md`, `CLAUDE.md`, `.mcp.json`, `.claude/`, `.agents/`,
+   `.codex/`, `.pi/`) and the agent's `docs/` folder, and adds
+   `@AGENTS.gen.md` to your `AGENTS.md`: keep the rest out of git. A
+   schedule written into the file starts switched off on each machine until
+   someone switches its job on (`ktrl plugin job set schedule:lab:ops#morning
+   --on true`).
+5. A workflow is `workflows/<stem>.yaml`, id `<id>:<stem>`, in the format of
+   "The inbox" above. Deliver with `inbox: $inbox.alerts`, start chats with
+   `workspace: $workspace.ops`, read inputs as `$inputs.when` (a cron node's
+   `schedule`) or `{{inputs.repo}}` (a prompt), and call scripts as
+   `'"$KTRLR_PLUGIN_PATH/scripts/check.sh"'`. `ktrl workflow put lab:alerts
+   --text "$(cat file.yaml)"` checks the text before it writes the file and
+   switches the new job on here; a file written with your file tools starts
+   switched off everywhere until `ktrl plugin job set workflow:lab:alerts --on
+   true`. Once the file exists, `ktrl workflow preview lab:alerts [--text ...]`
+   runs it on the sources' last messages without saving anything (`$inbox.<key>`
+   resolves only for a workflow that is already in the plugin).
+6. Skills are `skills/<name>/SKILL.md` (with `name:` and `description:`
+   frontmatter). A `skills.yml` beside them groups skills into packages
+   (`version: 1` and `packages: { lab: { title: Lab, description: ...,
+   include: ["lab-*"] } }`).
+   The plugin's workspaces name them bare; any other workspace names them
+   `lab:<skill or package>`.
+7. Mods are `mods/<name>/` and layouts `layouts/<name>.json`, in the formats of
+   the Mods and Layouts sections; they load in the app as `lab:<name>` while
+   the plugin is on (see "A mod in a plugin" under Mods). Scripts go in
+   `scripts/`, and commands listed in `bin:` go on PATH for the plugin's exec
+   nodes and chats. Keep their state in `$KTRLR_PLUGIN_STATE`, never in the
+   plugin's folder.
+8. Test on this machine after each change:
+   - `ktrl plugin show lab` reads the entry and `plugin.yaml` as the daemon
+     sees them, and `ktrl plugin list` gives the plugin's `state` and
+     `problems` (each with `kind`, `message`, the `section` to fix and a
+     `settings` target for the person). A bad piece is a problem on the
+     plugin, and the rest still loads.
+   - `ktrl workspace list` and `ktrl workspace show local/workspace/lab:ops`
+     show the workspace with its `problems`, `missing_mcps` and
+     `missing_packages`; `ktrl workspace library` lists `lab:grafana` and the
+     plugin's packages.
+   - `ktrl workflow list` shows each workflow's `error`, `ktrl plugin job list
+     --plugin lab` its switches, and `ktrl plugin binding list --plugin lab`
+     and `ktrl plugin input list --plugin lab` what this machine filled in.
+   - `ktrlr check <collection>/lab/mods/<name>` checks a mod, and
+     `ktrl plugin mod_roots` shows that the app loads the plugin's folders.
+   - `ktrl plugin disable lab` and `ktrl plugin enable lab` switch it off and
+     on here.
+   Then ask the person to open a chat in the workspace, or to open the
+   plugin's page in Settings (`ktrlr do app.settings '{"section": "plugin:lab"}'`).
+
+What only the person runs (an agent's session is refused, so say the command
+and ask): `plugin new` and `plugin add`, `plugin collection add|remove`,
+`plugin install|update|pin|remove`, `plugin source trust|untrust`,
+`plugin secret set|unset` and `cloud login|logout`. Switching plugins and jobs,
+setting inputs and bindings, and `plugin copy|move` are open to agents: say what
+you switched.
+
+To share a plugin, put its collection in git (a repo with
+`ktrlr-plugins.yaml` at the top) and tag a release `<id>-v<semver>`: others
+install it with `ktrl plugin install <id>@github.com/<owner>/<repo>:<semver>`.
+
+### Plugin reference
+
+- **Plugins** are bundles of workspaces, workflows and the rest, listed in
+  collections. A collection is a folder with a `ktrlr-plugins.yaml` (`schema: 1`,
+  `name`, an optional `default` plugin, and `plugins`: entries of `name`, one of
+  `folder` or `path`, `description`, and optional `version` and `renamed_from`) and
+  the plugins as folders. A folder may hold a `plugin.yaml` (`schema: 1`, `requires`,
+  `inputs`, `inboxes`, `drive`, `bin`, `mcps`, `workspaces`; `name`, `description` and
+  `version` belong to the index). Each machine reads its own collections, in the order
+  of `plugins.collections` in its `daemon.json`; the first is the person's own and
+  its `default` plugin (`scratch`) takes loose pieces. A bad entry, a missing or
+  unreadable folder, a broken `plugin.yaml`, an outside `path` in a collection that
+  is not the first and an id listed twice are each a problem on that row; the other
+  plugins load, and an index that does not read keeps its last good copy.
+  `ktrl plugin list [--machine box]` lists the plugins of every machine (or one) with
+  `origin` (`mine`, `collection`, `installed`, `built-in`), `enabled`, `new`, `state` (`ok`,
+  `disabled`, `problem`) and `problems` (`kind`, `message`, `section` and `settings`);
+  the built-in `ktrlr` plugin is always on. A problem's `settings` is the target that
+  opens its plugin's Settings page at the section that fixes it, on its machine:
+  `ktrlr do app.settings:plugin:<id>#<section>@<machine>`. `ktrl plugin show <plugin> [--machine box]` adds the index
+  entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
+  `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
+  machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this
+  computer's enabled plugins, which the app loads (local only). The switches live in
+  `plugins.json` in the config folder
+  (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
+  `overrides` gives a workspace this machine's agent command, `built_in.removed` lists
+  the built-in pieces deleted here; a hand edit applies live, a
+  bad one keeps the last good and writes `plugins.error`; so does an empty file, and a
+  deleted one keeps the last good switches too, and an op that writes the file then
+  writes them back with its change: write `{}` to reset them). A plugin that shows up in
+  a collection the machine already knew (a sync, a pull) starts disabled with
+  `new: true`; the plugins of a collection added by the person start enabled. A
+  plugin with a blocking problem cannot be switched. A plugin's workspaces are its
+  folders `workspaces/<name>/` with an `agent-workspace.yaml`, keyed `<plugin>:<name>`
+  (`local/workspace/lab:ops`); the default plugin's keep bare keys (`scratch:loose`
+  and `loose` name one workspace, stored as `loose`). A plugin listed by `path` whose
+  folder has an `agent-workspace.yaml` at its top is one workspace `<plugin>:<plugin>`,
+  read-only like an external one. Only an enabled plugin's workspaces load. A root
+  folder with the same bare key wins, and the plugin's shows as a problem on it.
+  Rows carry `plugin`, each gets the Drive project `workspaces/<plugin>--<name>`, and
+  a workflow's chat node names one by key (`workspace: orchestration:orchestration`).
+  `ktrl plugin add <path> [--name N] [--description D] [--machine box]` lists a folder
+  outside the collection as a plugin of that machine's own collection (an entry with
+  `path:`, written `~/...` under the home folder) and switches it on there; the id
+  defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
+  makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
+  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id, and are the
+  person's call like collection changes. Deleting the workspace at the top of an
+  outside path removes its plugin's entry; the folder stays. The root's old
+  `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
+  an outside-path plugin named after the folder (two folders with one name get the
+  folder above in front, `ktrlr-gtm` and `recipinned-gtm`), moves the chats, schedule
+  state, tags and memories kept under the folder's path to `<plugin>:<plugin>`, moves
+  `agent_workspaces.external.<key>.command` into `overrides`, and deletes the file. It
+  copies everything it changes into `migrations/<time>-plugins-workspaces/` in the
+  data folder first. The old id `<machine>/workspace/<folder path>` stays an alias
+  of `<plugin>:<plugin>` in every op that takes a workspace or schedule id; lists
+  show the new id.
+  For now `scratch` (the default plugin) holds every workflow and every schedule of a
+  workspace in the root (not an external one); a plugin workspace's schedules are
+  its plugin's. Disabling a plugin on a machine stops those workflows and
+  schedules there: nothing new starts, chats that already run finish, and
+  `workflow list` and `schedule list` show `stopped` with the reason. A workflow or
+  schedule that fails shows as a `job` problem on its plugin in `plugin list`.
+  **Jobs**: a job is one whole workflow (`workflow:<id>`) or one workspace schedule
+  (`schedule:<workspace key>#<schedule id>`), and each machine has its own switch per
+  job, so a folder two machines share (an iCloud root) runs a job only where it is
+  on. A job made through an op of the machine (`workflow create`, `workflow put` of a
+  new file, `workspace create` or `update` adding a schedule) starts on there; one
+  that arrives any other way (a sync, a pull, a file written by hand) starts off with
+  `new: true` until someone switches it. `ktrl plugin job list [--machine box]
+  [--plugin p]` lists every machine's jobs with `plugin` (null for a schedule of an
+  external workspace), `kind`, `title`, `on`, `new` and `stopped` (its plugin is
+  disabled there); the rows of one job id across machines say where it runs, and one
+  that is off everywhere runs nowhere (linked machines only). `ktrl plugin job set
+  <job> --on true|false [--machine box]` switches it on that machine. The switches
+  live in `plugins.json` (`{ "plugins": { "scratch": { "jobs": { "workflow:wf-1a2b":
+  true } } }, "jobs": { "schedule:/Users/me/code/gtm#weekly": false } }`, the top
+  level for jobs of no plugin); a hand edit applies live. Deleting a workflow or a
+  schedule through an op drops its switch, and `piece rename` moves it. `workflow
+  list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
+  Settings lists its jobs in a table with a switch per machine, "Runs on ..." or
+  "Runs on no linked machine", and a "New on <machine>" line for a job no one
+  switched yet; All plugins lists every job by plugin, and the ones of no plugin last. A job added with `plugin add` (an outside folder) starts off too.
+  `ktrl plugin collection list`,
+  `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
+  (each takes `--machine box`; the path is on that machine and needs a
+  `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection
+  is the person's call: an agent's session is refused, and asks the person to run it.
+  Settings has a Plugins group: All plugins, then a page per plugin that is on for a
+  reachable machine or has a problem or a new arrival (Scratch first; the set stays
+  fixed while Settings is open, and an entry that no longer qualifies fades). Each
+  plugin entry counts its problems (red) and what waits for a yes (amber), and the
+  Plugins heading sums them. The Filter row over the page list keeps the pages whose
+  title or plugin id matches; typing while the list has the keyboard goes there, Esc
+  clears it, and Up and Down walk only the pages it shows.
+  All plugins shows four sections. Needs you, on every machine, each row with its
+  machine: plugin problems (Open goes to the plugin's page on that machine),
+  collection problems, sources that wait for trust (what each install adds, Trust and
+  install or Dismiss), and plugins and jobs that arrived by sync and stay off (their
+  switch); "Nothing needs you." when empty. Installed: one row per plugin under its
+  group (Yours or Collection, Installed, Built-in), with a dot per machine (on, off as
+  a ring, a problem) and a click to its page. Jobs by machine: every job with a switch
+  per machine. Sources: collections and install sources, and where each is trusted.
+  It reads and opens, and does not add collections yet. A plugin's page shows one
+  machine at a time (a picker of the machines that have it; it opens on the first one
+  with a problem, else this computer): its problems, its switch there and where it is
+  on elsewhere, Inputs (Edit, a switch for a bool, Use default; a secret opens a masked
+  dialog that sets, replaces or removes it and never shows the value), Inboxes and
+  Drive (each key with what it points at and its problem, with a picker that points an
+  inbox key at another inbox of that machine or a new one), Jobs, and Version and
+  source (its folder; an installed plugin's source, Version picker of the source's
+  tags, Update and Remove: Remove always asks, Update and a version pick ask when they
+  would stop live chats). `app.settings {"section": "plugin:<id>"}` opens a plugin's
+  page; `anchor` (`problems`, `machine`, `inputs`, `bindings`, `jobs`, `source`) scrolls
+  that section to the top and marks it for a moment, and `machine` picks the machine
+  the page shows. The short form `app.settings:plugin:<id>#<anchor>@<machine>` is what
+  a problem's `settings` field gives. A plugin problem that appears on any machine while
+  the app runs raises one toast whose Open goes there; what was wrong at start, or when
+  a machine connects, shows only in Settings. A plugin no machine has opens All plugins, an
+  anchor the page lacks opens its top, and a machine without the plugin gets the usual
+  pick. Each problem on the page links to its section, and Needs you's Open goes
+  there. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
+  changed; read it again. A page mod gets the same news as the `plugins().changed`
+  counter.
+- **Installed plugins** are read-only copies of one plugin folder from a git
+  repository or a folder, fetched onto one machine. `ktrl plugin install
+  <plugin>@<source>[:<version>|#<ref>] [--as <id>] [--machine box]` does it. The source
+  is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name or
+  key of a source that machine already knows. `:<version>` fetches the tag
+  `<plugin>-v<semver>` (one repo holds many plugins, each with its own tags), `#<ref>`
+  a branch or commit, and neither follows the default branch. Only that plugin's folder
+  is fetched, into `<plugins.installed>/<collection>/<id>/`, and the install switches
+  the plugin and its jobs (workflows, workspace schedules) on for that machine only.
+  The row has `origin: installed` and `installed: { source, plugin, git_ref, commit,
+  pinned }`. An id a collection already holds is refused (pass `--as`); an installed
+  copy whose id a collection later takes shows a `duplicate` problem. A source entry
+  with an outside `path:` cannot be installed. Try it:
+  `ktrl plugin install lab@github.com/acme/plugins:1.2.0 --machine box`.
+  `requires` in `plugin.yaml` says what a plugin needs: `ktrlr: ">=0.2.0"` (a semver
+  range) and `plugins: [feed, feed@hay-kot]`. A ktrlr outside the range is a
+  `requires_ktrlr` problem that keeps the plugin from loading, and `plugin install` and
+  `plugin update` refuse such a copy before anything changes. A needed plugin the
+  machine lacks, or that does not load there, is a `requires_plugin` problem (its
+  `piece` is the needed plugin) that leaves the plugin on; when the entry names a source
+  the message gives the `ktrl plugin install` command. `ktrlr` (the built-in plugin) is
+  always there.
+  `ktrl plugin catalog <source> [--machine box]` lists what a source offers (name,
+  description, version, the id it has on the machine, a `problem` when it cannot be
+  installed) and `ktrl plugin versions <id | plugin@source> [--machine box]` lists the
+  plugin's tagged versions, oldest first, and the installed one. Neither installs or
+  trusts anything.
+  The copy is never written. A workspace of an installed plugin runs in
+  `<data home>/plugin-state/<id>/workspaces/<name>/`: its row's `run_path`. The generated
+  agent files, the `AGENTS.md` copy and the agent's output go there, chats start there,
+  and the folder stays across updates. `KTRLR_PLUGIN_PATH` still points at the copy.
+  Editing a workspace of an installed plugin (`workspace update`, `workspace delete`)
+  and its workflows is refused with the way out: copy it into one of your plugins with
+  `ktrl plugin copy`, change its inputs, or remove the plugin.
+  Trust is per machine and per source (the normalized URL or the folder). A machine
+  that has not trusted the source installs nothing: `plugin install` answers
+  `needs_trust` with what the plugin adds (workspaces and their commands, workflows and
+  their node types, schedules, MCP servers, mods, skills, bin, and the plugins it
+  `requires`) and keeps a pending row.
+  `ktrl plugin source trust <source> [--machine box]` trusts the source and runs the
+  pending installs (`failed` lists any that did not go through, and they stay pending).
+  `ktrl plugin source untrust <source>` drops the trust and the pending installs;
+  installed plugins stay. `ktrl plugin source list [--machine box]` shows each source
+  with `trusted`, `pending`, `installed` and `removed` ids, and `waiting`: each pending
+  install with its `spec` and the `adds` of its trust prompt. An installed row's
+  `installed.live_chats` lists its chats that are live on the machine.
+  `ktrl plugin update <id> [--version X] [--force] [--stop] [--machine box]` fetches
+  again: a pinned plugin moves to the newest tag, an unpinned one to the default branch.
+  `--version` moves to any version, older too (that is how to roll back), and pins it.
+  It is refused while the plugin's chats are live (the error lists them; `--stop` stops
+  them first) and when the copy was edited by hand (the error names the files; `--force`
+  replaces them). Switches, inputs, secrets, bindings, state and run folders stay, so
+  ended chats resume. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
+  or lets it follow the default branch again; nothing is fetched.
+  `ktrl plugin remove <id> [--stop] [--purge] [--machine box]` deletes the copy and its
+  switches, inputs and secrets, and keeps inboxes, items, runs and Drive folders.
+  `--purge` also deletes `plugin-state/<id>`. The id then shows under `removed` in
+  `plugin source list`. `plugins.installed` in `daemon.json` sets where the copies go
+  (default `plugins` in the data home, `~` expands, absolute; applies on the next
+  install or update).
+  Install, update, pin, remove and `source trust|untrust` are the person's call: an
+  agent's session is refused (at the hub too), and asks the person to run it.
+- **Plugin inputs, inboxes and Drive folders** are what a plugin's `plugin.yaml`
+  declares for each machine to fill in, so its files hold no inbox id and no path:
+  ```yaml
+  inputs:
+    gitea_repo: { type: string, default: hay-kot/infra }  # string, number, bool, cron, secret
+  inboxes:
+    - { key: alerts, title: Alerts, folder: Homelab }      # folder optional: top level
+  drive:
+    - { key: notes, project: workspaces/homelab, path: notes }  # path optional
+  ```
+  A bad entry is a `plugin_yaml` problem on the plugin and the other entries load.
+  Each machine binds the keys of an enabled plugin on its own, in its `plugins.db`:
+  an inbox key takes over the inbox with that title in a folder of that name (top
+  level without one) when exactly one such inbox is free, keeping its items and
+  unread marks; otherwise it makes the inbox (and the folder). Two candidates are a
+  problem until you pick one. A Drive key makes `<project>/<path>` under
+  `drive.root`. A workflow of the plugin delivers with `inbox: $inbox.alerts`. Its
+  exec nodes start in the plugin's folder (unless the node sets `cwd`) and get env:
+  `KTRLR_PLUGIN_PATH` (the folder; call scripts as
+  `'"$KTRLR_PLUGIN_PATH/scripts/x.sh"'`), `KTRLR_PLUGIN_STATE`
+  (`<data home>/plugin-state/<plugin>`, per machine), `KTRLR_INBOX_<KEY>` (the bound
+  inbox id), `KTRLR_DRIVE_<KEY>` (the bound folder) and `KTRLR_INPUT_<KEY>` for each
+  non-secret input: this machine's value in `plugins.json`
+  (`{ "plugins": { "homelab": { "inputs": { "gitea_repo": "me/infra" } } } }`, a hand
+  edit applies live), else the default. The node's own `env` wins. Chats in the
+  plugin's workspaces (from the app, a schedule or a chat node) get the same env plus
+  `KTRLR_WORKSPACE_PATH`. A chat or session node of the plugin's workflow names a
+  workspace of its plugin as `workspace: $workspace.<name>`, and its `prompt` may use
+  `{{inputs.<key>}}`, and when the chat runs on this machine `{{inbox.<key>}}` (the
+  inbox id) and `{{drive.<key>}}` (the folder); a secret in a prompt fails the start
+  with the reason on the node (the chat has it as env). A `cron` node of the plugin
+  may take its schedule from an input (`schedule: $inputs.when`, an input of type
+  `cron` or `string`): each machine's value applies, and a new value applies live;
+  no value and no default refuses the workflow with the reason. `workflow put` refuses
+  a deliver node that names, by id, an inbox its plugin binds: write
+  `$inbox.<key>`. A bound inbox
+  that is deleted is not made again: it shows as a `piece` problem
+  `binding:inbox.<key>` on the plugin. `ktrl plugin binding list [--machine box]
+  [--plugin p]` shows each key (`inbox.alerts`, `drive.notes`) on every machine with
+  `target` (the inbox id or `<project>/<path>`; null while unbound), `label`,
+  `adopted` and `problem`. `ktrl plugin binding set <plugin> inbox.<key> [--to <inbox>]
+  [--machine box]` points the key at an inbox of that machine (it takes over its
+  items), or without `--to` at a new one. `ktrl plugin input list [--machine box]
+  [--plugin p]` shows each input with `type`, `default`, the machine's `value` and
+  `set` (for a secret only whether one is stored). `ktrl plugin input set <plugin>
+  <key> [<value>] [--machine box]` writes the machine's value (a number or
+  true/false reads as one, a string input takes it as text); without a value the
+  default applies again. Secrets are refused there.
+- **Moving a workflow into a plugin**: `ktrl plugin move workflow <id> --to <plugin>
+  [--machine box]` puts it in the plugin's `workflows/` as `<plugin>:<stem>` (the
+  plugin must be a folder of your own collection). Each deliver node's inbox id
+  becomes `$inbox.<key>` (the key from the inbox title), the key goes into the
+  plugin's `plugin.yaml` `inboxes:` and is bound to that same inbox, so its items
+  and unread marks stay; then items, script state, runs and the job switch move to
+  the new id, after a backup. Paths into the plugin's folder become
+  `$KTRLR_PLUGIN_PATH`; other home-folder paths stay and show in `notes`. Refused
+  while the workflow has active sessions, for an inbox another plugin's key holds,
+  for a `$inbox.<key>` the plugin does not declare, and for a `plugin.yaml` with
+  comments that already has `inboxes:` (the error gives the lines to add).
+  `ktrl plugin copy workflow <id> --to <plugin>` writes the same file and keeps the
+  original; the copy starts switched off everywhere. On this machine the copy finds the
+  original's script and cron items, so switching the copy on and the original off
+  delivers nothing twice: whichever runs owns those items. `ktrl plugin move workspace
+  <key> --to <plugin>` moves a workspace folder into the plugin's `workspaces/` as
+  `<plugin>:<name>`; its chats, schedule state and switches, memories and Drive
+  project follow. It is refused while a chat could be resumed (delete it first: the
+  agent finds a conversation by its folder). `ktrl plugin copy workspace` copies
+  the authored files, not the generated ones or `docs/`, and its schedules start off.
+- **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
+  (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
+  keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS
+  and Linux). The plugin's exec nodes and the chats in its workspaces get them as
+  env (`KTRLR_INPUT_GRAFANA_TOKEN`); refer to that, as `${KTRLR_INPUT_GRAFANA_TOKEN}`
+  in an MCP server's env. A stored value is refused wherever it would be written:
+  `workflow put` and `workspace create`/`update` refuse text that holds it, a
+  workspace whose manifest, MCP servers or skills hold it generates no agent files
+  and starts no chat, and a workflow or schedule prompt that holds it (from the file
+  or a fetched item) starts nothing. The refusal names the secret, never its value.
+  `ktrl plugin secret set <plugin> <key>` reads the
+  value from stdin (pipe it, or type it with echo off); never pass a value as an MCP
+  tool argument, which keeps it in the transcript. `ktrl plugin secret unset
+  <plugin> <key>` removes it (both take `--machine box`), and `ktrl plugin secret
+  list [--machine box] [--plugin <id>]` shows which keys have a value, never the
+  values. Setting and unsetting a secret is the person's call: an agent's session is
+  refused, and asks the person to run the command.
+- **MCP servers of plugins and workspaces.** A plugin defines servers under `mcps:`
+  in its `plugin.yaml`, and a workspace defines its own under `mcp_servers:` in its
+  `agent-workspace.yaml`, in the shape of `mcps.yaml` entries (`command`, `args`,
+  `env`, or `type: http|sse` with `url` and `headers`, plus `title`). A workspace's
+  `mcps:` names what it loads: a bare name is its own `mcp_servers` entry, then its
+  plugin's, then the shipped catalogue (`ktrl`, `playwright`, `chrome-devtools`);
+  only a root workspace or one of the default plugin also sees `mcps.yaml`.
+  `<plugin>:<server>` loads another plugin's (`homelab:grafana`). Each agent file
+  names a server by its own name, so a bare name wins over another plugin's server
+  of that name. Write secrets and paths as references, never values:
+  `env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }`,
+  `args: [--allow-path, "${KTRLR_WORKSPACE_PATH}"]`. Claude's `.mcp.json` keeps
+  them; Codex's `.codex/config.toml` and pi's `.pi/mcp.json` start such a server
+  through `sh -c` so the shell expands them (Codex also gets `env_vars`, and a header
+  that is all `${NAME}` or `Bearer ${NAME}` goes to `env_http_headers` or
+  `bearer_token_env_var`). A server an agent's file cannot carry is left out of that
+  file with a problem. A bad definition is a problem on its plugin (piece
+  `mcp:<server>`) and on the workspaces that load it, never on other plugins'
+  workspaces; a server of a plugin that is off or missing on that machine is a
+  problem on the workspace that names it, which still opens without it.
+  `ktrl workspace library` lists plugin servers as `<plugin>:<server>`.
+- **Skills of plugins.** A plugin's skills are its folders `skills/<name>/SKILL.md`,
+  and its `skills.yml` (the root's format) holds packages over them and the shipped
+  skills. A workspace's `skills:` names packages or single skills: a bare name is its
+  plugin's package or skill, then (root and default-plugin workspaces only) the root's
+  `skills.yml` package or `.shared/skills` skill, then a shipped skill of that name;
+  `<plugin>:<name>` is another plugin's (`skills: [solidcraft, feed:agent-feed]`).
+  Skills install under their own name in `.claude/skills` and `.agents/skills`, so
+  no symlink or copy is needed. When two sources install a skill of one name, the
+  workspace's own plugin wins and a shipped skill loses; otherwise neither installs
+  and the workspace shows why. A plugin whose `skills.yml` does not load has a
+  problem (piece `skills:skills.yml`), and so do the workspaces that use it.
+  `ktrl workspace library` lists plugin packages as `<plugin>:<package>`.
+- **Commands of plugins.** `bin: [bin/ktrl-feed]` in a `plugin.yaml` lists files in
+  the plugin's folder to put on PATH (each must be executable; a missing or plain
+  one is a `plugin_yaml` problem, and two entries may not share a file name). The
+  plugin's exec nodes, the chats in its workspaces and the chats of any workspace
+  that takes one of its skills (`skills: [feed:agent-feed]`) find them by name. Only
+  the listed files go on PATH: the daemon keeps a folder of links,
+  `plugin-bin/<plugin>/` in its data folder, in step with the list at each start
+  (on Windows the entries' own folders go on PATH). Its tool state belongs in
+  `$KTRLR_PLUGIN_STATE`, never in the plugin's folder.
+- The built-in `ktrlr` plugin gives each machine the **Ktrlr** workspace
+  (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs claude in
+  ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
+  also has two packages: `ktrlr` (every `ktrlr-*` skill: setup, layouts, keys,
+  mods, plugins, daemon, remote-access, mcp; the first seven are this guide's
+  sections) and
+  `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). Any workspace
+  enables them as `ktrlr:ktrlr` or `ktrlr:ktrlr-mcp-only`; a bare `ktrlr` works
+  too when its own plugin and the root's `skills.yml` have no package of that
+  name. The daemon writes the plugin into `built-in/ktrlr` in its data folder at
+  each start, so an edit there does not last: `ktrl plugin copy workspace
+  ktrlr:ktrlr --to <plugin>` makes a copy of your own, and `overrides` in
+  `plugins.json` changes its command on one machine. `ktrl workspace update`
+  refuses it. A confirmed `ktrl workspace delete local/workspace/ktrlr:ktrlr`
+  deletes its chats and lists it in that machine's `plugins.json`
+  (`{ "built_in": { "removed": ["workspace:ktrlr"] } }`), so it stays gone across
+  restarts; take the entry out to get it back at once. A root that an older
+  daemon seeded (its `.ktrlr-seeded` lists `workspace ktrlr`) keeps its own
+  bare `ktrlr` workspace, and the built-in one starts removed there. On every
+  daemon start, workspaces that enable a built-in package get this version's
+  skills; generation replaces only the skills it installed, listed in
+  `.claude/skills/.ktrlr-installed`.
 
 ## Keep in mind
 

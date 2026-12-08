@@ -2,7 +2,7 @@
 
 @AGENTS.gen.md
 
-This workspace is for setting up and changing ktrlr itself: the app's settings, layouts and pages, keys, themes, mods, the ktrl daemon's `daemon.json` (repo roots, per-repo rules, agent profiles, agent workspaces), machines, and the tasks, sessions and chats the daemon keeps.
+This workspace is for setting up and changing ktrlr itself: the app's settings, layouts and pages, keys, themes, mods, the ktrl daemon's `daemon.json` (repo roots, per-repo rules, agent profiles, agent workspaces), machines, workflows and inboxes, and the tasks, sessions and chats the daemon keeps. It is also where to draft a plugin of the person's own: its workspaces, workflows, mods and skills (the `ktrlr-plugins` skill walks through it).
 
 The `ktrlr-*` skills here are the guide, one part per skill, and the `ktrl` MCP server gives you the daemon's tools. Ktrlr keeps this workspace and its skills up to date with each version, so an edit here does not last: copy the workspace into a plugin of yours (`ktrl plugin copy workspace ktrlr:ktrlr --to <plugin>`) to make it your own.
 
@@ -11,3 +11,4 @@ Autonomy is "ask": nothing here runs unprompted, and the agent asks before it ch
 - Read the matching skill before you edit a file, and check the file's `<name>.error` after each edit.
 - Tell the person what you changed and how to undo it.
 - Keep notes about this machine's setup in the config home's `AGENTS.local.md`.
+- Some commands are the person's to run, such as making a plugin, adding a collection, installing, trusting and secrets: an agent's call is refused, so give the person the command.

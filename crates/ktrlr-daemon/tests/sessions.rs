@@ -2452,7 +2452,7 @@ fn a_fresh_home_gets_the_ktrlr_workspace_from_the_built_in_plugin_and_deleting_i
     let mcp = std::fs::read_to_string(folder.join(".mcp.json")).unwrap();
     assert!(mcp.contains("\"ktrl\"") && mcp.contains("\"mcp\""), "the agent files exist before the first chat: {mcp}");
     let skills = folder.join(".claude/skills");
-    for slug in ["ktrlr-setup", "ktrlr-layouts", "ktrlr-keys", "ktrlr-mods", "ktrlr-daemon", "ktrlr-remote-access", "ktrlr-mcp"] {
+    for slug in ["ktrlr-setup", "ktrlr-layouts", "ktrlr-keys", "ktrlr-mods", "ktrlr-plugins", "ktrlr-daemon", "ktrlr-remote-access", "ktrlr-mcp"] {
         assert!(skills.join(slug).join("SKILL.md").is_file(), "{slug} is installed");
     }
     assert!(!skills.join("ktrl-tasks").exists(), "the ktrlr package selects ktrlr-* only");

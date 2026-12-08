@@ -85,7 +85,7 @@ const GUIDE: &str = include_str!("../../../defaults/AGENTS.md");
 const CONFIG_SKILLS: &[(&str, &str, &[&str])] = &[
     (
         "ktrlr-setup",
-        "Set up and change the ktrlr app: its config home and files, settings.json (the person: zoom, fonts, theme, sounds), features.json and its pages, programs.json, herdr-core, and how to edit safely and check the window.",
+        "Set up and change the ktrlr app: its config home and files, settings.json (the person: zoom, fonts, theme, sounds), features.json (pages, the conversation view, chats), programs.json, herdr-core, and how to edit safely and check the window.",
         &["Two programs", "What you can and can't do", "Changing things safely", "Seeing the window", "The files", "The person: `settings.json`", "Features: `features.json`", "Programs: `programs.json`", "herdr-core (`hc`)", "Keep in mind"],
     ),
     (
@@ -100,12 +100,17 @@ const CONFIG_SKILLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "ktrlr-mods",
-        "Write and fix ktrlr mods: panels in JavaScript on gpui-kit, with the ktrlr module, mod.json, link handlers, and `ktrlr check` before you finish.",
+        "Write and fix ktrlr mods: panels, views, status pills and link handlers in JavaScript on gpui-kit, in the config home or inside a plugin, with the ktrlr module (ktrlr.d.ts), mod.json, and `ktrlr check` before you finish.",
         &["What mods are written in", "Mods: `mods/<name>/`"],
     ),
     (
+        "ktrlr-plugins",
+        "Draft, test and share ktrlr plugins: collections (ktrlr-plugins.yaml), plugin.yaml inputs, secrets, inboxes and Drive folders, plugin workspaces with schedules, workflows, mods, skills and bin commands, jobs and their per-machine switches, installs and trust, and which plugin commands only the person may run.",
+        &["Plugins: `ktrlr-plugins.yaml` and `plugin.yaml`"],
+    ),
+    (
         "ktrlr-daemon",
-        "Configure the ktrl daemon: daemon.json (repo roots, per-repo rules and agent profiles, agent workspaces), machines, coding sessions and chats, tasks, runs, pins (`ktrl pin add|remove|move|list`) and the ktrl command line.",
+        "Configure and drive the ktrl daemon: daemon.json (repo roots, per-repo rules, agent profiles, agent workspaces), machines, coding sessions and chats, tasks, memories, reviews, runs, pins, agent workspaces and their schedules, Drive and Ktrlr Cloud, the inbox and its workflows (sources, scripts, cron, chat and session nodes), actions.yml, and the ktrl command line.",
         &["The ktrl daemon (`ktrl`)"],
     ),
     (
@@ -231,6 +236,9 @@ mod tests {
         assert!(daemon.contains("## The ktrl daemon (`ktrl`)"));
         assert!(!daemon.contains("## Keys"));
         assert!(text(&skills[0]).contains("# Ktrlr app"));
+        let plugins = text(skills.iter().find(|s| s.slug == "ktrlr-plugins").unwrap());
+        assert!(plugins.contains("### Writing a plugin") && plugins.contains("- **Plugins** are bundles"), "{plugins}");
+        assert!(!daemon.contains("- **Plugins** are bundles"), "plugins have their own skill");
     }
 
     #[test]

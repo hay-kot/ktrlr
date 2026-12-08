@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- The Ktrlr workspace has a `ktrlr-plugins` skill that walks an agent through drafting a plugin: the collection entry, `plugin.yaml`, workspaces with schedules, workflows, mods, skills and commands, how to test each piece on this machine, and which commands only the person runs. The guide's plugin reference moved into it from `ktrlr-daemon`, and the mods guide shows how to write and check a mod inside a plugin.
+
 ## [0.1.169] - 2026-12-08
 
 ### Features
