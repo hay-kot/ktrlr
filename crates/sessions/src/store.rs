@@ -524,8 +524,9 @@ impl SessionStore {
     }
 
     /// Moves everything of `machine` keyed by the agent workspace `from` to `to`, in one transaction: its chats (their workspace,
-    /// and their path when it is the folder `from_dir`, which the caller renames to `to_dir`), its schedules' states, and the tags on
-    /// the workspace and on its schedules (`<key>#<schedule>`). Refuses a `to` that already holds any of these, so two workspaces'
+    /// and their path when it is the folder `from_dir`, which the caller renames to `to_dir`), its schedules' states, the tags on
+    /// the workspace and on its schedules (`<key>#<schedule>`), and the tags in its Drive project (`workspaces/<key>/...`), which the
+    /// caller renames with `ktrlr_drive::Root::rename_project`. Refuses a `to` that already holds any of these, so two workspaces'
     /// rows never merge. Returns how many rows moved.
     pub fn rename_workspace(&mut self, machine: &str, (from, from_dir): (&str, &str), (to, to_dir): (&str, &str)) -> Result<usize, SessionError> {
         if from == to {
@@ -535,8 +536,9 @@ impl SessionStore {
         let held: i64 = tx.query_row(
             "SELECT (SELECT COUNT(*) FROM sessions WHERE machine = ?1 AND kind = 'chat' AND workspace = ?2)
                   + (SELECT COUNT(*) FROM schedule_state WHERE machine = ?1 AND workspace = ?2)
-                  + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND ((kind = 'workspace' AND target = ?2) OR (kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#')))",
-            params![machine, to],
+                  + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND ((kind = 'workspace' AND target = ?2) OR (kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#')))
+                  + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND kind = 'drive' AND (target = ?3 OR substr(target, 1, length(?3) + 1) = ?3 || '/'))",
+            params![machine, to, format!("workspaces/{to}")],
             |row| row.get(0),
         )?;
         if held > 0 {
@@ -551,6 +553,12 @@ impl SessionStore {
         moved += tx.execute(
             "UPDATE item_tags SET target = ?3 || substr(target, length(?2) + 1) WHERE machine = ?1 AND kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#'",
             params![machine, from, to],
+        )?;
+        let (from_project, to_project) = (format!("workspaces/{from}"), format!("workspaces/{to}"));
+        moved += tx.execute(
+            "UPDATE item_tags SET target = ?3 || substr(target, length(?2) + 1)
+             WHERE machine = ?1 AND kind = 'drive' AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || '/')",
+            params![machine, from_project, to_project],
         )?;
         tx.commit()?;
         Ok(moved)
@@ -1366,11 +1374,19 @@ mod tests {
             store.save_schedule_state(&state).unwrap();
         }
         let tag = TagChanges { add: vec!["x".into()], remove: vec![] };
-        for key in [("local", ItemKind::Workspace, "home"), ("local", ItemKind::Schedule, "home#daily"), ("local", ItemKind::Schedule, "homes#daily"), ("box", ItemKind::Workspace, "home")] {
+        for key in [
+            ("local", ItemKind::Workspace, "home"),
+            ("local", ItemKind::Schedule, "home#daily"),
+            ("local", ItemKind::Schedule, "homes#daily"),
+            ("box", ItemKind::Workspace, "home"),
+            ("local", ItemKind::Drive, "workspaces/home"),
+            ("local", ItemKind::Drive, "workspaces/home/plans/a.md"),
+            ("local", ItemKind::Drive, "workspaces/homes/b.md"),
+        ] {
             store.edit_item_tags(key, &tag).unwrap();
         }
 
-        assert_eq!(store.rename_workspace("local", ("home", "/w/home"), ("lab", "/w/lab")).unwrap(), 4);
+        assert_eq!(store.rename_workspace("local", ("home", "/w/home"), ("lab", "/w/lab")).unwrap(), 6);
         let moved = store.get("s-a").unwrap();
         assert_eq!((moved.workspace.as_deref(), moved.path.as_str()), (Some("lab"), "/w/lab"));
         assert_eq!(store.get("s-b").unwrap().workspace.as_deref(), Some("homes"), "a workspace whose key only starts the same stays");
@@ -1379,6 +1395,7 @@ mod tests {
         assert!(store.schedule_state("box", "home", "daily").unwrap().is_some(), "another machine's state stays");
         assert_eq!(tags_of(&store, ItemKind::Workspace), ["box:home", "local:lab"]);
         assert_eq!(tags_of(&store, ItemKind::Schedule), ["local:homes#daily", "local:lab#daily"]);
+        assert_eq!(tags_of(&store, ItemKind::Drive), ["local:workspaces/homes/b.md", "local:workspaces/lab", "local:workspaces/lab/plans/a.md"]);
 
         assert!(matches!(store.rename_workspace("local", ("lab", "/w/lab"), ("homes", "/w/homes")), Err(SessionError::Conflict(_))), "a target with state is refused");
         assert_eq!(store.get("s-a").unwrap().workspace.as_deref(), Some("lab"), "a refused rename changes nothing");

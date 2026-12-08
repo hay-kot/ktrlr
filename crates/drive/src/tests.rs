@@ -291,6 +291,25 @@ fn ensure_projects_refuses_a_file_or_link_in_a_project_place() {
 }
 
 #[test]
+fn rename_project_moves_the_folder_and_replaces_only_an_empty_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::new(dir.path());
+    write(dir.path(), "workspaces/home/plans/a.md", "# a\n");
+    write(dir.path(), "workspaces/full/b.md", "# b\n");
+    write(dir.path(), "workspaces/hidden/.keep", "");
+    fs::create_dir_all(dir.path().join("workspaces/lab")).unwrap();
+
+    assert!(root.rename_project("workspaces/home", "workspaces/lab").unwrap(), "an empty target is replaced");
+    assert!(dir.path().join("workspaces/lab/plans/a.md").is_file() && !dir.path().join("workspaces/home").exists());
+    assert!(matches!(root.rename_project("workspaces/lab", "workspaces/full"), Err(DriveError::Invalid(_))));
+    assert!(matches!(root.rename_project("workspaces/lab", "workspaces/hidden"), Err(DriveError::Invalid(_))), "a hidden file counts");
+    assert!(dir.path().join("workspaces/lab/plans/a.md").is_file(), "a refused rename moves nothing");
+    assert!(!root.rename_project("workspaces/none", "workspaces/other").unwrap(), "no folder, nothing to move");
+    assert!(!dir.path().join("workspaces/other").exists());
+    assert!(matches!(root.rename_project("workspaces/lab", "workspaces/a/b"), Err(DriveError::Invalid(_))));
+}
+
+#[test]
 fn read_file_reads_any_absolute_path_like_a_document() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "notes/plan.md", "---\ntitle: The plan\n---\n# Body\n");

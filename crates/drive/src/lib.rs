@@ -184,6 +184,38 @@ impl Root {
         Ok(created)
     }
 
+    /// Renames the project folder `from` to `to`, with everything in it, for a workspace whose key changed. Returns false when `from`
+    /// has no folder: nothing to move. An empty folder at `to` is replaced, because `ensure_projects` may have made it for the new key
+    /// first; any other `to` is refused, so two projects' documents never merge.
+    pub fn rename_project(&self, from: &str, to: &str) -> Result<bool, DriveError> {
+        project_segments(from)?;
+        project_segments(to)?;
+        if from == to {
+            return Ok(false);
+        }
+        let (from_full, to_full) = (self.path.join(from), self.path.join(to));
+        match fs::symlink_metadata(&from_full) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => return Err(DriveError::Invalid(format!("{from} is not a folder"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_error(&from_full, e)),
+        }
+        match fs::symlink_metadata(&to_full) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                // remove_dir fails on a folder with anything in it, hidden files included, so only an empty one goes.
+                fs::remove_dir(&to_full).map_err(|_| DriveError::Invalid(format!("{to} already has documents; pick another name")))?;
+            }
+            Ok(_) => return Err(DriveError::Invalid(format!("{to} exists and is not a folder"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&to_full, e)),
+        }
+        if let Some(parent) = to_full.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
+        }
+        fs::rename(&from_full, &to_full).map_err(|e| io_error(&from_full, e))?;
+        Ok(true)
+    }
+
     fn project(&self, path: String, kind: ProjectKind, name: String) -> Result<Project, DriveError> {
         let mut documents = 0u32;
         walk(&self.path.join(&path), "", &mut |entry| {
