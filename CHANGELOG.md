@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.168] - 2026-12-08
+
 ### Fixes
 
 - `ktrl cloud logout` revokes the hub's token on the Ktrlr Cloud server before it deletes the token file, so a copied token file stops working. The file goes even when the server cannot be reached, and the reply says the token is still live there. New tokens from the account page and `ktrlr-cloud accounts token create` expire after 90 days unless you pick otherwise (`--expires never`).
