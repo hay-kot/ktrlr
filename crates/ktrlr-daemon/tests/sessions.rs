@@ -317,8 +317,14 @@ impl Harness {
 
     /// Stops the daemon and starts another on the same home and the same core.
     fn restart(&mut self) {
+        self.restart_after(|_| {});
+    }
+
+    /// Stops the daemon, lets `change` edit its files while none runs, and starts it again on the same core.
+    fn restart_after(&mut self, change: impl FnOnce(&Paths)) {
         self.daemon.stop();
         std::fs::remove_file(&self.paths.socket).ok();
+        change(&self.paths);
         self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.seed_builtins, &self.catalog);
     }
 
@@ -9626,4 +9632,52 @@ fn a_second_start_changes_nothing_and_a_listed_folder_keeps_its_plugin_name() {
     let mut conn = h.conn();
     assert_eq!(conn.call("workspace.show", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap()["chats"].as_u64(), Some(3));
     assert_eq!(std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().count(), backups, "a start with nothing left to move copies nothing");
+}
+
+#[test]
+fn a_chat_that_runs_through_the_move_keeps_its_terminal_and_follows_the_new_key() {
+    let mut home = None;
+    let mut h = Harness::start_seeded(|paths, store| home = Some(old_home(paths, store)));
+    let OldHome { root, orchestrator, .. } = home.unwrap();
+    let new_key = "ktrlr-orchestrator:ktrlr-orchestrator";
+    let mut conn = h.conn();
+    let view = conn.call("session.create", json!({"name": "Lane", "workspace": format!("local/workspace/{new_key}")})).unwrap();
+    let id = bare(view["id"].as_str().unwrap()).to_owned();
+    let before = chat_terminals(&h);
+    assert_eq!(before.len(), 1);
+
+    // Put the home back the way an old daemon left it, with this chat live under the folder's path, and start the new daemon on the
+    // same core, as an update does while the terminals keep running.
+    drop(conn);
+    let backup = std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().next().unwrap().unwrap().path();
+    h.restart_after(|paths| {
+        let own = paths.config_home.join("plugins/personal");
+        std::fs::copy(backup.join("ktrlr-plugins.yaml"), own.join("ktrlr-plugins.yaml")).unwrap();
+        std::fs::copy(backup.join("external-workspaces.yml"), root.join("external-workspaces.yml")).unwrap();
+        std::fs::remove_file(paths.config_home.join("plugins.json")).unwrap();
+        std::fs::remove_dir_all(paths.data_home.join("migrations")).unwrap();
+        let db = rusqlite::Connection::open(paths.data_home.join("sessions.db")).unwrap();
+        db.execute("UPDATE sessions SET workspace = ?1 WHERE workspace = ?2", [orchestrator.as_str(), new_key]).unwrap();
+        db.execute("UPDATE item_tags SET target = ?1 WHERE target = ?2", [orchestrator.as_str(), new_key]).unwrap();
+        let memories = rusqlite::Connection::open(paths.data_home.join("memories.db")).unwrap();
+        memories.execute("UPDATE memories SET scope = ?1 WHERE scope = ?2", [format!("workspace/{orchestrator}"), format!("workspace/{new_key}")]).unwrap();
+    });
+    let mut conn = h.conn();
+    assert!(!root.join("external-workspaces.yml").exists());
+
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!((shown["state"].as_str(), shown["workspace"].as_str(), shown["path"].as_str()), (Some("active"), Some(format!("local/workspace/{new_key}").as_str()), Some(orchestrator.as_str())), "{shown}");
+    let after = chat_terminals(&h);
+    assert_eq!(after.iter().map(|t| (&t.address, &t.state)).collect::<Vec<_>>(), before.iter().map(|t| (&t.address, &t.state)).collect::<Vec<_>>(), "the agent's terminal keeps running: nothing ends or starts one");
+    assert_eq!(conn.call("workspace.show", json!({"workspace": format!("local/workspace/{new_key}")})).unwrap()["chats"], 4);
+
+    // The running agent's own calls still work and now land under the new key.
+    let token = token_of(&h, &id);
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
+    let added = agent.call("memory.add", json!({"title": "Noted while it moved", "body": "b", "kind": "hazard"})).unwrap();
+    assert_eq!(added["scope"], format!("workspace/{new_key}"), "{added}");
+    let recalled = agent.call("memory.recall", json!({})).unwrap();
+    let titles: Vec<&str> = recalled["memories"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap()).collect();
+    assert!(titles.contains(&"Orchestrator rule") && titles.contains(&"Noted while it moved"), "{titles:?}");
+    agent.call("session.update", json!({"id": id, "props": {"step": "2"}})).unwrap();
 }
