@@ -242,8 +242,9 @@ fn key_context(name: &'static str, key: &'static str, value: &str) -> KeyContext
     context
 }
 
+/// A layout's file: a plugin's for `<plugin>:<name>` and for a bare name the default plugin has, else the app's own.
 pub(crate) fn layout_path(name: &str) -> PathBuf {
-    file(&format!("layouts/{name}.json"))
+    mods::plugin_layout_file(name).unwrap_or_else(|| file(&format!("layouts/{name}.json")))
 }
 
 /// Layout names on disk, in order: main first, then the rest alphabetically.
@@ -312,9 +313,11 @@ pub(crate) fn layout_names() -> Vec<String> {
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
+        .chain(mods::plugin_layout_names())
         .filter(|n| missing_mods(n).is_empty() && crate::features::layout_enabled(n))
         .collect();
     names.sort_by_key(|n| (n != "main", n.clone()));
+    names.dedup();
     names
 }
 
@@ -350,7 +353,7 @@ struct SidebarPlace {
 }
 
 fn state_path(name: &str) -> PathBuf {
-    file(&format!("layouts/.state/{name}.json"))
+    file(&format!("layouts/.state/{}.json", name.replace(':', "--")))
 }
 
 /// Whose clicks a layout shows: a page tab of several (two Code tabs) keeps
@@ -371,7 +374,7 @@ fn read_tab_state(key: &str, layout: &str) -> layout_sync::State {
 /// Removes a layout's clicks and those of every page tab on it.
 fn remove_states(layout: &str) {
     let _ = std::fs::remove_file(state_path(layout));
-    let prefix = format!("{layout}@");
+    let prefix = format!("{}@", layout.replace(':', "--"));
     for entry in std::fs::read_dir(file("layouts/.state")).into_iter().flatten().flatten() {
         if entry.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".json")) {
             let _ = std::fs::remove_file(entry.path());
@@ -408,11 +411,10 @@ fn write_atomic(path: &std::path::Path, text: &str) -> bool {
     }
 }
 
-/// The mods a layout file names that aren't in mods/ (frame mods are always there).
+/// The mods a layout file names that no mod folder has (frame mods are always there).
 fn missing_mods(name: &str) -> Vec<String> {
     let Some(facts) = layout_facts::layout_facts(name) else { return vec![] };
-    let dir = mods::mods_dir();
-    facts.mods.iter().filter(|m| !dir.join(m).is_dir()).cloned().collect()
+    facts.mods.iter().filter(|m| if m.contains(':') { mods::plugin_mod_missing(m) } else { !mods::mod_dir(m).is_dir() }).cloned().collect()
 }
 
 /// A layout's `page` object (Null when it has none, None when it can't be read).
@@ -430,7 +432,7 @@ fn install_layouts() {
 }
 
 fn clone_destination(home: &std::path::Path, source: &str, requested: Option<String>, last_good: &Value) -> std::io::Result<String> {
-    if !mods::valid_name(source) {
+    if !mods::valid_piece_name(source) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
     }
     let saved = settings::saved_layout_names(home);
@@ -448,7 +450,7 @@ fn clone_destination(home: &std::path::Path, source: &str, requested: Option<Str
 }
 
 fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result<Option<settings::CopyLayoutOptionsError>> {
-    if !mods::valid_name(name) || !mods::valid_name(to) {
+    if !mods::valid_piece_name(name) || !mods::valid_name(to) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
     }
     let dir = home.join("layouts");
@@ -459,7 +461,8 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let mut node: Node = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json")))?)?;
+    let source = mods::plugin_layout_file(name).unwrap_or_else(|| dir.join(format!("{name}.json")));
+    let mut node: Node = serde_json::from_str(&std::fs::read_to_string(source)?)?;
     node.cloned_from = Some(crate::layout::ClonedFrom { name: name.into(), version: env!("CARGO_PKG_VERSION").into() });
     let text = layout_sync::text_of(&node);
     use std::io::Write;
@@ -635,6 +638,10 @@ pub struct AppWindow {
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
     restarting_mods: bool,
+    /// The `plugin.changed` count the plugin mod folders were last asked at.
+    plugin_roots_asked: Option<u64>,
+    /// The saved layout, when it may be a plugin's and the plugin folders are not known yet.
+    waiting_layout: Option<String>,
     load_recovery: Option<Instant>,
     failed_loads: HashSet<String>,
     mod_stamps: RefCell<HashMap<String, crate::files::ModStamp>>,
@@ -948,6 +955,8 @@ impl AppWindow {
             core,
             runtime,
             restarting_mods: false,
+            plugin_roots_asked: None,
+            waiting_layout: None,
             load_recovery: None,
             failed_loads: HashSet::new(),
             mod_stamps: RefCell::new(HashMap::new()),
@@ -1192,6 +1201,7 @@ impl AppWindow {
                     if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || plugins || updates {
                         this.refresh_snapshot_mods(cx);
                     }
+                    this.ask_plugin_roots(window, cx);
                     this.settle_sessions(cx);
                     this.toast_failed_creates(window, cx);
                     this.toast_config_error(window, cx);
@@ -1776,7 +1786,10 @@ impl AppWindow {
         // on look gone and are parked off the bar. read_config reads it again
         // and reports a broken file.
         let _ = crate::features::load();
-        let saved = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        let saved = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned));
+        // A plugin's layout is not known before the daemon names the plugin folders: show it once they arrive.
+        self.waiting_layout = saved.clone().filter(|n| !layout_path(n).exists() && !mods::plugin_roots_known());
+        let saved = saved.filter(|n| layout_path(n).exists());
         let name = start_layout(saved.as_deref());
         // A layout whose mods are gone starts on Ktrlr's instead of a wall of errors.
         let gone = missing_mods(&name);
@@ -3481,7 +3494,7 @@ impl AppWindow {
     fn switch_layout(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let names = layout_names();
         let next = match name {
-            Some(n) if mods::valid_name(n) && layout_path(n).exists() => n.to_owned(),
+            Some(n) if mods::valid_piece_name(n) && layout_path(n).exists() => n.to_owned(),
             Some(n) => {
                 tracing::warn!("no layout {n:?} in layouts/");
                 return;
@@ -4455,14 +4468,18 @@ impl AppWindow {
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
-            copy.error = Some(format!("no mod folder ~/.config/ktrlr/mods/{}", copy.inst.name));
+            copy.error = Some(match copy.inst.name.split_once(':') {
+                Some((plugin, name)) => format!("no mod {name} in an enabled plugin {plugin}"),
+                None => format!("no mod folder ~/.config/ktrlr/mods/{}", copy.inst.name),
+            });
             return copy;
         };
         copy.id = mods::prepare_load(&copy.inst);
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
-                if self.file_events.is_none() {
+                // The app's file events cover its home only: a plugin's mod folder is somewhere else.
+                if self.file_events.is_none() || !folder.dir.starts_with(mods::app_dir()) {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
                 copy.root = Some(root);
@@ -9728,6 +9745,63 @@ impl AppWindow {
         true
     }
 
+    /// Asks the daemon again for the enabled plugins' mod folders when a plugin changed (or the daemon connected), and loads what they
+    /// hold: a plugin switched off unloads its mods.
+    fn ask_plugin_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = crate::daemon::plugin_changes();
+        if self.plugin_roots_asked == Some(changes) || crate::daemon::status().state != "connected" {
+            return;
+        }
+        self.plugin_roots_asked = Some(changes);
+        cx.spawn_in(window, async move |this, cx| {
+            let roots = cx.background_executor().spawn(async move { mods::fetch_plugin_roots() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // An answer to an older question would put back folders a later change took away.
+                if this.plugin_roots_asked != Some(changes) {
+                    return;
+                }
+                if let Some(roots) = roots && mods::set_plugin_roots(roots) {
+                    this.plugin_folders_changed(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn plugin_folders_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.option_projection_dirty = true;
+        let adopted = mods::adopt_plugin_links(&mods::app_dir(), &mods::plugin_roots());
+        let mut seen_renamed = false;
+        for (old, new) in &adopted.mods {
+            if self.seen.remove(old) {
+                self.seen.insert(new.clone());
+                seen_renamed = true;
+            }
+        }
+        if seen_renamed {
+            write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
+        }
+        for (old, new) in &adopted.layouts {
+            if self.waiting_layout.as_ref() == Some(old) || self.layout_name == *old {
+                self.waiting_layout = Some(new.clone());
+            }
+        }
+        if !adopted.mods.is_empty() {
+            self.check_layout_file(window, cx);
+        }
+        self.sync_folders(window, cx);
+        if let Some(saved) = self.waiting_layout.take().filter(|n| layout_path(n).exists()) {
+            self.switch_layout(Some(&saved), window, cx);
+        } else if !layout_path(&self.layout_name).exists() {
+            // The layout's plugin was switched off.
+            let start = start_layout(None);
+            self.switch_layout(Some(&start), window, cx);
+        }
+        self.sync(window, cx);
+        #[cfg(target_os = "macos")]
+        crate::macos::refresh_menus(cx);
+    }
+
     fn sync_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.runtime.is_none() {
             return;
@@ -9738,6 +9812,15 @@ impl AppWindow {
         }).collect();
         let added = found.keys().any(|k| !self.folders.contains_key(k));
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
+        // A folder that went (its plugin was switched off) or moved (a default plugin's mod shadows a shipped one now, or no longer)
+        // takes its running copies with it; the next sync loads what the name means now, or shows that it is gone.
+        let unloaded: Vec<String> = self.copies.iter()
+            .filter(|(_, c)| self.folders.get(&c.inst.name).is_some_and(|old| found.get(&c.inst.name).is_none_or(|new| new.dir != old.dir)))
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        for slot in &unloaded {
+            self.remove_copy(slot, window, cx);
+        }
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
         let view_changed = edited.iter().any(|name| {
@@ -9781,7 +9864,7 @@ impl AppWindow {
         if self.seen.len() != seen_before {
             write_atomic(&file("seen.json"), &serde_json::to_string(&self.seen).unwrap_or_default());
         }
-        if !retry.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
+        if !retry.is_empty() || !unloaded.is_empty() || added || removed || view_changed || layout_changed || self.unseen_link_handlers().next().is_some() {
             self.sync(window, cx);
         } else {
             self.refresh_link_handlers();
@@ -17280,6 +17363,63 @@ export default class Pill extends View {
         cx.run_until_parked();
         let (off, copies) = status(&view, cx);
         assert!(off.hidden && copies.is_empty(), "its feature is off: {off:?} {copies:?}");
+    }
+
+    #[test]
+    fn a_plugin_mod_loads_from_its_plugin_folder_and_unloads_when_the_plugin_is_off() {
+        in_own_process("plugin_mod_roots");
+    }
+
+    #[gpui::test]
+    fn plugin_mod_roots(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("plugin_mod_roots") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+export default class Probe extends View {
+  render() { return div().w(20).h(20); }
+}
+"#;
+        let layout = json!({"id":"root","type":"column","children":[
+            {"id":"board","type":"block","content":{"mod":"lab:probe"}},
+            {"id":"page","type":"block","content":{"terminal":"none"}}
+        ]});
+        let (view, cx) = open_window(cx, "unused", script, layout);
+        let plugin = crate::mods::app_dir().join("elsewhere/lab/mods");
+        std::fs::create_dir_all(plugin.join("probe")).unwrap();
+        std::fs::write(plugin.join("probe/main.js"), script).unwrap();
+        let loaded = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| {
+            this.copies.values().filter(|c| c.inst.name == "lab:probe").map(|c| c.root.is_some()).collect::<Vec<_>>()
+        });
+        assert_eq!(loaded(&view, cx), [false], "no plugin folder yet");
+
+        let layouts = crate::mods::app_dir().join("elsewhere/lab/layouts");
+        std::fs::create_dir_all(&layouts).unwrap();
+        std::fs::write(layouts.join("board.json"), json!({"id":"root","type":"column","children":[
+            {"id":"content","type":"block","content":{"mod":"lab:probe"}}
+        ]}).to_string()).unwrap();
+        let mods_only = crate::mods::PluginRoot { plugin: "lab".into(), bare: false, mods: Some(plugin.clone()), layouts: None };
+        let root = crate::mods::PluginRoot { layouts: Some(layouts), ..mods_only.clone() };
+        let set_roots = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, roots: Vec<crate::mods::PluginRoot>| {
+            assert!(crate::mods::set_plugin_roots(roots));
+            view.update_in(cx, |this, window, cx| this.plugin_folders_changed(window, cx));
+            cx.run_until_parked();
+        };
+        set_roots(&view, cx, vec![mods_only]);
+        assert_eq!(loaded(&view, cx), [true], "the mod loads from its plugin's folder");
+        assert!(crate::mods::app_dir().join("data/lab--probe").is_dir(), "its data folder is namespaced");
+        set_roots(&view, cx, Vec::new());
+        assert_eq!(loaded(&view, cx), [false], "switched off, it unloads and the layout shows that it is gone");
+
+        set_roots(&view, cx, vec![root]);
+        assert!(super::layout_names().contains(&"lab:board".to_owned()), "{:?}", super::layout_names());
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some("lab:board"), window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "lab:board");
+
+        set_roots(&view, cx, Vec::new());
+        assert_ne!(view.update(cx, |this, _| this.layout_name.clone()), "lab:board", "its layout is gone, so the window leaves it");
+        assert!(!super::layout_names().contains(&"lab:board".to_owned()));
     }
 
     #[test]

@@ -239,7 +239,8 @@ pub(crate) fn current(action: &str) -> String {
     action.to_owned()
 }
 
-/// A mod's command whose mod is gone (0.1.x's `ribbon.next`): bound to nothing.
+/// A mod's command whose mod is gone (0.1.x's `ribbon.next`): bound to nothing. A plugin mod's command (`<plugin>:<mod>.<command>`)
+/// never counts as gone: the plugin's folders arrive from the daemon after the keys load.
 fn gone_mod(action: &str) -> bool {
     let name = action.split_once(':').map_or(action, |(n, _)| n);
     crate::commands::find(name).is_none()
@@ -253,6 +254,12 @@ fn valid_action(action: &str) -> bool {
         || action == "terminal"
         || action.starts_with("send:")
         || name.split_once('.').is_some_and(|(m, c)| !m.is_empty() && !c.is_empty())
+        || plugin_mod_command(action)
+}
+
+/// `<plugin>:<mod>.<command>`: the `:` belongs to the mod's name, not to a `name:value` shorthand.
+fn plugin_mod_command(action: &str) -> bool {
+    action.split_once('.').is_some_and(|(m, c)| !c.is_empty() && m.split_once(':').is_some_and(|(plugin, name)| crate::mods::valid_name(plugin) && crate::mods::valid_name(name)))
 }
 
 /// Reads keys.json, installing or updating untouched defaults, or says what's wrong.
@@ -585,5 +592,15 @@ mod tests {
         assert_eq!(stroke.key, "/");
         assert!(stroke.modifiers.control);
         assert!(stroke.modifiers.shift);
+    }
+
+    #[test]
+    fn a_plugin_mods_command_is_a_valid_action_and_never_gone() {
+        for action in ["orchestration:board.refresh", "lab:my_mod.go"] {
+            assert!(super::valid_action(action), "{action}");
+            assert!(!super::gone_mod(action), "{action}");
+        }
+        assert!(!super::plugin_mod_command("space.new:a.b"), "a shorthand value is not a plugin");
+        assert!(!super::plugin_mod_command("bad plugin:board.go"));
     }
 }

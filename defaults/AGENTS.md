@@ -218,7 +218,12 @@ the highlighted line shows where it will land.
 
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`, `cmd-shift-l` on macOS) moves to
 the next open page tab (every layout when no page tab is open), `layout.switch {name}` picks one;
-`shared("layout")` is the shown one's name. The window opens on the Code page. `main` is the older
+`shared("layout")` is the shown one's name. A plugin's `layouts/<name>.json` is the layout
+`<plugin>:<name>` while the plugin is enabled on this computer (the default plugin's keep bare
+names and replace a layout of the app's with the same name); its clicks go to
+`layouts/.state/<plugin>--<name>.json`, and a plugin layout with a `page` object is a page.
+Name the plugin's mods in it in full (`{ "mod": "orchestration:board" }`). Switching the plugin
+off while its layout shows moves the window to the first page. The window opens on the Code page. `main` is the older
 window with the spaces sidebar, still shipped. Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
@@ -2209,6 +2214,22 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   *.js, *.svg   more modules ("./ui.js"), its own icons
 ```
 
+- A plugin's mods (`<plugin folder>/mods/<name>/`, same files) load as
+  `<plugin>:<name>` while the plugin is enabled on this computer: a layout
+  names one as `{ "mod": "orchestration:board" }`, its commands are
+  `orchestration:board.<command>`, and its data folder is
+  `data/<plugin>--<name>`. The default plugin's (`scratch`) keep bare names,
+  and one with the name of a shipped mod replaces it. Switching the plugin off
+  unloads its mods. A `mod.json` that does not read, or a mod folder with no
+  `main.js` or `link.js`, is a problem on the plugin in `ktrl plugin list`, and
+  its other mods load. `ktrl plugin mod_roots` lists the folders the app loads;
+  mods of a headless machine's plugins load nowhere. A symlink in `mods/` or
+  `layouts/` that points into an enabled plugin's `mods/` or `layouts/` is
+  removed: the plugin's own copy loads instead, and the app moves the mod's
+  `data/` folder, the `mod` names in your layouts and the layout's clicks to
+  the `<plugin>:<name>` name first. Names inside the plugin's own files (a
+  layout's `mod`, `mod.open`, `page.open`) are the plugin's to update.
+
 - `"feature": "<id>"` in `mod.json` puts the mod in a feature
   (`features.json`): while that feature is off, its blocks are hidden,
   `mod.open` and its commands fail, and the palette skips its entries.
@@ -3286,7 +3307,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   plugin is always on. `ktrl plugin show <plugin> [--machine box]` adds the index
   entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
   `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
-  machine only. `ktrl plugin mod-roots` lists the `mods` and `layouts` folders of this
+  machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this
   computer's enabled plugins, which the app loads (local only). The switches live in
   `plugins.json` in the config folder
   (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
