@@ -1453,11 +1453,7 @@ pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str, text:
             return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {to:?} already exists")).hint("pick another id"));
         }
         let mut state = inner.state();
-        state.inbox.store.rename_workflow(from, to).map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
-        if let Err(e) = state.sessions.rename_workflow(LOCAL_MACHINE, from, to, crate::workflow_starts::NODE_PROP) {
-            undo_inbox_rename(&mut state, to, from);
-            return Err(session_error(e));
-        }
+        move_workflow_rows(&mut state, from, to)?;
         if let Err(e) = place_file(&from_file, &to_file, text) {
             undo_inbox_rename(&mut state, to, from);
             if let Err(undo) = state.sessions.rename_workflow(LOCAL_MACHINE, to, from, crate::workflow_starts::NODE_PROP) {
@@ -1466,13 +1462,44 @@ pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str, text:
             return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot rename the workflow file: {e}")).hint("nothing changed"));
         }
         let _ = std::fs::remove_file(error_file(inner, from));
-        forget(&mut state, from);
-        for (id, tags) in [(from, Vec::new()), (to, state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, to)).unwrap_or_default())] {
-            state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "workflow", "id": id, "tags": tags }));
-        }
+        forget_renamed(&mut state, from, to);
     }
     reload(inner);
     Ok(())
+}
+
+/// Moves a workflow's rows in `inbox.db` and `sessions.db` from `from` to `to` and drops `from` from memory, without touching
+/// any file. The caller moves the file and reloads. An id with no rows in either store changes nothing.
+///
+/// `plugin.default.migrate` uses it for a workflow whose file stays where it is but whose id changes. The reload guard is held
+/// for the same reason as in `rename_workflow_id`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn rename_workflow_rows(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
+    let _no_reload = lock(&inner.inbox.reloading);
+    let mut state = inner.state();
+    if move_workflow_rows(&mut state, from, to)? > 0 {
+        forget_renamed(&mut state, from, to);
+    }
+    Ok(())
+}
+
+/// Returns how many rows moved. A session store failure moves the inbox rows back.
+fn move_workflow_rows(state: &mut State, from: &str, to: &str) -> Result<usize, RpcError> {
+    let inbox_moved = state.inbox.store.rename_workflow(from, to).map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
+    match state.sessions.rename_workflow(LOCAL_MACHINE, from, to, crate::workflow_starts::NODE_PROP) {
+        Ok(session_moved) => Ok(inbox_moved + session_moved),
+        Err(e) => {
+            undo_inbox_rename(state, to, from);
+            Err(session_error(e))
+        }
+    }
+}
+
+fn forget_renamed(state: &mut State, from: &str, to: &str) {
+    forget(state, from);
+    for (id, tags) in [(from, Vec::new()), (to, state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, to)).unwrap_or_default())] {
+        state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "workflow", "id": id, "tags": tags }));
+    }
 }
 
 /// Moves the file, or writes `text` at `to` and then removes `from`.
@@ -2706,4 +2733,52 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
     }
     touched.iter().for_each(|inbox| publish_changed(state, inbox));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renaming_a_workflows_rows_moves_kv_and_tags_and_leaves_its_file_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let file = inner.options.paths.config_home.join("workflows/old.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "name: old\n").unwrap();
+        {
+            let mut state = inner.state();
+            state.inbox.store.kv_commit("old", &[("node".into(), "k".into(), Some("v".into()), None)]).unwrap();
+            state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, "old"), &["ci".to_owned()]).unwrap();
+        }
+
+        rename_workflow_rows(inner, "old", "new").unwrap();
+
+        let state = inner.state();
+        assert_eq!(state.inbox.store.kv_get("new", "node", "k", 0).unwrap().as_deref(), Some("v"));
+        assert_eq!(state.inbox.store.kv_get("old", "node", "k", 0).unwrap(), None);
+        assert_eq!(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, "new")).unwrap(), ["ci"]);
+        assert!(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, "old")).unwrap().is_empty());
+        drop(state);
+        assert!(file.is_file(), "the file stays where it is");
+        assert!(!inner.options.paths.config_home.join("workflows/new.yaml").exists());
+    }
+
+    #[test]
+    fn renaming_an_id_with_no_rows_changes_nothing_and_a_taken_target_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        rename_workflow_rows(inner, "ghost", "other").unwrap();
+        {
+            let mut state = inner.state();
+            state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, "a"), &["x".to_owned()]).unwrap();
+            state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, "b"), &["y".to_owned()]).unwrap();
+        }
+        assert!(rename_workflow_rows(inner, "a", "b").is_err());
+        let state = inner.state();
+        assert_eq!(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, "a")).unwrap(), ["x"]);
+        assert_eq!(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, "b")).unwrap(), ["y"]);
+    }
 }

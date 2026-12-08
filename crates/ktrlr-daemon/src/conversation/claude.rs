@@ -171,6 +171,12 @@ fn project_dir_name(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
 }
 
+/// The folder claude files conversations under for working folder `cwd`. claude names it after the real path.
+pub(crate) fn project_folder(config_dir: &Path, cwd: &Path) -> PathBuf {
+    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    config_dir.join("projects").join(project_dir_name(&real.to_string_lossy()))
+}
+
 /// The transcript file of conversation `id`, wherever claude keeps it.
 pub(crate) fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let file = format!("{id}.jsonl");

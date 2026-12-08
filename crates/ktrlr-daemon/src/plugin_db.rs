@@ -389,6 +389,17 @@ mod tests {
     }
 
     #[test]
+    fn a_meta_value_is_set_replaced_and_removed() {
+        let db = PluginDb::open_in_memory().unwrap();
+        assert_eq!(db.meta("mark").unwrap(), None);
+        db.set_meta("mark", Some("1")).unwrap();
+        db.set_meta("mark", Some("2")).unwrap();
+        assert_eq!(db.meta("mark").unwrap().as_deref(), Some("2"));
+        db.set_meta("mark", None).unwrap();
+        assert_eq!(db.meta("mark").unwrap(), None);
+    }
+
+    #[test]
     fn a_binding_is_kept_per_plugin_kind_and_key_and_a_second_set_replaces_it() {
         let db = PluginDb::open_in_memory().unwrap();
         db.set_binding("lab", "inbox", "alerts", "in-1", true).unwrap();

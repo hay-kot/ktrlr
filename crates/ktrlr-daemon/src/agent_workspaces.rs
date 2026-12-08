@@ -964,25 +964,81 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn move_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_dir): (&str, &Path)) -> Result<(), RpcError> {
-    let drive = crate::drive::root(inner);
-    let project = |key: &str| ::workspaces::store::drive_project(key).unwrap_or_else(|| format!("workspaces/{key}"));
-    let (from_project, to_project) = (project(from), project(to));
-    let (from_scope, to_scope) = (format!("workspace/{from}"), format!("workspace/{to}"));
-    let unavailable = |what: &str, e: &dyn std::fmt::Display| RpcError::new(ErrorKind::Unavailable, format!("cannot {what}: {e}")).hint("nothing changed");
     let mut state = inner.state();
-    std::fs::rename(from_dir, to_dir).map_err(|e| unavailable(&format!("rename {}", from_dir.display()), &e))?;
-    let undo_folder = || {
+    std::fs::rename(from_dir, to_dir).map_err(|e| nothing_changed(&format!("rename {}", from_dir.display()), &e))?;
+    rekey_rows(inner, &mut state, (from, from_dir), (to, to_dir)).map_err(|step| {
         if let Err(e) = std::fs::rename(to_dir, from_dir) {
             tracing::error!(error = %e, from = %to_dir.display(), "cannot move a workspace folder back after its rename failed");
         }
+        step.into_error()
+    })
+}
+
+/// How a rekey of a workspace's records ended when it changed nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Rekeyed {
+    Done,
+    Skipped(String),
+}
+
+/// Moves a workspace's session rows, memories and Drive project from key `from` to key `to`, for a workspace whose folder stays
+/// where it is. It does what `move_workspace` does except the folder move, and it does not refuse a chat that could resume.
+///
+/// When `to` already holds session rows or a Drive project, nothing changes and the answer says why: two workspaces' records never
+/// merge.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn rekey_workspace(inner: &Arc<Inner>, from: (&str, &Path), to: (&str, &Path)) -> Result<Rekeyed, RpcError> {
+    let mut state = inner.state();
+    if state.sessions.list().map_err(crate::errors::session_error)?.iter().any(|s| s.workspace.as_deref() == Some(to.0)) {
+        return Ok(Rekeyed::Skipped(format!("workspace {:?} already has chats", to.0)));
+    }
+    let project = drive_project_of(to.0);
+    // An empty folder does not count: a reload may have made it for the new key, and `rename_project` replaces it.
+    let in_use = match std::fs::read_dir(crate::drive::root_path(inner).join(&project)) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
-    let moved_project = match drive.rename_project(&from_project, &to_project) {
-        Ok(moved) => moved,
-        Err(e) => {
-            undo_folder();
-            return Err(unavailable("rename the Drive project", &e));
+    if in_use {
+        return Ok(Rekeyed::Skipped(format!("the Drive project {project} already exists")));
+    }
+    match rekey_rows(inner, &mut state, from, to) {
+        Ok(()) => Ok(Rekeyed::Done),
+        Err(RekeyStop::Held(why)) => Ok(Rekeyed::Skipped(why)),
+        Err(step) => Err(step.into_error()),
+    }
+}
+
+fn drive_project_of(key: &str) -> String {
+    ::workspaces::store::drive_project(key).unwrap_or_else(|| format!("workspaces/{key}"))
+}
+
+enum RekeyStop {
+    /// The new key already holds schedule state or tags: nothing changed.
+    Held(String),
+    Failed(RpcError),
+}
+
+impl RekeyStop {
+    fn into_error(self) -> RpcError {
+        match self {
+            RekeyStop::Held(why) => RpcError::new(ErrorKind::Conflict, why),
+            RekeyStop::Failed(e) => e,
         }
-    };
+    }
+}
+
+fn nothing_changed(what: &str, e: &dyn std::fmt::Display) -> RpcError {
+    RpcError::new(ErrorKind::Unavailable, format!("cannot {what}: {e}")).hint("nothing changed")
+}
+
+/// The Drive, session and memory steps of a workspace key change, each undone when a later one fails. On `Err` the records are as they
+/// were; the caller undoes what it did before.
+fn rekey_rows(inner: &Arc<Inner>, state: &mut State, (from, from_dir): (&str, &Path), (to, to_dir): (&str, &Path)) -> Result<(), RekeyStop> {
+    let drive = crate::drive::root(inner);
+    let (from_project, to_project) = (drive_project_of(from), drive_project_of(to));
+    let (from_scope, to_scope) = (format!("workspace/{from}"), format!("workspace/{to}"));
+    let failed = |what: &str, e: &dyn std::fmt::Display| RekeyStop::Failed(nothing_changed(what, e));
+    let moved_project = drive.rename_project(&from_project, &to_project).map_err(|e| failed("rename the Drive project", &e))?;
     let undo_project = || {
         if moved_project && let Err(e) = drive.rename_project(&to_project, &from_project) {
             tracing::error!(error = %e, project = to_project, "cannot move a Drive project back after a workspace rename failed");
@@ -991,8 +1047,10 @@ fn move_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_d
     let dirs = (from_dir.to_string_lossy().into_owned(), to_dir.to_string_lossy().into_owned());
     if let Err(e) = state.sessions.rename_workspace(sessions::LOCAL_MACHINE, (from, &dirs.0), (to, &dirs.1)) {
         undo_project();
-        undo_folder();
-        return Err(crate::errors::session_error(e));
+        return Err(match e {
+            sessions::SessionError::Conflict(why) => RekeyStop::Held(why),
+            e => RekeyStop::Failed(crate::errors::session_error(e)),
+        });
     }
     let changes = match state.memories.rename_scope(&from_scope, &to_scope, "piece.rename") {
         Ok(changes) => changes,
@@ -1001,8 +1059,7 @@ fn move_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_d
                 tracing::error!(error = %undo, from = to, to = from, "cannot move a workspace's session rows back after its rename failed");
             }
             undo_project();
-            undo_folder();
-            return Err(unavailable("move the workspace's memories", &e));
+            return Err(failed("move the workspace's memories", &e));
         }
     };
     for change in changes {
@@ -1067,6 +1124,53 @@ mod tests {
         let external = all.iter().find(|r| r.external).unwrap();
         assert_eq!((external.id.as_str(), external.command.as_str(), external.plugin.as_deref()), ("local/workspace/gtm:gtm", "codex", Some("gtm")));
         assert_eq!(WorkspaceId::parse(&external.id).unwrap().key, external.key);
+    }
+
+    fn seeded_for_rekey(root: &Path) -> crate::Daemon {
+        let daemon = crate::Daemon::open_for_test(root);
+        let drive = crate::drive::root_path(&daemon.inner);
+        std::fs::create_dir_all(drive.join("workspaces/old")).unwrap();
+        std::fs::write(drive.join("workspaces/old/note.md"), "hi").unwrap();
+        daemon.inner.state().sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, "old"), &["t".to_owned()]).unwrap();
+        daemon
+    }
+
+    #[test]
+    fn rekeying_a_workspace_moves_its_rows_and_drive_project_and_leaves_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = seeded_for_rekey(root.path());
+        let inner = &daemon.inner;
+        let (old_dir, new_dir) = (root.path().join("ws/old"), root.path().join("ws/new"));
+        std::fs::create_dir_all(&old_dir).unwrap();
+
+        let done = rekey_workspace(inner, ("old", &old_dir), ("new", &new_dir)).unwrap();
+
+        assert_eq!(done, Rekeyed::Done);
+        let drive = crate::drive::root_path(inner);
+        assert!(drive.join("workspaces/new/note.md").is_file() && !drive.join("workspaces/old").exists());
+        assert_eq!(inner.state().sessions.item_tags((LOCAL_MACHINE, ItemKind::Workspace, "new")).unwrap(), ["t"]);
+        assert!(old_dir.is_dir() && !new_dir.exists(), "no folder move");
+    }
+
+    #[test]
+    fn rekeying_onto_a_key_that_holds_records_skips_and_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = seeded_for_rekey(root.path());
+        let inner = &daemon.inner;
+        let drive = crate::drive::root_path(inner);
+        let dir = root.path().join("ws");
+
+        std::fs::create_dir_all(drive.join("workspaces/taken")).unwrap();
+        std::fs::write(drive.join("workspaces/taken/doc.md"), "mine").unwrap();
+        let by_drive = rekey_workspace(inner, ("old", &dir), ("taken", &dir)).unwrap();
+        assert!(matches!(&by_drive, Rekeyed::Skipped(why) if why.contains("workspaces/taken")), "{by_drive:?}");
+
+        inner.state().sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, "tagged"), &["u".to_owned()]).unwrap();
+        let by_rows = rekey_workspace(inner, ("old", &dir), ("tagged", &dir)).unwrap();
+        assert!(matches!(by_rows, Rekeyed::Skipped(_)), "{by_rows:?}");
+
+        assert!(drive.join("workspaces/old/note.md").is_file() && !drive.join("workspaces/tagged").exists(), "the Drive step is undone");
+        assert_eq!(inner.state().sessions.item_tags((LOCAL_MACHINE, ItemKind::Workspace, "old")).unwrap(), ["t"]);
     }
 
     #[test]

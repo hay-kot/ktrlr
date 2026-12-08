@@ -445,6 +445,25 @@ impl Daemon {
         Ok(Daemon { inner })
     }
 
+    /// A daemon on a scratch home for unit tests of functions that take `Inner`: no core, no real agent folders, no listener.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(root: &Path) -> Self {
+        let paths = Paths::under(root);
+        std::fs::create_dir_all(&paths.run_dir).unwrap();
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        let mut options = DaemonOptions::new(paths.clone());
+        options.built_in_plugin = false;
+        options.migrate_workflows = false;
+        options.terminals = Some(Arc::new(terminals::CoreLink::pinned()));
+        options.claude_config_dir = Some(paths.data_home.join("claude"));
+        options.codex_home = Some(paths.data_home.join("codex"));
+        options.pi_sessions_dir = Some(paths.data_home.join("pi/sessions"));
+        options.gh_program = paths.data_home.join("fake-gh");
+        options.curl_program = paths.data_home.join("fake-curl");
+        options.tea_config = paths.data_home.join("tea.yml");
+        Daemon::open(options).unwrap()
+    }
+
     /// Deals with every schedule that came due by `now`, as the scheduler thread does each minute. Returns how many chats it started.
     /// Tests call it with a time of their own instead of waiting on the thread.
     pub fn tick_schedules(&self, now: &jiff::ZonedDateTime) -> usize {

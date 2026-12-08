@@ -21,7 +21,7 @@ pub(crate) mod skills;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1070,6 +1070,46 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
     Ok(())
 }
 
+/// Moves the agent transcripts of `chats` from where the agent filed them for working folder `from` to where it files them for
+/// `to`, so a chat whose folder changes still resumes. claude and pi key a transcript by folder; codex finds threads by id and
+/// needs nothing. A chat with no transcript is skipped. A transcript already at the destination is an error naming the file,
+/// and nothing is overwritten.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn carry_transcripts(inner: &Arc<Inner>, chats: &[Session], from: &Path, to: &Path) -> Result<(), RpcError> {
+    let mut held = Vec::new();
+    for chat in chats {
+        let Some(id) = chat.agent_session_id.clone() else { continue };
+        let command = agent_command(inner, chat)?;
+        if let Some(agent) = Agent::of(chat, &command) {
+            held.push((agent, id));
+        }
+    }
+    carry_files(claude_config_dir(inner).as_deref(), pi_sessions_dir(inner).as_deref(), &held, from, to)
+}
+
+fn carry_files(claude_dir: Option<&Path>, pi_dir: Option<&Path>, held: &[(Agent, String)], from: &Path, to: &Path) -> Result<(), RpcError> {
+    let from_text = from.to_string_lossy();
+    for (agent, id) in held {
+        let (found, folder) = match (agent, claude_dir, pi_dir) {
+            (Agent::Claude, Some(dir), _) => (claude::transcript_file(dir, &from_text, id), claude::project_folder(dir, to)),
+            (Agent::Pi, _, Some(dir)) => (pi::session_file(dir, &from_text, id), pi::session_folder(dir, to)),
+            _ => continue,
+        };
+        let Some(file) = found else { continue };
+        let target = folder.join(file.file_name().expect("a transcript file has a name"));
+        if target == file {
+            continue;
+        }
+        let unavailable = |what: &str, e: &dyn std::fmt::Display| RpcError::new(ErrorKind::Unavailable, format!("cannot {what}: {e}"));
+        if target.exists() {
+            return Err(RpcError::new(ErrorKind::Conflict, format!("{} already exists; nothing was moved over it", target.display())));
+        }
+        std::fs::create_dir_all(&folder).map_err(|e| unavailable(&format!("make {}", folder.display()), &e))?;
+        std::fs::rename(&file, &target).map_err(|e| unavailable(&format!("move {}", file.display()), &e))?;
+    }
+    Ok(())
+}
+
 /// Whether the agent keeps conversation `id` on disk, so a new process can resume it.
 fn has_transcript(inner: &Inner, session: &Session, agent: Agent, id: &str) -> bool {
     match agent {
@@ -1754,6 +1794,56 @@ mod tests {
 
     fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {
         Some(ToolCall { name: name.into(), input, status, ..ToolCall::default() })
+    }
+
+    #[test]
+    fn carried_transcripts_are_found_under_the_new_folder_and_never_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        // The real path, as claude names its folders after it: /var is a link to /private/var on macOS.
+        let root = root.path().canonicalize().unwrap();
+        let (claude_dir, pi_dir) = (root.join("claude"), root.join("pi/sessions"));
+        let (from, to) = (root.join("old"), root.join("new"));
+        let (from_text, to_text) = (from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned());
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let claude_file = claude::project_folder(&claude_dir, &from).join("c-1.jsonl");
+        let pi_file = pi::session_folder(&pi_dir, &from).join("2026-12-01T00-00-00Z_p-1.jsonl");
+        for file in [&claude_file, &pi_file] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "{}\n").unwrap();
+        }
+        let held = [(Agent::Claude, "c-1".to_owned()), (Agent::Claude, "missing".to_owned()), (Agent::Pi, "p-1".to_owned()), (Agent::Codex, "x-1".to_owned())];
+        carry_files(Some(&claude_dir), Some(&pi_dir), &held, &from, &to).unwrap();
+        assert!(claude::transcript_file(&claude_dir, &to_text, "c-1").is_some_and(|f| f.starts_with(claude::project_folder(&claude_dir, &to))));
+        assert!(pi::session_file(&pi_dir, &to_text, "p-1").is_some_and(|f| f.starts_with(pi::session_folder(&pi_dir, &to))));
+        assert!(!claude_file.exists() && !pi_file.exists());
+        assert!(claude::transcript_file(&claude_dir, &from_text, "missing").is_none());
+
+        let (waiting, taken) = (claude::project_folder(&claude_dir, &from).join("c-2.jsonl"), claude::project_folder(&claude_dir, &to).join("c-2.jsonl"));
+        std::fs::write(&waiting, "mine").unwrap();
+        std::fs::write(&taken, "theirs").unwrap();
+        let clash = carry_files(Some(&claude_dir), None, &[(Agent::Claude, "c-2".to_owned())], &from, &to).unwrap_err();
+        assert!(clash.message.contains("c-2.jsonl"), "{clash:?}");
+        assert_eq!((std::fs::read_to_string(&waiting).unwrap(), std::fs::read_to_string(&taken).unwrap()), ("mine".to_owned(), "theirs".to_owned()));
+    }
+
+    #[test]
+    fn carry_transcripts_reads_each_sessions_agent_and_conversation_id() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let inner = &daemon.inner;
+        let claude_dir = claude_config_dir(inner).unwrap();
+        let (from, to) = (root.path().join("old"), root.path().join("new"));
+        let file = claude::project_folder(&claude_dir, &from).join("c-9.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        let session = |id: Option<&str>| Session {
+            id: "s-1".into(), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: from.to_string_lossy().into_owned(), owned: false,
+            state: SessionState::Active, launch: sessions::Launch { agent: Some("claude".into()), ..Default::default() }, props: Default::default(), tags: Vec::new(),
+            created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: id.map(str::to_owned), source_item: None, token_hash: None,
+        };
+        carry_transcripts(inner, &[session(None), session(Some("c-9"))], &from, &to).unwrap();
+        assert!(claude::project_folder(&claude_dir, &to).join("c-9.jsonl").is_file() && !file.exists());
     }
 
     #[test]

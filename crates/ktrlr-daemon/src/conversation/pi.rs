@@ -135,6 +135,12 @@ fn file_id(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()?.split_once('_').map(|(_, id)| id)
 }
 
+/// The folder pi files sessions under for working folder `cwd`. pi names it after the real path.
+pub(crate) fn session_folder(sessions: &Path, cwd: &Path) -> PathBuf {
+    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    sessions.join(cwd_dir_name(&real.to_string_lossy()))
+}
+
 /// The session file of conversation `id`: under the working folder's name first, then in any folder.
 pub(crate) fn session_file(sessions: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let find = |dir: &Path| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| file_id(p) == Some(id));
