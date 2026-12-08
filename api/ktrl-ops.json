@@ -6172,6 +6172,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -6185,6 +6255,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -6432,6 +6513,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -6623,6 +6715,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a document's comment column needs.",
         "properties": {
+          "cloud": {
+            "description": "The document's Ktrlr Cloud threads, oldest first: `open`, or `dismissed` once resolved there.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
           "draft": {
             "anyOf": [
               {
@@ -6793,6 +6892,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -6806,6 +6975,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -7053,6 +7233,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -7379,6 +7570,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -7392,6 +7653,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -7640,6 +7912,17 @@
                   "null"
                 ]
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
+              },
               "comments": {
                 "items": {
                   "$ref": "#/$defs/Comment"
@@ -7830,6 +8113,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a document's comment column needs.",
         "properties": {
+          "cloud": {
+            "description": "The document's Ktrlr Cloud threads, oldest first: `open`, or `dismissed` once resolved there.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
           "draft": {
             "anyOf": [
               {
@@ -8033,6 +8323,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -8046,6 +8406,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -8294,6 +8665,17 @@
                   "null"
                 ]
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
+              },
               "comments": {
                 "items": {
                   "$ref": "#/$defs/Comment"
@@ -8484,6 +8866,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a document's comment column needs.",
         "properties": {
+          "cloud": {
+            "description": "The document's Ktrlr Cloud threads, oldest first: `open`, or `dismissed` once resolved there.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
           "draft": {
             "anyOf": [
               {
@@ -9879,6 +10268,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -9892,6 +10351,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -10140,6 +10610,17 @@
                   "null"
                 ]
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
+              },
               "comments": {
                 "items": {
                   "$ref": "#/$defs/Comment"
@@ -10330,6 +10811,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a document's comment column needs.",
         "properties": {
+          "cloud": {
+            "description": "The document's Ktrlr Cloud threads, oldest first: `open`, or `dismissed` once resolved there.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
           "draft": {
             "anyOf": [
               {
@@ -23525,6 +24013,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -23538,6 +24096,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -23791,6 +24360,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -23949,6 +24529,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -24314,6 +24905,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -24327,6 +24988,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -24580,6 +25252,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -24738,6 +25421,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -25154,6 +25848,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -25167,6 +25931,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -25498,6 +26273,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -25949,6 +26735,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -25962,6 +26818,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -26309,6 +27176,17 @@
               "null"
             ]
           },
+          "cloud": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloudThread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
+          },
           "comments": {
             "items": {
               "$ref": "#/$defs/Comment"
@@ -26499,6 +27377,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -26512,6 +27460,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -26765,6 +27724,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -26923,6 +27893,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -27274,6 +28255,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -27287,6 +28338,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -27540,6 +28602,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -27698,6 +28771,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -28126,6 +29210,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -28139,6 +29293,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -28392,6 +29557,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -28550,6 +29726,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -28906,6 +30093,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -28919,6 +30176,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -29172,6 +30440,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -29330,6 +30609,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {
@@ -29696,6 +30986,76 @@
               }
             ]
           },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
@@ -29709,6 +31069,17 @@
                   }
                 ],
                 "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
               },
               "created_at": {
                 "anyOf": [
@@ -29962,6 +31333,17 @@
                 "$ref": "#/$defs/AuthorKind",
                 "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -30120,6 +31502,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
               },
               "comments": {
                 "items": {

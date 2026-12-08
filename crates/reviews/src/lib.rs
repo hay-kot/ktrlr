@@ -4,6 +4,7 @@
 //! agent reads. It reads no git and types into no terminal: the daemon does
 //! that and writes what happens here.
 
+mod cloud;
 mod doc;
 mod feedback;
 mod model;
@@ -14,6 +15,6 @@ pub use doc::{DocComment, DocState};
 pub use feedback::{FeedbackComment, doc_feedback, feedback};
 pub use outgoing::{Outgoing, outgoing};
 pub use model::{
-    Anchor, AuthorKind, Comment, CommentKind, CommentStatus, DocRef, ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed, LOCAL_MACHINE,
+    Anchor, AuthorKind, CloudAnchor, CloudComment, CloudCommentIn, CloudNews, CloudThread, CloudThreadIn, CloudThreads, Comment, CommentKind, CommentStatus, DocRef, ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed, LOCAL_MACHINE,
 };
 pub use store::Store;

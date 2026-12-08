@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Anchor, AuthorKind, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, Region, Review, ReviewError, ReviewStatus};
-use crate::store::{COMMENT_COLUMNS, COMMENT_PREFIX, PERSON, REVIEW_COLUMNS, REVIEW_PREFIX, Store, drop_empty_drafts, row_to_review};
+use crate::store::{COMMENT_COLUMNS, COMMENT_PREFIX, PERSON, REVIEW_COLUMNS, REVIEW_PREFIX, REVIEW_SELECT, Store, drop_empty_drafts, row_to_review};
 
 /// How many sent reviews of a document `doc_state` returns.
 const SENT_HISTORY: usize = 20;
@@ -22,6 +22,9 @@ pub struct DocState {
     pub draft: Option<Review>,
     /// Reviews already sent, newest first, at most 20.
     pub sent: Vec<Review>,
+    /// The document's Ktrlr Cloud threads, oldest first: `open`, or `dismissed` once resolved there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloud: Vec<Review>,
 }
 
 /// A person's comment on a document, to add or to edit.
@@ -52,7 +55,8 @@ impl Store {
         let draft = self.doc_reviews(&doc.project, Some(&doc.path), &[ReviewStatus::Draft])?.into_iter().next();
         let mut sent = self.doc_reviews(&doc.project, Some(&doc.path), &[ReviewStatus::Sent])?;
         sent.truncate(SENT_HISTORY);
-        Ok(DocState { machine: LOCAL_MACHINE.to_owned(), project: doc.project.clone(), path: doc.path.clone(), draft, sent })
+        let cloud = self.cloud_threads(doc)?;
+        Ok(DocState { machine: LOCAL_MACHINE.to_owned(), project: doc.project.clone(), path: doc.path.clone(), draft, sent, cloud })
     }
 
     /// Adds a comment to the document's draft and returns its id, or with `input.id` replaces the text of one. The first comment
@@ -205,7 +209,7 @@ impl Store {
             clauses.push(&statuses);
             args.extend(status.iter().map(|s| s.as_str().to_owned()));
         }
-        let mut stmt = self.conn.prepare(&format!("SELECT {REVIEW_COLUMNS} FROM reviews WHERE {} ORDER BY created_at DESC, id DESC", clauses.join(" AND ")))?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {REVIEW_SELECT} FROM reviews WHERE {} ORDER BY created_at DESC, id DESC", clauses.join(" AND ")))?;
         let reviews = stmt.query_map(params_from_iter(args), row_to_review)?.collect::<Result<Vec<_>, _>>()?;
         self.with_comments(reviews)
     }

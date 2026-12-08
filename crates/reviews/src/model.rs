@@ -163,6 +163,113 @@ pub struct Comment {
     /// path for programs of that machine. Not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<String>,
+    /// Set on a comment of a Ktrlr Cloud thread: who wrote it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudComment>,
+}
+
+/// Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the
+/// thread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudThread {
+    /// The server's address.
+    pub server: String,
+    /// The document's id on the server.
+    pub document: String,
+    /// The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.
+    pub thread: String,
+    /// The document's page on the server.
+    pub url: String,
+    /// The quoted text is no longer in the document as the server has it.
+    #[serde(default)]
+    pub outdated: bool,
+    /// Who resolved the thread. Absent while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+}
+
+/// Who wrote a comment of a Ktrlr Cloud thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudComment {
+    /// The comment's id on the server.
+    pub id: String,
+    /// The author's display name.
+    pub author: String,
+    /// The badge of an agent that wrote it through an API token: the session's name, or the token's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The author deleted the thread's first comment; its replies keep their place under it.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// A document's threads on a Ktrlr Cloud server, as `cloud.pull_comments` hands them to the document's machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudThreads {
+    pub server: String,
+    /// The document's id on the server.
+    pub document: String,
+    /// The document's page on the server.
+    pub url: String,
+    /// The SHA-256 of the content the server's anchors refer to.
+    pub version: String,
+    /// Every thread the server has for the document: a thread that is not here was deleted there.
+    pub threads: Vec<CloudThreadIn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudThreadIn {
+    pub id: String,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 1-based lines of the file, front matter included, and the quoted text. Absent for a thread on the whole document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<CloudAnchor>,
+    #[serde(default)]
+    pub outdated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    pub created_at: Timestamp,
+    /// Oldest first; the first one opened the thread.
+    pub comments: Vec<CloudCommentIn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudAnchor {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub quote: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudCommentIn {
+    pub id: String,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The author's account id on the server, so the hub tells its own account's comments from other people's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    pub body: String,
+    #[serde(default)]
+    pub deleted: bool,
+    pub created_at: Timestamp,
+}
+
+/// A comment a pull brought in that the document's machine did not have yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudNews {
+    /// The thread's id on the server.
+    pub thread: String,
+    /// The comment's id on the server.
+    pub comment: String,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub text: String,
 }
 
 /// What a review is about.
@@ -223,6 +330,10 @@ pub struct Review {
     /// comments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marked: Option<String>,
+    /// Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once
+    /// resolved on the server; its author is the thread's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudThread>,
 }
 
 /// One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.

@@ -53,13 +53,21 @@ ALTER TABLE review_comments ADD COLUMN created_at INTEGER;
 ALTER TABLE review_comments ADD COLUMN region TEXT;
 ", "
 ALTER TABLE review_comments ADD COLUMN anchor TEXT;
+", "
+ALTER TABLE reviews ADD COLUMN cloud TEXT;
+ALTER TABLE reviews ADD COLUMN remote_id TEXT;
+ALTER TABLE review_comments ADD COLUMN cloud TEXT;
+ALTER TABLE review_comments ADD COLUMN remote_id TEXT;
+CREATE INDEX reviews_remote ON reviews(machine, project, doc_path, remote_id) WHERE remote_id IS NOT NULL;
 "];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
+/// What `row_to_review` reads: the inserted columns and `cloud`, which only a pulled Ktrlr Cloud thread writes.
+pub(crate) const REVIEW_SELECT: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path, cloud";
 pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at";
-/// What `row_to_comment` reads: the inserted columns, `region`, which only a Drive image's comment writes, and `anchor`,
-/// which only a Drive HTML document's comment writes.
-pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor";
+/// What `row_to_comment` reads: the inserted columns, `region`, which only a Drive image's comment writes, `anchor`,
+/// which only a Drive HTML document's comment writes, and `cloud`, which only a pulled Ktrlr Cloud comment writes.
+pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor, cloud";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
 
@@ -147,7 +155,7 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Review, ReviewError> {
         let mut review = self
             .conn
-            .query_row(&format!("SELECT {REVIEW_COLUMNS} FROM reviews WHERE id = ?"), params![id], row_to_review)
+            .query_row(&format!("SELECT {REVIEW_SELECT} FROM reviews WHERE id = ?"), params![id], row_to_review)
             .optional()?
             .ok_or_else(|| ReviewError::NotFound(format!("no review {id}")))?;
         review.comments = self.comments(&review.id)?;
@@ -185,7 +193,7 @@ impl Store {
             args.extend(filter.status.iter().map(|s| s.as_str().to_owned()));
         }
         let limit = filter.limit.map(|n| format!("LIMIT {n}")).unwrap_or_default();
-        let mut stmt = self.conn.prepare(&format!("SELECT {REVIEW_COLUMNS} FROM reviews WHERE {} ORDER BY created_at DESC, id DESC {limit}", clauses.join(" AND ")))?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {REVIEW_SELECT} FROM reviews WHERE {} ORDER BY created_at DESC, id DESC {limit}", clauses.join(" AND ")))?;
         let reviews = stmt.query_map(params_from_iter(args), row_to_review)?.collect::<Result<Vec<_>, _>>()?;
         self.with_comments(reviews)
     }
@@ -630,6 +638,7 @@ pub(crate) fn row_to_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<Review>
             _ => None,
         },
         marked: None,
+        cloud: row.get::<_, Option<String>>(17)?.map(|c| serde_json::from_str(&c).map_err(|e| bad(17, format!("unreadable cloud thread: {e}")))).transpose()?,
     })
 }
 
@@ -660,6 +669,7 @@ pub(crate) fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Commen
         region: row.get::<_, Option<String>>(16)?.map(|r| serde_json::from_str(&r).map_err(|e| bad(16, format!("unreadable region: {e}")))).transpose()?,
         anchor: row.get::<_, Option<String>>(17)?.map(|a| serde_json::from_str(&a).map_err(|e| bad(17, format!("unreadable anchor: {e}")))).transpose()?,
         crop: None,
+        cloud: row.get::<_, Option<String>>(18)?.map(|c| serde_json::from_str(&c).map_err(|e| bad(18, format!("unreadable cloud comment: {e}")))).transpose()?,
     })
 }
 

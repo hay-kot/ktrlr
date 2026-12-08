@@ -97,6 +97,7 @@ mod tests {
             region: None,
             anchor: None,
             crop: None,
+            cloud: None,
         }
     }
 
@@ -120,6 +121,7 @@ mod tests {
             subject: Default::default(),
             doc: None,
             marked: None,
+            cloud: None,
         }
     }
 
