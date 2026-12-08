@@ -17,7 +17,11 @@ use crate::store::{Store, new_id};
 
 pub const CODE_DIGITS: u32 = 8;
 pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
+/// Wrong tries one client gets at one code; past them that client cannot use the code, and others still can.
 pub const CODE_MAX_ATTEMPTS: i64 = 5;
+/// Wrong tries every client together gets at one code before it is deleted. 25 guesses at 8 digits stay well under
+/// a one in a million chance.
+pub const CODE_MAX_TOTAL_ATTEMPTS: i64 = 25;
 /// How long a session lives past its last use.
 pub const SESSION_TTL_MS: i64 = 30 * DAY_MS;
 /// Expiry and last-use writes happen at most this often, so a busy session or token is not a write per request.
@@ -221,6 +225,7 @@ impl Auth {
                  ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at",
                 params![email, code_hash(&email, &code), now + CODE_TTL_MS],
             )?;
+            tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
             tx.execute(
                 "INSERT INTO mail_outbox (id, recipient, subject, body, next_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
                 params![mail_id, email, "Your ktrlr cloud sign-in code", body, now],
@@ -232,8 +237,10 @@ impl Auth {
     }
 
     /// Trades `email`'s pending code for a session and returns the cookie value. A code works once, for
-    /// `CODE_TTL_MS`, and dies after `CODE_MAX_ATTEMPTS` wrong tries.
-    pub fn verify(&self, email: &str, code: &str) -> Result<String> {
+    /// `CODE_TTL_MS`. `client` (the caller's address, as the rate limits key it) loses the code after
+    /// `CODE_MAX_ATTEMPTS` wrong tries, and every client together after `CODE_MAX_TOTAL_ATTEMPTS`, so a guesser
+    /// cannot burn a code someone else is about to enter (audit M2).
+    pub fn verify(&self, email: &str, code: &str, client: &str) -> Result<String> {
         let email = normalize_email(email);
         let code: String = code
             .chars()
@@ -249,26 +256,45 @@ impl Auth {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
+            let forget = |tx: &rusqlite::Transaction| -> rusqlite::Result<()> {
+                tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
+                Ok(())
+            };
+            let mine: i64 = tx
+                .query_row(
+                    "SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2",
+                    params![email, client],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
             let matched = match row {
                 None => false,
                 Some((_, _, expires_at)) if now >= expires_at => {
-                    tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                    forget(&tx)?;
                     false
                 }
+                Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
                 Some((hash, _, _))
                     if constant_time_eq(hash.as_bytes(), code_hash(&email, &code).as_bytes()) =>
                 {
-                    tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                    forget(&tx)?;
                     true
                 }
                 Some((_, attempts, _)) => {
                     let attempts = attempts + 1;
-                    if attempts >= CODE_MAX_ATTEMPTS {
-                        tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                    if attempts >= CODE_MAX_TOTAL_ATTEMPTS {
+                        forget(&tx)?;
                     } else {
                         tx.execute(
                             "UPDATE sign_in_codes SET attempts = ?2 WHERE email = ?1",
                             params![email, attempts],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO sign_in_attempts (email, client, attempts) VALUES (?1, ?2, 1)
+                             ON CONFLICT(email, client) DO UPDATE SET attempts = attempts + 1",
+                            params![email, client],
                         )?;
                     }
                     false

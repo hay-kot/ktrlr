@@ -127,7 +127,7 @@ impl Client {
 
 /// Signs `email` in through the API and returns the session's `name=value` cookie.
 async fn sign_in(server: &Server, client: &Client, email: &str) -> String {
-    let before = mails_to(server, email).len();
+    let before = mails_to(server, email);
     let asked = client
         .post(
             "/api/v1/auth/code",
@@ -136,7 +136,7 @@ async fn sign_in(server: &Server, client: &Client, email: &str) -> String {
         )
         .await;
     assert_eq!(asked.status, 202, "{}", asked.body);
-    let code = mailed_code(server, email, before).await;
+    let code = mailed_code(server, email, &before).await;
     let verified = client
         .post(
             "/api/v1/auth/verify",
@@ -159,15 +159,17 @@ fn mails_to(server: &Server, email: &str) -> Vec<String> {
         .collect()
 }
 
-/// The code in the mail to `email` after the first `before`. The server queues a code after it answers, so this
-/// waits for the mail.
-async fn mailed_code(server: &Server, email: &str, before: usize) -> String {
-    eventually("a sign-in mail", async || {
-        mails_to(server, email).len() > before
-    })
-    .await;
-    mails_to(server, email)
-        .last()
+/// The code in the mail to `email` that `before` (its earlier mails) does not hold. The server queues a code after
+/// it answers, so this waits for the mail. Mails of one millisecond list in no set order, so the new one is found by
+/// what it is not, not by its place.
+async fn mailed_code(server: &Server, email: &str, before: &[String]) -> String {
+    let new = || {
+        mails_to(server, email)
+            .into_iter()
+            .find(|m| !before.contains(m))
+    };
+    eventually("a sign-in mail", async || new().is_some()).await;
+    new()
         .unwrap()
         .split_whitespace()
         .find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
@@ -246,7 +248,7 @@ async fn a_code_signs_in_and_the_session_cookie_reaches_the_account() {
         "an unknown email and a wrong code read the same"
     );
 
-    let code = mailed_code(&server, "ada@example.com", 0).await;
+    let code = mailed_code(&server, "ada@example.com", &[]).await;
     assert!(mails_to(&server, "eve@elsewhere.org").is_empty());
     let verified = client
         .post(
@@ -630,7 +632,7 @@ async fn a_sign_in_takes_only_a_short_address_and_a_small_body() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sign_in_is_rate_limited_by_email_and_client_and_trusted_proxies_reload_live() {
+async fn sign_in_is_rate_limited_per_client_and_email_and_trusted_proxies_reload_live() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path(), "").await;
     let client = Client {
@@ -650,7 +652,7 @@ async fn sign_in_is_rate_limited_by_email_and_client_and_trusted_proxies_reload_
             .await
     };
 
-    // Three codes an hour per address, however its case is written.
+    // Three codes an hour per client and address, however the address's case is written.
     for email in ["ada@example.com", "ADA@example.com", " ada@example.com"] {
         assert_eq!(ask(email, None).await.status, 202);
     }
@@ -693,26 +695,43 @@ async fn sign_in_is_rate_limited_by_email_and_client_and_trusted_proxies_reload_
         "the proxy's own address keeps its spent budget"
     );
 
-    // Codes are checked ten times per address per ten minutes, right or wrong.
-    for _ in 0..10 {
-        let r = client
+    // Another client spending its own budget for ada leaves ada's own address one.
+    // Three codes from this client and the three ada's own address asked for above.
+    let spent = 6;
+    for _ in 0..3 {
+        assert_eq!(ask("ada@example.com", Some("5.6.7.8")).await.status, 202);
+    }
+    assert_eq!(ask("ada@example.com", Some("5.6.7.8")).await.status, 429);
+    // Each request queues its code, and a later one replaces it: wait for these so the next is the live code.
+    eventually("the other client's codes", async || {
+        mails_to(&server, "ada@example.com").len() >= spent
+    })
+    .await;
+    let before = mails_to(&server, "ada@example.com");
+    assert_eq!(ask("ada@example.com", Some("9.9.9.9")).await.status, 202);
+    let code = mailed_code(&server, "ada@example.com", &before).await;
+
+    // Wrong guesses from one client neither burn the code nor spend the tries of the client that asked for it.
+    let verify = async |code: &str, xff: &str| {
+        client
             .post(
                 "/api/v1/auth/verify",
-                &[],
-                r#"{"email": "bob@example.com", "code": "12345678"}"#,
+                &[("X-Forwarded-For", xff)],
+                &format!(r#"{{"email": "ada@example.com", "code": "{code}"}}"#),
             )
-            .await;
-        assert_eq!(r.status, 401);
+            .await
+            .status
+    };
+    for _ in 0..10 {
+        assert_eq!(verify("00000000", "5.6.7.8").await, 401);
     }
-    let r = client
-        .post(
-            "/api/v1/auth/verify",
-            &[],
-            r#"{"email": "bob@example.com", "code": "12345678"}"#,
-        )
-        .await;
-    assert_eq!(r.status, 429);
-    assert!(r.header("retry-after").is_some());
+    assert_eq!(
+        verify("00000000", "5.6.7.8").await,
+        429,
+        "ten checks per client and address"
+    );
+    assert_eq!(verify(&code, "5.6.7.8").await, 429);
+    assert_eq!(verify(&code, "9.9.9.9").await, 200);
     server.stop().await;
 }
 

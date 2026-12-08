@@ -135,6 +135,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN suffix TEXT;
     ALTER TABLE threads ADD COLUMN selector TEXT;
     ALTER TABLE threads ADD COLUMN tag TEXT;",
+    // 8: wrong code tries per client, so guesses from one address do not use up another's (audit M2).
+    // sign_in_codes.attempts keeps counting every client's together.
+    "CREATE TABLE sign_in_attempts (
+        email TEXT NOT NULL,
+        client TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        PRIMARY KEY (email, client)
+    );",
 ];
 
 pub fn schema_version() -> u32 {

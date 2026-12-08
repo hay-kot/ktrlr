@@ -61,9 +61,15 @@ const MAX_DISPLAY_NAME: usize = 64;
 const AUTH_BODY_BYTES: usize = 4 * 1024;
 
 /// Per-key budgets, after Hive's `core/limits.go`.
+///
+/// Sign-in counts each (client, email) pair on its own, so one address cannot spend another's code requests or
+/// tries; the per-email budgets are higher ceilings that bound mail to one inbox and guesses at one code across
+/// many addresses (audit M2).
 pub struct Limits {
+    code_per_client_email: Limiter,
     code_per_email: Limiter,
     code_per_ip: Limiter,
+    verify_per_client_email: Limiter,
     verify_per_email: Limiter,
     verify_per_ip: Limiter,
     writes_per_account: Limiter,
@@ -76,9 +82,11 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            code_per_email: Limiter::new(3, HOUR_MS),
+            code_per_client_email: Limiter::new(3, HOUR_MS),
+            code_per_email: Limiter::new(10, HOUR_MS),
             code_per_ip: Limiter::new(10, HOUR_MS),
-            verify_per_email: Limiter::new(10, 10 * 60 * 1000),
+            verify_per_client_email: Limiter::new(10, 10 * 60 * 1000),
+            verify_per_email: Limiter::new(50, 10 * 60 * 1000),
             verify_per_ip: Limiter::new(30, 10 * 60 * 1000),
             writes_per_account: Limiter::new(60, HOUR_MS),
             pushes_per_account: Limiter::new(600, HOUR_MS),
@@ -485,7 +493,12 @@ async fn start_code(
 ) -> ApiResult<StatusCode> {
     let Json(body) = body?;
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
-    state.limit(&state.limits.code_per_ip, &state.client(peer, &headers))?;
+    let client = state.client(peer, &headers);
+    state.limit(&state.limits.code_per_ip, &client)?;
+    state.limit(
+        &state.limits.code_per_client_email,
+        &format!("{client} {email}"),
+    )?;
     state.limit(&state.limits.code_per_email, &email)?;
     let auth = state.auth.clone();
     tokio::task::spawn_blocking(move || {
@@ -504,11 +517,16 @@ async fn verify_code(
 ) -> ApiResult<Response> {
     let Json(body) = body?;
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
-    state.limit(&state.limits.verify_per_ip, &state.client(peer, &headers))?;
+    let client = state.client(peer, &headers);
+    state.limit(&state.limits.verify_per_ip, &client)?;
+    state.limit(
+        &state.limits.verify_per_client_email,
+        &format!("{client} {email}"),
+    )?;
     state.limit(&state.limits.verify_per_email, &email)?;
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
-        let value = auth.verify(&email, &body.code)?;
+        let value = auth.verify(&email, &body.code, &client)?;
         let principal = auth.resolve_session(&value)?;
         Ok((value, principal))
     })

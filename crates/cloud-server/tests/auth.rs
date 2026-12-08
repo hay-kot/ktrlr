@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use ktrlr_cloud_server::auth::Auth;
 use ktrlr_cloud_server::auth::{
-    AuthError, CODE_MAX_ATTEMPTS, CODE_TTL_MS, SESSION_TTL_MS, Scope, Via, WRONG_CODE,
+    AuthError, CODE_MAX_ATTEMPTS, CODE_MAX_TOTAL_ATTEMPTS, CODE_TTL_MS, SESSION_TTL_MS, Scope, Via,
+    WRONG_CODE,
 };
 use ktrlr_cloud_server::config::{Config, Policy};
 use ktrlr_cloud_server::store::Store;
@@ -93,7 +94,7 @@ impl Env {
 
     fn sign_in(&self, email: &str) -> String {
         let code = self.code(email);
-        self.auth.verify(email, &code).unwrap()
+        self.auth.verify(email, &code, "1.1.1.1").unwrap()
     }
 }
 
@@ -121,6 +122,7 @@ fn a_code_signs_in_once_and_makes_the_account() {
         .verify(
             " ADA@example.com ",
             &format!("{}-{}", &code[..4], &code[4..]),
+            "1.1.1.1",
         )
         .unwrap();
     let who = env.auth.resolve_session(&session).unwrap();
@@ -135,18 +137,18 @@ fn a_code_signs_in_once_and_makes_the_account() {
     );
     assert!(who.account.last_sign_in_at.is_some());
 
-    unauthenticated(env.auth.verify("ada@example.com", &code));
+    unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
 }
 
 #[test]
 fn every_failed_code_check_answers_the_same() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     env.code("ada@example.com");
-    let pending = unauthenticated(env.auth.verify("ada@example.com", "00000000"));
-    let unknown = unauthenticated(env.auth.verify("eve@elsewhere.org", "00000000"));
+    let pending = unauthenticated(env.auth.verify("ada@example.com", "00000000", "1.1.1.1"));
+    let unknown = unauthenticated(env.auth.verify("eve@elsewhere.org", "00000000", "1.1.1.1"));
     let code = env.code("bob@example.com");
     env.advance(CODE_TTL_MS);
-    let expired = unauthenticated(env.auth.verify("bob@example.com", &code));
+    let expired = unauthenticated(env.auth.verify("bob@example.com", &code, "1.1.1.1"));
     for answer in [&pending, &unknown, &expired] {
         assert_eq!(answer, WRONG_CODE);
     }
@@ -158,29 +160,50 @@ fn a_code_expires() {
     let code = env.code("ada@example.com");
     env.advance(CODE_TTL_MS);
     assert_eq!(
-        unauthenticated(env.auth.verify("ada@example.com", &code)),
+        unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1")),
         WRONG_CODE
     );
 }
 
 #[test]
-fn a_code_dies_after_the_attempt_limit_and_a_new_code_replaces_it() {
+fn wrong_tries_from_one_client_do_not_burn_the_code_for_another() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     let code = env.code("ada@example.com");
-    for _ in 0..CODE_MAX_ATTEMPTS {
+    for _ in 0..CODE_MAX_ATTEMPTS + 3 {
+        unauthenticated(env.auth.verify("ada@example.com", "00000000", "6.6.6.6"));
+    }
+    // The guesser is out, even with the right code; the owner's address still gets in.
+    unauthenticated(env.auth.verify("ada@example.com", &code, "6.6.6.6"));
+    env.auth
+        .verify("ada@example.com", &code, "1.1.1.1")
+        .unwrap();
+}
+
+#[test]
+fn a_code_dies_after_the_total_attempt_limit_and_a_new_code_replaces_it() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("ada@example.com");
+    for n in 0..CODE_MAX_TOTAL_ATTEMPTS {
+        let client = format!("6.6.6.{}", n / CODE_MAX_ATTEMPTS);
         assert_eq!(
-            unauthenticated(env.auth.verify("ada@example.com", "00000000")),
+            unauthenticated(env.auth.verify("ada@example.com", "00000000", &client)),
             WRONG_CODE
         );
     }
-    unauthenticated(env.auth.verify("ada@example.com", &code));
+    unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
 
+    // A new code starts every client's count again.
     let first = env.code("ada@example.com");
+    for _ in 0..CODE_MAX_ATTEMPTS {
+        unauthenticated(env.auth.verify("ada@example.com", "00000000", "1.1.1.1"));
+    }
     let second = env.code("ada@example.com");
     if first != second {
-        unauthenticated(env.auth.verify("ada@example.com", &first));
+        unauthenticated(env.auth.verify("ada@example.com", &first, "1.1.1.1"));
     }
-    env.auth.verify("ada@example.com", &second).unwrap();
+    env.auth
+        .verify("ada@example.com", &second, "1.1.1.1")
+        .unwrap();
 }
 
 #[test]
@@ -188,7 +211,7 @@ fn a_code_for_one_email_does_not_work_for_another() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     let code = env.code("ada@example.com");
     env.code("bob@example.com");
-    unauthenticated(env.auth.verify("bob@example.com", &code));
+    unauthenticated(env.auth.verify("bob@example.com", &code, "1.1.1.1"));
 }
 
 #[test]
@@ -196,10 +219,12 @@ fn an_email_no_policy_admits_gets_no_mail_and_the_same_answer() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     env.auth.start_sign_in("eve@elsewhere.org").unwrap();
     assert!(env.auth.pending_mail().unwrap().is_empty());
-    let unknown = unauthenticated(env.auth.verify("eve@elsewhere.org", "12345678"));
+    let unknown = unauthenticated(env.auth.verify("eve@elsewhere.org", "12345678", "1.1.1.1"));
     let code = env.code("ada@example.com");
-    env.auth.verify("ada@example.com", &code).unwrap();
-    let used = unauthenticated(env.auth.verify("ada@example.com", &code));
+    env.auth
+        .verify("ada@example.com", &code, "1.1.1.1")
+        .unwrap();
+    let used = unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
     assert_eq!(
         unknown, used,
         "an unknown email and a used code read the same"
@@ -222,7 +247,7 @@ fn sign_up_off_admits_only_existing_accounts() {
     env.set_policies(vec![policy("open", &["*@example.com"], true)]);
     let code = env.code("late@example.com");
     env.set_policies(vec![policy("closed", &["*@example.com"], false)]);
-    unauthenticated(env.auth.verify("late@example.com", &code));
+    unauthenticated(env.auth.verify("late@example.com", &code, "1.1.1.1"));
     assert!(
         env.store
             .account_by_email("late@example.com")
@@ -268,7 +293,7 @@ fn a_disabled_account_is_locked_out() {
         .unwrap();
     unauthenticated(env.auth.resolve_session(&session));
     let code = env.code("ada@example.com");
-    unauthenticated(env.auth.verify("ada@example.com", &code));
+    unauthenticated(env.auth.verify("ada@example.com", &code, "1.1.1.1"));
 }
 
 #[test]

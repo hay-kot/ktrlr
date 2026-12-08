@@ -7,6 +7,7 @@
 - Ktrlr Cloud refuses a sign-in address longer than 254 bytes, or one without a single `@`, before any other check, and a sign-in request over 4 KiB. One request with a very long address could crash the server. Policy globs need an `@`: write `*@example.com`, or `*@*` for every address.
 - A Ktrlr Cloud push that rewrites a large document with comment threads no longer uses memory without bound or holds up other requests while it moves the threads. Over 100,000 changed lines or 2,000 line edits, threads in the changed part find their place by their quoted text.
 - Ktrlr Cloud answers every failed sign-in code the same way and no longer says how many tries are left, so the answer never tells which addresses can sign in. A code request answers before the server checks the address, so the response time does not tell either.
+- Ktrlr Cloud counts sign-in code requests and wrong code tries per address and email, so someone else cannot use up your code requests or burn your code with wrong guesses. Each address gets 3 codes an hour and 10 checks per 10 minutes for one email, and 5 wrong tries at a code. One email gets at most 10 codes an hour and 50 checks per 10 minutes, and a code goes after 25 wrong tries in all.
 - Opening Settings at a section while Settings is already open (`ktrlr do app.settings`, a toast's link, the Look shortcut) goes to that section instead of closing Settings.
 - The chat composer's +, model and permission controls sit on the send button's bottom edge.
 

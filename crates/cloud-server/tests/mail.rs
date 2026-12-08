@@ -178,7 +178,10 @@ async fn a_failed_send_is_retried_and_fixing_the_relay_sends_at_once() {
         .map(str::trim)
         .find(|l| l.len() == 8 && l.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or_else(|| panic!("no code in {message}"));
-    server.auth().verify("ada@example.com", code_line).unwrap();
+    server
+        .auth()
+        .verify("ada@example.com", code_line, "1.1.1.1")
+        .unwrap();
 
     // A new mail goes out at once, with no backoff left over.
     ask_code(&server, "bob@example.com");
