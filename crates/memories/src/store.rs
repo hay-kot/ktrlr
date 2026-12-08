@@ -6,7 +6,7 @@ use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
-use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval, NewUse, UseOp, Usage, ApproverKind};
+use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval, MemoryUse, NewUse, UseOp, Usage, ApproverKind};
 use crate::secrets;
 
 
@@ -202,6 +202,34 @@ impl MemoryStore {
         }
         tx.commit()?;
         Ok(ids)
+    }
+
+    /// The memory's uses, newest first: at most `limit`, older than `before` (the last row of the page before) when given.
+    pub fn uses(&self, id: &str, limit: usize, before: Option<(Timestamp, &str)>) -> Result<Vec<MemoryUse>, MemoryError> {
+        self.get(id)?;
+        let (at, after_id) = before.map_or((i64::MAX, ""), |(at, use_id)| (at.0, use_id));
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, memory_id, op, session, repo, workspace, context, created_at FROM memory_uses
+             WHERE memory_id = ?1 AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
+             ORDER BY created_at DESC, id DESC LIMIT ?4",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // An `after_id` of "" with i64::MAX leaves every row in: no id sorts below "" and no time reaches i64::MAX.
+        let rows = stmt.query_map(params![id, at, after_id, limit], |row| {
+            let op: String = row.get(2)?;
+            let context: String = row.get(6)?;
+            Ok(MemoryUse {
+                id: row.get(0)?,
+                memory_id: row.get(1)?,
+                op: UseOp::parse(&op).unwrap_or(UseOp::Recall),
+                session: row.get(3)?,
+                repo: row.get(4)?,
+                workspace: row.get(5)?,
+                context: serde_json::from_str(&context).unwrap_or(Value::Null),
+                created_at: Timestamp(row.get(7)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// How often calls returned the memory. A memory no call returned has zero counts.

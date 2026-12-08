@@ -64,6 +64,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("memory.restore", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
     ("memory.retire", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
     ("memory.revisions", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
+    ("memory.uses", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
     ("memory.show", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
     ("session.delete", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("conversation.show", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),

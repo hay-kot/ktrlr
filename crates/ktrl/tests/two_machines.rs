@@ -4771,6 +4771,47 @@ fn two_machines_memory_revisions() {
 }
 
 #[test]
+fn two_machines_memory_uses() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let shown = machines.local.run_as("s-caller", &["memory", "show", &remote_id]);
+    assert_eq!(shown.status.code(), Some(0), "{}", stderr(&shown));
+    let uses = machines.local.json(&["memory", "uses", &remote_id]);
+    let row = &uses["uses"][0];
+    assert_eq!((row["op"].as_str(), row["memory_id"].as_str(), row["session"].as_str()), (Some("show"), Some(remote_id.as_str()), Some("local/s-caller")), "box keeps the use, and the hub names its own session: {uses}");
+    assert_eq!(uses["uses"].as_array().unwrap().len(), 1, "{uses}");
+    assert!(machines.local.json(&["memory", "uses", &local_id])["uses"].as_array().unwrap().is_empty(), "the hub's memory with the same title has none");
+}
+
+/// A recall, search or show from the hub of a memory on box records on box, under the hub's calling session: box cannot see
+/// the hub's caller, so the hub names it, and box keeps it by the hub's machine id.
+#[test]
+fn a_read_from_the_hub_records_its_use_on_the_memorys_machine_with_the_hubs_session() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let recalled = machines.local.run_as("s-caller", &["memory", "recall", "--machine", REMOTE, "--repo", "acme/app"]);
+    assert_eq!(recalled.status.code(), Some(0), "{}", stderr(&recalled));
+    let searched = machines.local.run_as("s-caller", &["memory", "search", "on"]);
+    assert_eq!(searched.status.code(), Some(0), "{}", stderr(&searched));
+
+    let uses = machines.local.json(&["memory", "uses", &remote_id]);
+    let rows: Vec<(&str, &str)> = uses["uses"].as_array().unwrap().iter().map(|row| (row["op"].as_str().unwrap(), row["session"].as_str().unwrap_or_default())).collect();
+    assert_eq!(rows, [("search", "local/s-caller"), ("recall", "local/s-caller")], "{uses}");
+    let own = machines.remote.json(&["memory", "uses", remote_id.strip_prefix("box/").unwrap()]);
+    let stored = own["uses"][0]["session"].as_str().unwrap();
+    assert!(stored.starts_with("m-") && stored.ends_with("/s-caller"), "box keeps the hub's machine id, not a name it cannot know: {own}");
+
+    let here = machines.local.json(&["memory", "uses", &local_id]);
+    let rows: Vec<(&str, &str)> = here["uses"].as_array().unwrap().iter().map(|row| (row["op"].as_str().unwrap(), row["session"].as_str().unwrap_or_default())).collect();
+    assert_eq!(rows, [("search", "local/s-caller")], "the hub's own part of the search records here: {here}");
+
+    let all = machines.local.run_as("s-caller", &["memory", "recall", "--machine", "all", "--repo", "acme/app"]);
+    assert_eq!(all.status.code(), Some(0), "{}", stderr(&all));
+    for id in [&local_id, &remote_id] {
+        let newest = machines.local.json(&["memory", "uses", id, "--limit", "1"]);
+        assert_eq!((newest["uses"][0]["op"].as_str(), newest["uses"][0]["session"].as_str()), (Some("recall"), Some("local/s-caller")), "a recall of every machine records on each: {newest}");
+    }
+}
+
+#[test]
 fn a_memory_links_a_record_of_another_machine_by_the_hubs_name() {
     let (machines, local_id, remote_id) = memory_machines();
     let edited = machines.local.json(&["memory", "edit", &remote_id, "--add-link", &format!("see_also:memory:{local_id}")]);

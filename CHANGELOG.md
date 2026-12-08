@@ -4,6 +4,10 @@
 
 ### Memory
 
+#### Features
+
+- [CLI only] `ktrl memory uses <id>` lists the recalls, searches and shows that returned a memory, newest first. A read from another machine counts on the memory's machine, under the session that asked.
+
 #### Improvements
 
 - Agents can approve memories. An approval shows who gave it: a person by name or an agent by its session.

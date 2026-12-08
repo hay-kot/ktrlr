@@ -144,6 +144,7 @@ impl Catalog {
                 info::<core::memory::MemoryFeedback>(),
                 info::<core::memory::MemoryApprove>(),
                 info::<core::memory::MemoryRevisions>(),
+                info::<core::memory::MemoryUses>(),
                 info::<agent::memory::MemoryRecall>(),
                 info::<core::memory::MemoryGraph>(),
                 info::<core::memory::MemoryCopy>(),

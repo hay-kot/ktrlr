@@ -492,3 +492,24 @@ fn a_show_by_the_same_session_inside_the_window_counts_once() {
     assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window).unwrap()[0].is_some(), "after the window it counts again");
     assert_eq!(s.usage(&memory.id).unwrap().uses.show, 5);
 }
+
+#[test]
+fn uses_page_newest_first_and_a_page_starts_below_the_last_row() {
+    let mut s = store();
+    let (memory, _) = s.add(new("Relay path"), None).unwrap();
+    let (other, _) = s.add(new("Other"), None).unwrap();
+    let window = std::time::Duration::ZERO;
+    for session in ["s-1", "s-2", "s-3"] {
+        s.record_uses(&[used(&memory.id, UseOp::Recall, session), used(&other.id, UseOp::Search, session)], window).unwrap();
+    }
+    let sessions = |rows: &[MemoryUse]| rows.iter().map(|row| row.session.clone()).collect::<Vec<_>>();
+    let first = s.uses(&memory.id, 2, None).unwrap();
+    assert_eq!(sessions(&first), ["s-3", "s-2"], "newest first, only this memory's");
+    assert_eq!((first[0].op, first[0].repo.as_str(), first[0].context.clone()), (UseOp::Recall, "hay-kot/ktrlr", json!({"rank": 3})));
+    let last = &first[1];
+    let next = s.uses(&memory.id, 2, Some((last.created_at, &last.id))).unwrap();
+    assert_eq!(sessions(&next), ["s-1"]);
+    assert!(s.uses(&memory.id, 2, Some((next[0].created_at, &next[0].id))).unwrap().is_empty());
+    assert!(matches!(s.uses("mem-none", 2, None), Err(MemoryError::NotFound(_))), "a memory that is not there says so");
+}
+

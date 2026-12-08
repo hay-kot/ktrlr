@@ -17662,6 +17662,26 @@
       "effect": "read",
       "guidance": "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. An approved memory (hit approved) ranks well above the others. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
+        "$defs": {
+          "UsedBy": {
+            "description": "Who a read is for, when a hub forwards it to the memory's machine: that machine cannot see the hub's caller, so the hub\nnames it, and the machine records the use under it. A client leaves it out; a session calling here is its own caller.",
+            "properties": {
+              "repo": {
+                "description": "The session's repository, as owner/name.",
+                "type": "string"
+              },
+              "session": {
+                "description": "The calling session as the memory's machine keeps it: `<machine id>/<id>`, for a session of the hub.",
+                "type": "string"
+              },
+              "workspace": {
+                "description": "A chat's workspace.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "budget": {
@@ -17734,6 +17754,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/UsedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set by a hub that forwards the call: the session the recall is for, when the recall names none of this machine's."
           },
           "user": {
             "description": "The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.",
@@ -18834,6 +18865,24 @@
               "agent"
             ],
             "type": "string"
+          },
+          "UsedBy": {
+            "description": "Who a read is for, when a hub forwards it to the memory's machine: that machine cannot see the hub's caller, so the hub\nnames it, and the machine records the use under it. A client leaves it out; a session calling here is its own caller.",
+            "properties": {
+              "repo": {
+                "description": "The session's repository, as owner/name.",
+                "type": "string"
+              },
+              "session": {
+                "description": "The calling session as the memory's machine keeps it: `<machine id>/<id>`, for a session of the hub.",
+                "type": "string"
+              },
+              "workspace": {
+                "description": "A chat's workspace.",
+                "type": "string"
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -18937,6 +18986,17 @@
               "string",
               "null"
             ]
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/UsedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set by a hub that forwards the call: the session the search is for."
           },
           "user": {
             "description": "The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.",
@@ -19316,17 +19376,48 @@
       "effect": "read",
       "guidance": "Answer with the whole memory, its links and its feedback, oldest first. The id of a memory on another machine starts with its name (box/mem-1a2b3c4d); the hub reads it there.",
       "input_schema": {
+        "$defs": {
+          "UsedBy": {
+            "description": "Who a read is for, when a hub forwards it to the memory's machine: that machine cannot see the hub's caller, so the hub\nnames it, and the machine records the use under it. A client leaves it out; a session calling here is its own caller.",
+            "properties": {
+              "repo": {
+                "description": "The session's repository, as owner/name.",
+                "type": "string"
+              },
+              "session": {
+                "description": "The calling session as the memory's machine keeps it: `<machine id>/<id>`, for a session of the hub.",
+                "type": "string"
+              },
+              "workspace": {
+                "description": "A chat's workspace.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
             "description": "The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).",
             "type": "string"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/UsedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set by a hub that forwards the call: the session the show is for."
           }
         },
         "required": [
           "id"
         ],
-        "title": "MemoryIdIn",
+        "title": "MemoryShowIn",
         "type": "object"
       },
       "layer": "core",
@@ -19759,6 +19850,121 @@
         "type": "object"
       },
       "summary": "Read a memory with its links and feedback",
+      "toolset": "memories"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the recalls, searches and shows that returned the memory, newest first: the op, the calling session, its repo or workspace, and what the call asked. The memory's machine keeps them, also for a call from another machine. Page with limit and the next cursor of the answer.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cursor": {
+            "description": "Uses older than this cursor: the `next` of the last call. Default: from the newest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).",
+            "type": "string"
+          },
+          "limit": {
+            "description": "The most uses to answer. Default 50, at most 500.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "MemoryUsesIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "memory.uses",
+      "output_schema": {
+        "$defs": {
+          "MemoryUse": {
+            "description": "One call that returned a memory, as `memory.uses` lists it.",
+            "properties": {
+              "context": {
+                "description": "What the call asked and how the memory placed: query, paths, tags, rank, hits."
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "memory_id": {
+                "type": "string"
+              },
+              "op": {
+                "$ref": "#/$defs/UseOp"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "session": {
+                "description": "The calling session: a bare id for one of this machine's, `<machine>/<id>` for another machine's. Empty for a caller\nthat is no session.",
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "memory_id",
+              "op",
+              "context",
+              "created_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "UseOp": {
+            "description": "The op that returned a memory to someone.",
+            "enum": [
+              "recall",
+              "search",
+              "show"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "next": {
+            "description": "The cursor of the next page, when there may be one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uses": {
+            "description": "Newest first. A session is machine-qualified (`local/s-1a2b`, `box/s-1a2b`); a caller that was no session has none.",
+            "items": {
+              "$ref": "#/$defs/MemoryUse"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "uses"
+        ],
+        "title": "MemoryUsesOut",
+        "type": "object"
+      },
+      "summary": "List the calls that returned a memory",
       "toolset": "memories"
     },
     {

@@ -4,7 +4,7 @@
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
-use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, Revision, Timestamp, Usage, Visibility};
+use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, MemoryUse, Revision, Timestamp, Usage, Visibility};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -227,7 +227,42 @@ impl Op for MemoryAdd {
     type Out = Memory;
 }
 
+/// Who a read is for, when a hub forwards it to the memory's machine: that machine cannot see the hub's caller, so the hub
+/// names it, and the machine records the use under it. A client leaves it out; a session calling here is its own caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UsedBy {
+    /// The calling session as the memory's machine keeps it: `<machine id>/<id>`, for a session of the hub.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// The session's repository, as owner/name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+    /// A chat's workspace.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+}
+
 // ---- memory.show ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryShowIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// Set by a hub that forwards the call: the session the show is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub used_by: Option<UsedBy>,
+}
+
+impl Validate for MemoryShowIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct MemoryIdIn {
@@ -275,7 +310,7 @@ impl Op for MemoryShow {
         guidance: "Answer with the whole memory, its links and its feedback, oldest first. \
                    The id of a memory on another machine starts with its name (box/mem-1a2b3c4d); the hub reads it there.",
     };
-    type In = MemoryIdIn;
+    type In = MemoryShowIn;
     type Out = MemoryShowOut;
 }
 
@@ -403,6 +438,10 @@ pub struct MemorySearchIn {
     #[serde(flatten)]
     #[command(flatten)]
     pub filter: MemoryFilterIn,
+    /// Set by a hub that forwards the call: the session the search is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub used_by: Option<UsedBy>,
 }
 
 impl Validate for MemorySearchIn {
@@ -753,6 +792,81 @@ impl Op for MemoryRevisions {
     };
     type In = MemoryIdIn;
     type Out = MemoryRevisionsOut;
+}
+
+// ---- memory.uses ----
+
+pub const DEFAULT_USES_LIMIT: usize = 50;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryUsesIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// The most uses to answer. Default 50, at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// Uses older than this cursor: the `next` of the last call. Default: from the newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub cursor: Option<String>,
+}
+
+impl MemoryUsesIn {
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(DEFAULT_USES_LIMIT)
+    }
+
+    /// The cursor as the time and id of the last use of the page before.
+    pub fn after(&self) -> Result<Option<(Timestamp, String)>, RpcError> {
+        let Some(cursor) = self.cursor.as_deref().filter(|c| !c.is_empty()) else { return Ok(None) };
+        let (at, id) = cursor.split_once(':').ok_or_else(|| invalid("that cursor is not one memory.uses answered"))?;
+        let at = at.parse::<i64>().map_err(|_| invalid("that cursor is not one memory.uses answered"))?;
+        Ok(Some((Timestamp(at), id.to_owned())))
+    }
+}
+
+/// The cursor that starts the page after `last`.
+pub fn uses_cursor(last: &MemoryUse) -> String {
+    format!("{}:{}", last.created_at.0, last.id)
+}
+
+impl Validate for MemoryUsesIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        if self.limit.is_some_and(|limit| limit == 0 || limit > MAX_LIST_LIMIT) {
+            return Err(invalid(format!("limit is 1 to {MAX_LIST_LIMIT}")));
+        }
+        self.after().map(|_| ())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryUsesOut {
+    /// Newest first. A session is machine-qualified (`local/s-1a2b`, `box/s-1a2b`); a caller that was no session has none.
+    pub uses: Vec<MemoryUse>,
+    /// The cursor of the next page, when there may be one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+pub struct MemoryUses;
+
+impl Op for MemoryUses {
+    const SPEC: Spec = Spec {
+        name: "memory.uses",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the calls that returned a memory",
+        guidance: "Answer the recalls, searches and shows that returned the memory, newest first: the op, the calling session, its repo or workspace, and what the call asked. \
+                   The memory's machine keeps them, also for a call from another machine. Page with limit and the next cursor of the answer.",
+    };
+    type In = MemoryUsesIn;
+    type Out = MemoryUsesOut;
 }
 
 #[cfg(test)]

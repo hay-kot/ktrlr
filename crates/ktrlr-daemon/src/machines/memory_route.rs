@@ -22,7 +22,7 @@ use super::route::{Routed, Target, forward, linked, not_linked, split};
 use crate::{Caller, Inner};
 
 /// The ops whose target is a memory id under `id`.
-const BY_ID: &[&str] = &["memory.show", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.approve", "memory.revisions"];
+const BY_ID: &[&str] = &["memory.show", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.approve", "memory.revisions", "memory.uses"];
 /// The write ops, which record who acts.
 const WRITES: &[&str] = &["memory.add", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.approve"];
 /// The reads that leave out other users' private memories.
@@ -154,6 +154,23 @@ fn with_author(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
     params["author"] = json!(author);
 }
 
+/// The caller of a read that goes to another machine, which keeps the session as `<this machine's id>/<session>`: it cannot
+/// see this daemon's caller, and records the use under the one the hub names. A hub that relays a call keeps the one it got.
+fn remote_used_by(inner: &Inner, caller: Option<&Caller>) -> Option<Value> {
+    let mut by = crate::memories::used_by(&inner.state(), caller)?;
+    by.session = format!("{}/{}", inner.machines.machine_id, by.session);
+    Some(json!(by))
+}
+
+fn with_used_by(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
+    if params.get("used_by").is_some_and(|by| !by.is_null()) {
+        return;
+    }
+    if let Some(by) = remote_used_by(inner, caller) {
+        params["used_by"] = by;
+    }
+}
+
 /// A create without `scope` takes the calling session's; only this machine knows its own sessions.
 fn with_caller_scope(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
     if params.get("scope").is_some_and(|scope| !scope.is_null()) {
@@ -206,6 +223,9 @@ fn by_id(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
             return Routed::Done(Err(e));
         }
     }
+    if method == "memory.show" && target != Target::Here {
+        with_used_by(inner, caller, &mut params);
+    }
     match target {
         Target::Here => Routed::Here(params),
         Target::There(machine) => Routed::Done(forward(inner, &machine, method, params, Duration::ZERO)),
@@ -223,9 +243,13 @@ fn fan_out(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Va
     if !with_local && names.is_empty() {
         return Routed::Done(Err(not_linked(wanted.as_deref().unwrap_or_default())));
     }
+    let remote_by = if method == "memory.search" && params.get("used_by").is_none_or(Value::is_null) { remote_used_by(inner, caller) } else { None };
     let params_for = |machine: &Target| -> Option<Value> {
         let mut own = params.clone();
         own["machine"] = json!(LOCAL);
+        if let (Target::There(_), Some(by)) = (machine, &remote_by) {
+            own["used_by"] = by.clone();
+        }
         if !filter.ids.is_empty() {
             let ids: Vec<String> = filter.ids.iter().filter_map(|id| match split(inner, id) {
                 (found, rest) if found == *machine => Some(rest.to_owned()),
@@ -345,6 +369,9 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
         (None, None) => Target::Here,
     };
     params["machine"] = json!(LOCAL);
+    if first != Target::Here {
+        with_used_by(inner, caller, &mut params);
+    }
     if !all {
         return match first {
             Target::Here => Routed::Here(params),
@@ -369,7 +396,23 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
     };
     // Repo tags are per machine: each machine adds the project/ scopes its own tags give the repo.
     let base_scopes: Vec<&str> = answer["scopes"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|scope| !scope.starts_with("project/")).collect();
-    let again = json!({ "repo": answer["repo"], "scopes": base_scopes, "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL, "user": input.user, "include_private": input.include_private });
+    let mut again = json!({ "repo": answer["repo"], "scopes": base_scopes, "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL, "user": input.user, "include_private": input.include_private });
+    // This machine's own part runs with no caller, so it names the caller as a forwarded part does.
+    let mut again_here = again.clone();
+    match &input.used_by {
+        Some(by) => {
+            again["used_by"] = json!(by);
+            again_here["used_by"] = json!(by);
+        }
+        None => {
+            if let Some(by) = remote_used_by(inner, caller) {
+                again["used_by"] = by;
+            }
+            if let Some(by) = crate::memories::used_by(&inner.state(), caller) {
+                again_here["used_by"] = json!(by);
+            }
+        }
+    }
     let others: Vec<String> = inner.state().links.entries.keys().filter(|name| **name != first_name).cloned().collect();
     let deadline = crate::lock(&inner.config).link.list();
     let (own, answers) = std::thread::scope(|scope| {
@@ -377,7 +420,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
             let again = again.clone();
             scope.spawn(move || (name.clone(), ask(inner, name, "memory.recall", again, deadline)))
         }).collect();
-        let own = (first != Target::Here).then(|| crate::call_here(inner, None, "memory.recall", again.clone()).map(|mut own| {
+        let own = (first != Target::Here).then(|| crate::call_here(inner, None, "memory.recall", again_here).map(|mut own| {
             super::qualify::reply(LOCAL, "memory.recall", &mut own);
             own
         }));

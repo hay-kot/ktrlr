@@ -4,7 +4,7 @@
 //! person or an agent gave it.
 
 use ktrlr_ops::agent::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow};
-use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryApprove, MemoryApproveIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryApprove, MemoryApproveIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, MemoryUses, MemoryUsesOut, UsedBy, uses_cursor, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ::memories::{Author, AuthorKind, ApproverKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, UseOp};
@@ -175,9 +175,15 @@ impl UseCaller {
         UseCaller { session: session.id.clone(), repo: session.repo.trim().to_owned(), workspace }
     }
 
-    /// The calling session when it is one of this machine's.
-    fn calling(state: &State, caller: Option<&Caller>) -> Self {
-        Self::of(caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| state.sessions.get(&c.id).ok()).as_ref())
+    /// The calling session when the caller is one of this machine's, else the one a hub named in `used_by`.
+    fn calling(state: &State, caller: Option<&Caller>, used_by: Option<&UsedBy>) -> Self {
+        match caller.filter(|c| c.foreign_machine.is_none() && !c.id.is_empty()) {
+            Some(caller) => match state.sessions.get(&caller.id) {
+                Ok(session) => Self::of(Some(&session)),
+                Err(_) => UseCaller { session: caller.id.clone(), ..UseCaller::default() },
+            },
+            None => used_by.map(Self::from).unwrap_or_default(),
+        }
     }
 
     fn uses(&self, op: UseOp, each: impl IntoIterator<Item = (String, Value)>) -> Vec<NewUse> {
@@ -185,6 +191,19 @@ impl UseCaller {
             .map(|(memory_id, context)| NewUse { memory_id, op, session: self.session.clone(), repo: self.repo.clone(), workspace: self.workspace.clone(), context })
             .collect()
     }
+}
+
+impl From<&UsedBy> for UseCaller {
+    fn from(by: &UsedBy) -> Self {
+        UseCaller { session: by.session.clone(), repo: by.repo.clone(), workspace: by.workspace.clone() }
+    }
+}
+
+/// The calling session of this machine, as a hub names it in a read it makes for that caller. None for a caller that is no
+/// session here.
+pub(crate) fn used_by(state: &State, caller: Option<&Caller>) -> Option<UsedBy> {
+    let by = UseCaller::calling(state, caller, None);
+    (!by.session.is_empty()).then(|| UsedBy { session: by.session, repo: by.repo, workspace: by.workspace })
 }
 
 /// Records the uses. A failure is logged and never fails the read that returned the memories.
@@ -324,7 +343,7 @@ pub fn memory_handlers(router: &mut Router) {
         let shown = {
             let mut state = inner.state();
             state.memories.get(&input.id).map_err(memory_error)?;
-            let uses = UseCaller::calling(&state, caller).uses(UseOp::Show, [(input.id.clone(), json!({}))]);
+            let uses = UseCaller::calling(&state, caller, input.used_by.as_ref()).uses(UseOp::Show, [(input.id.clone(), json!({}))]);
             record(&mut state, &uses);
             show(&state.memories, &input.id)?
         };
@@ -340,7 +359,7 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind_free::<MemorySearch>(|inner, caller, input| {
         listed(inner, |state| {
             let found = state.memories.search(&input.query, &list_filter(state, &input.filter)).map_err(memory_error)?;
-            let uses = UseCaller::calling(state, caller).uses(UseOp::Search, found.iter().map(|(m, _)| (m.id.clone(), json!({ "query": input.query }))));
+            let uses = UseCaller::calling(state, caller, input.used_by.as_ref()).uses(UseOp::Search, found.iter().map(|(m, _)| (m.id.clone(), json!({ "query": input.query }))));
             record(state, &uses);
             let store = &state.memories;
             found.into_iter().map(|(m, snippet)| Ok((m.clone(), row(store, m, snippet, input.filter.links)?))).collect()
@@ -364,6 +383,15 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryGraph>(|ctx, input| own_graph(ctx.state, &input));
     router.bind::<MemoryCopy>(copy_here);
     router.bind_free::<MemoryRecall>(|inner, caller, input| recall(inner, caller, &input));
+    router.bind::<MemoryUses>(|ctx, input| {
+        let limit = input.limit();
+        let after = input.after()?;
+        let mut uses = ctx.state.memories.uses(&input.id, limit + 1, after.as_ref().map(|(at, id)| (*at, id.as_str()))).map_err(memory_error)?;
+        let more = uses.len() > limit;
+        uses.truncate(limit);
+        let next = more.then(|| uses.last().map(uses_cursor)).flatten();
+        Ok(MemoryUsesOut { uses, next })
+    });
     router.bind::<MemoryRevisions>(|ctx, input| Ok(MemoryRevisionsOut { revisions: ctx.state.memories.revisions(&input.id).map_err(memory_error)? }));
 }
 
@@ -514,7 +542,12 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
                 text_hits.extend(state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id));
             }
         }
-        Ask { by: UseCaller::of(session.as_ref()), repo, chain, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
+        // The session recalled for, else whoever called: a recall for a repo still records its caller.
+        let by = match &session {
+            Some(session) => UseCaller::of(Some(session)),
+            None => UseCaller::calling(&state, caller, input.used_by.as_ref()),
+        };
+        Ask { by, repo, chain, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
     };
     let mut paths = ask.checkout.as_deref().map(changed_files).unwrap_or_default();
     for path in &input.paths {

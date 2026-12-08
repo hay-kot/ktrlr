@@ -468,6 +468,15 @@ pub enum UseOp {
 }
 
 impl UseOp {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "recall" => Some(UseOp::Recall),
+            "search" => Some(UseOp::Search),
+            "show" => Some(UseOp::Show),
+            _ => None,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             UseOp::Recall => "recall",
@@ -507,3 +516,23 @@ pub struct Usage {
     pub last_recalled_at: Option<Timestamp>,
     pub uses: UseCounts,
 }
+
+/// One call that returned a memory, as `memory.uses` lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryUse {
+    pub id: String,
+    pub memory_id: String,
+    pub op: UseOp,
+    /// The calling session: a bare id for one of this machine's, `<machine>/<id>` for another machine's. Empty for a caller
+    /// that is no session.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+    /// What the call asked and how the memory placed: query, paths, tags, rank, hits.
+    pub context: Value,
+    pub created_at: Timestamp,
+}
+

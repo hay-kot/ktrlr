@@ -2932,7 +2932,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   session, its repo or workspace, and for a recall the query, paths, tags, rank and
   hits; a session's repeat show within 10 minutes counts once), and list, search,
   show and recall rows answer `recalled_count`, `last_recalled_at` and `uses`
-  (`recall`, `search`, `show`). `ktrl memory graph
+  (`recall`, `search`, `show`). `ktrl memory uses <id> [--limit 50] [--cursor
+  <next>]` lists those calls newest first, each with its op, its session
+  (`local/s-1a2b`, `box/s-1a2b`) and what it asked. A read from another machine
+  records on the memory's machine under the hub's session. `ktrl memory graph
   --from <id> [--depth 2] [--rel see_also]` walks links across machines (tasks,
   PRs and other records come back as leaf nodes), and `ktrl memory copy <id>
   --to <machine>` copies a memory with a `source` link back to it. Each memory

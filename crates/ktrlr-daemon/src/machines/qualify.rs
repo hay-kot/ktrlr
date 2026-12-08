@@ -553,6 +553,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "memory.retire",
     "memory.search",
     "memory.show",
+    "memory.uses",
     "inbox.create",
     "inbox.delete",
     "inbox.list",
@@ -776,6 +777,16 @@ fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
         }
         "memory.delete" => qualify_field(machine, reply, "id"),
         "memory.revisions" | "memory.graph" => {}
+        "memory.uses" => {
+            for row in reply.get_mut("uses").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(Value::String(id)) = row.get_mut("memory_id") {
+                    memory_target(machine, id, false);
+                }
+                if let Some(Value::String(session)) = row.get_mut("session") {
+                    memory_target(machine, session, false);
+                }
+            }
+        }
         _ => memory_row(machine, reply),
     }
 }

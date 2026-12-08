@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::machines::MachineStatus;
-use crate::core::memory::{MemoryRow, TOOLSET};
+use crate::core::memory::{MemoryRow, TOOLSET, UsedBy};
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 fn invalid(message: impl Into<String>) -> RpcError {
@@ -63,6 +63,10 @@ pub struct MemoryRecallIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
     pub user: Option<String>,
+    /// Set by a hub that forwards the call: the session the recall is for, when the recall names none of this machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub used_by: Option<UsedBy>,
 }
 
 impl Validate for MemoryRecallIn {

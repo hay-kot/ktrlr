@@ -8793,6 +8793,34 @@ fn recall_search_and_show_record_uses_and_show_and_list_answer_the_counts() {
     assert_eq!(kind(&conn.call("memory.show", json!({"id": "mem-none"})).unwrap_err()), "not_found", "a memory that is not there records nothing and says so");
 }
 
+/// memory.uses answers the calls that returned a memory, newest first and paged, each naming its op and calling session.
+#[test]
+fn memory_uses_page_newest_first_with_the_op_and_the_calling_session() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let session = reviewed_session(&h, &mut conn);
+    let id = conn.call("memory.add", json!({"title": "keep.txt shouts TWO", "scope": "repo/hay-kot/ktrlr", "paths": ["keep.txt"]})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("memory.recall", json!({"session": session})).unwrap();
+    conn.call("memory.search", json!({"query": "shouts"})).unwrap();
+    let mut agent = conn_as(&h, Some(&h.caller_token(&session)), None);
+    agent.call("memory.show", json!({"id": id})).unwrap();
+
+    let first = conn.call("memory.uses", json!({"id": id, "limit": 2})).unwrap();
+    let ops = |page: &Value| page["uses"].as_array().unwrap().iter().map(|row| row["op"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(ops(&first), ["show", "search"], "newest first: {first}");
+    assert!(session.starts_with("local/"), "{session}");
+    assert_eq!((first["uses"][0]["session"].as_str(), first["uses"][0]["repo"].as_str()), (Some(session.as_str()), Some("hay-kot/ktrlr")), "the session is machine-qualified: {first}");
+    assert!(first["uses"][1].get("session").is_none(), "a search with no session names none: {first}");
+    assert_eq!(first["uses"][0]["memory_id"], id.as_str());
+    let next = first["next"].as_str().expect("a next cursor while more remain").to_owned();
+    let last = conn.call("memory.uses", json!({"id": id, "limit": 2, "cursor": next})).unwrap();
+    assert_eq!(ops(&last), ["recall"], "{last}");
+    assert_eq!(last["uses"][0]["context"]["rank"].is_number(), true, "a recall keeps how it placed: {last}");
+    assert!(last.get("next").is_none(), "{last}");
+    assert_eq!(kind(&conn.call("memory.uses", json!({"id": id, "cursor": "nope"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("memory.uses", json!({"id": "mem-none"})).unwrap_err()), "not_found");
+}
+
 /// The Memories page shows a memory whose cited quote left its file: list and show check the cites against the
 /// repository's main folder on the memory's machine, as recall checks the session's checkout.
 #[test]
