@@ -14,9 +14,7 @@ use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
-use crate::ui::side_width::SideWidth;
-
-mod side_card;
+mod session_info;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -33,7 +31,7 @@ pub enum ConversationViewEvent {
     OpenImage(Value),
     /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
     OpenDiff,
-    /// The side card's "Open in editor": the session's checkout, as `file.edit` with no path opens it.
+    /// The context line's folder: the session's checkout in the editor, as `file.edit` with no path opens it.
     EditCheckout,
 }
 
@@ -80,6 +78,8 @@ mod space {
 /// The least height of every one-line dim row (run lines, events, card headers, the interrupt divider): about the
 /// text's own line height, so the space around a row is the gap that `gap_before` gives it, not slack inside the row.
 const DIM_ROW: f32 = 22.0;
+/// The send button: a 28 px control, as `radius::CONTROL` is drawn for.
+const SEND: f32 = 28.0;
 
 /// The one inset of a run (Hayden on t-x3z7psac: one inset for the whole run): its cards, their bodies and a
 /// subagent's records start where the run line's words do, past its chevron.
@@ -113,10 +113,8 @@ pub struct ConversationView {
     completion_closed: Option<String>,
     /// Numbers each `conversation.files` call, so only the newest answer shows.
     files_asked: u64,
-    /// The side card's width and whether it is folded away.
-    side: SideWidth,
-    /// The session's changes for the side card: None until read, Some(None) when it has none to count.
-    changes: Option<Option<side_card::Changes>>,
+    /// The session's changes for the line under the composer: None until read, Some(None) when it has none to count.
+    changes: Option<Option<session_info::Changes>>,
     /// The `diff.changed` count the changes were read at.
     changes_seen: u64,
     changes_reading: bool,
@@ -665,7 +663,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, side: SideWidth::load(side_card::CARD), changes: None, changes_seen: 0, changes_reading: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, changes: None, changes_seen: 0, changes_reading: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view.read_changes(cx);
         view
@@ -1602,11 +1600,6 @@ impl ConversationView {
             .child(
                 div().flex().flex_none().items_center().gap(z(space::HAIR))
                     .child(
-                        sidebar_icons::header_button("conversation-card-toggle", Icon::Sidebar)
-                            .tooltip(ui::tip(if self.side.hidden() { "Show the session card" } else { "Hide the session card" }))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_card(cx))),
-                    )
-                    .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
                             .when(!can_interrupt, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
@@ -1753,33 +1746,62 @@ impl ConversationView {
 
     /// The input: one line that grows as the person writes, with the send button inside its right edge and the
     /// attached files' chips above the text.
-    fn composer_box(&self, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = can_write && (!self.composer_empty || !self.files.is_empty());
+    /// One raised box (Hayden's composer reference, t-8v2ss51p): attachment chips, the text, then a row inside the box
+    /// with +, the model and mode chips and the send button.
+    fn composer_box(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let agent = view["agent"].as_str().unwrap_or_default();
         div()
+            .relative()
             .flex()
             .flex_col()
             .gap(z(space::STACK))
-            .pl(z(14.0))
-            .pr(z(6.0))
-            .py(z(6.0))
-            .relative()
+            .px(z(10.0))
+            .pt(z(10.0))
+            .pb(z(8.0))
             .child(self.anchors.track(COMPOSER_ANCHOR))
             .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(c("border"))
-            .bg(c("canvas"))
-            .children(self.file_chips(cx).map(|chips| chips.pt(z(2.0))))
-            .child(div().flex().items_end().gap(z(space::STACK)).child(div().flex_1().min_w_0().py(z(2.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer))).child(
-                ui::icon_button("conversation-send", Icon::Send, false)
-                    .tooltip(ui::tip(if ready { "Send (Enter)" } else { "Send: write a message first" }))
-                    .when(!ready, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
-                    .when(ready, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.pending_send = true;
-                            cx.notify();
-                        }))
-                    }),
-            ))
+            .bg(c("raised"))
+            .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
+            .children(self.file_chips(cx))
+            .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(space::HAIR))
+                    .child(self.attach_button(can_write, cx))
+                    .when(!agent.is_empty(), |d| d.child(self.model_chip(view, can_write, cx)))
+                    .children(self.mode_chip(view, can_write, cx))
+                    .child(div().flex_1())
+                    .child(self.send_button(can_write, cx)),
+            )
+    }
+
+    /// A filled square with an up arrow, in the ink's colour so it stands out on either theme; faded until there is
+    /// something to send.
+    fn send_button(&self, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = can_write && (!self.composer_empty || !self.files.is_empty());
+        let fill = c("foreground");
+        div()
+            .id("conversation-send")
+            .flex_none()
+            .size(z(SEND))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(tokens::radius::CONTROL))
+            .bg(fill)
+            .child(ui::icon(Icon::ArrowUp, sidebar_icons::HEADER_ICON, ui::button::ink_on(fill)))
+            .tooltip(ui::tip(if ready { "Send (Enter) \u{b7} Shift+Enter for a new line" } else { "Send: write a message first" }))
+            .when(!ready, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+            .when(ready, |d| {
+                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.pending_send = true;
+                    cx.notify();
+                }))
+            })
     }
 
     fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
@@ -1793,6 +1815,7 @@ impl ConversationView {
     /// What a pick in `menu` does. A model menu's ids name what they set (`model:opus`, `effort:high`).
     fn pick_from_menu(&mut self, menu: ChipMenu, id: &str, cx: &mut Context<Self>) {
         match (menu, id.split_once(':')) {
+            (ChipMenu::Subagents, _) => self.reveal(id, cx),
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
             (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
             (ChipMenu::Model, Some(("effort", level))) => self.set_model(json!({ "effort": level }), cx),
@@ -1803,7 +1826,7 @@ impl ConversationView {
     /// A key press while a chip's menu is open. Answers whether the menu took it.
     fn menu_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(menu) = self.chip_menu else { return false };
-        let Some(entries) = daemon::with_conversation(&self.session, |c| c.map(|c| menu_entries(menu, &c.view))) else { return false };
+        let Some(entries) = daemon::with_conversation(&self.session, |c| c.map(|c| menu_entries(menu, &c.view, &c.items))) else { return false };
         match self.menu_list.handle_key(keystroke, &entries) {
             ui::MenuKey::Pick(id) => {
                 self.chip_menu = None;
@@ -1927,12 +1950,13 @@ impl ConversationView {
 
     fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let menu = self.chip_menu?;
+        let items = daemon::with_conversation(&self.session, |c| c.map(|c| c.items.clone())).unwrap_or_default();
         let this = cx.entity().downgrade();
         Some(ui::menu(
             menu.menu_id(),
             self.anchors.below(menu.anchor(), Point::default()),
             &self.menu_list,
-            menu_entries(menu, view),
+            menu_entries(menu, view, &items),
             cx.listener(move |this, id: &SharedString, _, cx| this.pick_from_menu(menu, id, cx)),
             move |_, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -2136,15 +2160,11 @@ fn questions_of(tool: &Value) -> Vec<Question> {
 /// nothing.
 /// The shared scroll bar over the feed's right edge, painted after the rows so they never cover
 /// its thumb. It always shows, as a terminal pane's does (Hayden, t-v5687fjn), not only while the
-/// feed scrolls. With the card open it stays clear of the card's resize edge, which reaches into the feed.
-fn feed_scrollbar(list: &ListState, card_open: bool) -> Div {
-    let clear = if card_open { px(ui::side_width::REACH) } else { px(0.0) };
+/// feed scrolls.
+fn feed_scrollbar(list: &ListState) -> Div {
     div()
         .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .right(clear)
+        .inset_0()
         .child(gpui_base::Scrollbar::vertical(list).id("conversation-scrollbar").mode(gpui_base::ScrollbarMode::Always).viewport_from_layout())
 }
 
@@ -2194,6 +2214,8 @@ fn modes_of(view: &Value) -> Vec<&str> {
 enum ChipMenu {
     Mode,
     Model,
+    /// The context line's subagents chip.
+    Subagents,
 }
 
 impl ChipMenu {
@@ -2201,6 +2223,7 @@ impl ChipMenu {
         match self {
             ChipMenu::Mode => "conversation-mode",
             ChipMenu::Model => "conversation-model",
+            ChipMenu::Subagents => "conversation-subagents",
         }
     }
 
@@ -2208,14 +2231,16 @@ impl ChipMenu {
         match self {
             ChipMenu::Mode => "conversation-mode-menu",
             ChipMenu::Model => "conversation-model-menu",
+            ChipMenu::Subagents => "conversation-subagents-menu",
         }
     }
 }
 
-fn menu_entries(menu: ChipMenu, view: &Value) -> Vec<ui::MenuEntry> {
+fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEntry> {
     match menu {
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
+        ChipMenu::Subagents => session_info::subagent_entries(items),
     }
 }
 
@@ -2396,7 +2421,7 @@ impl Render for ConversationView {
                 .flex_1()
                 .min_h_0()
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
-                .child(feed_scrollbar(&self.list, !self.side.hidden()))
+                .child(feed_scrollbar(&self.list))
                 .children(self.jump_button(cx))
                 .into_any_element()
         };
@@ -2410,43 +2435,12 @@ impl Render for ConversationView {
             .flex()
             .flex_col()
             .bg(c("surface"))
+            .child(measure)
             .child(self.header(&view, cx))
-            .child(
-                div().flex().flex_1().min_h_0().child(
-                    // The lane centres in this column, so `measure` sits here: the card takes its own width.
-                    div().relative().flex().flex_col().flex_1().min_w_0().child(measure)
             .child(body)
             .child(self.live_line(&view, cx))
             .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
-            .child(
-                div()
-                    .flex_none()
-                    .px(padding)
-                    .pb(z(space::TOP))
-                    .flex()
-                    .flex_col()
-                    .gap(z(space::STACK))
-                    .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
-                    .child(self.composer_box(can_write, cx))
-                    .child(
-                        // Under the box, as in Claude's composer (Hayden): +, the hint, then the model and mode chips.
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z(space::HAIR))
-                            .px(z(space::HAIR))
-                            .text_size(z(tokens::text::CAPTION))
-                            .text_color(c("dim"))
-                            .child(self.attach_button(can_write, cx))
-                            .child(div().min_w_0().truncate().child("Enter to send \u{b7} Shift+Enter for a new line"))
-                            .child(div().flex_1())
-                            .when(!agent.is_empty(), |d| d.child(self.model_chip(&view, can_write, cx)))
-                            .children(self.mode_chip(&view, can_write, cx)),
-                    ),
-            ))
-                .when(!self.side.hidden(), |d| d.child(self.side_card(cx))),
-            )
-            .when(self.side.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.side, cx)))
+            .child(div().flex_none().px(padding).pb(z(space::TOP)).flex().flex_col().gap(z(space::STACK)).child(self.composer_box(&view, can_write, cx)).child(self.context_line(cx)))
             .children(self.chip_menu(&view, cx))
             .children(self.completion_popup(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
@@ -2496,7 +2490,7 @@ mod tests {
         assert_eq!(rows, ["model:opus*", "model:haiku", "-", "Effort", "effort:low", "effort:high*", "effort:xhigh"]);
         let no_efforts = json!({"model": "haiku", "models": claude_models()["models"].clone()});
         assert!(model_entries(&no_efforts).iter().all(|e| !matches!(e, crate::ui::MenuEntry::Label(_))), "a model with no effort levels offers none");
-        assert!(menu_entries(ChipMenu::Model, &json!({"view": "conversation"})).is_empty());
+        assert!(menu_entries(ChipMenu::Model, &json!({"view": "conversation"}), &[]).is_empty());
     }
 
     #[test]
@@ -2722,7 +2716,6 @@ mod tests {
 
     struct Feed {
         list: gpui::ListState,
-        card_open: bool,
     }
 
     impl gpui::Render for Feed {
@@ -2732,14 +2725,14 @@ mod tests {
                 .relative()
                 .size_full()
                 .child(list(self.list.clone(), |_, _, _| div().h(px(40.0)).into_any_element()).size_full())
-                .child(feed_scrollbar(&self.list, self.card_open))
+                .child(feed_scrollbar(&self.list))
         }
     }
 
-    fn feed(cx: &mut gpui::TestAppContext, card_open: bool) -> (gpui::Entity<Feed>, &mut gpui::VisualTestContext) {
+    fn feed(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Feed>, &mut gpui::VisualTestContext) {
         use gpui::{ListAlignment, ListState, px};
         cx.update(gpui_base::init);
-        let (feed, cx) = cx.add_window_view(|_, _| Feed { list: ListState::new(200, ListAlignment::Top, px(1000.0)), card_open });
+        let (feed, cx) = cx.add_window_view(|_, _| Feed { list: ListState::new(200, ListAlignment::Top, px(1000.0)) });
         cx.run_until_parked();
         (feed, cx)
     }
@@ -2767,18 +2760,9 @@ mod tests {
 
     #[gpui::test]
     fn dragging_the_feeds_scroll_bar_scrolls_it(cx: &mut gpui::TestAppContext) {
-        let (feed, cx) = feed(cx, false);
+        let (feed, cx) = feed(cx);
         drag_down_the_right_edge(&feed, cx, gpui::px(5.0));
         assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb at the feed's right edge takes the drag");
     }
 
-    #[gpui::test]
-    fn with_the_card_open_the_scroll_bar_leaves_the_cards_edge_alone(cx: &mut gpui::TestAppContext) {
-        let (feed, cx) = feed(cx, true);
-        // Mid-track: a press the bar took there would jump the feed.
-        drag_from(&feed, cx, gpui::px(1.0), gpui::px(600.0));
-        assert!(scrolled(&feed, cx) < gpui::px(10.0), "the strip the card's resize edge reaches into is not the scroll bar's");
-        drag_down_the_right_edge(&feed, cx, gpui::px(crate::ui::side_width::REACH + 5.0));
-        assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb sits just inside that strip");
-    }
 }

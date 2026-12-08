@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- The conversation composer is one box with its controls inside: the `+`, the model and mode chips, and a send button with an up arrow. A quiet line under it shows the repo or workspace, the machine, the branch, the changes, the subagents and the folder. It replaces the side card, so the conversation takes the pane's full width.
 - Repo and workspace groups in the sidebar no longer take a colour: the Color row of a group's menu and `group.color` are gone. A group's name is the size of the session names, in bold, and a session's colour square is back left of its name, with its slot kept so every name starts on the same edge.
 
 ## [0.1.157] - 2026-12-08

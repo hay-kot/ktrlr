@@ -62,6 +62,9 @@ pub enum Icon {
     Octagon,
     Stop,
     ArrowDown,
+    ArrowUp,
+    /// A screen on a stand: a machine.
+    Monitor,
     Image,
     /// Wrap long lines: three lines, the middle one bending back under itself.
     Wrap,
@@ -115,6 +118,8 @@ fn body(icon: Icon) -> &'static str {
         Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
         Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
         Icon::ArrowDown => r#"<path d="M8 3v10M4 9l4 4 4-4"/>"#,
+        Icon::ArrowUp => r#"<path d="M8 13V3M4 7l4-4 4 4"/>"#,
+        Icon::Monitor => r#"<rect x="2" y="2.8" width="12" height="8.4" rx="1.2"/><path d="M6 14h4M8 11.2V14"/>"#,
         Icon::Image => r#"<rect x="2.5" y="2.5" width="11" height="11" rx="1.8"/><circle cx="6" cy="6" r="1.1"/><path d="M13.5 10.5 10.5 7.5 3.5 13.5"/>"#,
         Icon::Info => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 7.4v3.6M8 5v.01" stroke-width="1.6"/>"#,
         Icon::Lightbulb => r#"<path d="M6 12.5h4M6.5 14h3M5 9.5A4 4 0 1 1 11 9.5c-.6.6-1 1.2-1 2H6c0-.8-.4-1.4-1-2Z"/>"#,
@@ -134,7 +139,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 56] = [
+const ALL: [Icon; 58] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -188,6 +193,8 @@ const ALL: [Icon; 56] = [
     Icon::Octagon,
     Icon::Stop,
     Icon::ArrowDown,
+    Icon::ArrowUp,
+    Icon::Monitor,
     Icon::Image,
     Icon::Wrap,
     Icon::Crosshair,

@@ -1784,7 +1784,7 @@ doesn't show.
   `conversation.show` answers `model`, `effort` and `models` (`value`, `label`,
   `efforts`); `conversation.model {session, model?, effort?}` sets them from a
   script.
-- The `+` button on the left of the composer's bottom row opens a file picker
+- The `+` button on the left of the composer's control row opens a file picker
   for files and images (Tab reaches it, Enter or Space opens it). Files can
   also be dropped on the composer or anywhere in the conversation (a drop zone
   shows while a drag is over it) or pasted with Cmd+V (copied files, or an
@@ -1797,12 +1797,15 @@ doesn't show.
   first word lists the agent's own commands and skills with their
   descriptions (codex has skills only, run as `$name`, which `$` also lists).
   Up and Down move, Tab or Enter accepts, Esc closes.
-  A card on the conversation pane's right (the header's card button shows or
-  hides it; it resizes from its edge) shows the session's machine, Open in
-  editor (the checkout, as `file.edit` with no path opens it), the branch,
-  Changes +N -N against the branch's base (a click opens the diff view) and
-  the conversation's subagents, newest first, with how many run; a click on
-  one shows its call in the conversation.
+  The composer is one box: the text on top, and under it the `+`, the model
+  and mode chips and the send button (an up arrow, faded while there is
+  nothing to send). A quiet line under the box says where the conversation
+  runs: its repo or workspace, its machine ("Local" for this computer), the
+  branch and Changes +N -N against the branch's base (a click on either
+  opens the diff view), "N subagents" when it has any (a menu, newest first,
+  with how each went; a pick shows its call in the conversation), and on the
+  right the session's folder (`~` for this computer's home; a click opens it
+  in your editor, as `file.edit` with no path does).
   On send, the app uploads each file with `conversation.attach {session, name,
   data}`, which writes it in the `attachments` folder of the data home of the
   session's machine (also for a session on another machine) and answers its
