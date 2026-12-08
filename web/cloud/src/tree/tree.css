@@ -1,0 +1,249 @@
+/* The tree pane: the desktop Drive's picker, Shared links, Recent and Files with ui::tree::FILES rows (30 px, a
+   16 px step, a fold chevron, 1 px guides), and its strip, in the docs site's colours. */
+
+.tree-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.tree-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 0 12px;
+}
+
+/* The picker: a bar as tall as the shell's bars, and a popover that hangs below it. */
+.picker {
+  position: relative;
+  flex: none;
+}
+.picker-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: 500 13.5px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.picker-button:hover:not(:disabled) {
+  background: var(--raised);
+}
+.picker-button:disabled {
+  color: var(--dim);
+  cursor: default;
+}
+.picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.picker-detail {
+  flex: none;
+  font: 400 11.5px var(--mono);
+  color: var(--dim);
+}
+.picker-caret {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  color: var(--dim);
+}
+.picker-pop {
+  position: absolute;
+  z-index: 15;
+  top: calc(100% + 4px);
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  max-height: min(420px, 60vh);
+  padding: 4px;
+  background: var(--app);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--page) 70%, transparent);
+}
+.picker .picker-search {
+  flex: none;
+  width: auto;
+  height: 30px;
+  margin: 2px 2px 6px;
+  padding: 0 8px;
+  font: 12.5px var(--mono);
+}
+.picker-list {
+  overflow-y: auto;
+  min-height: 0;
+}
+.picker-group {
+  margin: 0;
+  padding: 6px 10px 2px;
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+.picker-entry {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 36px;
+  padding: 0 10px;
+  cursor: pointer;
+  min-width: 0;
+}
+.picker-entry.is-active {
+  background: var(--raised);
+}
+.picker-entry[aria-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+.picker-entry-name {
+  font-size: 13px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picker-entry-detail {
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+
+/* Rows. */
+.tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.tree-files:focus {
+  outline: none;
+}
+.tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+}
+.tree-row:hover {
+  background: var(--raised);
+}
+.tree-row[aria-current="page"] {
+  background: var(--amber-tint);
+  color: var(--text);
+}
+.tree-row[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--amber);
+}
+/* The keyboard's cursor, shown only while the keyboard put it there. */
+.tree-row.is-cursor {
+  box-shadow: inset 0 0 0 1px var(--amber-deep);
+}
+.tree-top {
+  padding-left: 14px;
+}
+.tree-chevron {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--dim);
+}
+.tree-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dim);
+}
+.tree-icon.is-html {
+  color: var(--info);
+}
+.tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tree-count,
+.tree-age,
+.tree-mark {
+  flex: none;
+  margin-left: auto;
+  padding-left: 8px;
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+.tree-mark {
+  color: var(--amber-deep);
+}
+.tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+/* Recent and Files: quiet labels that fold their section. */
+.tree-section {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  margin-top: 8px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  background: transparent;
+  font: 11.5px var(--mono);
+  color: var(--dim);
+  text-align: left;
+  cursor: pointer;
+}
+.tree-section:hover {
+  color: var(--text);
+}
+.tree-section .tree-chevron {
+  margin-left: auto;
+}
+
+.tree-hint {
+  margin: 0;
+  padding: 7px 14px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+/* The strip: one fixed-height line under the tree, only while a read fails, so nothing above it moves. */
+.tree-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+  font: 12px var(--mono);
+  color: var(--danger);
+  cursor: default;
+}

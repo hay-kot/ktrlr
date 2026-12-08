@@ -1,5 +1,5 @@
 import mark from "../../../site/docs/assets/images/ktrlr.svg";
-import { Match, Show, Switch, createEffect } from "solid-js";
+import { Match, Show, Switch, createEffect, onSettled } from "solid-js";
 import { api } from "./api";
 import { AccountPage } from "./pages/AccountPage";
 import { DocumentsPage, viewFrom } from "./pages/Documents";
@@ -66,8 +66,18 @@ async function signOut() {
 }
 
 function Bar() {
+  let bar!: HTMLElement;
+  // The tree pane sticks under the bar and fills the rest of the window, so it needs the bar's height.
+  onSettled(() => {
+    const measure = () =>
+      document.documentElement.style.setProperty("--bar-height", `${bar.offsetHeight}px`);
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(bar);
+    return () => sizes.disconnect();
+  });
   return (
-    <header class="band bar-band">
+    <header class="band bar-band" ref={(el) => (bar = el)}>
       <div class="wrap bar">
         <a class="brand" href="/" onClick={(e) => follow(e, "/")}>
           <img src={mark} alt="" width="24" height="24" />

@@ -134,6 +134,15 @@ p {
 .list-pane {
   border-right: 1px solid var(--line);
   background: var(--chrome);
+  /* The tree stays in view while the reader scrolls the page. */
+  position: sticky;
+  top: var(--bar-height, 0px);
+  height: calc(100vh - var(--bar-height, 0px));
+  min-width: 0;
+}
+.files-button,
+.drawer-scrim {
+  display: none;
 }
 .empty {
   border: 1px dashed var(--line-strong);
@@ -186,9 +195,33 @@ p {
   .panes > .side-edge {
     display: none;
   }
+  /* No room for two panes: the tree is a drawer over the reader. */
   .list-pane {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    position: fixed;
+    z-index: 20;
+    left: 0;
+    width: min(320px, 85vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 160ms ease,
+      visibility 160ms;
+  }
+  .has-drawer .list-pane {
+    transform: none;
+    visibility: visible;
+  }
+  .has-drawer .drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: var(--bar-height, 0px) 0 0;
+    z-index: 19;
+    background: color-mix(in srgb, var(--page) 60%, transparent);
+  }
+  .files-button {
+    display: inline-flex;
+    align-self: flex-start;
+    margin-bottom: 16px;
   }
 }
 

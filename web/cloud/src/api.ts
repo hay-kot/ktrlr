@@ -179,6 +179,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await response.json()) as T;
 }
 
+/** The server's largest page for documents and projects. */
+const PAGE_MOST = 200;
+
 /** The server lists in pages; every caller here wants the whole list, so this follows `next` to the end. */
 async function allPages<P extends { next?: string }, T>(
   path: string,
@@ -220,10 +223,18 @@ export const api = {
   createToken: (name: string, scope: string, expires_in: string) =>
     call<TokenCreated>("POST", "/tokens", { name, scope, expires_in }),
   revokeToken: (id: string) => call<void>("DELETE", `/tokens/${encodeURIComponent(id)}`),
-  documents: async () =>
+  projects: async () =>
+    (
+      await allPages<{ projects: ProjectSummary[]; next?: string }, ProjectSummary>(
+        `/projects?limit=${PAGE_MOST}`,
+        (p) => p.projects,
+      )
+    ).all,
+  /** One source's documents: the tree loads the project it shows, never the whole account. */
+  documentsIn: async (source: { machine: string; project: string }) =>
     (
       await allPages<{ documents: ListedDocument[]; next?: string }, ListedDocument>(
-        "/documents",
+        `/documents?machine=${encodeURIComponent(source.machine)}&project=${encodeURIComponent(source.project)}&limit=${PAGE_MOST}`,
         (p) => p.documents,
       )
     ).all,

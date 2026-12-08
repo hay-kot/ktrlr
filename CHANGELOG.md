@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- Ktrlr Cloud's documents list is now a tree like the desktop Drive's. A project picker at the top switches between projects; the same project on two machines shows as two entries. Under it are Shared links with their count, Recent with the project's 8 newest documents, and Files with folders that fold. The arrow keys move a cursor through the tree without opening documents, and Enter opens one. Opening a document shows its project and unfolds its folder. When the list can't be read, the last tree stays and a strip at the bottom says so. On a narrow screen the tree opens as a drawer from a Files button.
 - Settings > Updates lists every release's notes under the update section, newest first: the installed version is marked, and a release past it stands out. What's new opens that page at the notes instead of a separate window; a release with a spotlight still opens its window once after an update.
 
 ## [0.1.172] - 2026-12-08

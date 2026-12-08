@@ -1,27 +1,37 @@
 import type { JSX } from "@solidjs/web";
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
-import { type Document, type DocumentBody, type Share, api } from "../api";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+} from "solid-js";
+import {
+  type Document,
+  type DocumentBody,
+  type ListedDocument,
+  type ProjectSummary,
+  type Share,
+  api,
+} from "../api";
 import type { Siblings } from "../markdown/links";
 import { Commented } from "../comments/Comments";
 import { Reader, when } from "../reader/Reader";
 import { ShareControl } from "./Share";
 import { follow } from "../router";
 import { createSideWidth } from "../ui/SideEdge";
+import { keepSource, keptSource } from "../tree/kept";
+import { type Source, chooseSource, sameSource } from "../tree/model";
+import { TreePane } from "../tree/TreePane";
 
-/** The list beside the reader: every document by source, the latest pushes, or the documents with a live link. */
-export type View = "" | "recent" | "shared";
-
-const VIEWS: [View, string][] = [
-  ["", "All"],
-  ["recent", "Recent"],
-  ["shared", "Shared links"],
-];
-
-/** How many pushes the Recent view lists. */
-const RECENT = 20;
+/** The main pane's list when no document is open: none, or the account's live links. */
+export type View = "" | "shared";
 
 export function viewFrom(text: string | null): View {
-  return text === "recent" || text === "shared" ? text : "";
+  return text === "shared" ? text : "";
 }
 
 const viewQuery = (view: string) => (viewFrom(view) ? `?view=${viewFrom(view)}` : "");
@@ -29,41 +39,13 @@ const viewQuery = (view: string) => (viewFrom(view) ? `?view=${viewFrom(view)}` 
 export const documentHref = (id: string, view = "") =>
   `/documents/${encodeURIComponent(id)}${viewQuery(view)}`;
 
-/** "just now", "5 min ago", "3 h ago", "2 d ago", then the date. */
-export function ago(at: string, now = Date.now()) {
-  const minutes = Math.round((now - Date.parse(at)) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 7) return `${days} d ago`;
-  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
+const SHARED_HREF = "/?view=shared";
+
+/** How often a failed list read tries again, besides when the window gets focus. */
+const RETRY_MS = 30_000;
 
 function shortDate(at: string) {
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function fileName(path: string) {
-  return path.split("/").pop() ?? path;
-}
-
-/** Sources (machine and project) in name order, each with its documents by path. */
-function groups(documents: Document[]) {
-  const bySource = new Map<string, { machine: string; project: string; documents: Document[] }>();
-  for (const doc of documents) {
-    const key = `${doc.machine}\0${doc.project}`;
-    let group = bySource.get(key);
-    if (!group)
-      bySource.set(key, (group = { machine: doc.machine, project: doc.project, documents: [] }));
-    group.documents.push(doc);
-  }
-  const sorted = [...bySource.values()].toSorted(
-    (a, b) => a.machine.localeCompare(b.machine) || a.project.localeCompare(b.project),
-  );
-  for (const group of sorted) group.documents.sort((a, b) => a.path.localeCompare(b.path));
-  return sorted;
 }
 
 export function DocumentsPage(props: { openId?: string; view: View }) {
@@ -74,8 +56,28 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
     min: 200,
     maxShare: 0.5,
   });
-  const [documents, setDocuments] = createSignal<Document[] | undefined>(undefined);
-  const [listError, setListError] = createSignal("");
+  const [projects, setProjects] = createSignal<ProjectSummary[] | undefined>(undefined);
+  const [picked, setPicked] = createSignal<Source | undefined>(undefined);
+  // A string memo changes only when the source does: each read makes new project objects, and an effect keyed on
+  // the object itself would read again after every read.
+  const sourceKey = createMemo(() => {
+    const chosen = chooseSource(projects() ?? [], picked(), keptSource());
+    return chosen ? JSON.stringify([chosen.machine, chosen.project]) : "";
+  });
+  const source = createMemo((): Source | undefined => {
+    if (!sourceKey()) return undefined;
+    const [machine, project] = JSON.parse(sourceKey()) as [string, string];
+    return { machine, project };
+  });
+  const [loaded, setLoaded] = createSignal<{ source: Source; list: ListedDocument[] } | undefined>(
+    undefined,
+  );
+  const shown = () => {
+    const at = loaded();
+    return at && sameSource(at.source, source()) ? at.list : undefined;
+  };
+  const [readError, setReadError] = createSignal("");
+  const [drawer, setDrawer] = createSignal(false);
   const [opened, setOpened] = createSignal<{
     id: string;
     body?: DocumentBody;
@@ -85,9 +87,47 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
   const [shares, setShares] = createSignal<Share[] | undefined>(undefined);
   const [sharesError, setSharesError] = createSignal("");
 
-  void api.documents().then(
-    (list) => setDocuments(list),
-    (e: unknown) => setListError((e as Error).message),
+  /** Reads the projects and the shown project's documents. A failure keeps the last good lists and says so. */
+  let reading = 0;
+  async function read() {
+    const mine = ++reading;
+    try {
+      const list = await api.projects();
+      if (mine !== reading) return;
+      setProjects(list);
+      const from = source();
+      if (from) {
+        const documents = await api.documentsIn(from);
+        if (mine !== reading || !sameSource(from, source())) return;
+        setLoaded({ source: from, list: documents });
+      }
+      setReadError("");
+    } catch (e) {
+      if (mine === reading) setReadError((e as Error).message);
+    }
+  }
+
+  // Runs once at the start too, with no source yet: that read brings the projects that choose one.
+  createEffect(
+    () => sourceKey(),
+    () => {
+      const from = source();
+      if (from) keepSource(from);
+      void read();
+    },
+  );
+  const onFocus = () => void read();
+  onSettled(() => {
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  });
+  createEffect(
+    () => !!readError(),
+    (failing) => {
+      if (!failing) return;
+      const timer = setInterval(() => void read(), RETRY_MS);
+      return () => clearInterval(timer);
+    },
   );
 
   // Links change from the reader's Share panel and from ktrl, so the view reads them each time it opens.
@@ -111,31 +151,6 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
     },
   );
 
-  const recent = createMemo(() =>
-    (documents() ?? [])
-      .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, RECENT),
-  );
-
-  const row = (doc: Document, meta?: string) => (
-    <li>
-      <a
-        class="doc-row"
-        href={documentHref(doc.id, props.view)}
-        aria-current={props.openId === doc.id ? "page" : undefined}
-        onClick={(e) => follow(e, documentHref(doc.id, props.view))}
-      >
-        <span class="doc-title">{doc.title || fileName(doc.path)}</span>
-        <span class="doc-path">
-          {meta === undefined ? doc.path : `${doc.machine} / ${doc.project} / ${doc.path}`}
-        </span>
-        <Show when={meta}>
-          <span class="doc-meta">{meta}</span>
-        </Show>
-      </a>
-    </li>
-  );
-
   createEffect(
     () => props.openId,
     (id) => {
@@ -145,6 +160,16 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
       }
       setOpened({ id });
       return load(id);
+    },
+  );
+
+  // Opening a document shows its project in the tree, once per document: the picker can still move away after.
+  createEffect(
+    () => opened()?.body?.document.id,
+    () => {
+      const doc = opened()?.body?.document;
+      if (doc && !sameSource(doc, source()))
+        setPicked({ machine: doc.machine, project: doc.project });
     },
   );
 
@@ -164,137 +189,69 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
     };
   }
 
-  const siblings = createMemo<Siblings>(() => {
+  /** The open document when it belongs to the project the tree shows. */
+  const openHere = () => {
     const doc = opened()?.body?.document;
+    return doc && sameSource(doc, source()) ? doc : undefined;
+  };
+
+  const siblings = createMemo<Siblings>(() => {
     const map = new Map<string, string>();
-    if (!doc) return map;
-    for (const other of documents() ?? []) {
-      if (other.machine === doc.machine && other.project === doc.project)
-        map.set(other.path, documentHref(other.id));
-    }
+    if (!openHere()) return map;
+    for (const other of shown() ?? []) map.set(other.path, documentHref(other.id));
     return map;
   });
+
+  const sharedCount = () => projects()?.reduce((n, p) => n + p.links, 0);
 
   return (
     <main class="band body-band">
       <div
-        class={{ wrap: true, panes: true, "is-reading": !!props.openId }}
+        class={{ wrap: true, panes: true, "is-reading": !!props.openId, "has-drawer": drawer() }}
         style={{ "--list-width": `${listWidth.width()}px` }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && drawer()) setDrawer(false);
+        }}
       >
-        <nav class="pane list-pane" aria-label="Documents">
-          <p class="label">documents</p>
-          <nav class="view-tabs" aria-label="Lists">
-            <For each={VIEWS}>
-              {([view, words]) => {
-                const href = () =>
-                  props.openId ? documentHref(props.openId, view) : `/${viewQuery(view)}`;
-                return (
-                  <a
-                    class="view-tab"
-                    href={href()}
-                    aria-current={props.view === view ? "page" : undefined}
-                    onClick={(e) => follow(e, href())}
-                  >
-                    {words}
-                  </a>
-                );
-              }}
-            </For>
-          </nav>
-          <Switch>
-            <Match when={listError()}>
-              <p class="error" role="alert">
-                {listError()}
-              </p>
-            </Match>
-            <Match when={documents() === undefined}>
-              <p class="fine">Loading…</p>
-            </Match>
-            <Match when={!documents()?.length}>
-              <div class="empty">
-                <p>No documents yet.</p>
-                <p class="fine">
-                  Documents you share from ktrlr show up here. Run <code>ktrl cloud push</code> to
-                  send one.
-                </p>
-              </div>
-            </Match>
-            <Match when={props.view === "recent"}>
-              <ul class="doc-list">
-                <For each={recent()}>{(doc) => row(doc, `pushed ${ago(doc.updated_at)}`)}</For>
-              </ul>
-            </Match>
-            <Match when={props.view === "shared" && sharesError()}>
-              <p class="error" role="alert">
-                {sharesError()}
-              </p>
-            </Match>
-            <Match when={props.view === "shared" && shares() === undefined}>
-              <p class="fine">Loading…</p>
-            </Match>
-            <Match when={props.view === "shared" && !shares()?.length}>
-              <div class="empty">
-                <p>No live links.</p>
-                <p class="fine">
-                  Open a document and press Share, or run <code>ktrl cloud share</code>, to make a
-                  link anyone can read.
-                </p>
-              </div>
-            </Match>
-            <Match when={props.view === "shared" && shares()}>
-              {(list) => (
-                <ul class="doc-list">
-                  <For each={list()}>
-                    {(link) =>
-                      row(
-                        link.document,
-                        link.expires_at ? `expires ${shortDate(link.expires_at)}` : "never expires",
-                      )
-                    }
-                  </For>
-                </ul>
-              )}
-            </Match>
-            <Match when={documents()}>
-              {(list) => (
-                <For each={groups(list())}>
-                  {(group) => (
-                    <section class="doc-group">
-                      <h2 class="doc-source">
-                        <span>{group.machine}</span>
-                        <span class="doc-source-sep">/</span>
-                        <span>{group.project}</span>
-                      </h2>
-                      <ul class="doc-list">
-                        <For each={group.documents}>{(doc) => row(doc)}</For>
-                      </ul>
-                    </section>
-                  )}
-                </For>
-              )}
-            </Match>
-          </Switch>
+        <nav class="list-pane" aria-label="Documents">
+          <TreePane
+            projects={projects()}
+            source={source()}
+            onPick={setPicked}
+            documents={shown()}
+            openId={props.openId}
+            openPath={openHere()?.path}
+            sharedHref={SHARED_HREF}
+            sharedCount={sharedCount()}
+            sharedOpen={props.view === "shared" && !props.openId}
+            readError={readError()}
+            documentHref={(id) => documentHref(id, props.view)}
+            onOpened={() => setDrawer(false)}
+          />
         </nav>
+        <div class="drawer-scrim" aria-hidden="true" onClick={() => setDrawer(false)} />
         <section class="pane reader-pane" aria-label="Reader">
+          <button
+            type="button"
+            class="quiet files-button"
+            aria-expanded={drawer() ? "true" : "false"}
+            onClick={() => setDrawer(true)}
+          >
+            Files
+          </button>
           <Show
             when={opened()}
             fallback={
-              <div class="reader-empty">
-                <p class="label">reader</p>
-                <h1>Nothing open</h1>
-                <p class="lede">Pick a document to read it here.</p>
-              </div>
+              <MainList
+                view={props.view}
+                empty={projects()?.length === 0}
+                shares={shares()}
+                sharesError={sharesError()}
+              />
             }
           >
             {(open) => (
               <div class="reader-column has-rail">
-                <a
-                  class="back-link"
-                  href={`/${viewQuery(props.view)}`}
-                  onClick={(e) => follow(e, `/${viewQuery(props.view)}`)}
-                >
-                  ← documents
-                </a>
                 <Switch>
                   <Match when={open().error}>
                     <div class="empty">
@@ -324,7 +281,7 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
                     )}
                   </Match>
                   <Match when={true}>
-                    <p class="fine">Loading…</p>
+                    <p class="fine">Loading...</p>
                   </Match>
                 </Switch>
               </div>
@@ -334,6 +291,85 @@ export function DocumentsPage(props: { openId?: string; view: View }) {
         <listWidth.Edge label="Resize the documents list" />
       </div>
     </main>
+  );
+}
+
+/** The main pane with no document open: the live links, or a note that says what to do. */
+function MainList(props: {
+  view: View;
+  empty: boolean;
+  shares: Share[] | undefined;
+  sharesError: string;
+}) {
+  return (
+    <Switch>
+      <Match when={props.view === "shared" && props.sharesError}>
+        <p class="error" role="alert">
+          {props.sharesError}
+        </p>
+      </Match>
+      <Match when={props.view === "shared" && props.shares === undefined}>
+        <p class="fine">Loading...</p>
+      </Match>
+      <Match when={props.view === "shared" && !props.shares?.length}>
+        <div class="empty">
+          <p>No live links.</p>
+          <p class="fine">
+            Open a document and press Share, or run <code>ktrl cloud share</code>, to make a link
+            anyone can read.
+          </p>
+        </div>
+      </Match>
+      <Match when={props.view === "shared" && props.shares}>
+        {(list) => (
+          <div class="main-list">
+            <p class="label">shared links</p>
+            <ul class="doc-list">
+              <For each={list()}>
+                {(link) => (
+                  <li>
+                    <a
+                      class="doc-row"
+                      href={documentHref(link.document.id, "shared")}
+                      onClick={(e) => follow(e, documentHref(link.document.id, "shared"))}
+                    >
+                      <span class="doc-title">
+                        {link.document.title || link.document.path.split("/").pop()}
+                      </span>
+                      <span class="doc-path">
+                        {link.document.machine} / {link.document.project} / {link.document.path}
+                      </span>
+                      <span class="doc-meta">
+                        {link.expires_at
+                          ? `expires ${shortDate(link.expires_at!)}`
+                          : "never expires"}
+                      </span>
+                    </a>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        )}
+      </Match>
+      <Match when={props.empty}>
+        <div class="reader-empty">
+          <p class="label">reader</p>
+          <h1>No documents yet</h1>
+          <p class="lede">
+            Documents you share from ktrlr show up here. Run <code>ktrl cloud push</code> to send
+            one.
+          </p>
+        </div>
+      </Match>
+      <Match when={true}>
+        <div class="reader-empty">
+          <p class="label">reader</p>
+          <h1>Nothing open</h1>
+          <p class="lede">Pick a document to read it here.</p>
+        </div>
+      </Match>
+    </Switch>
   );
 }
 
