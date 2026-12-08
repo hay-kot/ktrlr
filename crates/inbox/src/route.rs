@@ -43,7 +43,7 @@ pub struct Run {
     pub landed: BTreeMap<String, Vec<Value>>,
     /// The messages each notify node received, by node id.
     pub notified: BTreeMap<String, Vec<Value>>,
-    /// The messages each start node (chat) received, by node id.
+    /// The messages each start node (chat, session) received, by node id.
     pub started: BTreeMap<String, Vec<Value>>,
 }
 

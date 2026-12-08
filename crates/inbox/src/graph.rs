@@ -18,6 +18,7 @@ fn field_order(kind: &str) -> &'static [&'static str] {
         "deliver" => &["inbox"],
         "notify" => &["title", "body", "level", "cooldown"],
         "chat" => &["workspace", "machine", "prompt", "max_live"],
+        "session" => &["remote", "machine", "agent", "prompt", "task", "tags", "max_live"],
         _ => &[],
     }
 }
@@ -467,6 +468,7 @@ mod tests {
             ("deliver", "inbox: in-1"),
             ("notify", "title: t\n    body: b\n    level: needs\n    cooldown: 1h"),
             ("chat", "workspace: homelab\n    machine: box\n    prompt: p\n    max_live: 2"),
+            ("session", "remote: r\n    machine: box\n    agent: claude\n    prompt: p\n    task: t-1\n    tags: [a]\n    max_live: 2"),
         ] {
             let text = format!("nodes:\n  - id: a\n    type: {kind}\n    {example}\n");
             parse_one(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));

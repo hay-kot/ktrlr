@@ -7263,6 +7263,36 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
 }
 
 #[test]
+fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_task() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let task = conn.call("task.create", json!({"title": "fix the build", "type": "epic"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(&h, "[]");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: fix\n    type: session\n    remote: \"{{remote}}\"\n    prompt: \"Fix {{title}}\"\n    task: \"{{task}}\"\n    tags: [ci]\nwires:\n  - { from: builds, to: fix }\n");
+    write_workflow(&h, "ci", &text);
+    let polled = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "exec").and_then(|row| row["last_poll_at"].as_i64());
+    wait_until("the first poll", || polled(&mut conn).is_some());
+
+    set_listing(&h, &json!([{"id": "b1", "title": "Build 1", "remote": remote, "task": task}]).to_string());
+    refresh_exec(&h, &mut conn, &ci);
+    let started = |conn: &mut Conn| -> Vec<Value> {
+        let listed = conn.call("session.list", json!({"state": "all"})).unwrap();
+        listed["sessions"].as_array().unwrap().iter().filter(|s| s["props"]["ktrlr.workflow"] == "ci/fix").cloned().collect()
+    };
+    wait_until("the session to start", || started(&mut conn).len() == 1);
+    let session = started(&mut conn)[0].clone();
+    assert_eq!((session["kind"].as_str(), session["props"]["ktrlr.workflow_item"].as_str(), session["tags"][0].as_str()), (Some("code"), Some("b1"), Some("ci")), "{session}");
+    assert!(session["name"].as_str().unwrap().starts_with("Build 1"), "{session}");
+    wait_until("the start run", || conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"].as_array().is_some_and(|runs| runs.len() == 1));
+    let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+    assert_eq!((runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (Some("succeeded"), session["id"].as_str()), "{runs}");
+    let shown = conn.call("task.show", json!({"id": task})).unwrap();
+    assert_eq!(shown["task"]["session_id"].as_str(), session["id"].as_str(), "{shown}");
+}
+
+#[test]
 fn a_notify_node_baselines_its_first_poll_then_raises_one_inbox_notification_per_new_item() {
     let h = Harness::start();
     let mut conn = h.conn();

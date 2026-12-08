@@ -70,6 +70,20 @@
 //!     max_live: 1            # default 1, at most 20
 //! ```
 //!
+//! A `session` node starts a code session the same way, from a git remote:
+//!
+//! ```yaml
+//!   - id: fix
+//!     type: session
+//!     remote: "git@github.com:{{repo}}.git"
+//!     machine: box           # optional
+//!     agent: claude          # optional: the agent command
+//!     prompt: "Fix {{title}}"  # optional
+//!     task: "{{task}}"       # optional: a task id the session is assigned
+//!     tags: [workflow]       # optional
+//!     max_live: 3            # default 3, at most 20
+//! ```
+//!
 //! `description` is optional Markdown on the workflow and on every node of every type. It is for people: the daemon never reads it as
 //! anything but text.
 //!
@@ -84,7 +98,7 @@ use serde_yaml::{Mapping, Value};
 
 pub use crate::cron::{CronSource, Missed};
 use crate::start;
-pub use crate::start::{Chat, Start};
+pub use crate::start::{Chat, SessionStart, Start};
 
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 100;
@@ -412,6 +426,18 @@ struct RawChat {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSession {
+    remote: String,
+    machine: Option<String>,
+    agent: Option<String>,
+    prompt: Option<String>,
+    task: Option<String>,
+    tags: Option<Vec<String>>,
+    max_live: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawNotify {
     title: Option<String>,
     body: Option<String>,
@@ -534,9 +560,10 @@ fn parse_node(value: Value) -> Result<Node, String> {
         "deliver" => NodeKind::Deliver(deliver(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "notify" => NodeKind::Notify(notify(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "chat" => NodeKind::Start(Start::Chat(chat(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
+        "session" => NodeKind::Start(Start::Session(session(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         other => {
             return Err(format!(
-                "node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat)"
+                "node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat, session)"
             ));
         }
     };
@@ -704,6 +731,28 @@ fn chat(rest: Value) -> Result<Chat, String> {
     let machine = start::machine(raw.machine)?;
     let max_live = start::max_live(raw.max_live, start::DEFAULT_CHAT_MAX_LIVE)?;
     Ok(Chat { workspace, machine, prompt: raw.prompt, max_live })
+}
+
+fn session(rest: Value) -> Result<SessionStart, String> {
+    let raw: RawSession = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    let remote = raw.remote.trim().to_owned();
+    if remote.is_empty() {
+        return Err("remote is empty".into());
+    }
+    let text = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
+    let tags: Vec<String> = raw.tags.unwrap_or_default().into_iter().map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()).collect();
+    if let Some(tag) = tags.iter().find(|tag| tag.contains(',') || tag.chars().count() > 40) {
+        return Err(format!("tag {tag:?} is at most 40 characters and has no comma"));
+    }
+    Ok(SessionStart {
+        remote,
+        machine: start::machine(raw.machine)?,
+        agent: text(raw.agent).map(|agent| agent.trim().to_owned()),
+        prompt: text(raw.prompt),
+        task: text(raw.task).map(|task| task.trim().to_owned()),
+        tags,
+        max_live: start::max_live(raw.max_live, start::DEFAULT_SESSION_MAX_LIVE)?,
+    })
 }
 
 /// `90s`, `1m`, `2h` or `1d`.
@@ -896,6 +945,29 @@ mod tests {
         assert!(parse("w", "description: 5\nnodes: []\n").is_err());
         let error = parse("w", "nodes:\n  - { id: a, type: deliver, inbox: in-1, description: 5 }\n").unwrap_err();
         assert!(error.contains("nodes[0]") && error.contains("description"), "{error}");
+    }
+
+    #[test]
+    fn start_nodes_read_their_defaults_take_no_wire_out_and_refuse_bad_fields() {
+        let workflow = parse("w", "nodes:\n  - {id: src, type: cron, schedule: \"@daily\"}\n  - {id: c, type: chat, workspace: home, prompt: go}\n  - {id: s, type: session, remote: \"git@github.com:{{repo}}.git\", tags: [\" a \", \"\"], task: \" \"}\nwires: [{from: src, to: c}, {from: src, to: s}]\n").unwrap();
+        let starts: Vec<(&str, &str, usize)> = workflow.starts_of("src").into_iter().map(|(node, start)| (node.id.as_str(), start.type_name(), start.max_live())).collect();
+        assert_eq!(starts, [("c", "chat", 1), ("s", "session", 3)]);
+        let NodeKind::Start(Start::Session(session)) = &workflow.nodes[2].kind else { panic!("a session node") };
+        assert_eq!((session.tags.as_slice(), session.task.as_deref(), session.machine.as_deref()), (&["a".to_owned()][..], None, None));
+        let out = parse("w", "nodes:\n  - {id: c, type: chat, workspace: home, prompt: go}\n  - {id: d, type: deliver, inbox: in-1}\nwires: [{from: c, to: d}]\n").unwrap_err();
+        assert!(out.contains("a chat node has no output"), "{out}");
+        for (text, wanted) in [
+            ("{id: n, type: chat, workspace: box/workspace/home, prompt: go}", "workspace's key"),
+            ("{id: n, type: chat, workspace: home, prompt: \" \"}", "prompt is empty"),
+            ("{id: n, type: chat, workspace: home, prompt: go, max_live: 0}", "max_live is between 1 and 20"),
+            ("{id: n, type: chat, workspace: home, prompt: go, machine: a/b}", "machine"),
+            ("{id: n, type: session, remote: \" \"}", "remote is empty"),
+            ("{id: n, type: session, remote: r, tags: [\"a,b\"]}", "no comma"),
+            ("{id: n, type: session, remote: r, branch: main}", "branch"),
+        ] {
+            let error = parse("w", &format!("nodes:\n  - {text}\n")).unwrap_err();
+            assert!(error.contains("node \"n\"") && error.contains(wanted), "{text}: {error}");
+        }
     }
 
     #[test]

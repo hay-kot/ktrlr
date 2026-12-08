@@ -1,4 +1,4 @@
-//! The nodes that start an agent: `chat` starts an unattended chat in an agent workspace.
+//! The nodes that start an agent: `chat` starts an unattended chat in an agent workspace, and `session` starts a code session.
 //!
 //! Each takes the messages that reach it and starts once per message `id`, ever. Its first poll only records the ids it sees, so
 //! wiring a node to a source that already holds items starts nothing. A node keeps at most `max_live` of its sessions active or
@@ -9,11 +9,13 @@
 
 /// The `max_live` of a chat node with none: one at a time, as a schedule runs.
 pub const DEFAULT_CHAT_MAX_LIVE: usize = 1;
+pub const DEFAULT_SESSION_MAX_LIVE: usize = 3;
 pub const MAX_LIVE: usize = 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Start {
     Chat(Chat),
+    Session(SessionStart),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,22 +29,41 @@ pub struct Chat {
     pub max_live: usize,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionStart {
+    /// A template for the git remote to clone.
+    pub remote: String,
+    /// The machine to start the session on. None: the workflow's own.
+    pub machine: Option<String>,
+    /// The agent command. None: what `session.create` picks.
+    pub agent: Option<String>,
+    /// A template for the agent's first message.
+    pub prompt: Option<String>,
+    /// A template for the id of a task the session is assigned to. An empty result assigns none.
+    pub task: Option<String>,
+    pub tags: Vec<String>,
+    pub max_live: usize,
+}
+
 impl Start {
     pub fn type_name(&self) -> &'static str {
         match self {
             Start::Chat(_) => "chat",
+            Start::Session(_) => "session",
         }
     }
 
     pub fn max_live(&self) -> usize {
         match self {
             Start::Chat(chat) => chat.max_live,
+            Start::Session(session) => session.max_live,
         }
     }
 
     pub fn machine(&self) -> Option<&str> {
         match self {
             Start::Chat(chat) => chat.machine.as_deref(),
+            Start::Session(session) => session.machine.as_deref(),
         }
     }
 }

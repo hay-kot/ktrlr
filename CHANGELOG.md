@@ -4,6 +4,7 @@
 
 ### Features
 
+- A workflow can start a code session: a `session` node clones a remote built from each new message, with an optional agent, prompt, tags and task to assign, at most `max_live` at a time (default 3).
 - A workflow can start a chat: a `chat` node starts an unattended chat in an agent workspace for each new message, at most `max_live` at a time (default 1). With a `cron` source it runs a workspace prompt on a schedule from a workflow.
 
 ### Improvements

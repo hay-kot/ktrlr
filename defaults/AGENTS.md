@@ -3661,7 +3661,7 @@ wires:
 - An item a script drops is handled like one the search stopped returning: it
   is looked up, and leaves the inbox unless it was archived.
 - A wire must name nodes of the workflow, `out` must exist on its node, a source
-  node takes no wire in, a `deliver`, `notify` or `chat` node has none out, and wires
+  node takes no wire in, a `deliver`, `notify`, `chat` or `session` node has none out, and wires
   cannot make a cycle. A script that does not compile is a workflow error, so the last good
   version keeps running. Each machine runs its own workflows and scripts.
 
@@ -3756,6 +3756,29 @@ wires:
   run linked to the chat. A start that fails is a failed run and shows on the
   node's row in `workflow list` sources, and it is not tried again.
 - `workflow preview` lists what would reach the node and starts nothing.
+
+A `session` node starts a code session the same way: once per message `id`,
+nothing at its first poll, at most `max_live` live, a `workflow.start` run per
+start, and the same two props on the session.
+
+```yaml
+  - id: fix
+    type: session
+    remote: "git@github.com:{{repo}}.git"   # required: a template, as session.create's remote
+    machine: box              # optional: where the session runs, default this one
+    agent: claude             # optional: the agent command, default as session.create picks
+    prompt: "Fix {{title}}"   # optional template: the agent's first message
+    task: "{{task}}"          # optional template: a task id to assign the session
+    tags: [ci]                # optional: the session's tags
+    max_live: 3               # 1 to 20, default 3
+```
+
+- The session is named after the message's `title` and clones `remote` as
+  `session.create` does, with the rules of daemon.json for that repository.
+- `task` assigns the task to the new session, as `task update --assign-session`
+  does. A task of another machine must be on the session's machine. A `task`
+  that renders empty assigns nothing. If the assignment fails, the session still
+  runs, and the run fails and shows the error on the node.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in the inboxes it delivers to, and an

@@ -1,4 +1,4 @@
-//! Starts the sessions of a workflow's start nodes (`chat`) for the messages a poll offered them.
+//! Starts the sessions of a workflow's start nodes (`chat`, `session`) for the messages a poll offered them.
 //!
 //! A poll decides under the state lock which messages are new to a node (`inbox::settle`); this module starts them after the lock
 //! is released, on a thread per node and poll, because a start can take seconds and may call another machine. One node's starts
@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use ::inbox::notify as template;
-use ::inbox::workflow::{Chat, Start};
+use ::inbox::workflow::{Chat, SessionStart, Start};
 use ktrlr_ops::core::machines::LOCAL;
 use runs::{Links, StepStatus};
 use serde_json::{Map, Value, json};
@@ -110,10 +110,16 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     props.insert(ITEM_PROP.to_owned(), json!(id));
     let params = match &job.start {
         Start::Chat(chat) => chat_params(job, chat, machine, title, message, props),
+        Start::Session(session) => session_params(job, session, machine, title, message, props),
     };
     let created = crate::call(inner, None, "session.create", Value::Object(params));
     let session = created.as_ref().ok().and_then(|created| created["id"].as_str()).map(str::to_owned);
-    let outcome = created.map(|_| ()).map_err(|e| e.message);
+    let mut outcome = created.map(|_| ()).map_err(|e| e.message);
+    if let (Start::Session(start), Some(session)) = (&job.start, &session)
+        && let Some(task) = start.task.as_deref().map(|task| template::render(task, message)).filter(|task| !task.trim().is_empty())
+    {
+        outcome = assign_task(inner, task.trim(), session);
+    }
     record_run(inner, job, id, title, session.as_deref(), outcome.clone());
     outcome
 }
@@ -137,6 +143,32 @@ fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, session:
     }
     step.finish(if outcome.is_ok() { StepStatus::Succeeded } else { StepStatus::Failed });
     handle.finish(outcome);
+}
+
+/// Assigns the task a session node names to the session it started. The session runs either way; a failure fails the run and shows on
+/// the node.
+fn assign_task(inner: &Arc<Inner>, task: &str, session: &str) -> Result<(), String> {
+    crate::call(inner, None, "task.update", json!({ "id": task, "assign_session": session }))
+        .map(|_| ())
+        .map_err(|e| format!("started session {session}, but cannot assign task {task}: {}", e.message))
+}
+
+fn session_params(job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Map<String, Value> {
+    let mut params = Map::new();
+    params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
+    params.insert("machine".into(), json!(machine));
+    params.insert("remote".into(), json!(template::render(&start.remote, message)));
+    if let Some(agent) = &start.agent {
+        params.insert("agent".into(), json!(agent));
+    }
+    if let Some(prompt) = &start.prompt {
+        params.insert("prompt".into(), json!(template::render(prompt, message)));
+    }
+    if !start.tags.is_empty() {
+        params.insert("tags".into(), json!(start.tags));
+    }
+    params.insert("props".into(), Value::Object(props));
+    params
 }
 
 fn chat_params(job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Map<String, Value> {

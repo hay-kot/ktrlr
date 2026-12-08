@@ -37949,7 +37949,7 @@
                 ]
               },
               "type": {
-                "description": "The node type: `github`, `exec`, `cron`, `script`, `deliver`, `notify` or `chat`.",
+                "description": "The node type: `github`, `exec`, `cron`, `script`, `deliver`, `notify`, `chat` or `session`.",
                 "type": "string"
               }
             },
@@ -38226,7 +38226,7 @@
                 "type": "string"
               },
               "kind": {
-                "description": "The node type: `github`, `exec`, `cron`, `script`, `deliver`, `notify` or `chat`.",
+                "description": "The node type: `github`, `exec`, `cron`, `script`, `deliver`, `notify`, `chat` or `session`.",
                 "type": "string"
               },
               "last_poll_at": {
@@ -38569,7 +38569,7 @@
                 "type": "array"
               },
               "kind": {
-                "description": "`github`, `exec`, `cron`, `script`, `deliver`, `notify` or `chat`.",
+                "description": "`github`, `exec`, `cron`, `script`, `deliver`, `notify`, `chat` or `session`.",
                 "type": "string"
               },
               "logs": {
