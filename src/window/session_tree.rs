@@ -1888,11 +1888,11 @@ fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
 }
 
 /// A repo's or workspace's letter tile in the row's lead slot: the colour picked for the group, else the same neutral
-/// `chip` for every group (Hayden, t-5wkczafk: no automatic colours).
+/// `group_tile` for every group (Hayden, t-5wkczafk: no automatic colours).
 fn group_mark(row: &Row) -> Div {
     let (fill, ink) = match row.color.as_deref() {
         Some(color) => (c(color), ui::button::ink_on(c(color))),
-        None => (c("chip"), c("chip_foreground")),
+        None => (c("group_tile"), c("group_tile_foreground")),
     };
     let name = row.label.rsplit('/').next().unwrap_or(&row.label);
     let letter = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();

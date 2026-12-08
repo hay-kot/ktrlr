@@ -404,6 +404,10 @@ fn rgba(value: &str) -> Option<(u32, f32)> {
     Some((rgb, alpha))
 }
 
+/// How far a group's neutral tile steps from the sidebar's well to the ink, on a dark well and on a light one: a light
+/// well needs the longer step for the same contrast, and on a dark one the longer step would dim the letter.
+const GROUP_TILE_STEP: (f32, f32) = (0.18, 0.28);
+
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     [16, 8, 0].iter().fold(0, |acc, s| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
@@ -512,6 +516,18 @@ fn add_component_tokens(t: &mut Theme) {
                 && let Some(value) = t.get(from).cloned()
             {
                 t.insert(token.to_owned(), value);
+            }
+        }
+    }
+    // A group's neutral letter tile in the Sessions and Chats trees (t-5wkczafk): the sidebar's well a step toward the ink
+    // (`GROUP_TILE_STEP`), so it stands off the well in every theme (`chip` vanished on light ones) and still reads as no
+    // colour. Its letter is the ink.
+    let shade = |key: &str, t: &Theme| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
+    if let (Some(well), Some(ink)) = (shade("section_body", t), shade("foreground", t)) {
+        let tile = mix(well, ink, if is_light(well) { GROUP_TILE_STEP.1 } else { GROUP_TILE_STEP.0 });
+        for (token, value) in [("group_tile", tile), ("group_tile_foreground", ink)] {
+            if !t.contains_key(token) {
+                t.insert(token.to_owned(), hex(value));
             }
         }
     }
@@ -1131,6 +1147,25 @@ pub fn path() -> std::path::PathBuf {
 fn default_theme() -> Theme {
     let (p, overrides) = palette(DEFAULT_DARK).expect("the default theme is a preset");
     resolve(&p, &overrides)
+}
+
+/// t-5wkczafk: a group's neutral tile stands clearly off the sidebar's well in every theme, light ones included, and
+/// its letter stands off the tile.
+#[test]
+fn every_theme_draws_the_neutral_group_tile_clear_of_the_sidebar() {
+    let rgb = |t: &Theme, k: &str| u32::from_str_radix(t[k].trim_start_matches('#').get(..6).unwrap(), 16).unwrap();
+    let ratio = |a: u32, b: u32| {
+        let (hi, lo) = if luma(a) > luma(b) { (luma(a), luma(b)) } else { (luma(b), luma(a)) };
+        (hi + 0.05) / (lo + 0.05)
+    };
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let (tile, well) = (rgb(&t, "group_tile"), rgb(&t, "section_body"));
+        assert!(ratio(tile, well) >= 1.25, "{name}: tile {} on well {} is {:.2}:1", t["group_tile"], t["section_body"], ratio(tile, well));
+        assert!(ratio(rgb(&t, "group_tile_foreground"), tile) >= 3.0, "{name}: the tile's letter is too faint");
+    }
 }
 
 /// t-eg19j57e: every theme draws a sidebar section's header band lighter than its well, as Hive does; a
