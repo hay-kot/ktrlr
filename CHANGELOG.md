@@ -2,11 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.181] - 2026-12-08
+
 ### Sessions
 
 #### Features
 
-- [Backend only] Each agent terminal of a session can have its own conversation view, not only the session's own agent. A second claude or pi opened beside it starts with its own conversation, so its view never picks up the other agent's. The conversation ops take the agent terminal's name, the view comes back after a daemon restart, and `ktrl conversation close` ends an extra agent's conversation.
+- [Backend only] Each agent terminal of a session can have its own conversation view, not only the session's own agent. A second claude or pi opened beside it starts with its own conversation, so its view never picks up the other agent's. The conversation ops take the agent terminal's name, the view comes back after a daemon restart, and `ktrl conversation close` ends an extra agent's conversation. Try it: `ktrl conversation close <session> <terminal>`
 
 #### Fixes
 
