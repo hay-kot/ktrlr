@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
 import { SideWidth } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -10,6 +10,8 @@ const TEXT = shell().text;
 const RADIUS = shell().radius;
 const SETTING = shell().setting;
 const FADE = shell().fade;
+const ICON = shell().icon;
+const BAR = shell().bar;
 // Paths read in the terminal's face, as ids and code do.
 const mono = () => settings()?.font_family ?? "JetBrains Mono";
 const bytes = (n) => n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -204,7 +206,13 @@ export default class Settings extends View {
     this.loaded = false;
     this.raw = null;
     this.showData = false;
-    this.nav = new SideWidth({ key: "settings.nav", width: 190, min: 140, maxShare: 0.4 });
+    // Wide enough for a plugin's title with its id after it.
+    this.nav = new SideWidth({ key: "settings.nav", width: 214, min: 140, maxShare: 0.4 });
+    this.navQuery = ""; // the nav's filter text
+    this.navFilter = InputState.new({ placeholder: "Filter" });
+    this.navFilter.on("change", (_e, cx) => this.setNavQuery(this.navFilter.value(), cx));
+    this.navFilter.on("focus", (_e, cx) => { this.navFilterFocused = true; cx.notify(); });
+    this.navFilter.on("blur", (_e, cx) => { this.navFilterFocused = false; cx.notify(); });
     this.wslLoading = false;
     this.linger = {}; // machine -> core's facts for a machine whose agents stop at logout
     this.machineBusy = {};
@@ -2657,17 +2665,78 @@ export default class Settings extends View {
   step(by, cx) {
     const ids = this.navIds();
     const at = ids.indexOf(this.section);
-    const next = ids[Math.min(ids.length - 1, Math.max(0, (at < 0 ? 0 : at) + by))];
+    // A page the filter hides: Down starts at the first shown page, Up at the last.
+    const next = at < 0 ? ids[by > 0 ? 0 : ids.length - 1] : ids[Math.min(ids.length - 1, Math.max(0, at + by))];
     if (next && next !== this.section) this.open(next, cx);
     cx.stop_propagation();
   }
 
-  // Every page the nav shows, in its order: a plugin's page comes right after All plugins.
-  navIds() {
-    return shownSections().flatMap((s) => (s.id === "plugins" ? ["plugins", ...this.pluginEntries().map((e) => `plugin:${e.id}`)] : [s.id]));
+  // A new filter takes a fresh set of plugin entries; only a switch flipped while it stays keeps a faded one.
+  setNavQuery(query, cx) {
+    if (query === this.navText()) return;
+    this.navQuery = query;
+    this.navPlugins = null;
+    cx.notify();
   }
 
-  navRow(t, id, on, label, icon) {
+  clearNavFilter(cx) {
+    this.navFilter?.set_value("");
+    this.setNavQuery("", cx);
+    this.handle.focus();
+  }
+
+  // Views built without init (the script tests) have no query yet.
+  navText() {
+    return this.navQuery ?? "";
+  }
+
+  navMatches(...texts) {
+    const q = this.navText().trim().toLowerCase();
+    return !q || texts.some((x) => x.toLowerCase().includes(q));
+  }
+
+  // The nav's groups with the pages the filter keeps; a group with none goes, heading and all.
+  navGroups() {
+    const entries = this.pluginEntries();
+    return shownGroups().map((g) => ({
+      ...g,
+      items: g.sections.flatMap((s) => [
+        ...(this.navMatches(s.title, s.id) ? [{ id: s.id, section: s }] : []),
+        ...(s.id === "plugins" ? entries.filter((e) => this.navMatches(e.label, e.id)).map((e) => ({ id: `plugin:${e.id}`, entry: e })) : []),
+      ]),
+    })).filter((g) => g.items.length);
+  }
+
+  // Every page the nav shows, in its order: a plugin's page comes right after All plugins.
+  navIds() {
+    return this.navGroups().flatMap((g) => g.items.map((i) => i.id));
+  }
+
+  // What a plugin's entry counts: its problems on every machine, and what waits for a yes (new plugin copies and new jobs).
+  pluginCounts(id) {
+    const data = this.pluginData;
+    const rows = this.pluginRowsOf(data, id);
+    return {
+      problems: rows.reduce((n, r) => n + r.problems.length, 0),
+      // A copy with a problem counts once, as a problem, as Needs you lists it.
+      waiting: rows.filter((r) => r.new && !r.enabled && !r.problems.length).length + (data?.jobs ?? []).filter((j) => j.plugin === id && j.new && !j.on).length,
+    };
+  }
+
+  // A count in a status's colour: problems in the error tone, things that wait in the needs tone.
+  countBadge(t, id, count, token) {
+    const color = t[token];
+    return h_flex().id(id).flex_none().h(16).min_w(16).px(5).justify_center().items_center().rounded_full().bg(color)
+      .text_size(TEXT.caption).font_semibold().text_color(inkOn(color)).child(String(count));
+  }
+
+  countBadges(t, id, { problems, waiting }) {
+    return h_flex().flex_none().gap(4).items_center()
+      .when(problems > 0, (el) => el.child(this.countBadge(t, `${id}-problems`, problems, LEVEL.error.token)))
+      .when(waiting > 0, (el) => el.child(this.countBadge(t, `${id}-waiting`, waiting, LEVEL.needs.token)));
+  }
+
+  navRow(t, id, on, label, icon, tip = null) {
     return h_flex()
       .id(`st-s-${id}`)
       .relative()
@@ -2680,35 +2749,62 @@ export default class Settings extends View {
       .when(on, (el) => el.bg(t.row_step).child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.focus)))
       .hover((st) => st.bg(t.row_step))
       .on_click((_e, cx) => this.open(id, cx))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
       // A plugin's entry has no icon; its name lines up with the page names above it.
       .child(icon ? svg(I(icon)).size(15).flex_none().text_color(on ? t.focus : t.dim) : div().w(15).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(on ? t.focus : t.muted).child(label));
   }
 
+  // The filter over every page, in the sidebar's row style. It stays put; the page list scrolls under it.
+  navFilterRow(t) {
+    const typed = this.navText().length > 0;
+    return h_flex().id("st-nav-filter").flex_none().w_full().h(BAR).px(16).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(svg("icons/ui/search.svg").size(ICON.header).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).text_size(TEXT.field).text_color(t.foreground).child(Input.new(this.navFilter).w_full()))
+      // The X keeps its place while there is nothing to clear.
+      .child(div().id("st-nav-filter-clear").flex_none().opacity(typed ? 1 : 0)
+        .when(typed, (el) => el.cursor_pointer().tooltip("Clear the filter (Esc)").on_click((_e, cx) => this.clearNavFilter(cx)))
+        .child(svg("icons/ui/x.svg").size(ICON.header).text_color(t.dim)));
+  }
+
   // The page list: a heading per group, then its pages. The Plugins group lists a page per plugin under All plugins.
   navList(t, waiting) {
     const page = pluginPageId(this.section);
-    const entries = this.pluginEntries();
-    const listed = entries.some((e) => e.id === page);
+    const listed = this.pluginEntries().some((e) => e.id === page);
+    const groups = this.navGroups();
+    const total = this.pluginEntries().map((e) => this.pluginCounts(e.id)).reduce((a, c) => ({ problems: a.problems + c.problems, waiting: a.waiting + c.waiting }), { problems: 0, waiting: 0 });
     return v_flex()
       .min_h_full()
       .py(10)
       .gap(2)
       .child(div().px(20).pt(6).pb(12).text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Settings"))
-      .children(shownGroups().map((g) => v_flex()
+      .when(!groups.length, (el) => el.child(div().id("st-nav-none").px(20).py(7).text_size(TEXT.body).text_color(t.dim).child("No page matches.")))
+      .children(groups.map((g) => v_flex()
         .id(`st-g-${g.id}`)
         .gap(2)
-        .child(div().px(20).pt(10).pb(4).child(SectionLabel.new(`st-gh-${g.id}`, { text: g.title })))
-        .children(g.sections.flatMap((s) => {
+        .child(h_flex().px(20).pr(16).pt(10).pb(4).gap(8).items_center()
+          .child(div().flex_1().min_w(0).child(SectionLabel.new(`st-gh-${g.id}`, { text: g.title })))
+          .when(g.id === "plugins", (el) => el.child(this.countBadges(t, "st-nav-count-plugins", total))))
+        .children(g.items.map((item) => {
+          if (item.entry) {
+            const e = item.entry;
+            return this.navRow(t, item.id, e.id === page, e.label, null, e.label)
+              .pr(16)
+              .child(this.countBadges(t, `st-nav-count-${e.id}`, this.pluginCounts(e.id)))
+              .when(e.faded, (el) => el.opacity(FADE.inactive).tooltip("Off on every machine now. It leaves this list the next time Settings opens."));
+          }
+          const s = item.section;
           // A plugin page with no entry of its own (off everywhere) keeps All plugins selected.
           const on = s.id === this.section || (s.id === "plugins" && Boolean(page) && !listed);
-          const row = this.navRow(t, s.id, on, s.title, s.icon)
+          return this.navRow(t, s.id, on, s.title, s.icon)
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(RADIUS.sm).bg(t.accent)));
-          if (s.id !== "plugins") return [row];
-          return [row, ...entries.map((e) => this.navRow(t, `plugin:${e.id}`, e.id === page, e.label, null)
-            .when(e.faded, (el) => el.opacity(FADE.inactive).tooltip("Off on every machine now. It leaves this list the next time Settings opens."))
-          )];
         }))));
+  }
+
+  typesIntoFilter(e) {
+    const m = e.modifiers ?? {};
+    return !this.picking && this.handle.is_focused() && typeof e.key_char === "string" && e.key_char.length === 1 && e.key_char.trim() !== ""
+      && !m.control && !m.alt && !m.platform && !m.function;
   }
 
   render(cx) {
@@ -2750,17 +2846,25 @@ export default class Settings extends View {
           cx.notify();
           return;
         }
+        const navKeys = !this.picking && (this.handle.is_focused() || this.navFilterFocused);
         if (k === "escape") {
           if (this.picking) this.picking = null;
+          else if (this.navText() || this.navFilterFocused) this.clearNavFilter(cx);
           else return this.close();
           this.handle.focus();
-        } else if ((k === "up" || k === "down") && !this.picking && this.handle.is_focused()) {
+        } else if ((k === "up" || k === "down") && navKeys) {
           return this.step(k === "down" ? 1 : -1, cx);
+        } else if (this.typesIntoFilter(e)) {
+          // Typing while the nav has the keyboard filters it.
+          const query = this.navText() + e.key_char;
+          this.navFilter.set_value(query);
+          this.setNavQuery(query, cx);
+          this.navFilter.focus();
         } else return;
         cx.stop_propagation();
         cx.notify();
       })
-      .child(div()
+      .child(v_flex()
         .id("st-nav")
         .flex_none()
         .w(this.nav.width())
@@ -2769,8 +2873,8 @@ export default class Settings extends View {
         .border_r(1)
         .border_color(t.border)
         .bg(t.chrome)
-        .overflow_y_scrollbar()
-        .child(nav))
+        .child(this.navFilterRow(t))
+        .child(div().id("st-nav-list").flex_1().min_h(0).overflow_y_scrollbar().child(nav)))
       .child(
         // A bar that always shows: the pages are taller than the dialog and
         // people should see that they scroll.

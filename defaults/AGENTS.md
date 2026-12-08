@@ -3397,7 +3397,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is the person's call: an agent's session is refused, and asks the person to run it.
   Settings has a Plugins group: All plugins, then a page per plugin that is on for a
   reachable machine or has a problem or a new arrival (Scratch first; the set stays
-  fixed while Settings is open, and an entry that no longer qualifies fades).
+  fixed while Settings is open, and an entry that no longer qualifies fades). Each
+  plugin entry counts its problems (red) and what waits for a yes (amber), and the
+  Plugins heading sums them. The Filter row over the page list keeps the pages whose
+  title or plugin id matches; typing while the list has the keyboard goes there, Esc
+  clears it, and Up and Down walk only the pages it shows.
   All plugins shows four sections. Needs you, on every machine, each row with its
   machine: plugin problems (Open goes to the plugin's page on that machine),
   collection problems, sources that wait for trust (what each install adds, Trust and

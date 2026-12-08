@@ -1190,8 +1190,8 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     // A page with no entry of its own keeps All plugins selected.
     view.section = "plugin:quiet";
     nav = view.navList({}, false);
-    // A selected row carries the focus bar as one more child.
-    const selected = (id: string) => control(nav, id)!.items.length === 3;
+    // A selected row carries the focus bar as one more child; a plugin's row also has its badges.
+    const selected = (id: string) => control(nav, id)!.items.length === (id.startsWith("st-s-plugin:") ? 4 : 3);
     expect(selected("st-s-plugins")).toBe(true);
     view.section = "plugin:standup";
     nav = view.navList({}, false);
@@ -1200,6 +1200,115 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     const fresh = pluginsView();
     fresh.pluginData = view.pluginData;
     expect(fresh.pluginEntries().map((e) => e.id), "a new open takes the new set").toEqual(["scratch"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("the nav filter keeps the pages whose title or plugin id matches, and a group with none goes", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([
+    pluginRow({ name: "standup", enabled: true }),
+    pluginRow({ name: "graveyard", enabled: true }),
+    pluginRow({ name: "scratch", origin: "mine", enabled: true }),
+  ], undefined, machines);
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const ids = (tree: Rendered) => [...renderedItems(tree)].filter((i): i is Rendered => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-s-")).map((r) => r.id);
+    const groups = (tree: Rendered) => [...renderedItems(tree)].filter((i): i is Rendered => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-g-")).map((r) => r.id);
+
+    view.setNavQuery("grave", plainCx);
+    let nav = view.navList({}, false);
+    expect(ids(nav), "a plugin matches by its id").toEqual(["st-s-plugin:graveyard"]);
+    expect(groups(nav), "groups with no match go, heading and all").toEqual(["st-g-plugins"]);
+
+    view.setNavQuery("PLUG", plainCx);
+    expect(ids(view.navList({}, false)), "case does not matter; All plugins matches by its title").toEqual(["st-s-plugins"]);
+
+    view.setNavQuery("look", plainCx);
+    expect(ids(view.navList({}, false))).toEqual(["st-s-look"]);
+
+    view.setNavQuery("zzz", plainCx);
+    nav = view.navList({}, false);
+    expect(ids(nav)).toEqual([]);
+    expect(texts(nav)).toContain("No page matches.");
+
+    view.setNavQuery("", plainCx);
+    expect(ids(view.navList({}, false))).toContain("st-s-plugin:standup");
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("Up and Down walk only the pages the filter shows", async () => {
+  pluginLists([pluginRow({ name: "standup", enabled: true }), pluginRow({ name: "scratch", origin: "mine", enabled: true })]);
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    Object.assign(view, { setup: {}, config: {}, configMachine: "local" });
+    const cx = { ...plainCx, stop_propagation: () => {} };
+    view.section = "look";
+    view.setNavQuery("al", cx);
+    const shown = view.navIds();
+    expect(shown, "Alerts by its title, All plugins by its title").toEqual(["alerts", "plugins"]);
+    view.step(1, cx);
+    expect(view.section, "from a hidden page, Down goes to the first shown one").toBe(shown[0]);
+    view.step(100, cx);
+    expect(view.section, "and stops at the last").toBe(shown[shown.length - 1]);
+    view.setNavQuery("stand", cx);
+    view.section = "look";
+    view.step(-1, cx);
+    expect(view.section, "Up from a hidden page goes to the last shown one").toBe("plugin:standup");
+  } finally {
+    daemonAnswers = {};
+  }
+});
+
+test("a letter typed while the nav has the keyboard goes to the filter; a chord or a named key does not", () => {
+  const view = new Settings();
+  let focused = true;
+  Object.assign(view, { picking: null, handle: { is_focused: () => focused, focus: () => {} } });
+  const key = (key_char: string | undefined, modifiers: any = {}) => view.typesIntoFilter({ key: key_char ?? "escape", keystroke: key_char ?? "escape", key_char, modifiers });
+  expect(key("g")).toBe(true);
+  expect(key("G", { shift: true })).toBe(true);
+  expect(key("s", { platform: true }), "Cmd+S stays a shortcut").toBe(false);
+  expect(key("k", { control: true })).toBe(false);
+  expect(key(" "), "Space is not a filter").toBe(false);
+  expect(key(undefined)).toBe(false);
+  focused = false;
+  expect(key("g"), "a field or switch with the keyboard keeps its keys").toBe(false);
+});
+
+test("a plugin's nav entry counts its problems and what waits, and the Plugins heading sums them", async () => {
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
+  pluginLists([
+    pluginRow({ name: "standup", enabled: true, problems: [{ kind: "plugin_yaml", message: "a" }] }),
+    pluginRow({ name: "standup", machine: "box", enabled: false, problems: [{ kind: "job", message: "b", piece: "workflow:x" }] }),
+    pluginRow({ name: "fresh", machine: "box", enabled: false, new: true }),
+    pluginRow({ name: "fresh", enabled: true }),
+    pluginRow({ name: "both", enabled: false, new: true, problems: [{ kind: "plugin_yaml", message: "c" }] }),
+  ], undefined, machines);
+  daemonAnswers["plugin_job.list"] = { ok: true, result: { jobs: [jobRow({ plugin: "fresh", on: false, new: true }), jobRow({ plugin: "fresh", machine: "box", on: true, new: true })], machines } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    expect(view.pluginCounts("standup")).toEqual({ problems: 2, waiting: 0 });
+    expect(view.pluginCounts("fresh"), "a new copy that is off and a new job that is off").toEqual({ problems: 0, waiting: 2 });
+    expect(view.pluginCounts("both"), "a new copy with a problem counts as the problem").toEqual({ problems: 1, waiting: 0 });
+    const nav = view.navList({}, false);
+    expect(texts(control(nav, "st-nav-count-standup-problems")!)).toEqual(["2"]);
+    expect(control(nav, "st-nav-count-standup-waiting")).toBeUndefined();
+    expect(texts(control(nav, "st-nav-count-fresh-waiting")!)).toEqual(["2"]);
+    expect(texts(control(nav, "st-nav-count-plugins-problems")!)).toEqual(["3"]);
+    expect(texts(control(nav, "st-nav-count-plugins-waiting")!)).toEqual(["2"]);
   } finally {
     record = false;
     daemonAnswers = {};
