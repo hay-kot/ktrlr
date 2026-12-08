@@ -661,21 +661,37 @@ fn clip_words(text: &str, max: usize) -> String {
     }
 }
 
-/// Every session's conversation runtime on this machine, under the state lock.
+/// One conversation: a session's main agent (`terminal` None), or an agent terminal opened beside it, by name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ConvKey {
+    session: String,
+    terminal: Option<String>,
+}
+
+impl ConvKey {
+    pub(crate) fn main(session: &str) -> ConvKey {
+        ConvKey { session: session.to_owned(), terminal: None }
+    }
+}
+
+/// Every conversation runtime on this machine, under the state lock.
 #[derive(Default)]
 pub struct Conversations {
-    by_session: BTreeMap<String, Conversation>,
+    by_key: BTreeMap<ConvKey, Conversation>,
 }
 
 impl Conversations {
     /// The status a session in the conversation view shows, as an agent terminal's status word.
     pub(crate) fn session_status(&self, session: &str) -> Option<&'static str> {
-        self.by_session.get(session).and_then(|c| c.status.session_status())
+        self.by_key.get(&ConvKey::main(session)).and_then(|c| c.status.session_status())
     }
 
     pub(crate) fn forget(&mut self, session: &str) {
-        if let Some(conversation) = self.by_session.remove(session) {
-            stop_process(conversation.process);
+        let keys: Vec<ConvKey> = self.by_key.keys().filter(|k| k.session == session).cloned().collect();
+        for key in keys {
+            if let Some(conversation) = self.by_key.remove(&key) {
+                stop_process(conversation.process);
+            }
         }
     }
 }
@@ -709,17 +725,17 @@ fn pi_sessions_dir(inner: &Inner) -> Option<PathBuf> {
 
 /// The conversation entry of a session, remembering which agent it runs.
 fn entry<'a>(state: &'a mut State, session: &str, agent: Agent) -> &'a mut Conversation {
-    let conversation = state.conversations.by_session.entry(session.to_owned()).or_default();
+    let conversation = state.conversations.by_key.entry(ConvKey::main(session)).or_default();
     conversation.agent = Some(agent);
     conversation
 }
 
 fn agent_word(state: &State, session: &str) -> &'static str {
-    state.conversations.by_session.get(session).and_then(|c| c.agent).map_or("", Agent::as_str)
+    state.conversations.by_key.get(&ConvKey::main(session)).and_then(|c| c.agent).map_or("", Agent::as_str)
 }
 
 fn view_of(state: &State, session: &Session, agent: &str, with_items: bool) -> ConversationView {
-    let conversation = state.conversations.by_session.get(&session.id);
+    let conversation = state.conversations.by_key.get(&ConvKey::main(&session.id));
     let settings = settings_of(session);
     ConversationView {
         session: session.id.clone(),
@@ -755,7 +771,7 @@ fn publish_item(state: &mut State, session: &str, item: &Item) {
 /// Reads the conversation's earlier turns into the session's conversation, once: claude's from its transcript file;
 /// codex's come with `thread/resume`, so its process starts now.
 fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> Result<(), RpcError> {
-    if inner.state().conversations.by_session.get(&session.id).is_some_and(|c| c.loaded) {
+    if inner.state().conversations.by_key.get(&ConvKey::main(&session.id)).is_some_and(|c| c.loaded) {
         return Ok(());
     }
     if agent == Agent::Codex {
@@ -786,7 +802,7 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
 /// their own history files, codex's from a short-lived `codex app-server` asked `thread/read`. A codex conversation the
 /// view opened already holds them from `thread/resume`.
 fn read_history(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) {
-    if inner.state().conversations.by_session.get(&session.id).is_some_and(|c| c.history_read || (agent == Agent::Codex && c.loaded)) {
+    if inner.state().conversations.by_key.get(&ConvKey::main(&session.id)).is_some_and(|c| c.history_read || (agent == Agent::Codex && c.loaded)) {
         return;
     }
     let mut transcript = Transcript::default();
@@ -942,8 +958,11 @@ fn stop_hook_conflict(conversation: &Conversation, session: &str, change: &str, 
     Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {session} is waiting on a Stop hook, and {change} ends its claude process, which ends the hook before it can wake the agent")).hint(hint))
 }
 
+/// Whether the session's main agent terminal is in a turn. Another agent working beside it does not count: the switch
+/// leaves that one running.
 fn agent_terminal_working(state: &State, session: &Session) -> bool {
-    agent_sessions::view(state, session).terminals.iter().any(|t| t.role == Role::Agent && t.status.as_deref() == Some("working"))
+    let Some(main) = state.live.terminals.get(&session.id).and_then(|ts| agent_sessions::main_agent(ts)).map(|t| t.address.clone()) else { return false };
+    agent_sessions::view(state, session).terminals.iter().any(|t| t.address == main && t.status.as_deref() == Some("working"))
 }
 
 fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationView, RpcError> {
@@ -980,7 +999,7 @@ fn to_conversation(inner: &Arc<Inner>, session: Session, command: &str, agent: A
         Agent::Pi => pi_sessions_dir(inner).and_then(|dir| pi::newest_session(&dir, &session.path, created(&session))),
     });
     let mode = id.as_deref().and_then(|id| history_mode(inner, &session, agent, id)).or_else(|| mode_of(&session).map(str::to_owned)).or_else(|| agent.command_mode(command));
-    let known_models = inner.state().conversations.by_session.get(&session.id).map(|c| c.models.clone()).unwrap_or_default();
+    let known_models = inner.state().conversations.by_key.get(&ConvKey::main(&session.id)).map(|c| c.models.clone()).unwrap_or_default();
     let (history_model, history_effort) = id.as_deref().map_or((None, None), |id| history_choice(inner, &session, agent, id, &known_models));
     let (command_model, command_effort) = agent.command_choice(command);
     let settings = settings_of(&session);
@@ -999,7 +1018,9 @@ fn to_conversation(inner: &Arc<Inner>, session: Session, command: &str, agent: A
         }
     })?;
     let session = resolve(&inner.state(), &session.id)?;
-    for terminal in agent_sessions::live_terminals(inner, &session).iter().filter(|t| t.labels.get(sessions::view::ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
+    // Only the main agent's terminal: an agent opened beside it keeps running in its own terminal.
+    let live = agent_sessions::live_terminals(inner, &session);
+    if let Some(terminal) = agent_sessions::main_agent(&live) {
         if let Err(e) = inner.terminals.kill(&terminal.address)
             && e.kind() != ErrorKind::NotFound
         {
@@ -1201,7 +1222,7 @@ pub(crate) fn delete_attachments(inner: &Inner, session: &str) {
 /// session's, `conversation/<id>`, and the turn is the count of messages sent so far.
 pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, text: &str, options: &SendText) -> Result<Option<SentOut>, RpcError> {
     let Some(session) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
-    let status = |state: &State| state.conversations.by_session.get(&session.id).map_or(ConversationStatus::Stopped, |c| c.status);
+    let status = |state: &State| state.conversations.by_key.get(&ConvKey::main(&session.id)).map_or(ConversationStatus::Stopped, |c| c.status);
     let before = status(&inner.state());
     if before == ConversationStatus::Blocked && !options.force {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is waiting on an approval; nothing sent", session.id)).hint("answer it in the conversation view, or pass force"));
@@ -1248,7 +1269,7 @@ fn agent_in_view(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) ->
 }
 
 fn sent_to(state: &State, session: &Session) -> SentOut {
-    let conversation = state.conversations.by_session.get(&session.id);
+    let conversation = state.conversations.by_key.get(&ConvKey::main(&session.id));
     let turn = conversation.map_or(0, |c| c.transcript.items.iter().filter(|i| i.kind == ItemKind::User).count() as u64);
     let status = conversation.and_then(|c| c.status.session_status()).map(str::to_owned);
     SentOut { address: format!("conversation/{}", session.id), turn, status }
@@ -1476,7 +1497,7 @@ fn write_record(stdin: &Mutex<ChildStdin>, record: &Value) -> Result<(), RpcErro
 
 /// The running process's stdin, starting the process when none runs.
 fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> Result<Arc<Mutex<ChildStdin>>, RpcError> {
-    if let Some(stdin) = inner.state().conversations.by_session.get(&session.id).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
+    if let Some(stdin) = inner.state().conversations.by_key.get(&ConvKey::main(&session.id)).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
         return Ok(stdin);
     }
     let settings = settings_of(session);
@@ -1583,7 +1604,7 @@ fn read_stdout(inner: &Arc<Inner>, session_id: &str, generation: u64, stdout: im
     }
     let status = lock(child).wait();
     let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_session.get_mut(session_id).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(&ConvKey::main(session_id)).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     conversation.process = None;
     conversation.driver = None;
     conversation.asking.clear();
@@ -1602,7 +1623,7 @@ fn read_stdout(inner: &Arc<Inner>, session_id: &str, generation: u64, stdout: im
 
 fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) {
     let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_session.get_mut(session_id).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(&ConvKey::main(session_id)).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let Some(driver) = conversation.driver.as_mut() else { return };
     let claude = matches!(driver, Driver::Claude(_));
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
@@ -1731,7 +1752,7 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
 /// Sends the streaming items the throttle held back, once their window is over.
 fn flush_unsent(inner: &Arc<Inner>, session_id: &str) {
     let mut state = inner.state();
-    let Some(conversation) = state.conversations.by_session.get_mut(session_id) else { return };
+    let Some(conversation) = state.conversations.by_key.get_mut(&ConvKey::main(session_id)) else { return };
     conversation.flush_due = false;
     let now = Instant::now();
     let items: Vec<Item> = std::mem::take(&mut conversation.unsent).iter().filter_map(|id| conversation.transcript.get(id)).cloned().collect();
@@ -1759,7 +1780,7 @@ fn stop_process(process: Option<Process>) {
 
 fn image(inner: &Arc<Inner>, input: ConversationImageIn) -> Result<ConversationImage, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
-    let source = inner.state().conversations.by_session.get(&session.id).and_then(|c| c.transcript.images.source(&input.image));
+    let source = inner.state().conversations.by_key.get(&ConvKey::main(&session.id)).and_then(|c| c.transcript.images.source(&input.image));
     let source = source.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no image {} in this conversation", input.image)))?;
     let (media_type, data) = source.read().map_err(|e| RpcError::new(ErrorKind::NotFound, e))?;
     Ok(ConversationImage { session: session.id, machine: session.machine, image: input.image, media_type, data })

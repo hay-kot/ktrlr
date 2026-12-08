@@ -1761,7 +1761,9 @@ thread id itself: a session that has none gets the one codex names on the first
 message. codex keeps the session's `--ask-for-approval` and `--sandbox` flags.
 pi runs its tools without asking, so a pi conversation has no Allow and
 Decline, and an extension's dialogs are cancelled. Only one of the two runs at
-a time.
+a time. The switch moves the session's own agent (its terminal carries
+`ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
+<session> agent`) keeps running in its terminal and does not hold the switch.
 
 The conversation runs the agent's own official CLI under the person's own
 login, as the terminal does, and reads only that CLI's output: claude's

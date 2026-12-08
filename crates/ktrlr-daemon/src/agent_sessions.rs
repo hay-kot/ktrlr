@@ -22,7 +22,7 @@ use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut,
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
 use serde_json::Value;
-use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
+use sessions::view::{AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, State as SessionState, discover, git, worktree};
 
@@ -133,6 +133,16 @@ pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> Sessi
 
 fn is_live(t: &Terminal) -> bool {
     t.state.is_empty() || t.state == "live"
+}
+
+/// The session's main agent terminal among `terminals`: the live one labelled main, else (started before the label)
+/// the first live agent terminal with no slot label. An extra agent is never the main one, even once the main one
+/// has closed.
+pub(crate) fn main_agent(terminals: &[Terminal]) -> Option<&Terminal> {
+    let agents = || terminals.iter().filter(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
+    agents()
+        .find(|t| t.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == MAIN_AGENT_SLOT))
+        .or_else(|| agents().find(|t| !t.labels.contains_key(AGENT_SLOT_LABEL)))
 }
 
 fn has_live(terminals: Option<&Vec<Terminal>>) -> bool {
@@ -595,6 +605,10 @@ pub(crate) fn run_spec(inner: &Inner, session: &Session, token: Option<&str>, na
         (SEEN_LABEL, "0".to_owned()),
     ];
     spec.labels = labels.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    // The caller that opens an agent beside the main one relabels it extra (`open`).
+    if role == Role::Agent {
+        spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), MAIN_AGENT_SLOT.to_owned());
+    }
     spec
 }
 
@@ -977,6 +991,10 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         None
     };
     let mut spec = run_spec(inner, &active, token.as_deref(), &name, role, argv);
+    // A second agent is an extra: the main one runs, or shows its conversation and has no terminal.
+    if role == Role::Agent && (main_agent(&taken).is_some() || AgentView::of(&session.props) == AgentView::Conversation) {
+        spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
+    }
     if let Some(tab) = &input.tab {
         spec.labels.insert("ktrlr.tab".into(), tab.clone());
     }

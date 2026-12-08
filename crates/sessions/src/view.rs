@@ -18,6 +18,11 @@ pub const TAB_LABEL: &str = "ktrlr.tab";
 pub const ROLE_LABEL: &str = "ktrlr.role";
 /// The last turn a person looked at (docs/labels.md).
 pub const SEEN_LABEL: &str = "ktrlr.seen";
+/// On an agent terminal: `main` for the session's own agent, `extra` for another agent opened beside it. A terminal
+/// started before the label has none.
+pub const AGENT_SLOT_LABEL: &str = "ktrlr.agent_slot";
+pub const MAIN_AGENT_SLOT: &str = "main";
+pub const EXTRA_AGENT_SLOT: &str = "extra";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

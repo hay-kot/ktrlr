@@ -7,7 +7,7 @@ use ktrlr_ops::agent::conversation::{ConversationStatus, Item, ItemKind, ToolSta
 use ktrlr_ops::agent::sessions::SessionReadOut;
 use ktrlr_proto::RpcError;
 
-use super::{Agent, agent_command, agent_in_view, agent_name, read_history, tool_step};
+use super::{Agent, ConvKey, agent_command, agent_in_view, agent_name, read_history, tool_step};
 use crate::Inner;
 
 /// A tool's output shows this many of its last lines, as a TUI shows a folded result.
@@ -23,7 +23,7 @@ pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, 
     let Some(agent) = Agent::of(&session, &command) else { return Ok(None) };
     read_history(inner, &session, &command, agent);
     let state = inner.state();
-    let conversation = state.conversations.by_session.get(&session.id);
+    let conversation = state.conversations.by_key.get(&ConvKey::main(&session.id));
     let items = conversation.map_or(&[][..], |c| &c.transcript.items[..]);
     let status = conversation.map(|c| c.status).unwrap_or_default();
     let activity = conversation.and_then(|c| c.activity.as_deref());

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Moving a session's agent to the conversation view no longer closes a second agent opened beside it in the same session. Only the session's own agent moves, and a busy second agent no longer holds the switch.
+
 ## [0.1.180] - 2026-12-08
 
 ### Drive

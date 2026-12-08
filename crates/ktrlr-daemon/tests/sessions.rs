@@ -9355,6 +9355,55 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
 }
 
+#[test]
+fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("two");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create(&mut conn, json!({"name": "two", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let slots = |h: &Harness| {
+        let mut slots: Vec<(String, String)> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").map(|t| (t.labels["ktrlr.terminal"].clone(), t.labels["ktrlr.agent_slot"].clone())).collect();
+        slots.sort();
+        slots
+    };
+    assert_eq!(slots(&h), [("claude".into(), "main".into()), ("claude-2".into(), "extra".into())]);
+
+    // The extra agent is in a turn; that does not hold the main one's switch.
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    let extra = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.terminal"] == "claude-2").unwrap();
+    let status = Status { state: "working".into(), ..Status::default() };
+    h.fake.core.lock().unwrap().terminals.get_mut(&extra.address).unwrap().status = Some(status.clone());
+    h.changes.send(vec![Change::Event(Event { seq: 1, terminal: extra.address.clone(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })]).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let shown = conn.call("session.show", json!({"session": id})).unwrap();
+        if shown["terminals"].as_array().unwrap().iter().any(|t| t["name"] == "claude-2" && t["status"] == "working") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "claude-2 never shows working: {shown}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!(switched["view"], "conversation", "{switched}");
+    assert_eq!(slots(&h), [("claude-2".into(), "extra".into())], "only the main agent's terminal closed");
+
+    // With the main agent in its conversation view, another agent is an extra too, never the main one.
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    assert_eq!(slots(&h), [("claude".into(), "extra".into()), ("claude-2".into(), "extra".into())]);
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    assert!(slots(&h).contains(&("claude".into(), "main".into())), "the main agent came back: {:?}", slots(&h));
+    assert_eq!(slots(&h).len(), 3, "both extras kept running: {:?}", slots(&h));
+}
+
 /// A `claude` with an `asyncRewake` Stop hook, as claude 2.1.339 streams it with `--include-hook-events`: it answers
 /// the message, starts the hook and ends the turn; once `$0.rewake` exists the hook exits 2 and claude starts a turn by itself, which
 /// ends once `$0.finish` exists.
