@@ -177,9 +177,16 @@ fn good_plugin(collection_path: &Path, collection: &str, own: bool, entry: &Entr
             Ok(folder) => match manifest::read(&folder) {
                 Ok(manifest) => {
                     if let Some(manifest) = &manifest {
-                        let (provides, problems) = provides::read(manifest);
-                        plugin.provides = provides;
+                        let (mut provides, problems) = provides::read(manifest);
                         plugin.problems.extend(problems);
+                        provides.bin.retain(|entry| match runnable(&folder.join(entry)) {
+                            Ok(()) => true,
+                            Err(why) => {
+                                plugin.problems.push(Problem::new(kind::PLUGIN_YAML, format!("{}: bin: {entry} {why}", crate::MANIFEST_FILE)));
+                                false
+                            }
+                        });
+                        plugin.provides = provides;
                     }
                     plugin.manifest = manifest;
                 }
@@ -190,6 +197,22 @@ fn good_plugin(collection_path: &Path, collection: &str, own: bool, entry: &Entr
     }
     plugin.loadable = !plugin.problems.iter().any(Problem::blocks);
     plugin
+}
+
+/// Whether `path` is a file a process can run.
+fn runnable(path: &Path) -> Result<(), &'static str> {
+    let meta = std::fs::metadata(path).map_err(|_| "is not a file in the plugin's folder")?;
+    if !meta.is_file() {
+        return Err("is not a file");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err("is not executable: chmod +x it");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -265,11 +288,38 @@ mod tests {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
             std::fs::write(dir.path().join(folder).join("plugin.yaml"), manifest).unwrap();
         }
+        runnable_file(&dir.path().join("fine/bin/x"));
         let registry = scan(&[source(dir.path(), "schema: 1\nname: c\nplugins:\n  - {name: broken, folder: broken, description: d}\n  - {name: fine, folder: fine, description: d}\n")]);
         let broken = plugin(&registry, "c", "broken");
         assert_eq!((kinds(broken), broken.loadable, broken.manifest.clone()), (vec!["plugin_yaml"], true, None));
         let fine = plugin(&registry, "c", "fine");
         assert_eq!((fine.problems.len(), fine.manifest.as_ref().map(|m| m["bin"].clone())), (0, Some(serde_json::json!(["bin/x"]))));
+    }
+
+    fn runnable_file(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_bin_entry_that_is_not_a_runnable_file_is_a_problem_and_the_others_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("p")).unwrap();
+        std::fs::write(dir.path().join("p/plugin.yaml"), "bin: [bin/ok, bin/gone, bin/plain]\n").unwrap();
+        runnable_file(&dir.path().join("p/bin/ok"));
+        std::fs::write(dir.path().join("p/bin/plain"), "x").unwrap();
+        let registry = scan(&[source(dir.path(), "schema: 1\nname: c\nplugins:\n  - {name: p, folder: p, description: d}\n")]);
+        let plugin = plugin(&registry, "c", "p");
+        let unix = cfg!(unix);
+        assert_eq!(plugin.provides.bin, if unix { vec!["bin/ok"] } else { vec!["bin/ok", "bin/plain"] });
+        assert!(plugin.loadable);
+        assert!(plugin.problems.iter().any(|problem| problem.message.contains("bin: bin/gone is not a file")), "{:?}", plugin.problems);
+        assert_eq!(plugin.problems.iter().any(|problem| problem.message.contains("bin/plain is not executable")), unix);
     }
 
     #[test]

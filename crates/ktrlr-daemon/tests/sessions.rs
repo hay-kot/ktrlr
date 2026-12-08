@@ -9869,6 +9869,86 @@ fn plugin_and_workspace_mcp_servers_and_skills_reach_every_agent_and_a_bad_one_s
     wait_until("the cross-plugin server to be unavailable", || problems_of(&mut conn, "printing:3d-printing").is_some_and(|p| p.iter().any(|p| p.contains("\"homelab:grafana\" is not available here"))));
 }
 
+fn executable(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// Slice 9's done-when: Hayden's feed and printing work as plugins. Feed brings `ktrl-feed` on PATH and the `agent-feed` skill;
+/// printing brings a 3D Printing workspace with its own SolidCraft server, its skills, and feed's skill and command.
+#[test]
+fn feed_and_printing_work_as_plugins_with_their_skills_servers_and_bin_on_path() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["feed", "printing"]);
+    let feed = team.join("feed");
+    executable(&feed.join("bin/ktrl-feed"), "#!/bin/sh\necho '[{\"id\": \"c1\", \"title\": \"Card from ktrl-feed\"}]'\n");
+    executable(&feed.join("bin/helper"), "#!/bin/sh\n");
+    std::fs::create_dir_all(feed.join("skills/agent-feed")).unwrap();
+    std::fs::write(feed.join("skills/agent-feed/SKILL.md"), "---\ndescription: Post cards with ktrl-feed.\n---\n").unwrap();
+    std::fs::write(feed.join("plugin.yaml"), "schema: 1\nbin: [bin/ktrl-feed]\ninboxes:\n  - { key: cards, title: Cards }\n").unwrap();
+    std::fs::write(
+        feed.join("workflows/cards.yaml"),
+        "name: Cards\nnodes:\n  - id: source\n    type: exec\n    command: ktrl-feed\n    timeout: 5s\n  - { id: cards, type: deliver, inbox: $inbox.cards }\nwires:\n  - { from: source, to: cards }\n",
+    )
+    .unwrap();
+
+    let printing = team.join("printing");
+    let workspace = printing.join("workspaces/3d-printing");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("agent-workspace.yaml"),
+        "version: 6\nname: 3D Printing\ncommand: claude\nmcps: [solidcraft]\nmcp_servers:\n  solidcraft:\n    command: uvx\n    args: [solidcraft@0.53.0, mcp, --compact, --allow-path, \"${KTRLR_WORKSPACE_PATH}\"]\nskills: [solidcraft, feed:agent-feed]\n",
+    )
+    .unwrap();
+    std::fs::write(printing.join("skills.yml"), "version: 1\npackages:\n  solidcraft:\n    include: [\"solidcraft-*\"]\n").unwrap();
+    for skill in ["solidcraft-modeling", "solidcraft-editing"] {
+        std::fs::create_dir_all(printing.join("skills").join(skill)).unwrap();
+        std::fs::write(printing.join("skills").join(skill).join("SKILL.md"), format!("---\ndescription: {skill}\n---\n")).unwrap();
+    }
+
+    // Feed's workflow runs ktrl-feed by its bare name.
+    wait_until("feed's workflow to load", || job_row_maybe(&mut conn, "workflow:feed:cards").is_some());
+    conn.call("plugin_job.set", json!({"job": "workflow:feed:cards", "on": true})).unwrap();
+    let cards = || -> Option<String> {
+        let (inboxes, _) = inbox_rows(&mut h.conn());
+        inboxes.iter().find(|row| row["title"] == "Cards").map(|row| row["id"].as_str().unwrap().to_owned())
+    };
+    wait_until("feed's Cards inbox", || cards().is_some());
+    let cards = cards().unwrap();
+    wait_until("ktrl-feed to run from PATH", || item_titles(&mut conn, &cards).contains(&"Card from ktrl-feed".to_owned()));
+    let links = h.paths.data_home.join("plugin-bin/feed");
+    assert_eq!(std::fs::read_link(links.join("ktrl-feed")).unwrap(), feed.join("bin/ktrl-feed"));
+    assert!(!links.join("helper").exists(), "only listed files go on PATH");
+
+    // A chat in printing's workspace gets its skills, its own server and feed's command.
+    conn.call("session.create", json!({"name": "Print a bracket", "workspace": "local/workspace/printing:3d-printing"})).unwrap();
+    for skill in ["agent-feed", "solidcraft-editing", "solidcraft-modeling"] {
+        assert!(workspace.join(".claude/skills").join(skill).join("SKILL.md").is_file(), "{skill}");
+    }
+    let mcp = std::fs::read_to_string(workspace.join(".mcp.json")).unwrap();
+    assert!(mcp.contains("solidcraft@0.53.0") && mcp.contains("${KTRLR_WORKSPACE_PATH}"), "{mcp}");
+    let agent = chat_terminals(&h).into_iter().last().expect("the chat's agent terminal");
+    let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
+    let path = env.get("PATH").expect("the chat's PATH");
+    assert!(std::env::split_paths(path).next() == Some(links.clone()), "feed's links come first on PATH: {path}");
+    assert_eq!(std::fs::canonicalize(&env["KTRLR_WORKSPACE_PATH"]).unwrap(), std::fs::canonicalize(&workspace).unwrap());
+    for file in files_under(&printing) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(!text.contains(&h.dir.path().to_string_lossy().into_owned()), "{} holds a machine path", file.display());
+    }
+
+    // Dropping the entry takes the command off PATH at the next start.
+    std::fs::write(feed.join("plugin.yaml"), "schema: 1\ninboxes:\n  - { key: cards, title: Cards }\n").unwrap();
+    wait_until("the bin list to reload", || {
+        let shown = conn.call("plugin.show", json!({"plugin": "feed"})).unwrap();
+        shown["manifest"].get("bin").is_none()
+    });
+    conn.call("workflow.refresh", json!({"inbox": cards})).unwrap();
+    wait_until("the links folder to go", || !links.exists());
+}
+
 /// A home shaped like a real one from before plugins: a root with two workspaces and `external-workspaces.yml` listing an
 /// orchestrator folder and two folders both named `gtm`, with chats, a schedule's state, tags and memories kept under their paths.
 struct OldHome {

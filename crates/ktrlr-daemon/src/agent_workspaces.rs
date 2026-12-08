@@ -85,6 +85,9 @@ pub(crate) struct Workspaces {
     shipped: Vec<RenderedSkill>,
     /// This machine's `ktrl`, for the `ktrl` MCP server a workspace can enable. Unset: the server is not offered.
     ktrl: Option<PathBuf>,
+    /// The other plugins whose skills each workspace takes (`<plugin>:<name>`), by key. Its own lock, held for no other: chats
+    /// read it at spawn to put those plugins' `bin` on PATH.
+    skill_plugins: Mutex<BTreeMap<String, Vec<String>>>,
     /// Set at start (a new daemon is often a new version) and when the Ktrlr workspace was just seeded: the next read
     /// regenerates every workspace that enables a shipped package, so their installed skills match this build.
     refresh_shipped: AtomicBool,
@@ -130,6 +133,7 @@ impl Workspaces {
             shipped: crate::skills::shipped_skills(&Catalog::all(), config_home),
             ktrl: std::env::current_exe().ok(),
             refresh_shipped: AtomicBool::new(true),
+            skill_plugins: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -323,6 +327,7 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
         service.rows.clone_from(&all);
         let server_problems = service.store.as_ref().map(Store::plugin_server_problems).unwrap_or_default();
         let skill_problems = service.store.as_ref().map(Store::plugin_skill_problems).unwrap_or_default();
+        *lock(&ws.skill_plugins) = service.store.as_ref().map(skill_plugins_of).unwrap_or_default();
         (all, changed, server_problems, skill_problems)
     };
     crate::plugins::set_piece_problems(inner, ::workspaces::store::MCP_PIECE, server_problems);
@@ -341,6 +346,25 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     }
     // A schedule edit, a root change and a `schedules` switch all pass through here, so the scheduler reads them at once.
     crate::scheduler::wake(inner);
+}
+
+fn skill_plugins_of(store: &Store) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for status in store.statuses() {
+        let Some(workspace) = &status.workspace else { continue };
+        let mut plugins: Vec<String> = workspace.skills.iter().filter_map(|name| name.split_once(':')).map(|(plugin, _)| plugin.to_owned()).filter(|plugin| plugin != "ktrlr" && Some(plugin) != status.plugin.as_ref()).collect();
+        plugins.sort();
+        plugins.dedup();
+        if !plugins.is_empty() {
+            out.insert(status.dir.clone(), plugins);
+        }
+    }
+    out
+}
+
+/// The other plugins whose skills the workspace `key` takes.
+pub(crate) fn skill_plugins(inner: &Inner, key: &str) -> Vec<String> {
+    lock(&inner.workspaces.skill_plugins).get(key).cloned().unwrap_or_default()
 }
 
 /// Regenerates each workspace that enables a shipped package, so its installed `ktrlr-*` skills are this build's.

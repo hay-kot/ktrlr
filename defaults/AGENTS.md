@@ -3493,6 +3493,15 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   and the workspace shows why. A plugin whose `skills.yml` does not load has a
   problem (piece `skills:skills.yml`), and so do the workspaces that use it.
   `ktrl workspace library` lists plugin packages as `<plugin>:<package>`.
+- **Commands of plugins.** `bin: [bin/ktrl-feed]` in a `plugin.yaml` lists files in
+  the plugin's folder to put on PATH (each must be executable; a missing or plain
+  one is a `plugin_yaml` problem, and two entries may not share a file name). The
+  plugin's exec nodes, the chats in its workspaces and the chats of any workspace
+  that takes one of its skills (`skills: [feed:agent-feed]`) find them by name. Only
+  the listed files go on PATH: the daemon keeps a folder of links,
+  `plugin-bin/<plugin>/` in its data folder, in step with the list at each start
+  (on Windows the entries' own folders go on PATH). Its tool state belongs in
+  `$KTRLR_PLUGIN_STATE`, never in the plugin's folder.
 - **Ktrlr Cloud** is a web app that shares Drive documents. The hub signs in once
   and pushes every machine's documents; other machines need no token.
   `ktrl cloud login --url https://cloud.example.com` reads an API token with scope

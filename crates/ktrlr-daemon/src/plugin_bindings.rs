@@ -173,6 +173,61 @@ pub(crate) fn state_folder(inner: &Inner, plugin: &str) -> PathBuf {
     inner.options.paths.data_home.join("plugin-state").join(plugin)
 }
 
+/// The folders that put a plugin's `bin` entries on PATH. On Unix that is one folder of links, `<data_home>/plugin-bin/<plugin>/`,
+/// brought in step with the list each time a process of the plugin starts, so a file next to a listed one stays off PATH. Windows
+/// has no links an ordinary user may make, so there it is the entries' own folders.
+fn bin_dirs(inner: &Inner, plugin: &Bindable) -> Vec<PathBuf> {
+    let links = inner.options.paths.data_home.join("plugin-bin").join(&plugin.name);
+    if plugin.provides.bin.is_empty() {
+        let _ = std::fs::remove_dir_all(&links);
+        return Vec::new();
+    }
+    if cfg!(windows) {
+        let mut dirs: Vec<PathBuf> = plugin.provides.bin.iter().filter_map(|entry| plugin.folder.join(entry).parent().map(PathBuf::from)).collect();
+        dirs.dedup();
+        return dirs;
+    }
+    if let Err(e) = sync_links(&links, &plugin.folder, &plugin.provides.bin) {
+        tracing::warn!(error = %e, plugin = %plugin.name, "cannot link the plugin's bin entries");
+    }
+    vec![links]
+}
+
+#[cfg(unix)]
+fn sync_links(links: &std::path::Path, folder: &std::path::Path, entries: &[String]) -> std::io::Result<()> {
+    std::fs::create_dir_all(links)?;
+    let wanted: BTreeMap<String, PathBuf> = entries.iter().map(|entry| (entry.rsplit('/').next().unwrap_or(entry).to_owned(), folder.join(entry))).collect();
+    for existing in std::fs::read_dir(links)?.flatten() {
+        let name = existing.file_name().to_string_lossy().into_owned();
+        let keep = wanted.get(&name).is_some_and(|target| std::fs::read_link(existing.path()).is_ok_and(|held| &held == target));
+        if !keep {
+            std::fs::remove_file(existing.path())?;
+        }
+    }
+    for (name, target) in &wanted {
+        let link = links.join(name);
+        if std::fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(target, &link)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_links(_: &std::path::Path, _: &std::path::Path, _: &[String]) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// `PATH` with `dirs` in front of the daemon's own, which the app set from the person's login shell.
+fn path_env(dirs: &[PathBuf]) -> Option<(String, String)> {
+    if dirs.is_empty() {
+        return None;
+    }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let joined = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(&current))).ok()?;
+    Some(("PATH".to_owned(), joined.to_string_lossy().into_owned()))
+}
+
 /// `alerts` is `ALERTS`, as env names take it.
 fn env_key(key: &str) -> String {
     key.to_ascii_uppercase()
@@ -204,6 +259,7 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
             _ => {}
         }
     }
+    env.extend(path_env(&bin_dirs(inner, &found)));
     let values = plugins::input_values(inner, plugin);
     for input in found.provides.inputs.values().filter(|input| input.kind != ::plugins::InputType::Secret) {
         let value = values.get(&input.key).filter(|value| input.kind.accepts(value)).or(input.default.as_ref());
@@ -393,8 +449,24 @@ pub fn handlers(router: &mut Router) {
 /// runs in, which a plugin's MCP server definitions refer to instead of a path. A session that is no workspace's chat gets nothing.
 pub(crate) fn session_env(inner: &Inner, session: &sessions::Session) -> Vec<(String, String)> {
     let Some(key) = session.workspace.as_deref() else { return Vec::new() };
-    let mut env = plugins::workspace_owner(inner, key).and_then(|plugin| process_env(inner, &plugin)).map(|(env, _)| env).unwrap_or_default();
+    let owner = plugins::workspace_owner(inner, key);
+    let mut env = owner.as_deref().and_then(|plugin| process_env(inner, plugin)).map(|(env, _)| env).unwrap_or_default();
     env.push(("KTRLR_WORKSPACE_PATH".to_owned(), session.path.clone()));
+    // A workspace that takes another plugin's skill gets that plugin's commands too: the skill is how the agent learns to run them.
+    let others = crate::agent_workspaces::skill_plugins(inner, key);
+    if !others.is_empty() {
+        let loaded = plugins::bindable(inner);
+        let mut dirs = Vec::new();
+        for name in owner.iter().chain(&others) {
+            if let Some(plugin) = loaded.iter().find(|plugin| &plugin.name == name && plugin.enabled) {
+                dirs.extend(bin_dirs(inner, plugin).into_iter().filter(|dir| !dirs.contains(dir)).collect::<Vec<_>>());
+            }
+        }
+        if let Some(path) = path_env(&dirs) {
+            env.retain(|(name, _)| name != "PATH");
+            env.push(path);
+        }
+    }
     env
 }
 

@@ -5264,6 +5264,11 @@ impl Plugins {
             }
             scratch.write_file("config/plugins/personal/ktrlr-plugins.yaml", &format!("schema: 1\nname: personal\nplugins:\n  - {{name: same, folder: same, description: {description}}}\n{extra}"));
             scratch.write_file("config/plugins/personal/same/plugin.yaml", &format!("schema: 1\nbin: [bin/{description}]\n"));
+            std::fs::create_dir_all(collection.join("same/bin")).unwrap();
+            let bin = format!("config/plugins/personal/same/bin/{description}");
+            scratch.write_file(&bin, "#!/bin/sh\n");
+            #[cfg(unix)]
+            std::fs::set_permissions(scratch.path(&bin), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         }
         machines.link(json!({}));
         Plugins { machines }

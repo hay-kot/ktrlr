@@ -157,6 +157,10 @@ fn each_broken_entry_shows_its_problem_on_that_entry_and_the_rest_keep_working()
         std::fs::create_dir_all(first.join(folder)).unwrap();
     }
     std::fs::write(first.join("good/plugin.yaml"), "schema: 1\nbin: [bin/x]\n").unwrap();
+    std::fs::create_dir_all(first.join("good/bin")).unwrap();
+    std::fs::write(first.join("good/bin/x"), "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(first.join("good/bin/x"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::write(first.join("brokenyaml/plugin.yaml"), "name: nope\n").unwrap();
     let locked = first.join("locked");
     std::fs::create_dir_all(&locked).unwrap();

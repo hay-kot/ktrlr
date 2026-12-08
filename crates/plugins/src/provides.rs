@@ -87,6 +87,8 @@ pub struct Provides {
     pub inputs: BTreeMap<String, Input>,
     pub inboxes: Vec<InboxSpec>,
     pub drive: Vec<DriveSpec>,
+    /// Executables in the plugin's folder (`bin/orc`) that its processes, and the chats of workspaces that use it, find on PATH.
+    pub bin: Vec<String>,
 }
 
 impl Provides {
@@ -169,6 +171,18 @@ fn drive(value: &Value, seen: &[String]) -> Result<DriveSpec, String> {
     Ok(DriveSpec { key, project, path })
 }
 
+fn bin(value: &Value, seen: &[String]) -> Result<String, String> {
+    let Some(entry) = text(Some(value)) else { return Err("bin: an entry is the path of a file in the plugin's folder, such as bin/tool".into()) };
+    if !relative_folder(&entry) {
+        return Err(format!("bin: {entry:?} is a path inside the plugin's folder, with no .. and no leading /"));
+    }
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    if let Some(held) = seen.iter().find(|held| name(held) == name(&entry)) {
+        return Err(format!("bin: {entry} and {held} both go on PATH as {}", name(&entry)));
+    }
+    Ok(entry)
+}
+
 fn list<'a>(manifest: &'a Value, section: &str, problems: &mut Vec<Problem>) -> &'a [Value] {
     match manifest.get(section) {
         None | Some(Value::Null) => &[],
@@ -202,6 +216,12 @@ pub fn read(manifest: &Value) -> (Provides, Vec<Problem>) {
         let seen: Vec<String> = provides.inboxes.iter().map(|inbox| inbox.key.clone()).collect();
         match inbox(value, &seen) {
             Ok(inbox) => provides.inboxes.push(inbox),
+            Err(message) => problems.push(problem(message)),
+        }
+    }
+    for value in list(manifest, "bin", &mut problems) {
+        match bin(value, &provides.bin) {
+            Ok(entry) => provides.bin.push(entry),
             Err(message) => problems.push(problem(message)),
         }
     }
@@ -255,9 +275,17 @@ mod tests {
     }
 
     #[test]
+    fn bin_entries_are_paths_inside_the_folder_with_one_name_each() {
+        let (provides, problems) = read_yaml("bin: [bin/orc, ../x, /abs, tools/orc, 3, bin/feed]\n");
+        assert_eq!(provides.bin, ["bin/orc", "bin/feed"]);
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems.iter().any(|problem| problem.contains("tools/orc and bin/orc both go on PATH as orc")), "{problems:?}");
+    }
+
+    #[test]
     fn sections_of_the_wrong_shape_are_problems() {
-        let (provides, problems) = read_yaml("inputs: [a]\ninboxes: { key: a }\ndrive: x\n");
+        let (provides, problems) = read_yaml("inputs: [a]\ninboxes: { key: a }\ndrive: x\nbin: bin/orc\n");
         assert_eq!(provides, Provides::default());
-        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert_eq!(problems.len(), 4, "{problems:?}");
     }
 }
