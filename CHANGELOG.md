@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.178] - 2026-12-08
+
 ### Memory
 
 #### Features
