@@ -126,6 +126,8 @@ pub(crate) struct InboxState {
     snapshots: BTreeMap<String, (String, Vec<Value>)>,
     /// Where each workflow file in force or refused was read from, by id.
     files: BTreeMap<String, WorkflowFile>,
+    /// The inbox each plugin's `plugin.yaml` keys are bound to on this machine, by plugin and key (`plugin_bindings`).
+    bound: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// One workflow file the loader read.
@@ -138,6 +140,24 @@ struct WorkflowFile {
     plugin: Option<String>,
     /// Ops may change it (`plugins::WorkflowFolder::writable`).
     writable: bool,
+    /// Read from a plugin's `workflows/`, not from the machine's own folder: its exec nodes start in the plugin's folder.
+    in_plugin: bool,
+}
+
+/// What an exec node's process gets from its workflow's plugin: env, and the folder it starts in unless the node names one.
+#[derive(Default)]
+struct PluginProcess {
+    env: Vec<(String, String)>,
+    cwd: Option<PathBuf>,
+}
+
+fn plugin_process(inner: &Inner, workflow: &str) -> PluginProcess {
+    let file = inner.state().inbox.files.get(workflow).map(|file| (file.plugin.clone(), file.in_plugin));
+    let Some((Some(plugin), in_plugin)) = file else { return PluginProcess::default() };
+    match crate::plugin_bindings::process_env(inner, &plugin) {
+        Some((env, folder)) => PluginProcess { env, cwd: in_plugin.then_some(folder) },
+        None => PluginProcess::default(),
+    }
 }
 
 impl InboxState {
@@ -166,6 +186,7 @@ impl InboxState {
             generations: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             files: BTreeMap::new(),
+            bound: BTreeMap::new(),
         }
     }
 
@@ -186,20 +207,27 @@ impl InboxState {
         self.store.has_folder(id).unwrap_or(false)
     }
 
-    /// The inbox on this machine a deliver node names, whether or not it exists. None when the node names another machine's.
-    fn local_target<'a>(deliver: &'a Deliver) -> Option<&'a str> {
+    /// The inbox on this machine a deliver node of `workflow` names, whether or not it exists: its id, or for `$inbox.<key>` the inbox
+    /// this machine bound the key of the workflow's plugin to. Err says why there is none here.
+    fn local_target(&self, workflow: &str, deliver: &Deliver) -> Result<String, String> {
+        if let Some(key) = deliver.binding() {
+            let Some(plugin) = self.files.get(workflow).and_then(|file| file.plugin.as_deref()) else {
+                return Err(format!("$inbox.{key} needs the workflow to belong to a plugin"));
+            };
+            return self.bound.get(plugin).and_then(|keys| keys.get(key)).cloned().ok_or_else(|| format!("plugin {plugin} binds no inbox {key} on this machine: declare it in plugin.yaml inboxes"));
+        }
         match deliver.target() {
-            (None | Some(LOCAL), id) => Some(id),
-            (Some(_), _) => None,
+            (None | Some(LOCAL), id) => Ok(id.to_owned()),
+            (Some(_), _) => Err("delivery to another machine comes later".to_owned()),
         }
     }
 
-    /// What is wrong with a deliver node, if anything.
-    fn deliver_error(&self, deliver: &Deliver) -> Option<String> {
-        match Self::local_target(deliver) {
-            None => Some("delivery to another machine comes later".to_owned()),
-            Some(id) if !self.has_inbox(id) => Some(format!("no inbox `{id}` on this machine")),
-            Some(_) => None,
+    /// What is wrong with a deliver node of `workflow`, if anything.
+    fn deliver_error(&self, workflow: &str, deliver: &Deliver) -> Option<String> {
+        match self.local_target(workflow, deliver) {
+            Err(error) => Some(error),
+            Ok(id) if !self.has_inbox(&id) => Some(format!("no inbox `{id}` on this machine")),
+            Ok(_) => None,
         }
     }
 
@@ -207,9 +235,30 @@ impl InboxState {
     fn delivering(&self, inbox: &str) -> Vec<String> {
         self.workflows
             .values()
-            .filter(|workflow| workflow.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Deliver(deliver) if Self::local_target(deliver) == Some(inbox))))
+            .filter(|workflow| workflow.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Deliver(deliver) if self.local_target(&workflow.id, deliver).as_deref() == Ok(inbox))))
             .map(|workflow| workflow.id.clone())
             .collect()
+    }
+
+    /// The deliver nodes a source reaches, each with the inbox it fills: None when the inbox is missing, unbound or on another machine.
+    fn deliveries(&self, workflow: &Workflow, source: &str) -> Vec<(String, Option<String>)> {
+        workflow
+            .deliveries_of(source)
+            .into_iter()
+            .filter_map(|node| match &node.kind {
+                NodeKind::Deliver(deliver) => Some((node.id.clone(), self.local_target(&workflow.id, deliver).ok().filter(|id| self.has_inbox(id)))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Replaces the inboxes this machine bound each plugin's keys to. True when that changed.
+    pub(crate) fn set_bound(&mut self, bound: BTreeMap<String, BTreeMap<String, String>>) -> bool {
+        if self.bound == bound {
+            return false;
+        }
+        self.bound = bound;
+        true
     }
 }
 
@@ -381,6 +430,33 @@ fn create_inbox(inner: &Arc<Inner>, input: &InboxCreateIn) -> Result<InboxCreate
     Ok(inbox_out(created))
 }
 
+/// The inboxes and folders of this machine, for `plugin_bindings`: (id, title, folder) and (id, name, parent).
+pub(crate) fn inboxes_and_folders(state: &State) -> Result<(Vec<::inbox::InboxRecord>, Vec<::inbox::FolderRecord>), String> {
+    Ok((state.inbox.store.inboxes().map_err(|e| e.to_string())?, state.inbox.store.folders().map_err(|e| e.to_string())?))
+}
+
+/// Makes an inbox for a plugin's binding, as `inbox.create` does, and a top-level folder named `folder` first when there is none.
+pub(crate) fn make_inbox(state: &mut State, title: &str, folder: Option<&str>) -> Result<String, String> {
+    let folder_id = match folder {
+        None => None,
+        Some(name) => {
+            let folders = state.inbox.store.folders().map_err(|e| e.to_string())?;
+            let found = folders.iter().filter(|known| known.name == name).min_by_key(|known| known.parent.is_some()).map(|known| known.id.clone());
+            match found {
+                Some(id) => Some(id),
+                None => {
+                    let made = state.inbox.store.create_folder(name, None).map_err(|e| e.to_string())?;
+                    publish_folder(state, &made);
+                    Some(made.id)
+                }
+            }
+        }
+    };
+    let made = state.inbox.store.create_inbox(title, folder_id.as_deref(), now_ms()).map_err(|e| e.to_string())?;
+    publish_inbox(state, &made);
+    Ok(made.id)
+}
+
 fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateOut, RpcError> {
     let folder = input
         .folder
@@ -443,6 +519,7 @@ fn delete_inbox(inner: &Arc<Inner>, input: &InboxDeleteIn) -> Result<InboxDelete
         );
     }
     wake(inner);
+    crate::plugins::rebind_soon(inner);
     Ok(InboxDeleteOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
@@ -716,7 +793,7 @@ fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefr
         (Some(id), _) => {
             let id = own_id(id);
             let workflow = inbox.workflows.get(id).ok_or_else(|| no_workflow(id))?;
-            sources_of(&inbox.store, workflow, None)
+            sources_of(inbox, workflow, None)
         }
         (None, Some(address)) => {
             let address = own_id(address);
@@ -726,13 +803,13 @@ fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefr
             inbox
                 .workflows
                 .values()
-                .flat_map(|workflow| sources_of(&inbox.store, workflow, Some(address)))
+                .flat_map(|workflow| sources_of(inbox, workflow, Some(address)))
                 .collect()
         }
         (None, None) => inbox
             .workflows
             .values()
-            .flat_map(|workflow| sources_of(&inbox.store, workflow, None))
+            .flat_map(|workflow| sources_of(inbox, workflow, None))
             .collect(),
     };
     for address in &wanted {
@@ -751,13 +828,13 @@ fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefr
 
 /// The addresses of a workflow's polled sources: the source nodes wired to a deliver node whose inbox exists, narrowed to those
 /// feeding `inbox` when given.
-fn sources_of(store: &InboxStore, workflow: &Workflow, inbox: Option<&str>) -> Vec<String> {
+fn sources_of(inbox_state: &InboxState, workflow: &Workflow, inbox: Option<&str>) -> Vec<String> {
     workflow
         .nodes
         .iter()
         .filter(|node| matches!(node.kind, NodeKind::Source(_)))
         .filter(|node| {
-            let fed: Vec<String> = deliveries(store, workflow, &node.id)
+            let fed: Vec<String> = inbox_state.deliveries(workflow, &node.id)
                 .into_iter()
                 .filter_map(|(_, inbox)| inbox)
                 .collect();
@@ -765,27 +842,6 @@ fn sources_of(store: &InboxStore, workflow: &Workflow, inbox: Option<&str>) -> V
             notifies || (!fed.is_empty() && inbox.is_none_or(|wanted| fed.iter().any(|target| target == wanted)))
         })
         .map(|node| workflow.address(&node.id))
-        .collect()
-}
-
-/// The deliver nodes a source reaches, each with the inbox it fills: None when the inbox is missing or on another machine.
-fn deliveries(
-    store: &InboxStore,
-    workflow: &Workflow,
-    source: &str,
-) -> Vec<(String, Option<String>)> {
-    workflow
-        .deliveries_of(source)
-        .into_iter()
-        .filter_map(|node| match &node.kind {
-            NodeKind::Deliver(deliver) => Some((
-                node.id.clone(),
-                InboxState::local_target(deliver)
-                    .filter(|id| store.has_inbox(id).unwrap_or(false))
-                    .map(str::to_owned),
-            )),
-            _ => None,
-        })
         .collect()
 }
 
@@ -845,7 +901,7 @@ fn read_folder(folder: &Folder) -> Vec<Found> {
             None => stem.clone(),
         };
         let shown = shown_path(folder, &stem);
-        found.push(Found { id, file: WorkflowFile { path: path.clone(), shown, plugin: folder.plugin.clone(), writable: folder.writable }, text: std::fs::read_to_string(&path) });
+        found.push(Found { id, file: WorkflowFile { path: path.clone(), shown, plugin: folder.plugin.clone(), writable: folder.writable, in_plugin: !folder.own }, text: std::fs::read_to_string(&path) });
     }
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found
@@ -1040,7 +1096,7 @@ fn locate(inner: &Inner, id: &str) -> Option<WorkflowFile> {
     folders(inner)
         .into_iter()
         .find(|folder| folder.prefix.as_deref() == prefix)
-        .map(|folder| WorkflowFile { path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")), shown: shown_path(&folder, stem), plugin: folder.plugin, writable: folder.writable })
+        .map(|folder| WorkflowFile { path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")), shown: shown_path(&folder, stem), plugin: folder.plugin, writable: folder.writable, in_plugin: !folder.own })
 }
 
 /// The file of a workflow an op may change.
@@ -1127,7 +1183,7 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
             let address = workflow.address(&node.id);
             let (kind, last_poll_at, error) = match &node.kind {
                 NodeKind::Deliver(deliver) => {
-                    ("deliver".to_owned(), None, inbox.deliver_error(deliver))
+                    ("deliver".to_owned(), None, inbox.deliver_error(&workflow.id, deliver))
                 }
                 NodeKind::Notify(_) => ("notify".to_owned(), None, inbox.notify_errors.get(&address).cloned()),
                 NodeKind::Start(start) => (start.type_name().to_owned(), None, inbox.start_errors.get(&address).cloned()),
@@ -1397,7 +1453,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
         if let Some(workflow) = state.inbox.workflows.get(id) {
             for node in &workflow.nodes {
                 let error = match &node.kind {
-                    NodeKind::Deliver(deliver) => state.inbox.deliver_error(deliver),
+                    NodeKind::Deliver(deliver) => state.inbox.deliver_error(&workflow.id, deliver),
                     NodeKind::Notify(_) => state.inbox.notify_errors.get(&workflow.address(&node.id)).cloned(),
                     NodeKind::Start(_) => state.inbox.start_errors.get(&workflow.address(&node.id)).cloned(),
                     _ => None,
@@ -1502,7 +1558,7 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
                 match cached {
                     Some(messages) => messages,
                     // Nothing polled yet, or the unsaved text changed the source: ask once and keep the answer to this call.
-                    None => match fetch(inner, &node.id, source, source.interval(), Instant::now()) {
+                    None => match fetch(inner, &workflow.id, &node.id, source, source.interval(), Instant::now()) {
                         Ok(messages) => messages,
                         Err(error) => {
                             source_errors.insert(node.id.clone(), error);
@@ -1548,7 +1604,7 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
                         .filter_map(|message| message["id"].as_str().map(str::to_owned))
                         .collect();
                     ids.dedup();
-                    ("deliver", ids, inner.state().inbox.deliver_error(deliver))
+                    ("deliver", ids, inner.state().inbox.deliver_error(&workflow.id, deliver))
                 }
             };
             PreviewNode {
@@ -1680,7 +1736,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
             let NodeKind::Source(source) = &node.kind else {
                 continue;
             };
-            let reached = deliveries(&inbox.store, workflow, &node.id);
+            let reached = inbox.deliveries(workflow, &node.id);
             let deliveries: Vec<(String, String)> = reached
                 .iter()
                 .filter_map(|(node, target)| Some((node.clone(), target.clone()?)))
@@ -1843,10 +1899,11 @@ impl ExecRuns {
 
     fn spawn(&mut self, inner: &Arc<Inner>, job: Job) {
         let Source::Exec(exec) = job.source.clone() else { return };
+        let process = plugin_process(inner, &job.workflow.id);
         let (tx, rx) = channel();
         let reach = Arc::downgrade(inner);
         let spawned = std::thread::Builder::new().name("inbox-exec".into()).spawn(move || {
-            let _ = tx.send(fetch_exec(&exec));
+            let _ = tx.send(fetch_exec(&exec, &process));
             if let Some(inner) = reach.upgrade() {
                 wake(&inner);
             }
@@ -2121,7 +2178,7 @@ fn poll(inner: &Arc<Inner>, jobs: Vec<(Job, Option<Answer>)>, runtimes: &mut Has
 }
 
 fn observe(inner: &Arc<Inner>, job: &Job, answer: Option<Answer>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) -> Observed {
-    let answer = answer.unwrap_or_else(|| fetch(inner, &job.node, &job.source, max_age(job), now));
+    let answer = answer.unwrap_or_else(|| fetch(inner, &job.workflow.id, &job.node, &job.source, max_age(job), now));
     let answered: Vec<String> = answer.iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
     let routed = match answer {
         Ok(messages) => compiled(runtimes, job).map(|runtime| {
@@ -2329,13 +2386,13 @@ fn verdicts(job: &Job, observed: &Observed, looked_up: &HashMap<Option<String>, 
 
 /// Asks a source for its items, as the messages its answer holds. A github search answered no longer than `max_age` before `now`,
 /// for any source, is not asked again.
-fn fetch(inner: &Inner, node: &str, source: &Source, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
+fn fetch(inner: &Inner, workflow: &str, node: &str, source: &Source, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
     match source {
         Source::Github(github) => {
             let answer = inner.github.search(&inner.options.gh_program, &SearchKey::of(github), max_age, now)?;
             Ok(answer.into_iter().map(|observation| observation.payload).collect())
         }
-        Source::Exec(exec) => fetch_exec(exec),
+        Source::Exec(exec) => fetch_exec(exec, &plugin_process(inner, workflow)),
         Source::Cron(cron) => Ok(cron.message(node, &(inner.options.clock)()).into_iter().collect()),
     }
 }
@@ -2360,11 +2417,19 @@ fn prefetch(inner: &Inner, jobs: &[Job], now: Instant) {
 
 /// Runs an exec source's command on this machine, in the daemon's environment plus the node's `env`. A run fails whole: a
 /// timeout, an exit code that is not 0, output over `MAX_OUTPUT` or output that is not the array `exec::parse_output` reads.
-fn fetch_exec(exec: &Exec) -> Result<Vec<Value>, String> {
+/// Runs an exec node's command. The node's own `env` and `cwd` win over what its plugin gives.
+fn fetch_exec(exec: &Exec, plugin: &PluginProcess) -> Result<Vec<Value>, String> {
     let mut command = shell_command(&exec.command);
+    command.envs(plugin.env.iter().map(|(name, value)| (name, value)));
     command.envs(&exec.env);
-    if let Some(cwd) = &exec.cwd {
-        command.current_dir(crate::paths::expand_home(cwd));
+    match (&exec.cwd, &plugin.cwd) {
+        (Some(cwd), _) => {
+            command.current_dir(crate::paths::expand_home(cwd));
+        }
+        (None, Some(folder)) => {
+            command.current_dir(folder);
+        }
+        (None, None) => {}
     }
     let with_stderr = |detail: String, stderr: &[u8]| match ::inbox::exec::stderr_excerpt(stderr) {
         excerpt if excerpt.is_empty() => detail,

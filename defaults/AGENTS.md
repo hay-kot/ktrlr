@@ -3352,6 +3352,33 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   add collections yet. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
+- **Plugin inputs, inboxes and Drive folders** are what a plugin's `plugin.yaml`
+  declares for each machine to fill in, so its files hold no inbox id and no path:
+  ```yaml
+  inputs:
+    gitea_repo: { type: string, default: hay-kot/infra }  # string, number, bool, cron, secret
+  inboxes:
+    - { key: alerts, title: Alerts, folder: Homelab }      # folder optional: top level
+  drive:
+    - { key: notes, project: workspaces/homelab, path: notes }  # path optional
+  ```
+  A bad entry is a `plugin_yaml` problem on the plugin and the other entries load.
+  Each machine binds the keys of an enabled plugin on its own, in its `plugins.db`:
+  an inbox key takes over the inbox with that title in a folder of that name (top
+  level without one) when exactly one such inbox is free, keeping its items and
+  unread marks; otherwise it makes the inbox (and the folder). Two candidates are a
+  problem until you pick one. A Drive key makes `<project>/<path>` under
+  `drive.root`. A workflow of the plugin delivers with `inbox: $inbox.alerts`. Its
+  exec nodes start in the plugin's folder (unless the node sets `cwd`) and get env:
+  `KTRLR_PLUGIN_PATH` (the folder; call scripts as
+  `'"$KTRLR_PLUGIN_PATH/scripts/x.sh"'`), `KTRLR_PLUGIN_STATE`
+  (`<data home>/plugin-state/<plugin>`, per machine), `KTRLR_INBOX_<KEY>` (the bound
+  inbox id), `KTRLR_DRIVE_<KEY>` (the bound folder) and `KTRLR_INPUT_<KEY>` for each
+  non-secret input: this machine's value in `plugins.json`
+  (`{ "plugins": { "homelab": { "inputs": { "gitea_repo": "me/infra" } } } }`, a hand
+  edit applies live), else the default. The node's own `env` wins. A bound inbox
+  that is deleted is not made again: it shows as a `piece` problem
+  `binding:inbox.<key>` on the plugin.
 - **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
   (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
   keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS
@@ -3645,7 +3672,8 @@ Ops edit only plugins of your own collection that are folders: `workflow put`
 and `delete` on another collection's or an outside path's workflow are refused,
 so edit those files where they live. `piece rename` takes bare ids only. A
 `github` node polls a search through `gh`, so it uses the login `gh` has on that
-machine; wires send its items to `deliver` nodes, which name an inbox by id:
+machine; wires send its items to `deliver` nodes, which name an inbox by id, or a
+workflow in a plugin by `$inbox.<key>` from its `plugin.yaml` (see Plugin inputs):
 
 ```yaml
 name: Work
@@ -3670,8 +3698,9 @@ wires:
 A deliver node whose inbox does not exist shows the error "no inbox `x` on this
 machine" on the node, like a script error, and the rest of the graph keeps
 running. An inbox on another machine (`box/in-3k9x0abq`) is a node error too:
-"delivery to another machine comes later". Nothing makes an inbox for you, so a
-typo makes no stray inbox.
+"delivery to another machine comes later". Nothing makes an inbox for an id, so a
+typo makes no stray inbox; a `$inbox.<key>` its plugin does not declare is a node
+error too.
 
 The github nodes of a machine share one GitHub client. Nodes with the same
 `query` (spacing aside), `limit` and `account` share one search, in any workflow,

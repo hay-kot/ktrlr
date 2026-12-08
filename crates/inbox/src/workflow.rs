@@ -40,7 +40,8 @@
 //!     missed: run              # default; skip drops a due time the daemon slept through
 //! ```
 //!
-//! A `deliver` node puts what reaches it into an inbox that exists on its own: `inbox` is the inbox's id, bare or `<machine>/<id>`.
+//! A `deliver` node puts what reaches it into an inbox that exists on its own: `inbox` is the inbox's id, bare or `<machine>/<id>`, or
+//! `$inbox.<key>`, an inbox the workflow's plugin declares in its `plugin.yaml` and each machine binds to an inbox of its own.
 //!
 //! A `script` node sits between a source and a deliver node: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
 //! is how many ports it has, and a wire names the port it leaves from with `out` (default 0).
@@ -216,11 +217,25 @@ pub struct Github {
 /// A node that puts its messages into an inbox that exists on its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deliver {
-    /// The inbox's id as written: `in-3k9x0abq`, or `<machine>/in-3k9x0abq`.
+    /// The inbox as written: `in-3k9x0abq`, `<machine>/in-3k9x0abq`, or `$inbox.<key>`.
     pub inbox: String,
 }
 
+/// The prefix of a deliver node's reference to an inbox its plugin declares.
+pub const INBOX_REF: &str = "$inbox.";
+
+/// A key of `plugin.yaml`: a lowercase letter, then lowercase letters, digits and `_`.
+pub fn valid_binding_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z')) && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 impl Deliver {
+    /// The key of `$inbox.<key>`: an inbox the workflow's plugin binds on each machine. None for an inbox id.
+    pub fn binding(&self) -> Option<&str> {
+        self.inbox.strip_prefix(INBOX_REF)
+    }
+
     /// The machine part of `inbox`, when it has one, and the inbox's id.
     pub fn target(&self) -> (Option<&str>, &str) {
         match self.inbox.split_once('/') {
@@ -699,6 +714,12 @@ pub fn parse_timeout(text: &str) -> Result<Duration, String> {
 fn deliver(rest: Value) -> Result<Deliver, String> {
     let raw: RawDeliver = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
     let inbox = raw.inbox.trim().to_owned();
+    if let Some(key) = inbox.strip_prefix(INBOX_REF) {
+        if !valid_binding_key(key) {
+            return Err(format!("inbox {inbox:?}: $inbox.<key> names a key of plugin.yaml inboxes, a lowercase letter, then lowercase letters, digits and _"));
+        }
+        return Ok(Deliver { inbox });
+    }
     let parts: Vec<&str> = inbox.split('/').collect();
     if parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
         return Err(format!("inbox {inbox:?} is an inbox id, or <machine>/<id>"));
@@ -816,7 +837,11 @@ mod tests {
             panic!()
         };
         assert_eq!(deliver.target(), (Some("box"), "in-1"));
-        for bad in ["a/b/c", "/x", "x/", " "] {
+        assert_eq!(deliver.binding(), None);
+        let bound = parse("w", "nodes:\n  - {id: d, type: deliver, inbox: $inbox.infra_prs}\n").unwrap();
+        let NodeKind::Deliver(deliver) = &bound.nodes[0].kind else { panic!() };
+        assert_eq!(deliver.binding(), Some("infra_prs"));
+        for bad in ["a/b/c", "/x", "x/", " ", "$inbox.", "$inbox.Alerts", "$inbox.a-b"] {
             assert!(
                 parse(
                     "w",

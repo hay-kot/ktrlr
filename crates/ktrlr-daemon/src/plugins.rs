@@ -63,6 +63,9 @@ struct Switch {
     /// Which of the plugin's jobs run on this machine, by job id. A job with no entry is off.
     #[serde(default)]
     jobs: BTreeMap<String, bool>,
+    /// This machine's values of the plugin's non-secret inputs, by key. A key with no value takes the default of `plugin.yaml`.
+    #[serde(default)]
+    inputs: BTreeMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -96,11 +99,13 @@ pub(crate) struct Runtime {
     view: Mutex<View>,
     db: Mutex<PluginDb>,
     watching: Mutex<Watching>,
+    /// Makes binding passes and binding ops run one after the other, so two never adopt or make the same inbox.
+    pub(crate) binding_turn: Mutex<()>,
 }
 
 impl Runtime {
     pub(crate) fn open(data_home: &Path) -> anyhow::Result<Self> {
-        Ok(Runtime { reloading: Mutex::default(), view: Mutex::default(), db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?), watching: Mutex::default() })
+        Ok(Runtime { reloading: Mutex::default(), view: Mutex::default(), db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?), watching: Mutex::default(), binding_turn: Mutex::default() })
     }
 }
 
@@ -134,6 +139,30 @@ pub(crate) fn command_overrides(inner: &Inner) -> BTreeMap<String, String> {
 /// Whether `plugins.json` switches the plugin on or off here, rather than leaving it to the default.
 pub(crate) fn has_switch(inner: &Inner, name: &str) -> bool {
     explicit(&lock(&inner.plugins.view), name).is_some()
+}
+
+/// A plugin that loads, with what its `plugin.yaml` declares, for the bindings.
+pub(crate) struct Bindable {
+    pub name: String,
+    pub enabled: bool,
+    pub folder: PathBuf,
+    pub provides: ::plugins::Provides,
+}
+
+/// Every plugin of this machine that loads, switched on or not.
+pub(crate) fn bindable(inner: &Inner) -> Vec<Bindable> {
+    let view = lock(&inner.plugins.view);
+    view.registry
+        .plugins
+        .iter()
+        .filter(|plugin| plugin.loadable && view.registry.plugin(&plugin.name).is_some_and(|holder| std::ptr::eq(holder, *plugin)))
+        .map(|plugin| Bindable { name: plugin.name.clone(), enabled: is_enabled(&view, plugin), folder: plugin.folder.clone(), provides: plugin.provides.clone() })
+        .collect()
+}
+
+/// This machine's values of a plugin's non-secret inputs, as `plugins.json` holds them.
+pub(crate) fn input_values(inner: &Inner, plugin: &str) -> BTreeMap<String, Value> {
+    lock(&inner.plugins.view).switches.plugins.get(plugin).map(|switch| switch.inputs.clone()).unwrap_or_default()
 }
 
 /// The plugin's row as `plugin.list` shows it now.
@@ -337,6 +366,11 @@ fn wake(inner: &Inner) {
     if let Some(wake) = &lock(&inner.plugins.watching).wake {
         let _ = wake.send(());
     }
+}
+
+/// Something a binding points at changed (an inbox was deleted): run a binding pass soon.
+pub(crate) fn rebind_soon(inner: &Inner) {
+    wake(inner);
 }
 
 /// `daemon.json` changed: the collections may have too.
@@ -630,6 +664,7 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         note_view(&mut view)
     };
     rewatch(inner, watched);
+    crate::plugin_bindings::reconcile(inner);
     if changed {
         publish_changed(inner);
     }

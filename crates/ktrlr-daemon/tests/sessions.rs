@@ -7446,6 +7446,99 @@ fn a_plugins_workflow_loads_as_plugin_stem_runs_once_switched_on_and_stays_its_o
     assert_eq!(job_row(&mut conn, "workflow:mine:digest")["on"], true, "a workflow made here runs here");
 }
 
+fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() { found.extend(files_under(&path)) } else { found.push(path) }
+    }
+    found
+}
+
+fn inbox_rows(conn: &mut Conn) -> (Vec<Value>, Vec<Value>) {
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    (listed["inboxes"].as_array().unwrap().clone(), listed["folders"].as_array().unwrap().clone())
+}
+
+/// Writes `plugins.<plugin>.inputs.<key>` into plugins.json by hand, keeping the rest of the file.
+fn set_input_by_hand(config_home: &Path, plugin: &str, key: &str, value: Value) {
+    let path = config_home.join("plugins.json");
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file["plugins"][plugin]["inputs"][key] = value;
+    std::fs::write(path, file.to_string()).unwrap();
+}
+
+#[test]
+fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox_items_and_unread_marks() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    // Today: an Alerts inbox in a Homelab folder, filled by a workflow that names the inbox by id.
+    let folder = conn.call("inbox_folder.create", json!({"name": "Homelab"})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    let alerts = conn.call("inbox.create", json!({"title": "Alerts", "folder": folder})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    set_listing(&h, r#"[{"id": "a1", "title": "Disk full"}, {"id": "a2", "title": "Node down"}]"#);
+    conn.call("workflow.put", json!({"workflow": "homelab", "text": exec_workflow(&h, EXEC_LISTING, "5s", &alerts)})).unwrap();
+    wait_until("today's workflow to deliver", || item_titles(&mut conn, &alerts).len() == 2);
+    conn.call("inbox.seen", json!({"inbox": alerts})).unwrap();
+    conn.call("workflow.delete", json!({"workflow": "homelab"})).unwrap();
+
+    // The plugin: no inbox id and no absolute path in any of its files.
+    let team = team_collection(&h, &mut conn, &["homelab"]);
+    let plugin = team.join("homelab");
+    std::fs::create_dir_all(plugin.join("scripts")).unwrap();
+    let script = plugin.join("scripts/items.sh");
+    std::fs::write(&script, "#!/bin/sh\npwd > \"$KTRLR_PLUGIN_STATE/cwd\"\nprintf '%s' \"$KTRLR_INBOX_ALERTS\" > \"$KTRLR_PLUGIN_STATE/inbox\"\necho \"[{\\\"id\\\": \\\"r-$1\\\", \\\"title\\\": \\\"Repo $1\\\"}]\"\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(
+        plugin.join("plugin.yaml"),
+        "schema: 1\ninputs:\n  gitea_repo: { type: string, default: hay-kot/infra }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Homelab }\n  - { key: infra_prs, title: Open PRs, folder: infra }\ndrive:\n  - { key: notes, project: workspaces/homelab }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("workflows/homelab.yaml"),
+        "name: Homelab\nnodes:\n  - id: alerts-source\n    type: exec\n    command: '\"$KTRLR_PLUGIN_PATH/scripts/items.sh\" \"$KTRLR_INPUT_GITEA_REPO\"'\n    timeout: 5s\n  - { id: alerts, type: deliver, inbox: $inbox.alerts }\nwires:\n  - { from: alerts-source, to: alerts }\n",
+    )
+    .unwrap();
+    wait_until("the plugin's workflow to load", || job_row_maybe(&mut conn, "workflow:homelab:homelab").is_some());
+    conn.call("plugin_job.set", json!({"job": "workflow:homelab:homelab", "on": true})).unwrap();
+    wait_until("the plugin's workflow to deliver into the adopted inbox", || item_titles(&mut conn, &alerts).contains(&"Repo hay-kot/infra".to_owned()));
+
+    let mut titles = item_titles(&mut conn, &alerts);
+    titles.sort();
+    assert_eq!(titles, ["Disk full", "Node down", "Repo hay-kot/infra"], "the old items stay in the inbox the key took over");
+    let (inboxes, folders) = inbox_rows(&mut conn);
+    let alerts_row = inboxes.iter().find(|row| row["id"] == format!("local/{alerts}")).unwrap();
+    assert_eq!(alerts_row["unread"], 1, "the old items stay read, the new one is unread: {alerts_row}");
+    assert_eq!(inboxes.iter().filter(|row| row["title"] == "Alerts").count(), 1, "no second Alerts inbox: {inboxes:?}");
+    let infra = folders.iter().find(|row| row["name"] == "infra").unwrap_or_else(|| panic!("the infra folder is made: {folders:?}"));
+    let open_prs = inboxes.iter().find(|row| row["title"] == "Open PRs").unwrap_or_else(|| panic!("the Open PRs inbox is made: {inboxes:?}"));
+    assert_eq!(open_prs["folder"], infra["id"]);
+
+    let state = h.paths.data_home.join("plugin-state/homelab");
+    let cwd = std::fs::read_to_string(state.join("cwd")).unwrap();
+    assert_eq!(std::fs::canonicalize(cwd.trim()).unwrap(), std::fs::canonicalize(&plugin).unwrap(), "an exec node of a plugin starts in its folder");
+    assert_eq!(std::fs::read_to_string(state.join("inbox")).unwrap(), alerts, "KTRLR_INBOX_ALERTS is the bound inbox");
+    assert!(h.paths.data_home.join("drive/workspaces/homelab").is_dir(), "the Drive key makes its folder under drive.root");
+    let root = h.dir.path().to_string_lossy().into_owned();
+    for file in files_under(&plugin) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("in-") && !text.contains(&root), "{} holds an inbox id or an absolute path", file.display());
+    }
+
+    // A value set on this machine wins over the default, live.
+    set_input_by_hand(&h.paths.config_home, "homelab", "gitea_repo", json!("hay-kot/other"));
+    std::thread::sleep(Duration::from_millis(400));
+    conn.call("workflow.refresh", json!({"inbox": alerts})).unwrap();
+    wait_until("the input's new value to reach the command", || item_titles(&mut conn, &alerts).contains(&"Repo hay-kot/other".to_owned()));
+
+    let refused = conn.call("inbox.delete", json!({"inbox": alerts})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "an inbox a plugin key delivers to keeps its delete refusal: {refused}");
+    let open_prs_id = open_prs["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    conn.call("inbox.delete", json!({"inbox": open_prs_id})).unwrap();
+    wait_until("the dangling binding to show on its plugin", || plugin_problems(&mut conn, "homelab").contains(&("piece".to_owned(), "binding:inbox.infra_prs".to_owned())));
+    let (inboxes, _) = inbox_rows(&mut conn);
+    assert!(!inboxes.iter().any(|row| row["title"] == "Open PRs"), "a deleted bound inbox is not made again behind the person's back");
+}
+
 fn job_row_maybe(conn: &mut Conn, job: &str) -> Option<Value> {
     let listed = conn.call("plugin_job.list", json!({})).unwrap();
     listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).cloned()

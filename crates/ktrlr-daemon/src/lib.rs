@@ -45,6 +45,7 @@ mod repo_folders;
 mod repo_info;
 mod memories;
 mod pieces;
+mod plugin_bindings;
 mod plugin_db;
 mod plugin_index;
 mod plugin_migrate;

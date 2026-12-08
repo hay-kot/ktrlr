@@ -21,7 +21,25 @@ CREATE TABLE plugins (
 CREATE TABLE plugin_meta (
   machine TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (machine, key));
+", "
+CREATE TABLE bindings (
+  machine TEXT NOT NULL, plugin TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, target TEXT NOT NULL,
+  adopted INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, plugin, kind, key));
 "];
+
+/// What a key of a plugin's `plugin.yaml` is bound to on this machine: an inbox id for `inbox`, a Drive folder (`<project>/<path>`)
+/// for `drive`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub plugin: String,
+    pub kind: String,
+    pub key: String,
+    pub target: String,
+    /// The target was there before the binding: an inbox of the person's that the plugin took over, keeping its items.
+    pub adopted: bool,
+    pub created_at: i64,
+}
 
 /// What one collection's index lists, as it read.
 pub struct Seen<'a> {
@@ -100,6 +118,26 @@ impl PluginDb {
         }
     }
 
+    /// Every binding of this machine, by plugin, kind and key.
+    pub fn bindings(&self) -> rusqlite::Result<Vec<Binding>> {
+        let mut statement = self.conn.prepare("SELECT plugin, kind, key, target, adopted, created_at FROM bindings WHERE machine = ? ORDER BY plugin, kind, key")?;
+        let rows = statement.query_map(params![LOCAL], |row| {
+            Ok(Binding { plugin: row.get(0)?, kind: row.get(1)?, key: row.get(2)?, target: row.get(3)?, adopted: row.get::<_, i64>(4)? != 0, created_at: row.get(5)? })
+        })?;
+        rows.collect()
+    }
+
+    /// Binds a key, replacing what it was bound to.
+    pub fn set_binding(&self, plugin: &str, kind: &str, key: &str, target: &str, adopted: bool) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO bindings (machine, plugin, kind, key, target, adopted, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (machine, plugin, kind, key) DO UPDATE SET target = excluded.target, adopted = excluded.adopted, created_at = excluded.created_at",
+                params![LOCAL, plugin, kind, key, target, adopted, Timestamp::now().0],
+            )
+            .map(drop)
+    }
+
     /// Sets a meta value, or with `None` removes it.
     pub fn set_meta(&self, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
         match value {
@@ -139,6 +177,16 @@ mod tests {
         db.sync(&[seen("/one", &["x"])]).unwrap();
         let defaults = db.sync(&[seen("/one", &["x"]), seen("/two", &["x"])]).unwrap();
         assert_eq!((enabled(&defaults, "/one", "x"), enabled(&defaults, "/two", "x")), (Some(true), Some(true)));
+    }
+
+    #[test]
+    fn a_binding_is_kept_per_plugin_kind_and_key_and_a_second_set_replaces_it() {
+        let db = PluginDb::open_in_memory().unwrap();
+        db.set_binding("lab", "inbox", "alerts", "in-1", true).unwrap();
+        db.set_binding("lab", "drive", "alerts", "shared/lab", false).unwrap();
+        db.set_binding("lab", "inbox", "alerts", "in-2", false).unwrap();
+        let found: Vec<(String, String, bool)> = db.bindings().unwrap().into_iter().map(|b| (b.kind, b.target, b.adopted)).collect();
+        assert_eq!(found, [("drive".to_owned(), "shared/lab".to_owned(), false), ("inbox".to_owned(), "in-2".to_owned(), false)]);
     }
 
     #[test]
