@@ -307,12 +307,15 @@ pub fn page_icon(name: &str) -> &str {
 /// Where a view kind's icon comes from, as an asset path for `svg(...)`: the mod's own folder
 /// (`<icon>.svg`, or `icon.svg` when the kind names none), then the page bar's icons, then the
 /// shared `icons/ui/`. A name that none of them has draws the plain page, never a blank square.
-/// `mod_dir` is the mod's folder in the app home.
-pub fn view_icon(mod_dir: Option<&std::path::Path>, name: &str) -> String {
-    let own = mod_dir.and_then(|dir| {
+/// `owner` is the mod's name and folder. A folder outside the app home (a plugin's) is named as
+/// `mods/<name>/<file>`, which the app's asset source reads from that folder (`mods::plugin_asset`).
+pub fn view_icon(owner: Option<(&str, &std::path::Path)>, name: &str) -> String {
+    let own = owner.and_then(|(mod_name, dir)| {
         let file = own_icon(dir, name)?;
-        let home = dir.strip_prefix(crate::mods::app_dir()).ok()?.to_str()?.replace('\\', "/");
-        Some(format!("{home}/{file}"))
+        Some(match dir.strip_prefix(crate::mods::app_dir()).ok().and_then(|home| home.to_str()) {
+            Some(home) => format!("{}/{file}", home.replace('\\', "/")),
+            None => format!("mods/{mod_name}/{file}"),
+        })
     });
     own.or_else(|| shipped_icon(name)).unwrap_or_else(|| "mods/page-bar/page.svg".to_owned())
 }
@@ -645,17 +648,22 @@ mod tests {
         let home = dir.strip_prefix(crate::mods::app_dir()).unwrap().to_str().unwrap().replace('\\', "/");
         std::fs::write(dir.join("feed.svg"), "<svg/>").unwrap();
         std::fs::write(dir.join("inbox.svg"), "<svg/>").unwrap();
-        assert_eq!(view_icon(Some(&dir), "feed"), format!("{home}/feed.svg"), "the mod's own file");
-        assert_eq!(view_icon(Some(&dir), "inbox"), format!("{home}/inbox.svg"), "the mod's own file wins over a built-in of that name");
-        assert_eq!(view_icon(Some(&dir), "tasks"), "mods/page-bar/tasks.svg");
-        assert_eq!(view_icon(Some(&dir), "panel-right"), "icons/ui/panel-right.svg", "the shared ui icons come last");
-        assert_eq!(view_icon(Some(&dir), "no-such-icon"), "mods/page-bar/page.svg", "never a blank square");
-        assert_eq!(view_icon(Some(&dir), ""), "mods/page-bar/page.svg", "no name and no icon.svg");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), "feed"), format!("{home}/feed.svg"), "the mod's own file");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), "inbox"), format!("{home}/inbox.svg"), "the mod's own file wins over a built-in of that name");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), "tasks"), "mods/page-bar/tasks.svg");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), "panel-right"), "icons/ui/panel-right.svg", "the shared ui icons come last");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), "no-such-icon"), "mods/page-bar/page.svg", "never a blank square");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), ""), "mods/page-bar/page.svg", "no name and no icon.svg");
         std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
-        assert_eq!(view_icon(Some(&dir), ""), format!("{home}/icon.svg"), "no name: the folder's icon.svg");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), ""), format!("{home}/icon.svg"), "no name: the folder's icon.svg");
         assert_eq!(view_icon(None, "feed"), "mods/page-bar/page.svg", "a built-in kind has no folder");
+        let plugin = crate::test_tmp().join(format!("icon-plugin-{}", std::process::id()));
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("feed.svg"), "<svg/>").unwrap();
+        assert_eq!(view_icon(Some(("lab:feed", &plugin)), "feed"), "mods/lab:feed/feed.svg", "a plugin mod's own file, by its full name");
+        let _ = std::fs::remove_dir_all(&plugin);
         std::fs::write(dir.parent().unwrap().join("outside.svg"), "<svg/>").unwrap();
-        assert_eq!(view_icon(Some(&dir), "../outside"), "mods/page-bar/page.svg", "no name reaches outside the mod's folder");
+        assert_eq!(view_icon(Some(("icon-test", &dir)), "../outside"), "mods/page-bar/page.svg", "no name reaches outside the mod's folder");
         assert!(view_icon_resolves(&dir, "feed") && view_icon_resolves(&dir, "panel-right"));
         assert!(!view_icon_resolves(&dir, "no-such-icon") && !view_icon_resolves(&dir, "../outside"));
         let _ = std::fs::remove_file(dir.parent().unwrap().join("outside.svg"));

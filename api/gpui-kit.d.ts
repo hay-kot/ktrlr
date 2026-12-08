@@ -20329,6 +20329,11 @@ declare module "gpui-kit" {
    * gpui-shell — not against the file that asked for it, the way a web
    * application's public directory works. It inherits the surrounding text
    * color unless it sets its own.
+   *
+   * In ktrlr the root is `~/.config/ktrlr`. A mod's own files are
+   * `mods/<name>/<file>`; for a plugin's mod, `mods/<name>/` and
+   * `mods/<plugin>:<name>/` read from the plugin's `mods/<name>` folder, unless
+   * `~/.config/ktrlr/mods/<name>` exists. `image` resolves the same way.
    */
   export function svg(path: string): NativeElement;
 

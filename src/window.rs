@@ -1744,7 +1744,7 @@ impl AppWindow {
             .collect();
         let views = self.folders.iter()
             .filter(|(_, found)| found.has_view)
-            .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), svg: crate::features::view_icon(Some(&found.dir), &v.icon), ..v.clone() }))
+            .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), svg: crate::features::view_icon(Some((name, &found.dir)), &v.icon), ..v.clone() }))
             .collect();
         let page_groups = self.folders.iter()
             .flat_map(|(_, found)| found.hint.pages.iter().filter_map(|p| Some((p.layout.clone(), p.group.clone()?))))

@@ -19,6 +19,7 @@ use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
     path::PathBuf,
+    sync::Arc,
 };
 
 use cap_std::{ambient_authority, fs::Dir};
@@ -29,16 +30,35 @@ const MAX_ASSET_LIST_ENTRIES: usize = 10_000;
 const MAX_ASSET_LIST_NAME_BYTES: usize = 1024 * 1024;
 const MAX_REPORTED_MISSING_ASSETS: usize = 256;
 
+/// Maps an asset path to a file outside the application directory, or `None` to read it from the directory.
+pub type Redirect = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
 /// Serves files from one application directory.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AppAssets {
     root: PathBuf,
     follow_links: bool,
+    redirect: Option<Redirect>,
+}
+
+impl std::fmt::Debug for AppAssets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppAssets").field("root", &self.root).field("follow_links", &self.follow_links).field("redirect", &self.redirect.is_some()).finish()
+    }
 }
 
 impl AppAssets {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, follow_links: false }
+        Self { root, follow_links: false, redirect: None }
+    }
+
+    /// HERDR: the host names files that live outside the directory, for paths the
+    /// directory no longer holds: a plugin's mods load from the plugin's own folder,
+    /// and their `mods/<name>/icon.svg` paths still have to reach it. The redirect
+    /// decides which paths it takes; the rest resolve as before.
+    pub fn redirecting(mut self, redirect: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
+        self.redirect = Some(Arc::new(redirect));
+        self
     }
 
     /// HERDR: also serves a file that a link inside the directory points outside it
@@ -111,6 +131,9 @@ impl AssetSource for AppAssets {
     }
 
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(file) = self.redirect.as_ref().and_then(|redirect| redirect(path)) {
+            return read_asset(path, &file, std::fs::File::open(&file).map(cap_std::fs::File::from_std));
+        }
         let Some((dir, resolved)) = self.resolve(path) else {
             anyhow::bail!("`{path}` is outside the application directory");
         };
@@ -122,36 +145,7 @@ impl AssetSource for AppAssets {
             },
             ok => ok,
         };
-        match opened {
-            Ok(mut file) => {
-                use std::io::Read as _;
-
-                let size = file.metadata()?.len();
-                if size > MAX_ASSET_BYTES {
-                    anyhow::bail!(
-                        "asset `{path}` is {size} bytes, over the {MAX_ASSET_BYTES}-byte limit"
-                    );
-                }
-                let mut bytes = Vec::with_capacity(size as usize);
-                file.by_ref()
-                    .take(MAX_ASSET_BYTES + 1)
-                    .read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > MAX_ASSET_BYTES {
-                    anyhow::bail!("asset `{path}` grew over the {MAX_ASSET_BYTES}-byte limit");
-                }
-                Ok(Some(Cow::Owned(bytes)))
-            }
-            // A missing asset cannot be an error: GPUI asks for assets it may
-            // not need, and returning one would fail the frame. But an icon
-            // that silently does not appear is the hardest kind of mistake to
-            // find, so it is reported — once per path, because this runs on
-            // every paint.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                report_missing(path, &self.root.join(&resolved));
-                Ok(None)
-            }
-            Err(error) => Err(error.into()),
-        }
+        read_asset(path, &self.root.join(&resolved), opened)
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
@@ -227,6 +221,36 @@ thread_local! {
     static REPORTED: RefCell<MissingAssetReports> = RefCell::new(MissingAssetReports::default());
 }
 
+/// Reads an opened asset under the size limit; a missing one is reported once and reads as nothing.
+fn read_asset(path: &str, shown: &std::path::Path, opened: std::io::Result<cap_std::fs::File>) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+    match opened {
+        Ok(mut file) => {
+            use std::io::Read as _;
+
+            let size = file.metadata()?.len();
+            if size > MAX_ASSET_BYTES {
+                anyhow::bail!("asset `{path}` is {size} bytes, over the {MAX_ASSET_BYTES}-byte limit");
+            }
+            let mut bytes = Vec::with_capacity(size as usize);
+            file.by_ref().take(MAX_ASSET_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_ASSET_BYTES {
+                anyhow::bail!("asset `{path}` grew over the {MAX_ASSET_BYTES}-byte limit");
+            }
+            Ok(Some(Cow::Owned(bytes)))
+        }
+        // A missing asset cannot be an error: GPUI asks for assets it may
+        // not need, and returning one would fail the frame. But an icon
+        // that silently does not appear is the hardest kind of mistake to
+        // find, so it is reported — once per path, because this runs on
+        // every paint.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            report_missing(path, shown);
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn report_missing(requested: &str, resolved: &std::path::Path) {
     let first_time = REPORTED.with(|reported| reported.borrow_mut().insert(requested.to_owned()));
     if first_time {
@@ -248,6 +272,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("app")).expect("an application");
         base
+    }
+
+    #[test]
+    fn a_redirected_path_reads_the_hosts_file_and_the_rest_read_the_directory() {
+        let base = sandbox("redirect");
+        std::fs::write(base.join("app/here.svg"), "here").unwrap();
+        std::fs::create_dir_all(base.join("plugin")).unwrap();
+        std::fs::write(base.join("plugin/icon.svg"), "plugin").unwrap();
+        let plugin = base.join("plugin");
+        let assets = AppAssets::new(base.join("app"))
+            .redirecting(move |path| (path == "mods/lab:board/icon.svg").then(|| plugin.join("icon.svg")));
+        assert_eq!(assets.load("mods/lab:board/icon.svg").unwrap().as_deref(), Some(&b"plugin"[..]));
+        assert_eq!(assets.load("here.svg").unwrap().as_deref(), Some(&b"here"[..]));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

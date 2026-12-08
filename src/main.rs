@@ -281,7 +281,7 @@ fn main() {
 
     let app = gpui_platform::application()
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
-        .with_assets(ktrlr_shell::AppAssets::new(mods::app_dir()).following_links());
+        .with_assets(ktrlr_shell::AppAssets::new(mods::app_dir()).following_links().redirecting(mods::plugin_asset));
     // Registered before run: a link that launches the app arrives during launch, before any window.
     app.on_open_urls(file_link::deliver);
     app.run(move |cx| {

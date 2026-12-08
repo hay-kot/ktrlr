@@ -2319,8 +2319,11 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   another mod or props starts over. `<mod>.<command>` reaches shown copies only.
 - Images and SVGs are referenced from `~/.config/ktrlr`:
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
-  (tinted with the text color). Saving an asset under `mods/` updates every
-  mod showing it, including images that were missing or invalid on first load.
+  (tinted with the text color). A plugin's mod keeps those paths: `mods/<name>/`
+  and `mods/<plugin>:<name>/` read from the plugin's own `mods/<name>` folder
+  (a bare name that `~/.config/ktrlr/mods` has stays there). Saving an asset under
+  `mods/` updates every mod showing it, including images that were missing or
+  invalid on first load.
   `modDir()` is the mod's own folder (`~/.config/ktrlr/mods/<name>`), for a
   config file beside its code; read it with `readTextFile`.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`

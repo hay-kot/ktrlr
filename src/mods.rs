@@ -69,6 +69,34 @@ fn mod_dir_in(name: &str, roots: &[PluginRoot]) -> PathBuf {
     roots.iter().filter(|root| root.bare).filter_map(|root| root.mods.as_ref()).map(|mods| mods.join(name)).find(|dir| dir.is_dir()).unwrap_or_else(|| mods_dir().join(name))
 }
 
+/// Where an asset path such as `mods/probe/icon.svg` points when the mod that draws it loads from a plugin. `svg()` and `image()`
+/// read from `~/.config/ktrlr`, and a plugin mod's folder is not there (t-koak80oe). The rule follows the mod names:
+/// `mods/<plugin>:<name>/...` is that plugin's mod; a bare `mods/<name>/...` is the mod that loads under that name (the default
+/// plugin's, else `~/.config/ktrlr/mods/<name>`), and a name no such folder has falls to the first enabled plugin with a mod of
+/// that name, so a plugin mod that names its own icons bare still draws them. `None`: read the path from `~/.config/ktrlr`.
+pub fn plugin_asset(path: &str) -> Option<PathBuf> {
+    plugin_asset_in(path, &plugin_roots(), &mods_dir())
+}
+
+fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<PathBuf> {
+    let (name, rest) = path.strip_prefix("mods/")?.split_once('/')?;
+    let plain = |p: &str| !p.is_empty() && Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain(rest) || name.is_empty() {
+        return None;
+    }
+    let found = if name.contains(':') {
+        Some(mod_dir_in(name, roots)).filter(|dir| dir.is_dir())
+    } else {
+        let bare = roots.iter().filter(|root| root.bare).filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir());
+        match bare {
+            Some(dir) => Some(dir),
+            None if mods.join(name).exists() => None,
+            None => roots.iter().filter(|root| !root.bare).filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir()),
+        }
+    };
+    found.map(|dir| dir.join(rest))
+}
+
 /// The `mods/` and `layouts/` folders of one enabled plugin on this computer, as the daemon's `plugin.mod_roots` names them.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PluginRoot {
@@ -2621,6 +2649,34 @@ mod tests {
         let without = scan_with(&mods, &roots[..1], &found);
         assert!(!without.contains_key("orchestration:board"), "a plugin switched off unloads its mods");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// t-koak80oe: a plugin mod's `svg("mods/<name>/x.svg")` reads its own folder, by its full name or the bare one, and a mod in
+    /// `~/.config/ktrlr/mods` still reads from there.
+    #[test]
+    fn a_plugin_mods_asset_paths_reach_its_own_folder() {
+        let root = crate::test_tmp().join(format!("ktrlr-plugin-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let scratch = root.join("scratch/mods");
+        let orchestration = root.join("orchestration/mods");
+        for dir in [mods.join("help"), mods.join("me"), scratch.join("me"), orchestration.join("probe"), orchestration.join("help")] {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        let roots = [
+            PluginRoot { plugin: "scratch".into(), bare: true, mods: Some(scratch.clone()), layouts: None },
+            PluginRoot { plugin: "orchestration".into(), bare: false, mods: Some(orchestration.clone()), layouts: None },
+        ];
+        let at = |path: &str| plugin_asset_in(path, &roots, &mods);
+        assert_eq!(at("mods/probe/shield.svg"), Some(orchestration.join("probe/shield.svg")), "a bare name only a plugin has: that plugin's");
+        assert_eq!(at("mods/orchestration:probe/icons/a.svg"), Some(orchestration.join("probe/icons/a.svg")), "the full name");
+        assert_eq!(at("mods/orchestration:help/x.svg"), Some(orchestration.join("help/x.svg")));
+        assert_eq!(at("mods/help/x.svg"), None, "a mod in ~/.config/ktrlr/mods reads from there as before");
+        assert_eq!(at("mods/me/x.svg"), Some(scratch.join("me/x.svg")), "the default plugin's mod shadows the shipped one, icons too");
+        for outside in ["icons/ui/x.svg", "mods/probe/../../secret", "mods/probe/", "mods/copy/x.svg", "mods/other:probe/x.svg", "mods/probe"] {
+            assert_eq!(at(outside), None, "{outside}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
