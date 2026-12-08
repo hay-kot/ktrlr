@@ -4514,7 +4514,8 @@ use as a release.
   entry and the `plugin.yaml` as data. `ktrl plugin pieces <plugin> [--machine box]` lists
   what it adds there (`kind`: workspace, workflow, skill, package, mcp, mod, layout, bin; `id`;
   for a `skills.yml` package, `skills` it selects; `open`, the `ktrlr do` command and args
-  that open it, with a `note` when it can't open now), which
+  that open it, with a `note` when it can't open now; the built-in `ktrlr` plugin lists its
+  Ktrlr workspace and skill packages, a removed workspace with a note), which
   the plugin's Settings page shows under What it adds (`#adds`). `ktrl plugin enable <plugin>` and
   `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
   machine only. `ktrl plugin mod_roots` lists the `mods` and `layouts` folders of this

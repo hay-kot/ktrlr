@@ -4014,6 +4014,29 @@ fn two_machines_plugin_pieces() {
     assert_eq!(local.run(&["plugin", "pieces", "lab", "--machine", "nowhere"]).status.code(), Some(3));
 }
 
+/// The built-in `ktrlr` plugin lists its pieces like any other, read-only: the Ktrlr workspace and the packages of its skills.yml. A
+/// workspace this machine removed stays listed, with a note on how to bring it back instead of an open.
+#[test]
+fn two_machines_built_in_plugin_pieces() {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let local = &machines.local;
+    let ask = || local.json(&["plugin", "pieces", "ktrlr", "--machine", REMOTE]);
+    let workspace = |listed: &Value| listed["pieces"].as_array().unwrap().iter().find(|p| p["kind"] == "workspace").cloned();
+    wait_for("box to load its Ktrlr workspace", || workspace(&ask()).is_some_and(|w| !w["open"].is_null()));
+    let there = ask();
+    let kinds: Vec<(&str, &str)> = there["pieces"].as_array().unwrap().iter().map(|p| (p["kind"].as_str().unwrap(), p["id"].as_str().unwrap())).collect();
+    assert_eq!(kinds, [("workspace", "ktrlr:ktrlr"), ("package", "ktrlr:ktrlr"), ("package", "ktrlr:ktrlr-mcp-only")], "{there}");
+    assert_eq!(workspace(&there).unwrap()["open"], json!({"name": "workspace.open", "args": {"id": format!("{REMOTE}/workspace/ktrlr:ktrlr")}}));
+    let package = there["pieces"].as_array().unwrap().iter().find(|p| p["id"] == "ktrlr:ktrlr-mcp-only").unwrap().clone();
+    assert_eq!(package["skills"], json!(["ktrlr-mcp"]), "{there}");
+
+    remove_built_in_workspace(&machines.remote);
+    wait_for("the removal to apply on box", || workspace(&ask()).is_some_and(|w| w["open"].is_null()));
+    let note = workspace(&ask()).unwrap()["note"].as_str().unwrap_or_default().to_owned();
+    assert!(note.starts_with("Removed on this machine"), "{note}");
+}
+
 #[test]
 fn two_machines_workflow_get() {
     let machines = inbox_machines();

@@ -941,20 +941,25 @@ pub(crate) struct PieceSource {
     pub bare: bool,
     pub enabled: bool,
     pub manifest: Value,
+    /// Workspaces this machine removed from the built-in plugin (`built_in.removed`): they stay in its folder and do not load.
+    pub removed: BTreeSet<String>,
 }
 
-/// The plugin `name` names on this machine: None when it does not load (it adds nothing), an error when no collection lists it.
+/// The plugin `name` names on this machine: None when it does not load (it adds nothing), an error when no collection lists it. The
+/// built-in plugin's folder is the one this daemon writes, always on.
 pub(crate) fn piece_source(inner: &Inner, name: &str) -> Result<Option<PieceSource>, RpcError> {
     let view = lock(&inner.plugins.view);
     if name == BUILT_IN {
-        return Ok(None);
+        let removed = view.switches.built_in.as_ref().map(|built_in| built_in.removed.iter().filter_map(|piece| piece.strip_prefix("workspace:")).map(str::to_owned).collect()).unwrap_or_default();
+        let folder = crate::built_in::folder_in(&inner.options.paths.data_home);
+        return Ok(Some(PieceSource { folder, bare: false, enabled: true, manifest: Value::Null, removed }));
     }
     let plugin = view.registry.plugin(name).ok_or_else(|| not_found(name))?;
     if !plugin.loadable {
         return Ok(None);
     }
     let bare = plugin.origin == ::plugins::Origin::Mine && default_in(&view).as_deref() == Some(plugin.name.as_str());
-    Ok(Some(PieceSource { folder: plugin.folder.clone(), bare, enabled: is_enabled(&view, plugin), manifest: plugin.manifest.clone().unwrap_or(Value::Null) }))
+    Ok(Some(PieceSource { folder: plugin.folder.clone(), bare, enabled: is_enabled(&view, plugin), manifest: plugin.manifest.clone().unwrap_or(Value::Null), removed: BTreeSet::new() }))
 }
 
 pub(crate) fn check_this_machine(machine: &str) -> Result<(), RpcError> {

@@ -11,6 +11,7 @@ use crate::Inner;
 use crate::plugin_mods::{PLUGIN_LAYOUTS, PLUGIN_MODS, valid_name};
 
 const SWITCHED_OFF: &str = "The plugin is off on this machine: switch it on to open this";
+const REMOVED: &str = "Removed on this machine: take it out of built_in.removed in plugins.json to bring it back";
 
 pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut, RpcError> {
     crate::plugins::check_this_machine(&input.machine)?;
@@ -33,7 +34,8 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
         let key = name(&workspace);
         let id = format!("{LOCAL}/workspace/{key}");
         let open = open_workspaces.contains(&id).then(|| opener("workspace.open", json!({ "id": id })));
-        let note = open.is_none().then(|| SWITCHED_OFF.to_owned());
+        let why = if source.removed.contains(&workspace) { REMOVED } else { SWITCHED_OFF };
+        let note = open.is_none().then(|| why.to_owned());
         out.push(piece("workspace", key, open, note));
     }
     // Workflows stay loaded, stopped, while their plugin is off, so they open either way.
