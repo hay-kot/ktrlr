@@ -35,6 +35,21 @@ export type Document = {
   updated_at: string;
 };
 
+/** A document's live read link in a listing; no `expires_at` means it never expires. */
+export type DocumentLink = { expires_at?: string };
+
+/** A document as `/documents` lists it: `link` is null when it has no live link. */
+export type ListedDocument = Document & { link: DocumentLink | null };
+
+/** One source, `(machine, project)`, from `/projects`. The same project on two machines is two of these. */
+export type ProjectSummary = {
+  machine: string;
+  project: string;
+  documents: number;
+  updated_at: string;
+  links: number;
+};
+
 /** `frame_url`: for an HTML document, the sandboxed frame's URL on the usercontent origin, for this version only. */
 export type DocumentBody = { document: Document; content: string; frame_url?: string };
 
@@ -207,7 +222,7 @@ export const api = {
   revokeToken: (id: string) => call<void>("DELETE", `/tokens/${encodeURIComponent(id)}`),
   documents: async () =>
     (
-      await allPages<{ documents: Document[]; next?: string }, Document>(
+      await allPages<{ documents: ListedDocument[]; next?: string }, ListedDocument>(
         "/documents",
         (p) => p.documents,
       )

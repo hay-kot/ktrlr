@@ -4,7 +4,7 @@
 use ktrlr_cloud_proto::{DocumentKind, SearchHit, TextPart};
 use rusqlite::{Connection, params};
 
-use crate::documents;
+use crate::documents::{self, SourceFilter};
 use crate::store::Store;
 
 pub const DEFAULT_LIMIT: usize = 20;
@@ -179,6 +179,7 @@ impl Store {
         &self,
         account_id: &str,
         text: &str,
+        filter: &SourceFilter,
         limit: usize,
     ) -> anyhow::Result<Vec<SearchHit>> {
         let Some(query) = fts_query(text) else {
@@ -195,10 +196,13 @@ impl Store {
                         snippet(documents_fts, 2, ?3, ?4, '…', 24)
                  FROM documents_fts f JOIN documents d ON d.id = f.document_id
                  WHERE documents_fts MATCH ?1 AND f.account_id = ?2 AND d.account_id = ?2
+                   AND (?6 IS NULL OR d.machine = ?6) AND (?7 IS NULL OR d.project = ?7)
                  ORDER BY bm25(documents_fts, 20.0, 10.0, 1.0), d.updated_at DESC
                  LIMIT ?5",
             )?;
-            let rows = stmt.query_map(params![query, account_id, start, end, limit], |r| {
+            let rows = stmt.query_map(
+                params![query, account_id, start, end, limit, filter.machine, filter.project],
+                |r| {
                 let snippet = parts(&r.get::<_, String>(13)?);
                 Ok(SearchHit {
                     document: documents::row_at(r, 0)?,
@@ -210,7 +214,8 @@ impl Store {
                         Vec::new()
                     },
                 })
-            })?;
+            },
+            )?;
             rows.collect()
         })
     }
@@ -293,11 +298,15 @@ mod tests {
             "# Three\n\nWe ship the rollout on Friday after the freeze lifts.",
         );
 
-        let found = store.search(&a, "checklist", 20).unwrap();
+        let found = store
+            .search(&a, "checklist", &SourceFilter::default(), 20)
+            .unwrap();
         assert_eq!(ids(&found), [by_title]);
         assert_eq!(hit_words(&found[0].title), ["checklist"]);
 
-        let found = store.search(&a, "rollout", 20).unwrap();
+        let found = store
+            .search(&a, "rollout", &SourceFilter::default(), 20)
+            .unwrap();
         assert_eq!(
             ids(&found),
             [by_path.clone(), by_body.clone()],
@@ -309,7 +318,9 @@ mod tests {
         assert!(snippet.contains("ship the rollout on Friday"), "{snippet}");
         assert_eq!(hit_words(&found[1].snippet), ["rollout"]);
 
-        let two = &store.search(&a, "two", 20).unwrap()[0];
+        let two = &store
+            .search(&a, "two", &SourceFilter::default(), 20)
+            .unwrap()[0];
         assert_eq!(
             two.title
                 .iter()
@@ -333,12 +344,29 @@ mod tests {
             "Deploying the server on Friday.",
         );
         assert_eq!(
-            ids(&store.search(&a, "depl", 20).unwrap()),
+            ids(&store
+                .search(&a, "depl", &SourceFilter::default(), 20)
+                .unwrap()),
             std::slice::from_ref(&doc)
         );
-        assert_eq!(ids(&store.search(&a, "server fri", 20).unwrap()), [doc]);
-        assert!(store.search(&a, "server monday", 20).unwrap().is_empty());
-        assert!(store.search(&a, "  ", 20).unwrap().is_empty());
+        assert_eq!(
+            ids(&store
+                .search(&a, "server fri", &SourceFilter::default(), 20)
+                .unwrap()),
+            [doc]
+        );
+        assert!(
+            store
+                .search(&a, "server monday", &SourceFilter::default(), 20)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .search(&a, "  ", &SourceFilter::default(), 20)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -358,11 +386,14 @@ mod tests {
             "a\"b",
         ] {
             store
-                .search(&a, text, 20)
+                .search(&a, text, &SourceFilter::default(), 20)
                 .unwrap_or_else(|e| panic!("{text:?}: {e:#}"));
         }
         assert!(
-            store.search(&a, "alpha OR gamma", 20).unwrap().is_empty(),
+            store
+                .search(&a, "alpha OR gamma", &SourceFilter::default(), 20)
+                .unwrap()
+                .is_empty(),
             "OR is a word to find, not an operator"
         );
     }
@@ -374,8 +405,19 @@ mod tests {
         let a = store.create_account("ada@example.com").unwrap().id;
         let b = store.create_account("bo@example.com").unwrap().id;
         push(&store, &a, "plan.md", None, "secret roadmap");
-        assert!(store.search(&b, "roadmap", 20).unwrap().is_empty());
-        assert_eq!(store.search(&a, "roadmap", 20).unwrap().len(), 1);
+        assert!(
+            store
+                .search(&b, "roadmap", &SourceFilter::default(), 20)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .search(&a, "roadmap", &SourceFilter::default(), 20)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -385,9 +427,16 @@ mod tests {
         let a = store.create_account("ada@example.com").unwrap().id;
         let doc = push(&store, &a, "plan.md", None, "old words");
         push(&store, &a, "plan.md", None, "new words");
-        assert!(store.search(&a, "old", 20).unwrap().is_empty());
+        assert!(
+            store
+                .search(&a, "old", &SourceFilter::default(), 20)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            ids(&store.search(&a, "new", 20).unwrap()),
+            ids(&store
+                .search(&a, "new", &SourceFilter::default(), 20)
+                .unwrap()),
             std::slice::from_ref(&doc)
         );
         store
@@ -413,10 +462,19 @@ mod tests {
             "<html><head><style>.quarterly { color: red }</style><script>var hidden = 1;</script></head>\
              <body><!-- draft --><p class=\"note\">Revenue &amp; costs</p></body></html>",
         );
-        assert_eq!(store.search(&a, "revenue costs", 20).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .search(&a, "revenue costs", &SourceFilter::default(), 20)
+                .unwrap()
+                .len(),
+            1
+        );
         for markup in ["quarterly", "hidden", "draft", "note", "class"] {
             assert!(
-                store.search(&a, markup, 20).unwrap().is_empty(),
+                store
+                    .search(&a, markup, &SourceFilter::default(), 20)
+                    .unwrap()
+                    .is_empty(),
                 "{markup} is markup, not text"
             );
         }
@@ -438,7 +496,9 @@ mod tests {
             Some("x\u{E000}fake\u{E001}"),
             "zebra \u{E000}fake\u{E001}",
         );
-        let hit = &store.search(&a, "zebra", 20).unwrap()[0];
+        let hit = &store
+            .search(&a, "zebra", &SourceFilter::default(), 20)
+            .unwrap()[0];
         assert_eq!(hit_words(&hit.snippet), ["zebra"]);
         assert!(hit_words(&hit.title).is_empty());
     }
@@ -454,7 +514,13 @@ mod tests {
             .unwrap();
         drop(store);
         let store = Store::open(dir.path()).unwrap();
-        assert_eq!(store.search(&a, "kept", 20).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .search(&a, "kept", &SourceFilter::default(), 20)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

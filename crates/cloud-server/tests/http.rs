@@ -943,7 +943,7 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
     assert!(
         listed
             .iter()
-            .any(|d| d.id == made.document.id && d.machine == "box")
+            .any(|d| d.document.id == made.document.id && d.document.machine == "box")
     );
     let auth = format!("Bearer {reader}");
     let theirs = client
@@ -2271,7 +2271,7 @@ async fn documents_shares_and_threads_list_in_pages() {
         .documents
         .iter()
         .chain(&second.documents)
-        .map(|d| d.id.clone())
+        .map(|d| d.document.id.clone())
         .collect();
     seen.sort();
     let mut want: Vec<_> = ids.iter().map(|d| d.id.clone()).collect();
@@ -2330,6 +2330,273 @@ async fn documents_shares_and_threads_list_in_pages() {
         "/api/v1/shares?after=x.y",
     ] {
         assert_eq!(get(bad.into()).await.status, 400, "{bad}");
+    }
+    server.stop().await;
+}
+
+/// A push from `(machine, project)`, where [`push_body`] always pushes from `box / shared`.
+fn push_from(machine: &str, project: &str, path: &str, content: &str) -> String {
+    serde_json::to_string(&ktrlr_cloud_proto::DocumentPush {
+        machine: machine.into(),
+        project: project.into(),
+        path: path.into(),
+        kind: ktrlr_cloud_proto::DocumentKind::Markdown,
+        title: None,
+        content: content.into(),
+        sha256: ktrlr_cloud_server::documents::sha256_hex(content.as_bytes()),
+    })
+    .unwrap()
+}
+
+/// Enough percent-encoding for the names these tests use.
+fn query_value(text: &str) -> String {
+    text.replace('%', "%25")
+        .replace('/', "%2F")
+        .replace(' ', "%20")
+        .replace(':', "%3A")
+        .replace('+', "%2B")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_scoped_documents_and_scoped_search_stay_within_one_source() {
+    use ktrlr_cloud_proto::{DocumentList, DocumentPushed, ProjectList, SearchHit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let (ada, account) = push_token(&server, "ada@example.com");
+    let (bob, _) = push_token(&server, "bob@example.com");
+    // A dot in the project name: the projects cursor must still split where it should.
+    let harbour = "acme/harbour.v2";
+    let push = |token: String, body: String| {
+        let client = &client;
+        async move {
+            let made = client
+                .call(
+                    "PUT",
+                    "/api/v1/documents",
+                    &[("Authorization", &token)],
+                    &body,
+                )
+                .await;
+            assert!(made.status == 200 || made.status == 201, "{}", made.body);
+            made.json::<DocumentPushed>().document
+        }
+    };
+    let a = push(
+        ada.clone(),
+        push_from("box", harbour, "a.md", "# alpha tide"),
+    )
+    .await;
+    let b = push(
+        ada.clone(),
+        push_from("box", harbour, "b.md", "# beta tide"),
+    )
+    .await;
+    let c = push(
+        ada.clone(),
+        push_from("box", harbour, "plans/c.md", "# gamma tide"),
+    )
+    .await;
+    let laptop = push(
+        ada.clone(),
+        push_from("laptop", harbour, "a.md", "# alpha tide laptop"),
+    )
+    .await;
+    let notes = push(
+        ada.clone(),
+        push_from("box", "notes", "n.md", "# tide notes"),
+    )
+    .await;
+    let bobs = push(
+        bob.clone(),
+        push_from("box", harbour, "a.md", "# tide for bob"),
+    )
+    .await;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let store = server.store();
+    store.share_document(&account, &a.id, None, 0).unwrap();
+    // Expired: neither the count nor the listing may show it.
+    store.share_document(&account, &b.id, Some(1), 0).unwrap();
+    let day_later = now + 24 * 60 * 60 * 1000;
+    store
+        .share_document(&account, &laptop.id, Some(day_later), now)
+        .unwrap();
+
+    let get = |path: String, token: String| {
+        let client = &client;
+        async move { client.get(&path, &[("Authorization", &token)]).await }
+    };
+
+    let listed: ProjectList = get("/api/v1/projects".into(), ada.clone()).await.json();
+    let summary: Vec<_> = listed
+        .projects
+        .iter()
+        .map(|p| (p.machine.as_str(), p.project.as_str(), p.documents, p.links))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("box", harbour, 3, 1),
+            ("box", "notes", 1, 0),
+            ("laptop", harbour, 1, 1),
+        ],
+        "one entry per (machine, project), the same project on two machines kept apart"
+    );
+    assert_eq!(listed.next, None);
+    let newest = [&a, &b, &c].map(|d| d.updated_at.clone()).into_iter().max();
+    assert_eq!(Some(listed.projects[0].updated_at.clone()), newest);
+
+    let mut paged = Vec::new();
+    let mut after = String::new();
+    loop {
+        let page: ProjectList = get(
+            format!("/api/v1/projects?limit=1&after={}", query_value(&after)),
+            ada.clone(),
+        )
+        .await
+        .json();
+        assert!(page.projects.len() <= 1);
+        paged.extend(page.projects);
+        match page.next {
+            Some(next) => after = next,
+            None => break,
+        }
+    }
+    assert_eq!(
+        paged, listed.projects,
+        "pages walk every source once, in order"
+    );
+
+    let theirs: ProjectList = get("/api/v1/projects".into(), bob.clone()).await.json();
+    assert_eq!(theirs.projects.len(), 1);
+    assert_eq!(
+        theirs.projects[0].documents, 1,
+        "another account sees only its own"
+    );
+
+    let scope = format!("machine=box&project={}", query_value(harbour));
+    let first = get(format!("/api/v1/documents?{scope}&limit=2"), ada.clone()).await;
+    assert!(
+        first.body.contains(r#""link":null"#),
+        "a document without a live link says so: {}",
+        first.body
+    );
+    let first: DocumentList = first.json();
+    assert_eq!(first.documents.len(), 2);
+    let second: DocumentList = get(
+        format!(
+            "/api/v1/documents?{scope}&limit=2&after={}",
+            query_value(&first.next.expect("a second page"))
+        ),
+        ada.clone(),
+    )
+    .await
+    .json();
+    assert_eq!(second.next, None);
+    let mut seen: Vec<_> = first
+        .documents
+        .iter()
+        .chain(&second.documents)
+        .map(|d| (d.document.id.clone(), d.link.clone()))
+        .collect();
+    seen.sort_by(|x, y| x.0.cmp(&y.0));
+    let mut want = vec![
+        (
+            a.id.clone(),
+            Some(ktrlr_cloud_proto::DocumentLink { expires_at: None }),
+        ),
+        (b.id.clone(), None),
+        (c.id.clone(), None),
+    ];
+    want.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(
+        seen, want,
+        "only box's harbour documents, each with its live link"
+    );
+
+    let on_laptop: DocumentList = get(
+        format!(
+            "/api/v1/documents?machine=laptop&project={}",
+            query_value(harbour)
+        ),
+        ada.clone(),
+    )
+    .await
+    .json();
+    assert_eq!(on_laptop.documents.len(), 1);
+    assert_eq!(on_laptop.documents[0].document.id, laptop.id);
+    assert!(
+        on_laptop.documents[0]
+            .link
+            .as_ref()
+            .and_then(|l| l.expires_at.as_ref())
+            .is_some(),
+        "a link that expires says when"
+    );
+    let by_project: DocumentList = get(
+        format!("/api/v1/documents?project={}", query_value(harbour)),
+        ada.clone(),
+    )
+    .await
+    .json();
+    assert_eq!(
+        by_project.documents.len(),
+        4,
+        "project alone spans machines"
+    );
+    let everything: DocumentList = get("/api/v1/documents?machine=&project=".into(), ada.clone())
+        .await
+        .json();
+    assert_eq!(everything.documents.len(), 5, "empty values do not narrow");
+    assert!(
+        everything
+            .documents
+            .iter()
+            .any(|d| d.document.id == notes.id)
+    );
+    let bobs_list: DocumentList = get(format!("/api/v1/documents?{scope}"), bob.clone())
+        .await
+        .json();
+    let bobs_ids: Vec<_> = bobs_list.documents.iter().map(|d| &d.document.id).collect();
+    assert_eq!(
+        bobs_ids,
+        [&bobs.id],
+        "another account's scope holds only its own"
+    );
+
+    let ids = |hits: Vec<SearchHit>| {
+        let mut ids: Vec<_> = hits.into_iter().map(|h| h.document.id).collect();
+        ids.sort();
+        ids
+    };
+    let scoped = get(format!("/api/v1/search?q=tide&{scope}"), ada.clone()).await;
+    let mut want = vec![a.id.clone(), b.id.clone(), c.id.clone()];
+    want.sort();
+    assert_eq!(ids(scoped.json()), want, "search keeps to the project");
+    let all = get("/api/v1/search?q=tide".into(), ada.clone()).await;
+    assert_eq!(
+        all.json::<Vec<SearchHit>>().len(),
+        5,
+        "without a scope it searches everything"
+    );
+    let elsewhere = get("/api/v1/search?q=tide&machine=laptop".into(), ada.clone()).await;
+    assert_eq!(ids(elsewhere.json()), std::slice::from_ref(&laptop.id));
+    let bob_scoped = get(format!("/api/v1/search?q=tide&{scope}"), bob.clone()).await;
+    assert_eq!(ids(bob_scoped.json()), std::slice::from_ref(&bobs.id));
+
+    for bad in [
+        "/api/v1/projects?after=nonsense",
+        "/api/v1/projects?after=zz.626f78",
+        "/api/v1/projects?after=626f78.7",
+    ] {
+        assert_eq!(get(bad.into(), ada.clone()).await.status, 400, "{bad}");
     }
     server.stop().await;
 }

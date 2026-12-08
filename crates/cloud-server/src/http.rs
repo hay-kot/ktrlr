@@ -12,9 +12,9 @@ use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
     Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, DocumentKind, DocumentList,
-    DocumentPush, DocumentPushed, Health, SearchHit, ShareCreate, ShareList, SharedDocument,
-    SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate,
-    TokenCreated, Version, Viewer,
+    DocumentPush, DocumentPushed, Health, ProjectList, SearchHit, ShareCreate, ShareList,
+    SharedDocument, SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate,
+    TokenCreate, TokenCreated, Version, Viewer,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -22,7 +22,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::auth::{Auth, AuthError, Clock, Credential, Principal, SESSION_TTL_MS, Scope, Via};
 use crate::config::{Config, checked_email};
-use crate::documents;
+use crate::documents::{self, SourceFilter};
 use crate::guard::{Limiter, client_ip, limit_key};
 use crate::live::{Change, Hub};
 use crate::search::{DEFAULT_LIMIT, MAX_QUERY};
@@ -141,6 +141,7 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(4 * documents::MAX_CONTENT_BYTES)),
         )
         .route("/api/v1/documents/{id}", get(get_document))
+        .route("/api/v1/projects", get(list_projects))
         .route(
             "/api/v1/documents/{id}/share",
             put(share_document).delete(unshare_document),
@@ -776,7 +777,31 @@ fn page_at(params: PageQuery, default: usize, max: usize) -> ApiResult<PageAt> {
     Ok(params.at(default, max))
 }
 
+/// `?machine=&project=` on a listing or a search: each narrows it to that source. An empty value does not narrow.
+#[derive(serde::Deserialize)]
+struct SourceParams {
+    machine: Option<String>,
+    project: Option<String>,
+}
+
+impl SourceParams {
+    fn filter(self) -> SourceFilter {
+        SourceFilter {
+            machine: self.machine.filter(|m| !m.is_empty()),
+            project: self.project.filter(|p| !p.is_empty()),
+        }
+    }
+}
+
+type SourceQuery = Result<Query<SourceParams>, axum::extract::rejection::QueryRejection>;
+
+fn source_filter(params: SourceQuery) -> ApiResult<SourceFilter> {
+    let Query(params) = params.map_err(|e| ApiFail::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    Ok(params.filter())
+}
+
 const DOCUMENTS_PAGE: (usize, usize) = (100, 200);
+const PROJECTS_PAGE: (usize, usize) = (100, 200);
 const SHARES_PAGE: (usize, usize) = (100, 200);
 const THREADS_PAGE: (usize, usize) = (50, 100);
 
@@ -784,13 +809,34 @@ async fn list_documents(
     State(state): State<AppState>,
     headers: HeaderMap,
     params: PageQuery,
+    source: SourceQuery,
 ) -> ApiResult<Json<DocumentList>> {
     let principal = state.principal(&headers).await?;
     let page = page_at(params, DOCUMENTS_PAGE.0, DOCUMENTS_PAGE.1)?;
+    let filter = source_filter(source)?;
     let store = state.store.clone();
-    let listed = blocking(move || store.documents(&principal.account.id, &page)).await?;
+    let now = state.now();
+    let listed =
+        blocking(move || store.listed_documents(&principal.account.id, &filter, now, &page))
+            .await?;
     Ok(Json(DocumentList {
         documents: listed.items,
+        next: listed.next,
+    }))
+}
+
+async fn list_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: PageQuery,
+) -> ApiResult<Json<ProjectList>> {
+    let principal = state.principal(&headers).await?;
+    let page = page_at(params, PROJECTS_PAGE.0, PROJECTS_PAGE.1)?;
+    let store = state.store.clone();
+    let now = state.now();
+    let listed = blocking(move || store.projects(&principal.account.id, now, &page)).await?;
+    Ok(Json(ProjectList {
+        projects: listed.items,
         next: listed.next,
     }))
 }
@@ -899,6 +945,7 @@ async fn search(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     params: Result<Query<SearchParams>, axum::extract::rejection::QueryRejection>,
+    source: SourceQuery,
 ) -> ApiResult<Response> {
     state.limit(
         &state.limits.reads_per_client,
@@ -913,10 +960,12 @@ async fn search(
             format!("q is at most {MAX_QUERY} bytes"),
         ));
     }
+    let filter = source_filter(source)?;
     let store = state.store.clone();
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
     let hits: Vec<SearchHit> =
-        blocking(move || Ok(store.search(&principal.account.id, &params.q, limit)?)).await?;
+        blocking(move || Ok(store.search(&principal.account.id, &params.q, &filter, limit)?))
+            .await?;
     let mut response = Json(hits).into_response();
     response
         .headers_mut()

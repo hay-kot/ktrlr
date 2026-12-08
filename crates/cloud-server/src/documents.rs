@@ -1,11 +1,14 @@
 //! Documents pushed from ktrlr. A document's source is `(machine, project, path)` within its owner's account, so a
 //! push from the same source replaces it and two machines never collide. Content lives once per SHA-256 in `blobs`.
 
-use ktrlr_cloud_proto::{Document, DocumentBody, DocumentKind, DocumentPush};
+use ktrlr_cloud_proto::{
+    Document, DocumentBody, DocumentKind, DocumentLink, DocumentPush, ListedDocument,
+    ProjectSummary,
+};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use crate::auth::AuthError;
+use crate::auth::{AuthError, rfc3339};
 use crate::config::Quota;
 use crate::store::{PageAt, Paged, Store, new_id};
 
@@ -18,6 +21,21 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<String> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// The longest title a document keeps.
@@ -98,6 +116,17 @@ pub fn check(push: &DocumentPush) -> Result<(), AuthError> {
 
 const COLUMNS: &str =
     "id, machine, project, path, kind, title, sha256, size, version, created_at, updated_at";
+
+/// `COLUMNS` on the `d` alias, for queries that join shares.
+const D_COLUMNS: &str = "d.id, d.machine, d.project, d.path, d.kind, d.title, d.sha256, d.size, d.version, \
+     d.created_at, d.updated_at";
+
+/// Narrows a listing or a search to one source. A field left out does not narrow.
+#[derive(Debug, Clone, Default)]
+pub struct SourceFilter {
+    pub machine: Option<String>,
+    pub project: Option<String>,
+}
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Document> {
     row_at(r, 0)
@@ -324,24 +353,108 @@ impl Store {
 
     /// The account's documents, newest change first, one page at a time.
     pub fn documents(&self, account_id: &str, page: &PageAt) -> Result<Paged<Document>, AuthError> {
+        let listed = self.listed_documents(account_id, &SourceFilter::default(), 0, page)?;
+        Ok(Paged {
+            items: listed.items.into_iter().map(|l| l.document).collect(),
+            next: listed.next,
+        })
+    }
+
+    /// The account's documents from the sources `filter` names, newest change first, one page at a time, each with
+    /// the read link that is live at `now` (unix ms).
+    pub fn listed_documents(
+        &self,
+        account_id: &str,
+        filter: &SourceFilter,
+        now: i64,
+        page: &PageAt,
+    ) -> Result<Paged<ListedDocument>, AuthError> {
         let after = page.after()?;
         let rows = self.with(|c| {
             let mut stmt = c.prepare(&format!(
-                "SELECT {COLUMNS} FROM documents WHERE account_id = ?1
-                   AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND id > ?3))
-                 ORDER BY updated_at DESC, id LIMIT ?4"
+                "SELECT {D_COLUMNS}, s.id IS NOT NULL, s.expires_at FROM documents d
+                 LEFT JOIN shares s ON s.document_id = d.id AND (s.expires_at IS NULL OR s.expires_at > ?4)
+                 WHERE d.account_id = ?1
+                   AND (?2 IS NULL OR d.machine = ?2) AND (?3 IS NULL OR d.project = ?3)
+                   AND (?5 IS NULL OR d.updated_at < ?5 OR (d.updated_at = ?5 AND d.id > ?6))
+                 ORDER BY d.updated_at DESC, d.id LIMIT ?7"
             ))?;
             let rows = stmt.query_map(
                 params![
                     account_id,
+                    filter.machine,
+                    filter.project,
+                    now,
                     after.map(|a| a.0),
                     after.map(|a| a.1),
                     page.fetch()
                 ],
                 |r| {
                     let document = row(r)?;
+                    let link = r.get::<_, bool>(11)?.then(|| -> rusqlite::Result<_> {
+                        Ok(DocumentLink {
+                            expires_at: r.get::<_, Option<i64>>(12)?.map(rfc3339),
+                        })
+                    });
                     let cursor = format!("{}.{}", document.updated_at, document.id);
-                    Ok((document, cursor))
+                    Ok((
+                        ListedDocument {
+                            document,
+                            link: link.transpose()?,
+                        },
+                        cursor,
+                    ))
+                },
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        Ok(Paged::from_rows(rows, page.limit))
+    }
+
+    /// The account's sources, `(machine, project)` in name order, one page at a time: how many documents each holds,
+    /// its newest push and how many of its documents have a link live at `now` (unix ms). The cursor is the last
+    /// source's machine and project in hex, since either may hold any character but a page cursor splits at its
+    /// last `.`.
+    pub fn projects(
+        &self,
+        account_id: &str,
+        now: i64,
+        page: &PageAt,
+    ) -> Result<Paged<ProjectSummary>, AuthError> {
+        let after = page
+            .after()?
+            .map(
+                |(machine, project)| match (unhex(machine), unhex(project)) {
+                    (Some(machine), Some(project)) => Ok((machine, project)),
+                    _ => Err(AuthError::Invalid("after is not a page cursor".into())),
+                },
+            )
+            .transpose()?;
+        let rows = self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT d.machine, d.project, COUNT(*), MAX(d.updated_at), COUNT(s.id) FROM documents d
+                 LEFT JOIN shares s ON s.document_id = d.id AND (s.expires_at IS NULL OR s.expires_at > ?2)
+                 WHERE d.account_id = ?1 AND (?3 IS NULL OR (d.machine, d.project) > (?3, ?4))
+                 GROUP BY d.machine, d.project ORDER BY d.machine, d.project LIMIT ?5",
+            )?;
+            let rows = stmt.query_map(
+                params![
+                    account_id,
+                    now,
+                    after.as_ref().map(|a| &a.0),
+                    after.as_ref().map(|a| &a.1),
+                    page.fetch()
+                ],
+                |r| {
+                    let project = ProjectSummary {
+                        machine: r.get(0)?,
+                        project: r.get(1)?,
+                        documents: r.get::<_, i64>(2)? as u64,
+                        updated_at: r.get(3)?,
+                        links: r.get::<_, i64>(4)? as u64,
+                    };
+                    let cursor = format!("{}.{}", hex(&project.machine), hex(&project.project));
+                    Ok((project, cursor))
                 },
             )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()

@@ -161,13 +161,54 @@ pub struct DocumentBody {
     pub frame_url: Option<String>,
 }
 
-/// `GET /api/v1/documents?limit=&after=`: one page of the account's documents, newest change first.
+/// `GET /api/v1/documents?machine=&project=&limit=&after=`: one page of the account's documents, newest change
+/// first. `machine` and `project` each narrow the list to that source when given.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentList {
-    pub documents: Vec<Document>,
+    pub documents: Vec<ListedDocument>,
     /// Pass as `after` for the next page. Absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+}
+
+/// A document in a listing, with its live read link so a list can show share state without another call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedDocument {
+    #[serde(flatten)]
+    pub document: Document,
+    /// The live read link, or null when the document has none (or it expired). Always sent, so null means no link.
+    pub link: Option<DocumentLink>,
+}
+
+/// A document's live read link as a listing shows it. The slug stays out: `GET /api/v1/shares` or the document's
+/// Share panel gives the URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentLink {
+    /// RFC 3339, UTC. Absent for a link that never expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// `GET /api/v1/projects?limit=&after=`: one page of the account's sources, by machine then project. The same
+/// project on two machines is two entries: their paths can collide, so they are never merged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectList {
+    pub projects: Vec<ProjectSummary>,
+    /// Pass as `after` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// One source, `(machine, project)`, and what the account keeps from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub machine: String,
+    pub project: String,
+    pub documents: u64,
+    /// RFC 3339, UTC: the newest `updated_at` among its documents.
+    pub updated_at: String,
+    /// How many of its documents have a live read link.
+    pub links: u64,
 }
 
 /// `GET /api/v1/shares?limit=&after=`: one page of the account's live read links, newest first.
@@ -383,9 +424,10 @@ pub struct ThreadUpdate {
     pub person: bool,
 }
 
-/// `GET /api/v1/search?q=<words>&limit=<n>`: the caller's documents whose title, path or text hold every word, best
-/// match first. Each word matches as a prefix, so a search works while it is typed. `limit` is 20 by default, at
-/// most 50; an empty `q` finds nothing.
+/// `GET /api/v1/search?q=<words>&machine=&project=&limit=<n>`: the caller's documents whose title, path or text hold
+/// every word, best match first. Each word matches as a prefix, so a search works while it is typed. `machine` and
+/// `project` each narrow it to that source when given. `limit` is 20 by default, at most 50; an empty `q` finds
+/// nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub document: Document,
