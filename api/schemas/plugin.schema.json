@@ -79,10 +79,7 @@
           "if": {
             "properties": {
               "type": {
-                "enum": [
-                  "string",
-                  "cron"
-                ]
+                "const": "string"
               }
             },
             "required": [
@@ -96,6 +93,48 @@
                   "string",
                   "null"
                 ]
+              },
+              "max": {
+                "type": "null"
+              },
+              "min": {
+                "type": "null"
+              },
+              "options": {
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cron"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max": {
+                "type": "null"
+              },
+              "min": {
+                "type": "null"
+              },
+              "options": {
+                "type": "null"
               }
             }
           }
@@ -118,6 +157,11 @@
                   "number",
                   "null"
                 ]
+              },
+              "options": {
+                "items": {
+                  "type": "number"
+                }
               }
             }
           }
@@ -140,6 +184,15 @@
                   "boolean",
                   "null"
                 ]
+              },
+              "max": {
+                "type": "null"
+              },
+              "min": {
+                "type": "null"
+              },
+              "options": {
+                "type": "null"
               }
             }
           }
@@ -159,6 +212,15 @@
             "properties": {
               "default": {
                 "type": "null"
+              },
+              "max": {
+                "type": "null"
+              },
+              "min": {
+                "type": "null"
+              },
+              "options": {
+                "type": "null"
               }
             }
           }
@@ -166,8 +228,38 @@
       ],
       "description": "One value each machine sets. A secret takes no default and is kept in the machine's secret store: set it with `ktrl plugin secret set`. For the other types the default must match the type.",
       "properties": {
+        "about": {
+          "description": "One line under the title in Settings: what the input is for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "default": {
-          "description": "The value when a machine sets none. Must match type. A secret has none."
+          "description": "The value when a machine sets none. Must match type, and options, min and max when given. A secret has none."
+        },
+        "max": {
+          "description": "The largest value a number input takes.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "description": "The smallest value a number input takes.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "The only values a string or number input takes, in the order Settings lists them.",
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true
         },
         "title": {
           "description": "The name people see.",

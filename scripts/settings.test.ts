@@ -1008,6 +1008,42 @@ test("a first Plugins read that fails draws the error instead of breaking the pa
 const inputRow = (over: any = {}) => ({ machine: "local", plugin: "standup", key: "host", type: "string", set: true, env: "KTRLR_INPUT_HOST", title: "Host", default: "a.lan", value: null, ...over });
 const bindingRow = (over: any = {}) => ({ machine: "local", plugin: "standup", binding: "inbox.alerts", adopted: true, label: "Alerts", target: "in-1", problem: null, ...over });
 
+test("an input shows its about line and bounds, picks from its options, and says when the machine's value is not used", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }];
+  pluginLists([pluginRow({ enabled: true })], undefined, machines);
+  daemonAnswers["plugin_input.list"] = { ok: true, result: { machines, inputs: [
+    inputRow({ key: "region", title: "Region", about: "Where the lab runs", options: ["eu", "us"], default: "eu", env: "KTRLR_INPUT_REGION" }),
+    inputRow({ key: "days", type: "number", title: "Days", default: 7, min: 1, max: 14, value: 30, unused: "30 is above the maximum 14", set: true, env: "KTRLR_INPUT_DAYS" }),
+    inputRow({ key: "size", type: "number", title: null, default: null, min: 2, set: false, env: "KTRLR_INPUT_SIZE" }),
+  ] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    let tree = pageOf(view.pluginPage({}, "standup", plainCx));
+    const text = texts(tree);
+    expect(text).toContain("Where the lab runs");
+    expect(text).toContain("number, 1 to 14 · Set here: 30");
+    expect(text).toContain("Not used: 30 is above the maximum 14, so the default applies.");
+    expect(text).toContain("number, at least 2 · Not set");
+    expect(control(tree, "st-input-edit-local/standup/region"), "an input with options has no free text").toBe(undefined);
+
+    control(tree, "st-input-pick-local/standup/region")!.click!(null, plainCx);
+    tree = pageOf(view.pluginPage({}, "standup", plainCx));
+    expect(texts(tree)).toContain("us");
+    control(tree, "st-input-pick-local/standup/region-1")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "local", plugin: "standup", key: "region", value: "us" }]);
+    expect(view.picking).toBe(null);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 test("a plugin's inputs show each machine's value, and edits go to that machine", async () => {
   daemonCalls.length = 0;
   overlays.length = 0;

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Plugin inputs take `about`, `options`, `min` and `max` in `plugin.yaml`. A plugin's Settings page shows the about line and a number's bounds, and an input with options is a picker instead of a text field. A value outside them is refused. A value a machine set earlier that no longer fits says so on the page, and the default applies.
+
 ## [0.1.173] - 2026-12-08
 
 ### Features

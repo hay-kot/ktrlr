@@ -199,12 +199,26 @@ pub struct InputRow {
     pub kind: String,
     #[serde(default)]
     pub title: Option<String>,
+    /// plugin.yaml's line under the title: what the input is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// plugin.yaml's default. Null for a secret.
     #[serde(default)]
     pub default: Value,
+    /// The only values a string or number input takes, in plugin.yaml's order. Empty: any value of its type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<Value>,
+    /// The bounds of a number input, both inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
     /// The machine's own value, from its plugins.json. Null when it has none (the default applies) and always for a secret.
     #[serde(default)]
     pub value: Value,
+    /// Why the machine's own value is not used: it no longer fits the input's type, options or bounds, so the default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused: Option<String>,
     /// Whether the input has a value on the machine: its own, a default, or for a secret a stored one.
     pub set: bool,
     /// The env name processes of the plugin get it under.
@@ -291,7 +305,7 @@ impl Op for PluginInputSet {
         toolset: TOOLSET,
         summary: "Set or clear a plugin's input on a machine",
         guidance: "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. \
-                   The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, and for a secret: \
+                   The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, outside the input's options or min and max, and for a secret: \
                    the person sets those with ktrl plugin secret set.",
     };
     type In = InputSetIn;

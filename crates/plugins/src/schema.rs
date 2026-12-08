@@ -114,13 +114,18 @@ fn input() -> Value {
         "properties": {
             "type": {"enum": InputType::NAMES, "description": "string, number, bool, cron (a cron expression) or secret."},
             "title": {"type": ["string", "null"], "description": "The name people see."},
-            "default": {"description": "The value when a machine sets none. Must match type. A secret has none."}
+            "about": {"type": ["string", "null"], "description": "One line under the title in Settings: what the input is for."},
+            "default": {"description": "The value when a machine sets none. Must match type, and options, min and max when given. A secret has none."},
+            "options": {"type": ["array", "null"], "minItems": 1, "uniqueItems": true, "description": "The only values a string or number input takes, in the order Settings lists them."},
+            "min": {"type": ["number", "null"], "description": "The smallest value a number input takes."},
+            "max": {"type": ["number", "null"], "description": "The largest value a number input takes."}
         },
         "allOf": [
-            {"if": {"properties": {"type": {"enum": ["string", "cron"]}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["string", "null"]}}}},
-            {"if": {"properties": {"type": {"const": "number"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["number", "null"]}}}},
-            {"if": {"properties": {"type": {"const": "bool"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["boolean", "null"]}}}},
-            {"if": {"properties": {"type": {"const": "secret"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": "null"}}}}
+            {"if": {"properties": {"type": {"const": "string"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["string", "null"]}, "options": {"items": {"type": "string"}}, "min": {"type": "null"}, "max": {"type": "null"}}}},
+            {"if": {"properties": {"type": {"const": "cron"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["string", "null"]}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}},
+            {"if": {"properties": {"type": {"const": "number"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["number", "null"]}, "options": {"items": {"type": "number"}}}}},
+            {"if": {"properties": {"type": {"const": "bool"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": ["boolean", "null"]}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}},
+            {"if": {"properties": {"type": {"const": "secret"}}, "required": ["type"]}, "then": {"properties": {"default": {"type": "null"}, "options": {"type": "null"}, "min": {"type": "null"}, "max": {"type": "null"}}}}
         ]
     })
 }

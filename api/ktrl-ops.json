@@ -24333,6 +24333,13 @@
           "InputRow": {
             "description": "One input of a plugin on one machine.",
             "properties": {
+              "about": {
+                "description": "plugin.yaml's line under the title: what the input is for.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "default": {
                 "default": null,
                 "description": "plugin.yaml's default. Null for a secret."
@@ -24346,6 +24353,26 @@
               },
               "machine": {
                 "type": "string"
+              },
+              "max": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "description": "The bounds of a number input, both inclusive.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "options": {
+                "description": "The only values a string or number input takes, in plugin.yaml's order. Empty: any value of its type.",
+                "items": true,
+                "type": "array"
               },
               "plugin": {
                 "type": "string"
@@ -24364,6 +24391,13 @@
               "type": {
                 "description": "string, number, bool, cron or secret.",
                 "type": "string"
+              },
+              "unused": {
+                "description": "Why the machine's own value is not used: it no longer fits the input's type, options or bounds, so the default applies.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "value": {
                 "default": null,
@@ -24496,7 +24530,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, and for a secret: the person sets those with ktrl plugin secret set.",
+      "guidance": "Writes `plugins.<plugin>.inputs.<key>` in the machine's plugins.json and answers the input's row; without value it removes the machine's value, so the default applies. The plugin's next processes get the new `KTRLR_INPUT_<KEY>`. Refused for a key plugin.yaml does not declare, for a value of another type, outside the input's options or min and max, and for a secret: the person sets those with ktrl plugin secret set.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -24530,6 +24564,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "One input of a plugin on one machine.",
         "properties": {
+          "about": {
+            "description": "plugin.yaml's line under the title: what the input is for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "default": {
             "default": null,
             "description": "plugin.yaml's default. Null for a secret."
@@ -24543,6 +24584,26 @@
           },
           "machine": {
             "type": "string"
+          },
+          "max": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "min": {
+            "description": "The bounds of a number input, both inclusive.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "options": {
+            "description": "The only values a string or number input takes, in plugin.yaml's order. Empty: any value of its type.",
+            "items": true,
+            "type": "array"
           },
           "plugin": {
             "type": "string"
@@ -24561,6 +24622,13 @@
           "type": {
             "description": "string, number, bool, cron or secret.",
             "type": "string"
+          },
+          "unused": {
+            "description": "Why the machine's own value is not used: it no longer fits the input's type, options or bounds, so the default applies.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "value": {
             "default": null,

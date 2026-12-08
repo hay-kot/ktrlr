@@ -7969,6 +7969,38 @@ fn a_plugin_cron_takes_its_schedule_from_an_input_and_follows_a_new_value() {
     assert_eq!(kind(&bad), "invalid", "a cron input refuses a value that does not parse: {bad}");
 }
 
+#[test]
+fn an_input_takes_only_its_options_and_bounds_and_a_stored_value_that_stops_fitting_is_unused() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["lab"]);
+    let manifest = team.join("lab/plugin.yaml");
+    std::fs::write(&manifest, "schema: 1\ninputs:\n  region: { type: string, about: Where the lab runs, options: [eu, us], default: eu }\n  days: { type: number, min: 1, max: 30 }\n").unwrap();
+    let row = |conn: &mut Conn, key: &str| {
+        let listed = conn.call("plugin_input.list", json!({"plugin": "lab"})).unwrap();
+        listed["inputs"].as_array().unwrap().iter().find(|row| row["key"] == key).cloned()
+    };
+    wait_until("the inputs to list", || row(&mut conn, "days").is_some());
+    let region = row(&mut conn, "region").unwrap();
+    assert_eq!((region["about"].as_str(), region["options"].clone()), (Some("Where the lab runs"), json!(["eu", "us"])), "{region}");
+    let days = row(&mut conn, "days").unwrap();
+    assert_eq!((days["min"].as_f64(), days["max"].as_f64(), days.get("options")), (Some(1.0), Some(30.0), None), "{days}");
+
+    for (key, value, why) in [("region", json!("mars"), "is not one of"), ("days", json!(31), "above the maximum 30"), ("days", json!("0"), "below the minimum 1")] {
+        let refused = conn.call("plugin_input.set", json!({"plugin": "lab", "key": key, "value": value})).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{refused}");
+        assert!(refused.to_string().contains(why), "{why}: {refused}");
+    }
+    conn.call("plugin_input.set", json!({"plugin": "lab", "key": "days", "value": "30"})).unwrap();
+    assert_eq!((row(&mut conn, "days").unwrap()["set"].as_bool(), row(&mut conn, "days").unwrap().get("unused")), (Some(true), None));
+
+    std::fs::write(&manifest, "schema: 1\ninputs:\n  region: { type: string, options: [eu, us], default: eu }\n  days: { type: number, min: 1, max: 14 }\n").unwrap();
+    wait_until("the new bounds to apply", || row(&mut conn, "days").unwrap()["max"].as_f64() == Some(14.0));
+    let days = row(&mut conn, "days").unwrap();
+    assert_eq!(days["value"], json!(30.0), "the machine keeps what it set: {days}");
+    assert_eq!((days["unused"].as_str(), days["set"].as_bool()), (Some("30 is above the maximum 14"), Some(false)), "{days}");
+}
+
 fn job_row_maybe(conn: &mut Conn, job: &str) -> Option<Value> {
     let listed = conn.call("plugin_job.list", json!({})).unwrap();
     listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).cloned()

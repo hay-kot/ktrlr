@@ -1420,16 +1420,47 @@ export default class Settings extends View {
         .child(SwitchFace.new(`st-input-sw-${id}-face`, { on }));
       return slot.children(reset).child(div().when(off, (el) => el.opacity(busy ? FADE.inactive : FADE.disabled)).child(sw));
     }
+    if (i.options?.length) return slot.children(reset).child(this.optionPicker(t, i, off));
     return slot.children(reset).child(this.button(t, `st-input-edit-${id}`, "Edit", (_e, cx) => this.editInput(i, cx), off));
+  }
+
+  // An input with options picks one from plugin.yaml's list, in its order, instead of typing.
+  optionPicker(t, i, off) {
+    const id = this.inputId(i);
+    const pick = `st-input-pick-${id}`;
+    const now = i.unused ? i.default : i.value ?? i.default;
+    const shown = now === null || now === undefined ? null : this.shownValue(now);
+    const label = this.inputBusy[id] ? "Saving..." : shown ?? "Choose";
+    const { open, trigger } = this.pickerButton(t, pick, label, off);
+    const choices = i.options.map((option, n) => [String(n), this.shownValue(option), (cx) => {
+      this.picking = null;
+      this.handle.focus();
+      if (this.shownValue(option) === shown && !i.unused && i.value !== null && i.value !== undefined) return cx.notify();
+      this.writeInput(i, option, cx);
+    }, this.shownValue(option) === shown]);
+    return Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
+  }
+
+  // The input's type in words, with a number's bounds: "number, 1 to 30".
+  inputType(i) {
+    const has = (n) => n !== null && n !== undefined;
+    if (has(i.min) && has(i.max)) return `${i.type}, ${i.min} to ${i.max}`;
+    if (has(i.min)) return `${i.type}, at least ${i.min}`;
+    if (has(i.max)) return `${i.type}, at most ${i.max}`;
+    return i.type;
   }
 
   inputRow(t, i, down) {
     const id = this.inputId(i);
     const editing = this.inputEdit && this.inputId(this.inputEdit) === id;
     const title = i.title || i.key;
+    const line = (color) => div().text_size(TEXT.body).line_height("17px").text_color(color);
+    const fallback = i.default !== null && i.default !== undefined ? "the default applies" : "it has no value";
     const about = v_flex().gap(2)
-      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${i.type} · ${this.inputState(i)}`))
-      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(i.env));
+      .when(Boolean(i.about), (el) => el.child(line(t.foreground).id(`st-input-about-${id}`).child(i.about)))
+      .child(line(t.muted).child(`${this.inputType(i)} · ${this.inputState(i)}`))
+      .when(Boolean(i.unused), (el) => el.child(line(t[LEVEL.needs.token]).id(`st-input-unused-${id}`).child(`Not used: ${i.unused}, so ${fallback}.`)))
+      .child(line(t.dim).font_family(mono()).child(i.env));
     const row = v_flex().id(`st-input-row-${id}`).w_full().when(down, (el) => el.opacity(FADE.inactive))
       .child(this.row(t, title, about, this.inputControl(t, i, down)));
     if (!editing) return row;

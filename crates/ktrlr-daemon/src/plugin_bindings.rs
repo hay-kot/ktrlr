@@ -306,7 +306,7 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
     env.extend(path_env(&bin_dirs(inner, &found)));
     let values = plugins::input_values(inner, plugin);
     for input in found.provides.inputs.values().filter(|input| input.kind != ::plugins::InputType::Secret) {
-        let value = values.get(&input.key).filter(|value| input.kind.accepts(value)).or(input.default.as_ref());
+        let value = values.get(&input.key).filter(|value| input.check(value).is_ok()).or(input.default.as_ref());
         if let Some(value) = value {
             env.push((::plugins::secrets::env_name(&input.key), input_text(value)));
         }
@@ -487,15 +487,21 @@ fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
         for input in plugin.provides.inputs.values() {
             let secret = input.kind == InputType::Secret;
             let value = if secret { Value::Null } else { values.get(&input.key).cloned().unwrap_or(Value::Null) };
-            let set = if secret { stored.contains(&input.key) } else { !value.is_null() || input.default.is_some() };
+            let unused = if value.is_null() { None } else { input.check(&value).err() };
+            let set = if secret { stored.contains(&input.key) } else { (!value.is_null() && unused.is_none()) || input.default.is_some() };
             rows.push(InputRow {
                 machine: LOCAL.to_owned(),
                 plugin: plugin.name.clone(),
                 key: input.key.clone(),
                 kind: input.kind.name().to_owned(),
                 title: input.title.clone(),
+                about: input.about.clone(),
                 default: input.default.clone().unwrap_or(Value::Null),
+                options: input.options.clone(),
+                min: input.min,
+                max: input.max,
                 value,
+                unused,
                 set,
                 env: ::plugins::secrets::env_name(&input.key),
             });
@@ -539,7 +545,7 @@ fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcErro
     if declared.kind == InputType::Secret {
         return Err(RpcError::new(ErrorKind::Invalid, format!("input {key:?} of plugin {name:?} is a secret; nothing changed")).hint("the person sets it: ktrl plugin secret set <plugin> <key> reads the value from stdin"));
     }
-    let value = input.value.clone().map(|value| typed(declared.kind, value)).transpose().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
+    let value = input.value.clone().map(|value| typed(declared.kind, value).and_then(|value| declared.check(&value).map(|()| value))).transpose().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
     plugins::write_input(inner, name, key, value)?;
     plugins::reload(inner);
     input_rows(inner, Some(name)).into_iter().find(|row| row.key == key).ok_or_else(|| not_found(name))
@@ -597,7 +603,7 @@ fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: boo
                 return Err(format!("{{{{inputs.{key}}}}} is a secret, and a secret never goes into a prompt: the chat has it as ${}", ::plugins::secrets::env_name(key)));
             }
             let values = plugins::input_values(inner, &plugin.name);
-            values.get(key).filter(|value| input.kind.accepts(value)).or(input.default.as_ref()).map(input_text).ok_or_else(|| format!("input {key} of plugin {} has no value on this machine: ktrl plugin input set {} {key} <value>", plugin.name, plugin.name))
+            values.get(key).filter(|value| input.check(value).is_ok()).or(input.default.as_ref()).map(input_text).ok_or_else(|| format!("input {key} of plugin {} has no value on this machine: ktrl plugin input set {} {key} <value>", plugin.name, plugin.name))
         }
         "inbox" | "drive" if !here => Err(format!("{{{{{kind}.{key}}}}} names an inbox or folder of this machine, and the chat runs on another: use ${} there, which that machine binds", if kind == "inbox" { format!("KTRLR_INBOX_{}", env_key(key)) } else { format!("KTRLR_DRIVE_{}", env_key(key)) })),
         "inbox" | "drive" => {

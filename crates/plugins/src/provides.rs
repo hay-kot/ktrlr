@@ -63,7 +63,35 @@ pub struct Input {
     #[serde(rename = "type")]
     pub kind: InputType,
     pub title: Option<String>,
+    /// A line under the title that says what the input is for.
+    pub about: Option<String>,
     pub default: Option<Value>,
+    /// The only values it takes, for a string or number input. Empty: any value of its type.
+    pub options: Vec<Value>,
+    /// The bounds of a number input, both inclusive.
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+impl Input {
+    /// Whether the input takes `value`: its type, one of its options when it has any, and inside its bounds. The error says why not.
+    pub fn check(&self, value: &Value) -> Result<(), String> {
+        if !self.kind.accepts(value) {
+            return Err(format!("{value} is not a {}", self.kind.name()));
+        }
+        // 15 typed as text reads back as the float 15.0, which serde_json does not equal to the integer 15 of plugin.yaml.
+        let same = |option: &Value| option == value || option.as_f64().is_some_and(|n| Some(n) == value.as_f64());
+        if !self.options.is_empty() && !self.options.iter().any(same) {
+            let options: Vec<String> = self.options.iter().map(Value::to_string).collect();
+            return Err(format!("{value} is not one of {}", options.join(", ")));
+        }
+        let Some(n) = value.as_f64() else { return Ok(()) };
+        match (self.min, self.max) {
+            (Some(min), _) if n < min => Err(format!("{n} is below the minimum {min}")),
+            (_, Some(max)) if n > max => Err(format!("{n} is above the maximum {max}")),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// An inbox the plugin delivers to. Each machine binds the key to an inbox of its own.
@@ -130,8 +158,9 @@ fn key_of(section: &str, key: Option<&str>, seen: &[String]) -> Result<String, S
 
 fn input(key: &str, value: &Value) -> Result<Input, String> {
     let Some(fields) = value.as_object() else { return Err(format!("inputs.{key}: must be a mapping with a type")) };
-    if let Some(unknown) = fields.keys().find(|field| !["type", "title", "default"].contains(&field.as_str())) {
-        return Err(format!("inputs.{key}: unknown field {unknown:?}: an input has type, title and default"));
+    const FIELDS: [&str; 7] = ["type", "title", "about", "default", "options", "min", "max"];
+    if let Some(unknown) = fields.keys().find(|field| !FIELDS.contains(&field.as_str())) {
+        return Err(format!("inputs.{key}: unknown field {unknown:?}: an input has {}", FIELDS.join(", ")));
     }
     let Some(kind) = fields.get("type").and_then(Value::as_str).and_then(InputType::parse) else {
         return Err(format!("inputs.{key}: type is string, number, bool, cron or secret"));
@@ -142,7 +171,36 @@ fn input(key: &str, value: &Value) -> Result<Input, String> {
         Some(value) if !kind.accepts(value) => return Err(format!("inputs.{key}: the default is not a {}", kind.name())),
         _ => {}
     }
-    Ok(Input { key: key.to_owned(), kind, title: text(fields.get("title")), default })
+    let options = match fields.get("options") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) if !matches!(kind, InputType::String | InputType::Number) => return Err(format!("inputs.{key}: only a string or number input takes options")),
+        Some(Value::Array(options)) if !options.is_empty() => {
+            if let Some(bad) = options.iter().find(|option| !kind.accepts(option)) {
+                return Err(format!("inputs.{key}: the option {bad} is not a {}", kind.name()));
+            }
+            if let Some((i, _)) = options.iter().enumerate().find(|(i, option)| options[..*i].contains(option)) {
+                return Err(format!("inputs.{key}: the option {} is listed twice", options[i]));
+            }
+            options.clone()
+        }
+        Some(_) => return Err(format!("inputs.{key}: options must be a list of values")),
+    };
+    let bound = |name: &str| match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) if kind != InputType::Number => Err(format!("inputs.{key}: only a number input takes {name}")),
+        Some(value) => value.as_f64().map(Some).ok_or_else(|| format!("inputs.{key}: {name} must be a number")),
+    };
+    let (min, max) = (bound("min")?, bound("max")?);
+    if let (Some(min), Some(max)) = (min, max) {
+        if min > max {
+            return Err(format!("inputs.{key}: min {min} is above max {max}"));
+        }
+    }
+    let input = Input { key: key.to_owned(), kind, title: text(fields.get("title")), about: text(fields.get("about")), default, options, min, max };
+    if let Some(default) = &input.default {
+        input.check(default).map_err(|why| format!("inputs.{key}: the default {why}"))?;
+    }
+    Ok(input)
 }
 
 fn inbox(value: &Value, seen: &[String]) -> Result<InboxSpec, String> {
@@ -278,6 +336,41 @@ mod tests {
             assert!(problems.iter().any(|problem| problem.contains(reason)), "{reason}: {problems:?}");
         }
         assert!(problems.iter().all(|problem| problem.starts_with("plugin.yaml: ")));
+    }
+
+    #[test]
+    fn an_input_reads_its_about_options_and_bounds_and_its_default_must_fit_them() {
+        let (provides, problems) = read_yaml(
+            "inputs:\n  region: { type: string, about: Where the lab runs, options: [eu, us], default: eu }\n  days: { type: number, min: 1, max: 30, default: 7 }\n  size: { type: number, options: [1, 2.5] }\n  far: { type: string, options: [eu], default: mars }\n  late: { type: number, max: 5, default: 9 }\n  flip: { type: bool, options: [true] }\n  word: { type: string, min: 1 }\n  upside: { type: number, min: 5, max: 1 }\n  twice: { type: string, options: [a, a] }\n  none: { type: string, options: [] }\n  mixed: { type: number, options: [1, two] }\n",
+        );
+        let region = &provides.inputs["region"];
+        assert_eq!((region.about.as_deref(), region.options.clone()), (Some("Where the lab runs"), vec![json!("eu"), json!("us")]));
+        assert_eq!((provides.inputs["days"].min, provides.inputs["days"].max), (Some(1.0), Some(30.0)));
+        assert_eq!(provides.inputs.keys().collect::<Vec<_>>(), ["days", "region", "size"]);
+        for reason in [
+            "inputs.far: the default \"mars\" is not one of \"eu\"",
+            "inputs.late: the default 9 is above the maximum 5",
+            "inputs.flip: only a string or number input takes options",
+            "inputs.word: only a number input takes min",
+            "inputs.upside: min 5 is above max 1",
+            "inputs.twice: the option \"a\" is listed twice",
+            "inputs.none: options must be a list of values",
+            "inputs.mixed: the option \"two\" is not a number",
+        ] {
+            assert!(problems.iter().any(|problem| problem.contains(reason)), "{reason}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn an_input_checks_a_value_against_its_type_options_and_bounds() {
+        let (provides, _) = read_yaml("inputs:\n  days: { type: number, min: 1, max: 30 }\n  size: { type: number, options: [15, 30] }\n  region: { type: string, options: [eu, us] }\n");
+        let days = &provides.inputs["days"];
+        assert!(days.check(&json!(1)).is_ok() && days.check(&json!(30.0)).is_ok());
+        assert_eq!(days.check(&json!(0.5)), Err("0.5 is below the minimum 1".into()));
+        assert_eq!(days.check(&json!(31)), Err("31 is above the maximum 30".into()));
+        assert_eq!(days.check(&json!("7")), Err("\"7\" is not a number".into()));
+        assert!(provides.inputs["size"].check(&json!(15.0)).is_ok(), "a number typed as text reads back as a float");
+        assert_eq!(provides.inputs["region"].check(&json!("mars")), Err("\"mars\" is not one of \"eu\", \"us\"".into()));
     }
 
     #[test]

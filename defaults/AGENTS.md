@@ -4683,11 +4683,19 @@ use as a release.
   ```yaml
   inputs:
     gitea_repo: { type: string, default: hay-kot/infra }  # string, number, bool, cron, secret
+    region: { type: string, about: Where the lab runs, options: [eu, us], default: eu }
+    stale_days: { type: number, title: Days, min: 1, max: 90, default: 15 }
   inboxes:
     - { key: alerts, title: Alerts, folder: Homelab }      # folder optional: top level
   drive:
     - { key: notes, project: workspaces/homelab, path: notes }  # path optional
   ```
+  An input may also take `title` (its name in Settings), `about` (one line under
+  it), `options` (the only values a string or number input takes; Settings picks
+  from them) and `min`/`max` (a number's inclusive bounds). The default must fit
+  them. `ktrl plugin input set` refuses a value that doesn't; a value a machine set
+  before plugin.yaml changed and that no longer fits lists with `unused` and the
+  default applies.
   A bad entry is a `plugin_yaml` problem on the plugin and the other entries load.
   Each machine binds the keys of an enabled plugin on its own, in its `plugins.db`:
   an inbox key takes over the inbox with that title in a folder of that name (top
