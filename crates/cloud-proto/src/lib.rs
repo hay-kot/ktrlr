@@ -207,5 +207,109 @@ pub struct SharedDocument {
     pub owner: Option<String>,
     /// RFC 3339, UTC: the last push that changed the content.
     pub updated_at: String,
+    /// The lowercase hex SHA-256 of `content`: what a new thread names as the version it was made on.
+    pub sha256: String,
     pub content: String,
+}
+
+/// Where a thread sits in a Markdown document: 1-based source lines, front matter included, and the rendered text
+/// the reader selected. A push moves the lines; [`Thread::outdated`] says the quote is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub quote: String,
+}
+
+/// Who wrote a comment, as every reader may see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+    /// The display name, or the part of the email before the `@`.
+    pub name: String,
+    /// The API token's name when an agent wrote it through a token: its badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The account's id. Absent for an anonymous reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: String,
+    pub thread_id: String,
+    /// Absent for a deleted first comment, which stays as a tombstone so its replies keep their place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+    /// Empty when deleted.
+    pub body: String,
+    #[serde(default)]
+    pub deleted: bool,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub author: Author,
+    /// Absent for a general thread about the whole document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+    /// The quote is no longer in the document. The anchor keeps its last lines, and the next push looks again.
+    #[serde(default)]
+    pub outdated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<Author>,
+    pub created_at: String,
+    pub comments: Vec<Comment>,
+}
+
+/// What the caller may do with a document's threads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    /// The caller's account id; absent for an anonymous reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub is_owner: bool,
+    /// Signed in with a session or a push token.
+    #[serde(default)]
+    pub can_comment: bool,
+}
+
+/// `GET .../threads`: a document's threads, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadList {
+    /// The version the anchors refer to: the document's current SHA-256.
+    pub document_sha256: String,
+    pub viewer: Viewer,
+    pub threads: Vec<Thread>,
+}
+
+/// `POST .../threads`. A document that changed since the reader loaded it answers 409: select the text again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadCreate {
+    /// The SHA-256 of the version the reader saw.
+    pub document_sha256: String,
+    /// Absent for a general thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+    pub body: String,
+}
+
+/// `POST .../threads/{id}/comments` and `PATCH .../comments/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentBody {
+    pub body: String,
+}
+
+/// `PATCH .../threads/{id}`: resolve or reopen. The document's owner and the thread's author may.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadUpdate {
+    pub resolved: bool,
 }

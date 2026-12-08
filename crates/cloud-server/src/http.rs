@@ -4,16 +4,16 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
-    Account, AccountUpdate, ApiError, ApiToken, Document, DocumentPush, DocumentPushed, Health,
-    Share, ShareCreate, SharedDocument, SignInStart, SignInVerify, TokenCreate, TokenCreated,
-    Version,
+    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, Document, DocumentPush,
+    DocumentPushed, Health, Share, ShareCreate, SharedDocument, SignInStart, SignInVerify, Thread,
+    ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated, Version, Viewer,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -25,6 +25,7 @@ use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
 use crate::shares;
 use crate::store::{self, Store};
+use crate::threads::{Actor, Doc};
 
 /// The session cookie on https. `__Host-` makes the browser refuse it unless it is Secure, for this host only and
 /// for path `/`, so a sibling subdomain cannot plant one.
@@ -48,6 +49,8 @@ pub struct Limits {
     writes_per_account: Limiter,
     /// A hub pushes a whole Drive folder at once, so pushes get their own, larger budget.
     pushes_per_account: Limiter,
+    /// Comment writes: a conversation is quicker than account changes, so its budget is per minute.
+    comments_per_account: Limiter,
 }
 
 impl Default for Limits {
@@ -59,6 +62,7 @@ impl Default for Limits {
             verify_per_ip: Limiter::new(30, 10 * 60 * 1000),
             writes_per_account: Limiter::new(60, HOUR_MS),
             pushes_per_account: Limiter::new(600, HOUR_MS),
+            comments_per_account: Limiter::new(30, 60 * 1000),
         }
     }
 }
@@ -96,6 +100,39 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/shares", get(list_shares))
         .route("/api/v1/public/{slug}", get(public_document))
+        // Threads answer the same way for the owner (by document id) and for a link's readers (by slug).
+        .route(
+            "/api/v1/documents/{doc}/threads",
+            get(list_threads).post(create_thread),
+        )
+        .route(
+            "/api/v1/public/{doc}/threads",
+            get(list_threads).post(create_thread),
+        )
+        .route(
+            "/api/v1/documents/{doc}/threads/{thread}",
+            patch(resolve_thread),
+        )
+        .route(
+            "/api/v1/public/{doc}/threads/{thread}",
+            patch(resolve_thread),
+        )
+        .route(
+            "/api/v1/documents/{doc}/threads/{thread}/comments",
+            post(reply_thread),
+        )
+        .route(
+            "/api/v1/public/{doc}/threads/{thread}/comments",
+            post(reply_thread),
+        )
+        .route(
+            "/api/v1/documents/{doc}/comments/{comment}",
+            patch(edit_comment).delete(delete_comment),
+        )
+        .route(
+            "/api/v1/public/{doc}/comments/{comment}",
+            patch(edit_comment).delete(delete_comment),
+        )
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -228,6 +265,7 @@ impl From<AuthError> for ApiFail {
             AuthError::Forbidden(_) => StatusCode::FORBIDDEN,
             AuthError::Invalid(_) => StatusCode::BAD_REQUEST,
             AuthError::NotFound(_) => StatusCode::NOT_FOUND,
+            AuthError::Conflict(_) => StatusCode::CONFLICT,
             AuthError::Internal(e) => {
                 tracing::error!(error = %format!("{e:#}"), "request failed");
                 return ApiFail::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
@@ -646,6 +684,159 @@ async fn public_document(
     .await?;
     read.map(Json)
         .ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND))
+}
+
+/// The document a thread route names: by id for its owner, or by slug for anyone the link reaches. A link that does
+/// not open answers like every other dead link.
+async fn thread_doc(
+    state: &AppState,
+    route: &MatchedPath,
+    doc: String,
+    principal: Option<&Principal>,
+) -> ApiResult<Doc> {
+    let store = state.store.clone();
+    if route.as_str().starts_with("/api/v1/public/") {
+        let auth = state.auth.clone();
+        let now = state.now();
+        let found = blocking(move || {
+            let Some(read) = store.shared_document(&doc, now)? else {
+                return Ok(None);
+            };
+            Ok(auth.admits_owner(&read.account_id)?.map(|_| Doc {
+                owner_id: read.account_id,
+                document_id: read.document_id,
+                sha256: read.document.sha256,
+                kind: read.document.kind,
+                content: read.document.content,
+            }))
+        })
+        .await?;
+        return found.ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND));
+    }
+    let principal =
+        principal.ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
+    let account = principal.account.id.clone();
+    blocking(move || Ok(store.owned_doc(&account, &doc)?))
+        .await?
+        .ok_or_else(|| AuthError::NotFound("no such document".into()).into())
+}
+
+/// A comment writer: signed in with push scope, within the comment budget, on a document it can reach.
+async fn thread_writer(
+    state: &AppState,
+    headers: &HeaderMap,
+    route: &MatchedPath,
+    doc: String,
+) -> ApiResult<(Doc, Actor)> {
+    let principal = state.principal(headers).await?;
+    let actor = Actor::writer(&principal)?;
+    state.limit(&state.limits.comments_per_account, &actor.account_id)?;
+    let doc = thread_doc(state, route, doc, Some(&principal)).await?;
+    Ok((doc, actor))
+}
+
+/// A link's readers need not sign in; the owner path needs a caller. A signed-in reader whose session went stale
+/// still reads a link, as anyone would.
+async fn list_threads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    route: MatchedPath,
+    Path(doc): Path<String>,
+) -> ApiResult<Json<ThreadList>> {
+    let principal = state.principal(&headers).await.ok();
+    let doc = thread_doc(&state, &route, doc, principal.as_ref()).await?;
+    let viewer = principal
+        .as_ref()
+        .map(|p| Viewer {
+            account: Some(p.account.id.clone()),
+            is_owner: p.account.id == doc.owner_id,
+            can_comment: p.require(Scope::Push).is_ok(),
+        })
+        .unwrap_or_default();
+    let store = state.store.clone();
+    let anonymous = principal.is_none();
+    let document_id = doc.document_id.clone();
+    let threads = blocking(move || Ok(store.threads(&document_id, anonymous)?)).await?;
+    Ok(Json(ThreadList {
+        document_sha256: doc.sha256,
+        viewer,
+        threads,
+    }))
+}
+
+async fn create_thread(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    route: MatchedPath,
+    Path(doc): Path<String>,
+    body: Result<Json<ThreadCreate>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<Thread>)> {
+    let Json(body) = body?;
+    let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
+    let store = state.store.clone();
+    let now = state.now();
+    let thread = blocking(move || store.create_thread(&doc, &actor, &body, now)).await?;
+    Ok((StatusCode::CREATED, Json(thread)))
+}
+
+async fn reply_thread(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    route: MatchedPath,
+    Path((doc, thread)): Path<(String, String)>,
+    body: Result<Json<CommentBody>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<Comment>)> {
+    let Json(body) = body?;
+    let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
+    let store = state.store.clone();
+    let now = state.now();
+    let comment = blocking(move || store.reply(&doc, &thread, &actor, &body.body, now)).await?;
+    Ok((StatusCode::CREATED, Json(comment)))
+}
+
+async fn resolve_thread(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    route: MatchedPath,
+    Path((doc, thread)): Path<(String, String)>,
+    body: Result<Json<ThreadUpdate>, JsonRejection>,
+) -> ApiResult<Json<Thread>> {
+    let Json(body) = body?;
+    let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
+    let store = state.store.clone();
+    let now = state.now();
+    let thread =
+        blocking(move || store.set_resolved(&doc, &thread, &actor, body.resolved, now)).await?;
+    Ok(Json(thread))
+}
+
+async fn edit_comment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    route: MatchedPath,
+    Path((doc, comment)): Path<(String, String)>,
+    body: Result<Json<CommentBody>, JsonRejection>,
+) -> ApiResult<Json<Comment>> {
+    let Json(body) = body?;
+    let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
+    let store = state.store.clone();
+    let now = state.now();
+    let comment =
+        blocking(move || store.edit_comment(&doc, &comment, &actor, &body.body, now)).await?;
+    Ok(Json(comment))
+}
+
+async fn delete_comment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    route: MatchedPath,
+    Path((doc, comment)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
+    let store = state.store.clone();
+    let now = state.now();
+    blocking(move || store.delete_comment(&doc, &comment, &actor, now)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {

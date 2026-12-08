@@ -206,6 +206,8 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("steps", "steps of a run"),
     ("task_blockers", "links between two task items"),
     ("task_comments", "comments on a task item"),
+    ("threads", "Ktrlr Cloud comment threads on a document; the document names its source machine"),
+    ("comments", "Ktrlr Cloud comments in a thread"),
     ("shares", "Ktrlr Cloud read links, at most one per document; the document names its source machine"),
 ];
 

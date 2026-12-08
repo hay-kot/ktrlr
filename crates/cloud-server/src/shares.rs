@@ -40,6 +40,7 @@ fn new_slug() -> anyhow::Result<String> {
 /// A shared document before the owner check: the caller still asks whether a policy admits `account_id`.
 pub struct PublicRead {
     pub account_id: String,
+    pub document_id: String,
     pub document: SharedDocument,
 }
 
@@ -142,7 +143,7 @@ impl Store {
         self.with(|c| {
             c.query_row(
                 &format!(
-                    "SELECT s.account_id, d.path, d.kind, d.title, a.display_name, d.updated_at, b.content
+                    "SELECT s.account_id, d.path, d.kind, d.title, a.display_name, d.updated_at, b.content, d.id, d.sha256
                      FROM shares s JOIN documents d ON d.id = s.document_id JOIN blobs b ON b.sha256 = d.sha256
                      JOIN accounts a ON a.id = s.account_id
                      WHERE s.slug = ? AND {LIVE}"
@@ -153,12 +154,14 @@ impl Store {
                     let kind: String = r.get(2)?;
                     Ok(PublicRead {
                         account_id: r.get(0)?,
+                        document_id: r.get(7)?,
                         document: SharedDocument {
                             name: path.rsplit('/').next().unwrap_or(&path).to_owned(),
                             kind: documents::kind_from(&kind),
                             title: r.get(3)?,
                             owner: r.get(4)?,
                             updated_at: r.get(5)?,
+                            sha256: r.get(8)?,
                             content: String::from_utf8_lossy(&r.get::<_, Vec<u8>>(6)?).into_owned(),
                         },
                     })

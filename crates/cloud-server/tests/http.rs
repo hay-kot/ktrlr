@@ -1000,3 +1000,173 @@ async fn a_share_link_reads_anonymously_until_revoked_expired_or_its_owner_is_lo
     );
     server.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_readers_comment_through_a_link_and_the_owner_reads_them() {
+    use ktrlr_cloud_proto::{
+        Comment, DocumentKind, DocumentPush, DocumentPushed, Share, Thread, ThreadList,
+    };
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let token = |email: &str, name: &str, scope: Scope| {
+        let account = match server.store().account_by_email(email).unwrap() {
+            Some(account) => account,
+            None => server.store().create_account(email).unwrap(),
+        };
+        let secret = server
+            .auth()
+            .mint_token(&account.id, name, scope, "")
+            .unwrap()
+            .0;
+        format!("Bearer {secret}")
+    };
+    let ada = token("ada@example.com", "hub", Scope::Push);
+    let bo = token("bo@example.com", "claude", Scope::Push);
+    let bo_read = token("bo@example.com", "viewer", Scope::Read);
+
+    let push = |content: &str| {
+        serde_json::to_string(&DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: "plan.md".into(),
+            kind: DocumentKind::Markdown,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+        })
+        .unwrap()
+    };
+    let v1 = "# Plan\n\nShip it on Friday.\n";
+    let pushed: DocumentPushed = client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push(v1),
+        )
+        .await
+        .json();
+    let id = pushed.document.id.clone();
+    let share: Share = client
+        .call(
+            "PUT",
+            &format!("/api/v1/documents/{id}/share"),
+            &[("Authorization", &ada)],
+            "{}",
+        )
+        .await
+        .json();
+    let link = format!("/api/v1/public/{}/threads", share.slug);
+    let owner = format!("/api/v1/documents/{id}/threads");
+
+    let anonymous: ThreadList = client.get(&link, &[]).await.json();
+    assert!(anonymous.threads.is_empty());
+    assert!(!anonymous.viewer.can_comment);
+    assert_eq!(anonymous.document_sha256, sha256_hex(v1.as_bytes()));
+    assert_eq!(client.get(&owner, &[]).await.status, 401);
+
+    let create = |sha: String| {
+        format!(
+            r#"{{"document_sha256": "{sha}", "anchor": {{"start_line": 3, "end_line": 3, "quote": "Ship it on Friday"}}, "body": "Why Friday?"}}"#
+        )
+    };
+    let fresh = create(sha256_hex(v1.as_bytes()));
+    assert_eq!(client.post(&link, &[], &fresh).await.status, 401);
+    assert_eq!(
+        client
+            .call("POST", &link, &[("Authorization", &bo_read)], &fresh)
+            .await
+            .status,
+        403
+    );
+    let stale = client
+        .call(
+            "POST",
+            &link,
+            &[("Authorization", &bo)],
+            &create("0".repeat(64)),
+        )
+        .await;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let made = client
+        .call("POST", &link, &[("Authorization", &bo)], &fresh)
+        .await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let thread: Thread = made.json();
+    assert_eq!(thread.author.agent.as_deref(), Some("claude"));
+
+    let seen: ThreadList = client.get(&owner, &[("Authorization", &ada)]).await.json();
+    assert!(seen.viewer.is_owner && seen.viewer.can_comment);
+    assert_eq!(seen.threads, vec![thread.clone()]);
+    let anonymous: ThreadList = client.get(&link, &[]).await.json();
+    assert_eq!(anonymous.threads[0].author.id, None);
+
+    let reply: Comment = client
+        .call(
+            "POST",
+            &format!("{owner}/{}/comments", thread.id),
+            &[("Authorization", &ada)],
+            r#"{"body": "It is the release day."}"#,
+        )
+        .await
+        .json();
+    let resolve = client
+        .call(
+            "PATCH",
+            &format!("{link}/{}", thread.id),
+            &[("Authorization", &bo)],
+            r#"{"resolved": true}"#,
+        )
+        .await;
+    assert_eq!(resolve.status, 200, "the author resolves: {}", resolve.body);
+    let edit = client
+        .call(
+            "PATCH",
+            &format!("/api/v1/public/{}/comments/{}", share.slug, reply.id),
+            &[("Authorization", &bo)],
+            r#"{"body": "mine now"}"#,
+        )
+        .await;
+    assert_eq!(edit.status, 403, "only the author edits");
+
+    let v2 = "# Plan\n\nIntro.\n\nShip it on Friday.\n";
+    client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push(v2),
+        )
+        .await;
+    let moved: ThreadList = client.get(&link, &[]).await.json();
+    assert_eq!(moved.threads[0].anchor.as_ref().unwrap().start_line, 5);
+    assert_eq!(moved.document_sha256, sha256_hex(v2.as_bytes()));
+
+    let delete = client
+        .call(
+            "DELETE",
+            &format!("/api/v1/documents/{id}/comments/{}", reply.id),
+            &[("Authorization", &ada)],
+            "",
+        )
+        .await;
+    assert_eq!(delete.status, 204, "{}", delete.body);
+
+    client
+        .call(
+            "DELETE",
+            &format!("/api/v1/documents/{id}/share"),
+            &[("Authorization", &ada)],
+            "",
+        )
+        .await;
+    let gone = client.get(&link, &[]).await;
+    assert_eq!(gone.status, 404);
+    assert!(gone.body.contains("no such document"));
+}

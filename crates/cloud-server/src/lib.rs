@@ -14,5 +14,6 @@ pub mod mailer;
 pub mod server;
 pub mod shares;
 pub mod store;
+pub mod threads;
 
 pub use server::Server;

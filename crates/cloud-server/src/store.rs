@@ -90,6 +90,36 @@ const MIGRATIONS: &[&str] = &[
         expires_at INTEGER,
         created_at INTEGER NOT NULL
     );",
+    // 5: comment threads on documents. An anchor names the version it was placed on (anchor_sha256), so a push
+    // moves it from that version. author_token is the API token's name when an agent wrote through one. Times are
+    // unix milliseconds.
+    "CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL,
+        author_token TEXT,
+        start_line INTEGER,
+        end_line INTEGER,
+        quote TEXT,
+        anchor_sha256 TEXT,
+        outdated INTEGER NOT NULL DEFAULT 0,
+        resolved_at INTEGER,
+        resolved_by_id TEXT,
+        resolved_by_token TEXT,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX threads_document ON threads(document_id, created_at);
+    CREATE TABLE comments (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL,
+        author_token TEXT,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        edited_at INTEGER,
+        deleted_at INTEGER
+    );
+    CREATE INDEX comments_thread ON comments(thread_id, created_at);",
 ];
 
 pub fn schema_version() -> u32 {

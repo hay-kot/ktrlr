@@ -112,11 +112,14 @@ pub struct Pushed {
     pub document: Document,
     pub created: bool,
     pub changed: bool,
+    /// The push moved at least one comment thread's anchor.
+    pub threads_moved: bool,
 }
 
 impl Store {
     /// Adds or replaces the account's document from this source, in one transaction. The same content again writes
-    /// nothing, not even the title, so a repeated push never moves `updated_at`.
+    /// nothing, not even the title, so a repeated push never moves `updated_at`. A changed body moves the document's
+    /// comment threads in the same transaction, so no thread is placed on a version between the two.
     pub fn push_document(&self, account_id: &str, push: &DocumentPush) -> anyhow::Result<Pushed> {
         let id = new_id("d")?;
         let now = jiff::Timestamp::now().to_string();
@@ -137,6 +140,7 @@ impl Store {
                 document: document.clone(),
                 created: false,
                 changed: false,
+                threads_moved: false,
             });
         }
         tx.execute(
@@ -145,6 +149,22 @@ impl Store {
         )?;
         let size = push.content.len() as i64;
         let kind = kind_text(push.kind);
+        let previous = match &existing {
+            Some(document) if document.sha256 != push.sha256 => tx
+                .query_row(
+                    "SELECT content FROM blobs WHERE sha256 = ?1",
+                    [&document.sha256],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?
+                .map(|content| {
+                    (
+                        document.sha256.clone(),
+                        String::from_utf8_lossy(&content).into_owned(),
+                    )
+                }),
+            _ => None,
+        };
         let id = match &existing {
             Some(document) => {
                 tx.execute(
@@ -162,6 +182,17 @@ impl Store {
                 id
             }
         };
+        let threads_moved = match &previous {
+            Some((prev_sha, prev)) => crate::threads::reanchor_threads(
+                &tx,
+                &id,
+                prev_sha,
+                prev,
+                &push.sha256,
+                &push.content,
+            )?,
+            None => false,
+        };
         // A blob no document names any more goes with the push that let it go.
         tx.execute(
             "DELETE FROM blobs WHERE NOT EXISTS (SELECT 1 FROM documents WHERE documents.sha256 = blobs.sha256)",
@@ -177,6 +208,7 @@ impl Store {
             document,
             created: existing.is_none(),
             changed: true,
+            threads_moved,
         })
     }
 

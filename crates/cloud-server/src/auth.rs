@@ -40,6 +40,8 @@ pub enum AuthError {
     Forbidden(String),
     Invalid(String),
     NotFound(String),
+    /// The thing changed under the request: read it again and retry.
+    Conflict(String),
     Internal(anyhow::Error),
 }
 
@@ -49,7 +51,8 @@ impl std::fmt::Display for AuthError {
             AuthError::Unauthenticated(m)
             | AuthError::Forbidden(m)
             | AuthError::Invalid(m)
-            | AuthError::NotFound(m) => f.write_str(m),
+            | AuthError::NotFound(m)
+            | AuthError::Conflict(m) => f.write_str(m),
             AuthError::Internal(e) => write!(f, "{e:#}"),
         }
     }
