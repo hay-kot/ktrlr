@@ -39,9 +39,9 @@ impl TasksView {
         let desc = text(item, "desc");
         let parent = items.get(text(item, "parent_id"));
         let children: Vec<&Value> = {
-            let mut kids: Vec<&Value> = items.values().filter(|i| text(i, "parent_id") == id).collect();
-            kids.sort_by_key(|k| text(k, "created_at"));
-            kids
+            let mut kids: Vec<&str> = items.iter().filter(|(_, i)| text(i, "parent_id") == id).map(|(k, _)| k.as_str()).collect();
+            super::tree::work_order(&mut kids, items);
+            kids.into_iter().filter_map(|k| items.get(k)).collect()
         };
         let comments = self.detail.as_ref().filter(|d| d.id == id).map(|d| d.comments.clone()).unwrap_or_default();
         let tags = crate::session_tags::tags_of(&item["tags"]);

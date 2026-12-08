@@ -52,6 +52,27 @@ pub fn segment_counts(items: &BTreeMap<String, Value>, query: &Query) -> [usize;
     counts
 }
 
+/// Orders siblings as the work goes (t-tj9am5b9): a task blocked by a sibling comes after it, the rest oldest first, then by
+/// id. Tasks made in one tree share their creation time, so the blockers carry the plan's order. A blocker cycle cannot
+/// hang it: when every remaining task waits on another, the oldest of them goes next.
+pub fn work_order(list: &mut Vec<&str>, items: &BTreeMap<String, Value>) {
+    let key = |id: &str| (items.get(id).map(|i| text(i, "created_at").to_owned()).unwrap_or_default(), id.to_owned());
+    list.sort_by_cached_key(|id| key(id));
+    let siblings: HashSet<&str> = list.iter().copied().collect();
+    let waits_on = |id: &str| -> Vec<&str> {
+        let Some(blockers) = items.get(id).and_then(|i| i["blocker_ids"].as_array()) else { return Vec::new() };
+        blockers.iter().filter_map(Value::as_str).filter(|b| *b != id && siblings.contains(b)).filter_map(|b| siblings.get(b).copied()).collect()
+    };
+    let mut left: Vec<&str> = std::mem::take(list);
+    let mut placed: HashSet<&str> = HashSet::new();
+    while !left.is_empty() {
+        let next = left.iter().position(|id| waits_on(id).iter().all(|b| placed.contains(b))).unwrap_or(0);
+        let id = left.remove(next);
+        placed.insert(id);
+        list.push(id);
+    }
+}
+
 /// One visible row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -77,10 +98,11 @@ impl<'a> Index<'a> {
             children.entry(if items.contains_key(parent) { parent } else { "" }).or_default().push(id);
         }
         for (parent, list) in &mut children {
-            list.sort_by(|a, b| text(&items[*a], "created_at").cmp(text(&items[*b], "created_at")).then(a.cmp(b)));
-            // Roots newest first, children oldest first, as Hive orders them.
             if parent.is_empty() {
-                list.reverse();
+                // Roots newest first, as Hive orders them.
+                list.sort_by(|a, b| text(&items[*b], "created_at").cmp(text(&items[*a], "created_at")).then(b.cmp(a)));
+            } else {
+                work_order(list, items);
             }
         }
         Index { items, children }
@@ -209,6 +231,36 @@ mod tests {
         let rows = rows(&items, Segment::All, &Query::default(), &HashSet::new());
         assert_eq!(ids(&rows), [("t-a", 0), ("t-b", 0), ("t-c", 1), ("t-d", 1)]);
         assert_eq!((rows[1].children, rows[1].done, rows[1].total), (2, 1, 2));
+    }
+
+    /// t-tj9am5b9: a plan made in one tree gave its tasks one creation time, so its phases and steps showed in id order.
+    #[test]
+    fn siblings_follow_their_blockers_then_age_then_id_and_a_cycle_still_ends() {
+        let same = "2026-12-08T09:00:00.000000000Z";
+        let task = |id: &str, parent: &str, at: &str, blockers: &[&str]| (id.to_owned(), json!({"id": id, "title": id, "parent_id": parent, "status": "open", "created_at": at, "updated_at": at, "blocker_ids": blockers}));
+        // Phases made in one tree: ids sort backwards, the blockers say 1, 2, 3.
+        let mut items: BTreeMap<String, Value> = [
+            task("t-epic", "", same, &[]),
+            task("t-z1", "t-epic", same, &[]),
+            task("t-m2", "t-epic", same, &["t-z1"]),
+            task("t-a3", "t-epic", same, &["t-m2", "t-elsewhere"]),
+            task("t-z1-b", "t-z1", same, &["t-z1-c"]),
+            task("t-z1-c", "t-z1", same, &[]),
+        ]
+        .into_iter()
+        .collect();
+        let order = |items: &BTreeMap<String, Value>| ids(&rows(items, Segment::All, &Query::default(), &HashSet::new())).into_iter().map(|(id, _)| id.to_owned()).collect::<Vec<_>>();
+        assert_eq!(order(&items), ["t-epic", "t-z1", "t-z1-c", "t-z1-b", "t-m2", "t-a3"], "a blocker outside the siblings does not hold a task back");
+
+        // No blockers: oldest first, then by id.
+        let plain: BTreeMap<String, Value> = [task("t-p", "", same, &[]), task("t-b", "t-p", "2026-12-08T09:00:02Z", &[]), task("t-c", "t-p", "2026-12-08T09:00:01Z", &[]), task("t-a", "t-p", "2026-12-08T09:00:02Z", &[])].into_iter().collect();
+        assert_eq!(order(&plain), ["t-p", "t-c", "t-a", "t-b"]);
+
+        // A cycle among siblings ends, every task once, the oldest of the waiting ones first.
+        items.insert("t-z1".into(), task("t-z1", "t-epic", same, &["t-a3"]).1);
+        let looped = order(&items);
+        assert_eq!(looped.len(), 6, "{looped:?}");
+        assert_eq!(looped[1..4], ["t-a3".to_owned(), "t-z1".to_owned(), "t-z1-c".to_owned()], "the cycle starts at the id-first task: {looped:?}");
     }
 
     #[test]

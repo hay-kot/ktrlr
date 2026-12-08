@@ -401,7 +401,10 @@ fn insert_tree(
         item.kind = ItemType::Task;
         item.parent_id = Some(parent.to_owned());
     }
-    let id = insert_item(tx, ids, now, item)?;
+    // One nanosecond apart, in the order the tree was written: sorted by creation time, siblings keep that order
+    // (t-tj9am5b9). One shared time left them to their ids.
+    let at = Timestamp(now.0 + i64::try_from(created.len()).unwrap_or(0));
+    let id = insert_item(tx, ids, at, item)?;
     created.push(id.clone());
     if !reference.is_empty() && refs.insert(reference.clone(), id.clone()).is_some() {
         return Err(TaskError::Invalid(format!("ref {reference:?} names more than one item")));

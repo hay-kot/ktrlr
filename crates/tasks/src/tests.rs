@@ -677,6 +677,18 @@ fn a_tree_creates_its_children_refs_and_blockers_in_one_write() {
     assert!(next == refs["d"] || next == refs["t"], "only the unblocked leaves are actionable, got {next}");
 }
 
+/// t-tj9am5b9: a tree's items shared one creation time, so a list by creation time showed siblings in id order.
+#[test]
+fn a_trees_items_are_created_in_the_order_it_was_written() {
+    let mut s = store();
+    let mut root = node("ship", "", &[], (1..=6).map(|n| node(&format!("phase {n}"), "", &[], vec![])).collect());
+    root.item.kind = ItemType::Epic;
+    let (epic, _, _) = s.create_tree(root).unwrap();
+    let listed = s.list(&ListFilter { epic_id: Some(epic.id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(listed.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["phase 1", "phase 2", "phase 3", "phase 4", "phase 5", "phase 6"]);
+    assert!(listed.windows(2).all(|w| w[0].created_at < w[1].created_at));
+}
+
 #[test]
 fn a_bad_tree_creates_nothing() {
     let mut s = store();

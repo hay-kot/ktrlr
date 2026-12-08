@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Tasks inside an epic or a parent task show in work order: a task blocked by a sibling comes after it, the rest oldest first. A plan made as one tree no longer shows its phases and steps in id order.
+
 ## [0.1.165] - 2026-12-08
 
 ### Features
