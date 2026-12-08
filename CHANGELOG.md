@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.171] - 2026-12-08
+
 ### Features
 
 - Type `/setup` in a Ktrlr workspace chat for a guided first run. The agent checks what already works, then goes through what is left one step at a time: health checks, agent CLIs and their wiring, repo folders, other machines, where things live, features, keys and theme, and a first workspace or plugin. It skips what is done and tells you the commands only you may run.
