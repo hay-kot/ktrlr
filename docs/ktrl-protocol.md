@@ -74,7 +74,7 @@ The first call on every connection. Any other call before it fails with `invalid
 // params, all optional
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
 // result
-{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
+{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "events.subscribe", "hello", "task.comment", "task.create", "..."] }
 ```
 
@@ -372,12 +372,26 @@ The hub routes the `session.*`, `task.*`, `run.*`, `repo.list` and `rules.resolv
 - **One hop.** The hub asks each machine for `machine: "local"` rows only and forwards ids as `local/<id>`, and it ignores any event or snapshot a machine sends that names another machine. A daemon that links other machines never passes them on to its hub.
 - **Calls are serialized per machine.** A slow call (`session.send` with `wait`, `session.delete` of a large clone) holds the call stream; the next call to that machine waits its turn inside its own deadline.
 
+### Plugins
+
+Agent ops, toolset `plugins`. A plugin is a folder that a collection's `ktrlr-plugins.yaml` lists; each machine's daemon reads its own collections (`plugins.collections` in `daemon.json`) and its own switches (`plugins.json`). Every op takes `machine` (default `local`); the two lists merge every machine, and a machine that does not answer has no rows and shows in `machines`.
+
+| Method | What it does |
+| --- | --- |
+| `plugin.list` | `{ plugins, machines }`: rows `{ machine, name, collection, origin, version, description, path, enabled, can_toggle, new, state, problems }`. `origin` is `mine`, `collection` or `built-in`; `state` is `ok`, `disabled` or `problem`; a problem is `{ kind, message, piece? }` with `kind` one of `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved`, `job`. A problem on one entry never stops the others from loading |
+| `plugin.show` | The row of `plugin`, plus `index_entry` (the entry as written) and `manifest` (`plugin.yaml` as data, or null) |
+| `plugin.enable`, `plugin.disable` | Write `plugins.<id>.enabled` in the machine's `plugins.json` and answer the row. Refused for `ktrlr`, an unknown id and a plugin with a blocking problem |
+| `plugin_collection.list` | `{ collections, machines }`: rows `{ machine, name, path, own, problems, plugins }` in the order of `plugins.collections` |
+| `plugin_collection.add`, `plugin_collection.remove` | Change `plugins.collections` on that machine. `add` needs a folder with a `ktrlr-plugins.yaml`. Both are refused for a caller that proved an agent session's token: the person decides what code a machine loads |
+
+`plugin.changed {machine}` on the `plugins` topic says a list changed after a collection, an index, a `plugin.yaml`, `plugins.json` or `daemon.json` edit, a switch or a job problem. It carries no rows: read `plugin.list` again. A hub relays a linked machine's event with `machine` set to that machine, from a ktrl whose `hello` lists the `plugins` feature.
+
 ## Events
 
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins, workspaces, drive, tags, notifications, reviews, inbox, memories, kv
+// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins, workspaces, drive, tags, notifications, reviews, inbox, memories, kv, plugins
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "machine": "local", "tasks": [ /* every item, all statuses, oldest first */ ] } }

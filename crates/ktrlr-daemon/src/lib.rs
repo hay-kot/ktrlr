@@ -41,6 +41,8 @@ mod repo_folders;
 mod repo_info;
 mod memories;
 mod pieces;
+mod plugin_db;
+mod plugins;
 mod user;
 mod workflow_starts;
 mod reviews;
@@ -110,6 +112,7 @@ pub fn all_handlers(router: &mut Router) {
     item_tags::tag_handlers(router);
     workspace_handlers(router);
     pieces::piece_handlers(router);
+    plugins::plugin_handlers(router);
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
@@ -258,6 +261,7 @@ struct Inner {
     forwards: forwards::Forwards,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
+    plugins: plugins::Runtime,
     drive_watch: drive::DriveWatch,
     file_watch: file_watch::FileWatch,
     drive_index: drive::Indexer,
@@ -318,6 +322,7 @@ impl Daemon {
         run_service::fail_leftovers(&mut runs);
         agent_sessions::fail_leftovers(&mut sessions);
         let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
+        let initial = plugins::pin_default_collection(&options.paths.config_home, initial);
         if let Some(on_config) = &options.on_config {
             on_config(&initial);
         }
@@ -341,6 +346,7 @@ impl Daemon {
             machines: hub,
             op_ids: op_ids::OpIds::open(&options.paths.data_home.join("op_ids.db"))?,
             workspaces: agent_workspaces::Workspaces::new(&options.paths.config_home),
+            plugins: plugins::Runtime::open(&options.paths.data_home)?,
             drive_watch: drive::DriveWatch::default(),
             file_watch: file_watch::FileWatch::default(),
             drive_index: drive::Indexer::open(&options.paths.data_home.join("drive-index.db"))?,
@@ -378,6 +384,7 @@ impl Daemon {
                 state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
             }
             machines::config_changed(&inner);
+            plugins::config_changed(&inner);
             agent_workspaces::reload(&inner);
             drive::rewatch(&inner);
             scheduler::wake(&inner);
@@ -385,6 +392,7 @@ impl Daemon {
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
         agent_workspaces::start(&inner);
+        plugins::start(&inner);
         drive::start_indexer(&inner);
         drive::rewatch(&inner);
         scheduler::start(&inner);

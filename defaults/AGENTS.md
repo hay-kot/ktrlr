@@ -3272,6 +3272,36 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   machine's overrides for external workspaces, are `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
+- **Plugins** are bundles of workspaces, workflows and the rest, listed in
+  collections. A collection is a folder with a `ktrlr-plugins.yaml` (`schema: 1`,
+  `name`, an optional `default` plugin, and `plugins`: entries of `name`, one of
+  `folder` or `path`, `description`, and optional `version` and `renamed_from`) and
+  the plugins as folders. A folder may hold a `plugin.yaml` (`schema: 1`, `requires`,
+  `inputs`, `inboxes`, `drive`, `bin`, `mcps`, `workspaces`; `name`, `description` and
+  `version` belong to the index). Each machine reads its own collections, in the order
+  of `plugins.collections` in its `daemon.json`; the first is the person's own and
+  its `default` plugin (`scratch`) takes loose pieces. A bad entry, a missing or
+  unreadable folder, a broken `plugin.yaml`, an outside `path` in a collection that
+  is not the first and an id listed twice are each a problem on that row; the other
+  plugins load, and an index that does not read keeps its last good copy.
+  `ktrl plugin list [--machine box]` lists the plugins of every machine (or one) with
+  `origin` (`mine`, `collection`, `built-in`), `enabled`, `new`, `state` (`ok`,
+  `disabled`, `problem`) and `problems` (`kind` and `message`); the built-in `ktrlr`
+  plugin is always on. `ktrl plugin show <plugin> [--machine box]` adds the index
+  entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
+  `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
+  machine only and write `plugins.json` in the config folder
+  (`{ "plugins": { "homelab": { "enabled": false } } }`; a hand edit applies live, a
+  bad one keeps the last good and writes `plugins.error`). A plugin that shows up in
+  a collection the machine already knew (a sync, a pull) starts disabled with
+  `new: true`; the plugins of a collection added by the person start enabled. A
+  plugin with a blocking problem cannot be switched. `ktrl plugin collection list`,
+  `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
+  (each takes `--machine box`; the path is on that machine and needs a
+  `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection
+  is the person's call: an agent's session is refused, and asks the person to do it in
+  Settings > Plugins. `plugin.changed {machine}` on the `plugins` topic says a list
+  changed; read it again.
 - Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a
   chat there is for setting up ktrlr itself. It runs claude in ask mode with the
   `ktrl` MCP server and the `ktrlr` skill package. The daemon also adds two
@@ -3438,7 +3468,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   tab that shows the file already comes forward instead, and an open tab reads
   the file again when it changes on its machine.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`, `notifications`, `reviews`, `inbox`, `memories`;
+  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`, `notifications`, `reviews`, `inbox`, `memories`, `kv`, `plugins`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
@@ -3460,6 +3490,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   overrides of an external workspace, keyed by its folder path or folder name),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
+  `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
+  the plugin collections this machine loads, in order, `~` expands; absent, the
+  daemon makes `plugins/personal` in this folder (or beside the workspace root when it
+  is in iCloud Drive) with a `scratch` plugin and writes it here; `[]` loads none; an
+  entry that is empty, not absolute or listed twice is a problem on its own row and the
+  rest load),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
   named agent launches; `agent` of `session.create` or of a rule names a
   profile, and a name that is no profile is a command line), `agent_wiring`

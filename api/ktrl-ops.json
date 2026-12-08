@@ -18660,6 +18660,1117 @@
     },
     {
       "effect": "write",
+      "guidance": "Writes `plugins.<id>.enabled: false` in the machine's plugins.json and answers the plugin's row. Nothing new of the plugin starts on that machine; chats already running finish. Refused for `ktrlr` (always on), for an id no collection lists, and for a plugin with a blocking problem.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "PluginRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.disable",
+      "output_schema": {
+        "$defs": {
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "can_toggle": {
+            "description": "False for the built-in plugin.",
+            "type": "boolean"
+          },
+          "collection": {
+            "default": null,
+            "description": "The collection's name. None for the built-in plugin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+            "type": "string"
+          },
+          "new": {
+            "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+            "type": "boolean"
+          },
+          "origin": {
+            "$ref": "#/$defs/PluginOrigin"
+          },
+          "path": {
+            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/$defs/PluginProblem"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/$defs/PluginState"
+          },
+          "version": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "origin",
+          "description",
+          "path",
+          "enabled",
+          "can_toggle",
+          "new",
+          "state",
+          "problems"
+        ],
+        "title": "PluginRow",
+        "type": "object"
+      },
+      "summary": "Switch a plugin off for a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes `plugins.<id>.enabled: true` in the machine's plugins.json and answers the plugin's row. The switch is per machine: another machine with the same plugin keeps its own. Refused for `ktrlr` (always on), for an id no collection lists, and for a plugin with a blocking problem (a missing folder, a bad entry, a duplicate id): fix that first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "PluginRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.enable",
+      "output_schema": {
+        "$defs": {
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "can_toggle": {
+            "description": "False for the built-in plugin.",
+            "type": "boolean"
+          },
+          "collection": {
+            "default": null,
+            "description": "The collection's name. None for the built-in plugin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+            "type": "string"
+          },
+          "new": {
+            "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+            "type": "boolean"
+          },
+          "origin": {
+            "$ref": "#/$defs/PluginOrigin"
+          },
+          "path": {
+            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/$defs/PluginProblem"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/$defs/PluginState"
+          },
+          "version": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "origin",
+          "description",
+          "path",
+          "enabled",
+          "can_toggle",
+          "new",
+          "state",
+          "problems"
+        ],
+        "title": "PluginRow",
+        "type": "object"
+      },
+      "summary": "Switch a plugin on for a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with each plugin the machine's collections (`plugins.collections` in daemon.json) list, in collection and index order, then the built-in `ktrlr` plugin. A bad index entry, a missing or unreadable folder, a broken plugin.yaml, an outside path in a collection that is not the first, and an id taken twice each show as a problem on that row; the other plugins load. state is ok, disabled or problem. new is true for a plugin that appeared in a known collection and has not been enabled yet. The list merges every linked machine: machines says how each answered, and a machine that does not answer has no rows. machine narrows the list to one machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's plugins: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "PluginListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginRow": {
+            "properties": {
+              "can_toggle": {
+                "description": "False for the built-in plugin.",
+                "type": "boolean"
+              },
+              "collection": {
+                "default": null,
+                "description": "The collection's name. None for the built-in plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": "string"
+              },
+              "enabled": {
+                "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+                "type": "boolean"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+                "type": "string"
+              },
+              "new": {
+                "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+                "type": "boolean"
+              },
+              "origin": {
+                "$ref": "#/$defs/PluginOrigin"
+              },
+              "path": {
+                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "type": "string"
+              },
+              "problems": {
+                "items": {
+                  "$ref": "#/$defs/PluginProblem"
+                },
+                "type": "array"
+              },
+              "state": {
+                "$ref": "#/$defs/PluginState"
+              },
+              "version": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "machine",
+              "name",
+              "origin",
+              "description",
+              "path",
+              "enabled",
+              "can_toggle",
+              "new",
+              "state",
+              "problems"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no rows.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "plugins": {
+            "description": "Local plugins first, then each linked machine's. Each machine lists the built-in plugin, then its collections' plugins in index order.",
+            "items": {
+              "$ref": "#/$defs/PluginRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plugins"
+        ],
+        "title": "PluginListOut",
+        "type": "object"
+      },
+      "summary": "List the plugins of every machine with their state and problems",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the plugin as plugin.list shows it, plus index_entry (the entry as its collection's index wrote it) and manifest (plugin.yaml as data, null when there is none or it has a problem). Nothing is written. An id that two collections list answers the first holder.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the plugin. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin's id, as plugin.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "title": "PluginRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.show",
+      "output_schema": {
+        "$defs": {
+          "PluginOrigin": {
+            "oneOf": [
+              {
+                "const": "mine",
+                "description": "In the person's own collection (the first one), or at an outside path it lists.",
+                "type": "string"
+              },
+              {
+                "const": "collection",
+                "description": "In another collection the machine loads live.",
+                "type": "string"
+              },
+              {
+                "const": "built-in",
+                "description": "`ktrlr`, the plugin of the daemon itself.",
+                "type": "string"
+              }
+            ]
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "PluginState": {
+            "oneOf": [
+              {
+                "const": "ok",
+                "description": "Loaded and enabled, with no problem.",
+                "type": "string"
+              },
+              {
+                "const": "disabled",
+                "description": "Loadable, and switched off on this machine.",
+                "type": "string"
+              },
+              {
+                "const": "problem",
+                "description": "A problem blocks it, or it is enabled and one of its parts is broken.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "can_toggle": {
+            "description": "False for the built-in plugin.",
+            "type": "boolean"
+          },
+          "collection": {
+            "default": null,
+            "description": "The collection's name. None for the built-in plugin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.",
+            "type": "boolean"
+          },
+          "index_entry": {
+            "description": "The plugin's entry in its collection's index, as written. Null for the built-in plugin."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "manifest": {
+            "description": "The plugin's plugin.yaml as data. Null when the folder has none or it does not pass."
+          },
+          "name": {
+            "description": "The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.",
+            "type": "string"
+          },
+          "new": {
+            "description": "The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.",
+            "type": "boolean"
+          },
+          "origin": {
+            "$ref": "#/$defs/PluginOrigin"
+          },
+          "path": {
+            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/$defs/PluginProblem"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/$defs/PluginState"
+          },
+          "version": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "origin",
+          "description",
+          "path",
+          "enabled",
+          "can_toggle",
+          "new",
+          "state",
+          "problems",
+          "index_entry",
+          "manifest"
+        ],
+        "title": "PluginDetail",
+        "type": "object"
+      },
+      "summary": "Read one plugin with its index entry and plugin.yaml",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. The person's call: a caller that is an agent's session is refused, and an agent asks the person to add it in Settings > Plugins.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that loads the collection. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The collection's folder on that machine. `~` expands there. It holds a ktrlr-plugins.yaml.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "CollectionAddIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_collection.add",
+      "output_schema": {
+        "$defs": {
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The index's name, else the folder's.",
+            "type": "string"
+          },
+          "own": {
+            "description": "The first collection of the machine's list: the person's own, which holds the default plugin.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The collection's folder on its machine.",
+            "type": "string"
+          },
+          "plugins": {
+            "description": "How many plugin entries it lists, bad ones included.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/$defs/PluginProblem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "path",
+          "own",
+          "problems",
+          "plugins"
+        ],
+        "title": "CollectionRow",
+        "type": "object"
+      },
+      "summary": "Load a plugin collection on a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the collections in the order of each machine's `plugins.collections` (daemon.json): the first is the person's own. A collection whose index does not read keeps its last good copy and shows a problem; an entry of the list that is empty, not an absolute path or listed twice is a row with a problem. The list merges every linked machine. machine narrows it to one machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's collections: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "CollectionListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_collection.list",
+      "output_schema": {
+        "$defs": {
+          "CollectionRow": {
+            "properties": {
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "description": "The index's name, else the folder's.",
+                "type": "string"
+              },
+              "own": {
+                "description": "The first collection of the machine's list: the person's own, which holds the default plugin.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The collection's folder on its machine.",
+                "type": "string"
+              },
+              "plugins": {
+                "description": "How many plugin entries it lists, bad ones included.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "problems": {
+                "items": {
+                  "$ref": "#/$defs/PluginProblem"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "machine",
+              "name",
+              "path",
+              "own",
+              "problems",
+              "plugins"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "PluginProblem": {
+            "description": "What is wrong with a plugin or a collection.",
+            "properties": {
+              "kind": {
+                "description": "A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "piece": {
+                "description": "The piece the problem is about, when it is narrower than the plugin: the job that failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "collections": {
+            "description": "Local collections first, then each linked machine's, each in the order of its machine's `plugins.collections`.",
+            "items": {
+              "$ref": "#/$defs/CollectionRow"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "collections"
+        ],
+        "title": "CollectionListOut",
+        "type": "object"
+      },
+      "summary": "List the plugin collections each machine loads",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. The person's call: a caller that is an agent's session is refused, and an agent asks the person to remove it in Settings > Plugins.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "collection": {
+            "description": "The collection's name or folder, as plugin_collection.list shows it.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that loads the collection. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection"
+        ],
+        "title": "CollectionRemoveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_collection.remove",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The collection's name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The folder the machine no longer lists. Its files stay.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "path"
+        ],
+        "title": "CollectionRemoveOut",
+        "type": "object"
+      },
+      "summary": "Stop loading a plugin collection on a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
       "guidance": "Ends the forward's ssh. Closing a port that is not forwarded answers closed: false.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

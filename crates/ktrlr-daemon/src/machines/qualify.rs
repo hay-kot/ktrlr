@@ -191,6 +191,23 @@ pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
     }
 }
 
+/// A plugin or collection row, which names its machine and holds no id that another machine could also have.
+pub(crate) fn plugin_row(machine: &str, row: &mut Value) {
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+}
+
+/// What a plugin op answered: a row, a list of rows, or a removal, each naming its machine.
+fn plugin_reply(machine: &str, reply: &mut Value) {
+    plugin_row(machine, reply);
+    for key in ["plugins", "collections"] {
+        if let Some(Value::Array(rows)) = reply.get_mut(key) {
+            rows.iter_mut().for_each(|row| plugin_row(machine, row));
+        }
+    }
+}
+
 /// A Drive project id (`local/drive/<project>`, or a bare `<project>`) as `<machine>/drive/<project>`.
 fn drive_project_id(machine: &str, object: &mut Value, key: &str) {
     if let Some(Value::String(id)) = object.get_mut(key) {
@@ -286,7 +303,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
         k if k.starts_with("memory.") => memory_row(machine, data),
         "session.deleted" => qualify_field(machine, data, "id"),
-        "kv.changed" => {
+        "kv.changed" | "plugin.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
@@ -596,6 +613,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
+    } else if method.starts_with("plugin.") || method.starts_with("plugin_collection.") {
+        plugin_reply(machine, reply);
     } else if matches!(method, "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.list" | "file.watch" | "piece.rename") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);

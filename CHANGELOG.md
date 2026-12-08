@@ -5,6 +5,7 @@
 ### Features
 
 - Ktrlr Cloud has a server: `ktrlr-cloud serve` runs the web app with health and version probes, a SQLite database, and a `cloud.json` that applies its edits while it runs. `ktrlr-cloud accounts list` shows who can sign in. The web app follows the system's light or dark setting. Sign-in and sharing come next.
+- [CLI only] Plugins, part one. A machine loads plugin collections (`plugins.collections` in `daemon.json`; without it the daemon makes a default one with a `scratch` plugin). A bad index entry, a missing or unreadable folder, a broken `plugin.yaml` or a duplicate id shows as a problem on that plugin, and the others keep loading. A plugin that shows up later in a collection starts disabled, and `plugins.json` holds each machine's switches. Try it: `ktrl plugin list`, `ktrl plugin disable scratch`, `ktrl plugin collection list`
 
 ### Improvements
 

@@ -1,0 +1,43 @@
+use serde::Serialize;
+
+/// Stable slugs for `Problem::kind`: clients match on them.
+pub mod kind {
+    /// The collection's index, or the `daemon.json` entry that names the collection.
+    pub const INDEX: &str = "index";
+    pub const ENTRY: &str = "entry";
+    pub const FOLDER_MISSING: &str = "folder_missing";
+    pub const PATH_MISSING: &str = "path_missing";
+    pub const UNREADABLE: &str = "unreadable";
+    pub const OUTSIDE_PATH: &str = "outside_path";
+    pub const PLUGIN_YAML: &str = "plugin_yaml";
+    pub const DUPLICATE: &str = "duplicate";
+    pub const RESERVED: &str = "reserved";
+    /// A job of the plugin failed. The daemon sets these at run time; this crate never does.
+    pub const JOB: &str = "job";
+}
+
+/// What is wrong with a collection, a plugin entry or one of a plugin's pieces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub kind: String,
+    pub message: String,
+    /// The piece the problem is about, for a problem narrower than the plugin: a job.
+    pub piece: Option<String>,
+}
+
+impl Problem {
+    pub fn new(kind: &str, message: impl Into<String>) -> Self {
+        Problem { kind: kind.to_owned(), message: message.into(), piece: None }
+    }
+
+    pub fn piece(mut self, piece: impl Into<String>) -> Self {
+        self.piece = Some(piece.into());
+        self
+    }
+
+    /// Whether the plugin cannot load because of it. A broken `plugin.yaml` and a failed job leave the plugin's pieces loadable:
+    /// the manifest only adds to what the folder's conventions give, and its last good copy stays in force.
+    pub fn blocks(&self) -> bool {
+        !matches!(self.kind.as_str(), kind::PLUGIN_YAML | kind::JOB)
+    }
+}

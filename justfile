@@ -10,7 +10,7 @@ cargo := nice + " cargo"
 # The daemon, CLI and their crates: headless, tested on every OS.
 ktrl_pkgs := "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-memories -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
 # Domain library crates the daemon links later, and Ktrlr Cloud's server: headless, tested on every OS.
-lib_pkgs := "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server"
+lib_pkgs := "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server -p ktrlr-plugins"
 
 default:
     @just --list

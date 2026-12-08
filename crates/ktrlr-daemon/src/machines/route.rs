@@ -59,6 +59,9 @@ const READS: &[&str] = &[
     "workspace.list",
     "workspace.show",
     "workspace.library",
+    "plugin.list",
+    "plugin.show",
+    "plugin_collection.list",
     "rules.resolve",
     "repo.info",
     "repo.status",
@@ -136,6 +139,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
         _ if method.starts_with("memory.") => super::memory_route::route(inner, caller, method, params),
+        _ if method.starts_with("plugin.") || method.starts_with("plugin_collection.") => super::plugin_route::route(inner, caller, method, params),
         _ if method.starts_with("workspace.") || method.starts_with("schedule.") => super::workspace_route::route(inner, caller, method, params),
         _ if method.starts_with("drive.") => super::drive_route::route(inner, caller, method, params),
         _ => Routed::Here(params),
@@ -401,7 +405,7 @@ fn action_run(inner: &Arc<Inner>, mut params: Value) -> Routed {
 
 /// `rules.resolve` with `machine: box` reads box's rules, which are box's own config: each daemon applies its own to the sessions it creates.
 /// An op whose `machine` input names where it runs: the hub forwards it there.
-fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
+pub(super) fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
     let machine = match params["machine"].as_str() {
         None | Some(LOCAL) => return Routed::Here(params),
         Some(machine) => machine.to_owned(),

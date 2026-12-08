@@ -1,0 +1,129 @@
+//! `plugins.db`: which collections and plugins this machine has already seen, so a plugin that shows up later (a sync, a `git pull`)
+//! starts disabled while the plugins of a collection added by the person start enabled.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use ktrlr_kernel::Timestamp;
+use ktrlr_ops::core::machines::LOCAL;
+use rusqlite::{Connection, params};
+
+const MIGRATIONS: &[&str] = &["
+CREATE TABLE collections (
+  machine TEXT NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, first_seen INTEGER NOT NULL,
+  PRIMARY KEY (machine, path));
+CREATE TABLE plugins (
+  machine TEXT NOT NULL, collection_path TEXT NOT NULL, name TEXT NOT NULL, first_seen INTEGER NOT NULL,
+  default_enabled INTEGER NOT NULL,
+  PRIMARY KEY (machine, collection_path, name));
+"];
+
+/// What one collection's index lists, as it read.
+pub struct Seen<'a> {
+    pub path: &'a str,
+    pub name: &'a str,
+    pub plugins: Vec<&'a str>,
+}
+
+/// `(collection path, plugin name)` to whether the plugin starts enabled.
+pub type Defaults = BTreeMap<(String, String), bool>;
+
+pub struct PluginDb {
+    conn: Connection,
+}
+
+impl PluginDb {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        Self::configure(conn)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> anyhow::Result<Self> {
+        Self::configure(Connection::open_in_memory()?)
+    }
+
+    fn configure(mut conn: Connection) -> anyhow::Result<Self> {
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        anyhow::ensure!(found as usize <= MIGRATIONS.len(), "plugins.db is from a newer ktrl");
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", index as u32 + 1)?;
+            tx.commit()?;
+        }
+        Ok(PluginDb { conn })
+    }
+
+    /// Records what the collections list now and answers each listed plugin's default. A collection seen for the first time puts all its
+    /// plugins in as enabled; a plugin that is new to a collection already known goes in as disabled. A recorded plugin keeps its default
+    /// when its entry leaves the index and comes back.
+    pub fn sync(&mut self, collections: &[Seen]) -> rusqlite::Result<Defaults> {
+        let now = Timestamp::now().0;
+        let tx = self.conn.transaction()?;
+        let mut defaults = Defaults::new();
+        for collection in collections {
+            let known = tx.query_row("SELECT COUNT(*) FROM collections WHERE machine = ? AND path = ?", params![LOCAL, collection.path], |row| row.get::<_, i64>(0))? > 0;
+            if !known {
+                tx.execute("INSERT INTO collections (machine, path, name, first_seen) VALUES (?, ?, ?, ?)", params![LOCAL, collection.path, collection.name, now])?;
+            }
+            for name in &collection.plugins {
+                let recorded = tx.query_row("SELECT default_enabled FROM plugins WHERE machine = ? AND collection_path = ? AND name = ?", params![LOCAL, collection.path, name], |row| row.get::<_, i64>(0));
+                let enabled = match recorded {
+                    Ok(value) => value != 0,
+                    Err(rusqlite::Error::QueryReturnedNoRows) => {
+                        tx.execute("INSERT INTO plugins (machine, collection_path, name, first_seen, default_enabled) VALUES (?, ?, ?, ?, ?)", params![LOCAL, collection.path, name, now, !known])?;
+                        !known
+                    }
+                    Err(e) => return Err(e),
+                };
+                defaults.insert((collection.path.to_owned(), (*name).to_owned()), enabled);
+            }
+        }
+        tx.commit()?;
+        Ok(defaults)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen<'a>(path: &'a str, plugins: &[&'a str]) -> Seen<'a> {
+        Seen { path, name: "c", plugins: plugins.to_vec() }
+    }
+
+    fn enabled(defaults: &Defaults, path: &str, name: &str) -> Option<bool> {
+        defaults.get(&(path.to_owned(), name.to_owned())).copied()
+    }
+
+    #[test]
+    fn a_new_collection_starts_enabled_and_a_plugin_added_to_a_known_one_starts_disabled() {
+        let mut db = PluginDb::open_in_memory().unwrap();
+        let first = db.sync(&[seen("/c", &["a", "b"])]).unwrap();
+        assert_eq!((enabled(&first, "/c", "a"), enabled(&first, "/c", "b")), (Some(true), Some(true)));
+        let later = db.sync(&[seen("/c", &["a", "b", "synced"]), seen("/other", &["x"])]).unwrap();
+        assert_eq!((enabled(&later, "/c", "a"), enabled(&later, "/c", "synced"), enabled(&later, "/other", "x")), (Some(true), Some(false), Some(true)));
+        let again = db.sync(&[seen("/c", &["synced"])]).unwrap();
+        assert_eq!(enabled(&again, "/c", "synced"), Some(false), "the default is recorded, not recomputed");
+    }
+
+    #[test]
+    fn the_same_plugin_name_in_two_collections_has_a_default_for_each() {
+        let mut db = PluginDb::open_in_memory().unwrap();
+        db.sync(&[seen("/one", &["x"])]).unwrap();
+        let defaults = db.sync(&[seen("/one", &["x"]), seen("/two", &["x"])]).unwrap();
+        assert_eq!((enabled(&defaults, "/one", "x"), enabled(&defaults, "/two", "x")), (Some(true), Some(true)));
+    }
+
+    #[test]
+    fn a_plugin_that_left_the_index_keeps_its_default_when_it_returns() {
+        let mut db = PluginDb::open_in_memory().unwrap();
+        db.sync(&[seen("/c", &["a"])]).unwrap();
+        db.sync(&[seen("/c", &[])]).unwrap();
+        assert_eq!(enabled(&db.sync(&[seen("/c", &["a"])]).unwrap(), "/c", "a"), Some(true));
+    }
+}

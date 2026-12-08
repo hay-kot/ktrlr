@@ -1,0 +1,444 @@
+//! Plugin collections, their problems and the per-machine switches, over the socket.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
+use ktrlr_proto::{GENERATION, Paths};
+use serde_json::{Value, json};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Harness {
+    dir: tempfile::TempDir,
+    paths: Paths,
+    daemon: Daemon,
+}
+
+impl Harness {
+    /// A daemon whose `daemon.json` is `config` (none: no file, so the daemon makes its default collection).
+    fn start(config: Option<Value>) -> Self {
+        // /tmp keeps the socket path under sun_path's limit; Windows' temp folder is short enough.
+        let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+        let dir = tempfile::Builder::new().prefix("kp").tempdir_in(tmp).unwrap();
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.run_dir).unwrap();
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        if let Some(config) = config {
+            std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+        }
+        let mut options = DaemonOptions::new(paths.clone());
+        options.seed_builtins = false;
+        let daemon = Daemon::open(options).unwrap();
+        let listener = Listener::bind(&paths.socket).unwrap();
+        let serving = daemon.clone();
+        std::thread::spawn(move || serving.serve(listener));
+        Harness { dir, paths, daemon }
+    }
+
+    fn conn(&self) -> Conn {
+        let stream = Stream::connect(&self.paths.socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+        conn.call("hello", json!({"generation": GENERATION})).unwrap();
+        conn
+    }
+
+    fn dir(&self, name: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn config_file(&self, name: &str) -> PathBuf {
+        self.paths.config_home.join(name)
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.daemon.stop();
+    }
+}
+
+struct Conn {
+    stream: Stream,
+    reader: BufReader<Stream>,
+    next_id: u64,
+}
+
+impl Conn {
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
+        assert!(n > 0, "the connection closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
+        loop {
+            let mut reply = self.read();
+            if reply["id"] != json!(id) {
+                continue;
+            }
+            return match reply.get_mut("error") {
+                Some(error) => Err(error.take()),
+                None => Ok(reply["result"].take()),
+            };
+        }
+    }
+
+    fn event_until(&mut self, kind: &str) -> Value {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            let line = self.read();
+            if line["method"] == "event" && line["params"]["type"] == kind {
+                return line["params"]["data"].clone();
+            }
+        }
+        panic!("no {kind} event");
+    }
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn index(name: &str, entries: &str) -> String {
+    format!("schema: 1\nname: {name}\nplugins:\n{entries}")
+}
+
+fn entry(name: &str, folder: &str) -> String {
+    format!("  - {{name: {name}, folder: {folder}, description: \"{name} plugin\"}}\n")
+}
+
+fn write_index(collection: &Path, text: &str) {
+    std::fs::write(collection.join("ktrlr-plugins.yaml"), text).unwrap();
+}
+
+fn plugins(conn: &mut Conn) -> Vec<Value> {
+    conn.call("plugin.list", json!({})).unwrap()["plugins"].as_array().unwrap().clone()
+}
+
+fn row(conn: &mut Conn, collection: &str, name: &str) -> Value {
+    plugins(conn).into_iter().find(|p| p["collection"] == collection && p["name"] == name).unwrap_or_else(|| panic!("no {collection}/{name}"))
+}
+
+fn kinds(row: &Value) -> Vec<&str> {
+    row["problems"].as_array().unwrap().iter().map(|p| p["kind"].as_str().unwrap()).collect()
+}
+
+fn messages(row: &Value) -> String {
+    row["problems"].as_array().unwrap().iter().map(|p| p["message"].as_str().unwrap()).collect::<Vec<_>>().join("; ")
+}
+
+fn collections(conn: &mut Conn) -> Vec<Value> {
+    conn.call("plugin_collection.list", json!({})).unwrap()["collections"].as_array().unwrap().clone()
+}
+
+fn collection_named(conn: &mut Conn, name: &str) -> Option<Value> {
+    collections(conn).into_iter().find(|c| c["name"] == name)
+}
+
+#[test]
+fn each_broken_entry_shows_its_problem_on_that_entry_and_the_rest_keep_working() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let (first, second, outside) = (h.dir("first"), h.dir("second"), h.dir("outside"));
+    for folder in ["good", "brokenyaml", "dup"] {
+        std::fs::create_dir_all(first.join(folder)).unwrap();
+    }
+    std::fs::write(first.join("good/plugin.yaml"), "schema: 1\nbin: [bin/x]\n").unwrap();
+    std::fs::write(first.join("brokenyaml/plugin.yaml"), "name: nope\n").unwrap();
+    let locked = first.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let cannot_read_locked = std::fs::read_dir(&locked).is_err();
+    let nowhere = outside.join("nowhere");
+    write_index(
+        &first,
+        &index(
+            "first",
+            &format!(
+                "{}  - {{name: Bad_Name, folder: x, description: d}}\n  - {{name: nodesc, folder: nodesc}}\n{}  - {{name: gone, folder: gone, description: d}}\n  - {{name: far, path: \"{}\", description: d}}\n{}{}",
+                entry("good", "good"),
+                entry("brokenyaml", "brokenyaml"),
+                nowhere.display(),
+                entry("locked", "locked"),
+                entry("dup", "dup"),
+            ),
+        ),
+    );
+    std::fs::create_dir_all(second.join("dup")).unwrap();
+    write_index(&second, &index("second", &format!("{}  - {{name: theirs, path: \"{}\", description: d}}\n", entry("dup", "dup"), outside.display())));
+
+    let mut conn = h.conn();
+    for path in [&first, &second] {
+        conn.call("plugin_collection.add", json!({"path": path.to_str().unwrap()})).unwrap();
+    }
+
+    let good = row(&mut conn, "first", "good");
+    assert_eq!((good["state"].as_str(), kinds(&good)), (Some("ok"), vec![]), "{good}");
+    assert_eq!(good["origin"], "mine");
+
+    let bad_name = row(&mut conn, "first", "Bad_Name");
+    assert_eq!((kinds(&bad_name), bad_name["state"].as_str(), bad_name["enabled"].clone()), (vec!["entry"], Some("problem"), json!(false)));
+    assert!(messages(&bad_name).contains("not a plugin name"), "{bad_name}");
+    let nodesc = row(&mut conn, "first", "nodesc");
+    assert!(kinds(&nodesc) == ["entry"] && messages(&nodesc).contains("description is missing"), "{nodesc}");
+
+    let yaml = row(&mut conn, "first", "brokenyaml");
+    assert_eq!(kinds(&yaml), ["plugin_yaml"], "{yaml}");
+    assert!(messages(&yaml).contains("belongs in the collection index"), "{yaml}");
+    assert_eq!(yaml["state"], "problem");
+
+    let gone = row(&mut conn, "first", "gone");
+    assert_eq!(kinds(&gone), ["folder_missing"], "{gone}");
+    let far = row(&mut conn, "first", "far");
+    assert_eq!(kinds(&far), ["path_missing"], "{far}");
+    assert!(messages(&far).contains("path missing"), "{far}");
+
+    let theirs = row(&mut conn, "second", "theirs");
+    assert_eq!((kinds(&theirs), theirs["origin"].clone()), (vec!["outside_path"], json!("collection")), "{theirs}");
+    assert!(messages(&theirs).contains("collection that is not yours"), "{theirs}");
+
+    assert!(cannot_read_locked || cfg!(windows) || !cfg!(unix), "a test that runs as root cannot lock a folder");
+    if cannot_read_locked {
+        let locked_row = row(&mut conn, "first", "locked");
+        assert_eq!(kinds(&locked_row), ["unreadable"], "{locked_row}");
+        assert!(messages(&locked_row).contains("unreadable folder"), "{locked_row}");
+    }
+
+    let dup = plugins(&mut conn).into_iter().filter(|p| p["name"] == "dup").collect::<Vec<_>>();
+    assert_eq!(dup.len(), 2, "{dup:?}");
+    assert_eq!((dup[0]["collection"].clone(), kinds(&dup[0])), (json!("first"), vec![]));
+    assert_eq!((dup[1]["collection"].clone(), kinds(&dup[1])), (json!("second"), vec!["duplicate"]));
+    assert_eq!(messages(&dup[1]), "id taken by first/dup");
+
+    let shown = conn.call("plugin.show", json!({"plugin": "good"})).unwrap();
+    assert_eq!((shown["name"].clone(), shown["manifest"]["bin"].clone(), shown["index_entry"]["folder"].clone()), (json!("good"), json!(["bin/x"]), json!("good")));
+    let shown = conn.call("plugin.show", json!({"plugin": "brokenyaml"})).unwrap();
+    assert_eq!(shown["manifest"], Value::Null);
+
+    assert!(conn.call("daemon.status", json!({})).is_ok(), "the daemon still serves other ops");
+    assert!(conn.call("repo.list", json!({})).is_ok());
+    let ktrlr = row_named(&mut conn, "ktrlr");
+    assert_eq!((ktrlr["origin"].clone(), ktrlr["enabled"].clone(), ktrlr["can_toggle"].clone(), ktrlr["state"].clone()), (json!("built-in"), json!(true), json!(false), json!("ok")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn row_named(conn: &mut Conn, name: &str) -> Value {
+    plugins(conn).into_iter().find(|p| p["name"] == name).unwrap_or_else(|| panic!("no plugin {name}"))
+}
+
+#[test]
+fn a_broken_index_keeps_the_last_good_copy_and_leaves_other_collections_alone() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let (one, two) = (h.dir("one"), h.dir("two"));
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(one.join(folder)).unwrap();
+    }
+    std::fs::create_dir_all(two.join("c")).unwrap();
+    write_index(&one, &index("one", &(entry("a", "a") + &entry("b", "b"))));
+    write_index(&two, &index("two", &entry("c", "c")));
+    let mut conn = h.conn();
+    for path in [&one, &two] {
+        conn.call("plugin_collection.add", json!({"path": path.to_str().unwrap()})).unwrap();
+    }
+    assert_eq!(plugins(&mut conn).len(), 4, "a, b, c and the built-in plugin");
+
+    write_index(&one, "schema: 1\nname: [broken\n");
+    wait_for("the broken index to show", || collection_named(&mut conn, "one").is_some_and(|c| c["problems"].as_array().is_some_and(|p| !p.is_empty())));
+    let broken = collection_named(&mut conn, "one").unwrap();
+    assert_eq!(broken["problems"][0]["kind"], "index");
+    assert_eq!(broken["plugins"], 2, "the last good index still lists its plugins");
+    assert_eq!(row(&mut conn, "one", "a")["state"], "ok");
+    assert_eq!(row(&mut conn, "two", "c")["state"], "ok");
+
+    write_index(&one, &index("one", &entry("a", "a")));
+    wait_for("the fixed index to read", || collection_named(&mut conn, "one").is_some_and(|c| c["problems"].as_array().unwrap().is_empty() && c["plugins"] == 1));
+    assert!(plugins(&mut conn).iter().all(|p| p["name"] != "b"), "the fixed index no longer lists b");
+}
+
+#[test]
+fn a_plugin_that_shows_up_in_a_known_collection_is_new_and_disabled_and_the_switch_round_trips() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = h.dir("lab");
+    for folder in ["a", "later"] {
+        std::fs::create_dir_all(collection.join(folder)).unwrap();
+    }
+    write_index(&collection, &index("lab", &entry("a", "a")));
+    let mut conn = h.conn();
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["plugins"]})).unwrap();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    let first = row(&mut conn, "lab", "a");
+    assert_eq!((first["enabled"].clone(), first["new"].clone(), first["state"].clone()), (json!(true), json!(false), json!("ok")), "a collection the person adds starts enabled");
+
+    write_index(&collection, &index("lab", &(entry("a", "a") + &entry("later", "later") + &entry("missing", "missing"))));
+    loop {
+        let changed = events.event_until("plugin.changed");
+        assert_eq!(changed["machine"], "local");
+        if plugins(&mut conn).iter().any(|p| p["name"] == "later") {
+            break;
+        }
+    }
+    let later = row(&mut conn, "lab", "later");
+    assert_eq!((later["enabled"].clone(), later["new"].clone(), later["state"].clone()), (json!(false), json!(true), json!("disabled")), "{later}");
+
+    let enabled = conn.call("plugin.enable", json!({"plugin": "later"})).unwrap();
+    assert_eq!((enabled["enabled"].clone(), enabled["new"].clone(), enabled["state"].clone()), (json!(true), json!(false), json!("ok")));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(h.config_file("plugins.json")).unwrap()).unwrap();
+    assert_eq!(file, json!({"plugins": {"later": {"enabled": true}}}));
+    let disabled = conn.call("plugin.disable", json!({"plugin": "later"})).unwrap();
+    assert_eq!((disabled["enabled"].clone(), disabled["new"].clone(), disabled["state"].clone()), (json!(false), json!(false), json!("disabled")));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(h.config_file("plugins.json")).unwrap()).unwrap();
+    assert_eq!(file["plugins"]["later"], json!({"enabled": false}));
+
+    let refused = conn.call("plugin.enable", json!({"plugin": "ktrlr"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("always on"), "{refused}");
+    assert_eq!(conn.call("plugin.enable", json!({"plugin": "nothing"})).unwrap_err()["data"]["kind"], "not_found");
+    let blocked = conn.call("plugin.enable", json!({"plugin": "missing"})).unwrap_err();
+    assert!(blocked["message"].as_str().unwrap().contains("blocks"), "{blocked}");
+    assert!(!std::fs::read_to_string(h.config_file("plugins.json")).unwrap().contains("missing"), "a refused switch writes nothing");
+}
+
+#[test]
+fn plugins_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_switches() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let collection = h.dir("lab");
+    std::fs::create_dir_all(collection.join("a")).unwrap();
+    write_index(&collection, &index("lab", &entry("a", "a")));
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+    assert_eq!(row(&mut conn, "lab", "a")["enabled"], true);
+
+    std::fs::write(h.config_file("plugins.json"), r#"{"plugins": {"a": {"enabled": false}}}"#).unwrap();
+    wait_for("the hand edit to apply", || row(&mut conn, "lab", "a")["enabled"] == false);
+
+    std::fs::write(h.config_file("plugins.json"), r#"{"plugins": {"a": {"enabled": "maybe"}}}"#).unwrap();
+    wait_for("plugins.error", || h.config_file("plugins.error").is_file());
+    assert!(std::fs::read_to_string(h.config_file("plugins.error")).unwrap().contains("plugins.json"));
+    assert_eq!(row(&mut conn, "lab", "a")["enabled"], false, "the last good switches stay");
+    let refused = conn.call("plugin.enable", json!({"plugin": "a"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("nothing changed"), "{refused}");
+
+    std::fs::write(h.config_file("plugins.json"), "{}").unwrap();
+    wait_for("the error to clear", || !h.config_file("plugins.error").exists());
+    wait_for("the default to come back", || row(&mut conn, "lab", "a")["enabled"] == true);
+}
+
+#[test]
+fn plugins_collections_in_daemon_json_reload_live_and_a_bad_entry_does_not_reject_the_file() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let (one, two) = (h.dir("one"), h.dir("two"));
+    write_index(&one, &index("one", ""));
+    write_index(&two, &index("two", ""));
+    let mut conn = h.conn();
+    assert!(collections(&mut conn).is_empty(), "an explicit [] means no collections");
+    assert!(!h.paths.config_home.join("plugins").exists(), "and no default collection is made");
+
+    let file = h.config_file("daemon.json");
+    std::fs::write(&file, json!({"plugins": {"collections": [one.to_str().unwrap()]}}).to_string()).unwrap();
+    wait_for("collection one", || collection_named(&mut conn, "one").is_some());
+    assert_eq!(collections(&mut conn)[0]["own"], true);
+
+    let bad_entries = json!(["", "relative/dir", one.to_str().unwrap(), two.to_str().unwrap(), format!("{}/", two.display())]);
+    std::fs::write(&file, json!({"plugins": {"collections": bad_entries}}).to_string()).unwrap();
+    wait_for("collection two", || collection_named(&mut conn, "two").is_some());
+    let rows = collections(&mut conn);
+    let problems: Vec<Vec<&str>> = rows.iter().map(kinds).collect();
+    assert_eq!(problems, [vec!["index"], vec!["index"], vec![], vec![], vec!["duplicate"]], "{rows:?}");
+    assert!(!h.config_file("daemon.error").exists(), "a bad entry does not reject daemon.json");
+    assert_eq!((rows[2]["own"].clone(), rows[3]["own"].clone()), (json!(false), json!(false)));
+
+    std::fs::write(&file, r#"{"plugins": {"collections": "not a list"}}"#).unwrap();
+    wait_for("daemon.error", || h.config_file("daemon.error").is_file());
+    assert_eq!(collections(&mut conn).len(), 5, "the last good config stays");
+
+    std::fs::write(&file, json!({"plugins": {"collections": []}}).to_string()).unwrap();
+    wait_for("no collections", || collections(&mut conn).is_empty());
+}
+
+#[test]
+fn without_plugins_collections_the_daemon_makes_a_default_collection_and_remembers_it() {
+    let h = Harness::start(None);
+    let mut conn = h.conn();
+    let personal = h.paths.config_home.join("plugins/personal");
+    assert!(personal.join("scratch").is_dir());
+    assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces that belong to no plugin yet.\n");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(h.config_file("daemon.json")).unwrap()).unwrap();
+    assert_eq!(config["plugins"]["collections"], json!([personal.to_str().unwrap()]));
+
+    let scratch = row(&mut conn, "personal", "scratch");
+    assert_eq!((scratch["origin"].clone(), scratch["enabled"].clone(), scratch["state"].clone(), scratch["new"].clone()), (json!("mine"), json!(true), json!("ok"), json!(false)), "{scratch}");
+    assert_eq!(scratch["description"], "Loose pieces that belong to no plugin yet.");
+    let own = collection_named(&mut conn, "personal").unwrap();
+    assert_eq!((own["own"].clone(), own["plugins"].clone(), own["path"].clone()), (json!(true), json!(1), json!(personal.to_str().unwrap())));
+}
+
+#[test]
+fn an_index_the_person_already_made_in_the_default_place_is_never_overwritten() {
+    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+    let dir = tempfile::Builder::new().prefix("kp").tempdir_in(tmp).unwrap();
+    let personal = dir.path().join("config/plugins/personal");
+    std::fs::create_dir_all(&personal).unwrap();
+    std::fs::write(personal.join("ktrlr-plugins.yaml"), "schema: 1\nname: mine\n").unwrap();
+    let paths = Paths::under(dir.path());
+    std::fs::create_dir_all(&paths.run_dir).unwrap();
+    let mut options = DaemonOptions::new(paths.clone());
+    options.seed_builtins = false;
+    let daemon = Daemon::open(options).unwrap();
+    assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: mine\n");
+    assert!(!personal.join("scratch").exists());
+    assert!(std::fs::read_to_string(paths.config_home.join("daemon.json")).unwrap().contains("collections"));
+    daemon.stop();
+}
+
+#[test]
+fn a_collection_is_added_and_removed_by_name_or_path_and_the_refusals_say_why() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let (good, empty) = (h.dir("good"), h.dir("empty"));
+    write_index(&good, &index("good", ""));
+    let mut conn = h.conn();
+
+    let added = conn.call("plugin_collection.add", json!({"path": good.to_str().unwrap()})).unwrap();
+    assert_eq!((added["name"].clone(), added["own"].clone(), added["machine"].clone()), (json!("good"), json!(true), json!("local")));
+    let again = conn.call("plugin_collection.add", json!({"path": format!("{}/", good.display())})).unwrap_err();
+    assert!(again["message"].as_str().unwrap().contains("already"), "{again}");
+    let no_index = conn.call("plugin_collection.add", json!({"path": empty.to_str().unwrap()})).unwrap_err();
+    assert!(no_index["message"].as_str().unwrap().contains("ktrlr-plugins.yaml"), "{no_index}");
+    assert!(no_index["data"]["hint"].as_str().unwrap().contains("default collection"), "{no_index}");
+    let no_folder = conn.call("plugin_collection.add", json!({"path": h.dir("x").join("nope").to_str().unwrap()})).unwrap_err();
+    assert!(no_folder["message"].as_str().unwrap().contains("not a folder"), "{no_folder}");
+    let relative = conn.call("plugin_collection.add", json!({"path": "relative"})).unwrap_err();
+    assert!(relative["message"].as_str().unwrap().contains("absolute"), "{relative}");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(h.config_file("daemon.json")).unwrap()).unwrap();
+    assert_eq!(config["plugins"]["collections"], json!([good.to_str().unwrap()]), "a refusal writes nothing");
+
+    assert_eq!(conn.call("plugin_collection.remove", json!({"collection": "nothing"})).unwrap_err()["data"]["kind"], "not_found");
+    let removed = conn.call("plugin_collection.remove", json!({"collection": "good"})).unwrap();
+    assert_eq!((removed["name"].clone(), removed["path"].clone()), (json!("good"), json!(good.to_str().unwrap())));
+    assert!(collections(&mut conn).is_empty());
+    assert!(good.join("ktrlr-plugins.yaml").is_file(), "the folder stays");
+
+    conn.call("plugin_collection.add", json!({"path": good.to_str().unwrap()})).unwrap();
+    conn.call("plugin_collection.remove", json!({"collection": good.to_str().unwrap()})).unwrap();
+    assert!(collections(&mut conn).is_empty());
+}

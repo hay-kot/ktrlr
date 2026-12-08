@@ -19,6 +19,7 @@ ktrlr-inbox = { path = "../inbox" }
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-memories = { path = "../memories" }
+ktrlr-plugins = { path = "../plugins" }
 ktrlr-reviews = { path = "../reviews" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-drive = { path = "../drive" }

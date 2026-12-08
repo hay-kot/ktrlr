@@ -1,0 +1,876 @@
+//! This machine's plugins: the collections `plugins.collections` lists, read into a registry that a watcher keeps current, the per-machine
+//! switches in `plugins.json`, and the ops that show and change them.
+//!
+//! A reload reads everything again: the collections, the switches, the database of what this machine has seen. It runs on one thread
+//! after a burst of edits (`daemon.json`, `plugins.json`, an index, a `plugin.yaml`) and after an op that changed one of them. A part
+//! that does not read keeps its last good copy and shows a problem, so one bad collection, entry or file never takes the rest down.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ::plugins::index::{self, BUILT_IN};
+use ::plugins::scan::Plugin;
+use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
+use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState};
+use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::config_file::{self, Watch};
+use crate::paths::expand_home;
+use crate::plugin_db::{Defaults, PluginDb, Seen};
+use crate::config::Config;
+use crate::{Caller, Inner, Router, config, lock};
+
+const STATE_FILE: &str = "plugins.json";
+const STATE_ERROR_FILE: &str = "plugins.error";
+/// A save is several writes, and a sync brings many files at once: one reload after the burst is enough.
+const DEBOUNCE: Duration = Duration::from_millis(200);
+const DEFAULT_INDEX: &str = "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces that belong to no plugin yet.\n";
+const BUILT_IN_DESCRIPTION: &str = "The daemon's own pieces.";
+
+/// `plugins.json`: what this machine switched on or off. A key that this build does not know is refused, so a typo shows at once.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateFile {
+    #[serde(default)]
+    plugins: BTreeMap<String, Switch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    enabled: Option<bool>,
+}
+
+#[derive(Default)]
+struct View {
+    registry: Registry,
+    /// The newest index of each collection folder that read.
+    last_good: BTreeMap<PathBuf, Index>,
+    switches: StateFile,
+    switches_error: Option<String>,
+    defaults: Defaults,
+    /// A job that failed, by plugin and piece. Part of the rows, set by the part of the daemon that runs the job.
+    job_problems: BTreeMap<(String, String), String>,
+    /// The rows as the last `plugin.changed` (or the first read) saw them.
+    published: Option<String>,
+}
+
+#[derive(Default)]
+struct Watching {
+    /// Asks the reload thread to run. `daemon.json` reloads send here instead of reloading themselves: they run under the lock of the
+    /// config writes, which a reload takes again when it writes the default collection into the file.
+    wake: Option<mpsc::Sender<()>>,
+    switches: Option<Watch>,
+    folders: Option<(BTreeSet<PathBuf>, RecommendedWatcher)>,
+}
+
+pub(crate) struct Runtime {
+    /// Makes reloads run one after the other, so the last to finish is the newest.
+    reloading: Mutex<()>,
+    view: Mutex<View>,
+    db: Mutex<PluginDb>,
+    watching: Mutex<Watching>,
+}
+
+impl Runtime {
+    pub(crate) fn open(data_home: &Path) -> anyhow::Result<Self> {
+        Ok(Runtime { reloading: Mutex::default(), view: Mutex::default(), db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?), watching: Mutex::default() })
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
+
+// ---- What the rest of the daemon asks ------------------------------------------------------------------------------------------
+
+/// Whether the plugin's pieces run on this machine: the built-in plugin always, any other when a collection lists it, nothing blocks it
+/// and this machine has it switched on. An id no collection lists is not enabled.
+#[cfg_attr(not(test), allow(dead_code))] // the workflow and scheduler loaders ask it in the next slice
+pub(crate) fn enabled(inner: &Inner, plugin: &str) -> bool {
+    if plugin == BUILT_IN {
+        return true;
+    }
+    let view = lock(&inner.plugins.view);
+    view.registry.plugin(plugin).is_some_and(|found| is_enabled(&view, found))
+}
+
+/// The plugin that bare ids point at: the `default` of the first collection.
+#[cfg_attr(not(test), allow(dead_code))] // the workflow and scheduler loaders ask it in the next slice
+pub(crate) fn default_plugin(inner: &Inner) -> Option<String> {
+    lock(&inner.plugins.view).registry.collections.first().and_then(|collection| collection.default.clone())
+}
+
+/// Sets, or with `None` clears, the problem of one job of a plugin. It shows on the plugin's rows with kind `job` and the piece's name.
+/// It never takes the state lock, so a loader may call it while it holds that lock; the reload thread publishes the change.
+#[cfg_attr(not(test), allow(dead_code))] // the workflow and scheduler loaders set it in the next slice
+pub(crate) fn set_job_problem(inner: &Inner, plugin: &str, piece: &str, message: Option<String>) {
+    {
+        let mut view = lock(&inner.plugins.view);
+        let key = (plugin.to_owned(), piece.to_owned());
+        match message {
+            Some(message) => view.job_problems.insert(key, message),
+            None => view.job_problems.remove(&key),
+        };
+    }
+    wake(inner);
+}
+
+fn wake(inner: &Inner) {
+    if let Some(wake) = &lock(&inner.plugins.watching).wake {
+        let _ = wake.send(());
+    }
+}
+
+/// `daemon.json` changed: the collections may have too.
+pub(crate) fn config_changed(inner: &Inner) {
+    wake(inner);
+}
+
+// ---- Rows ---------------------------------------------------------------------------------------------------------------------
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn to_row_problem(problem: &Problem) -> PluginProblem {
+    PluginProblem { kind: problem.kind.clone(), message: problem.message.clone(), piece: problem.piece.clone() }
+}
+
+fn explicit(view: &View, name: &str) -> Option<bool> {
+    view.switches.plugins.get(name).and_then(|switch| switch.enabled)
+}
+
+fn default_enabled(view: &View, plugin: &Plugin) -> Option<bool> {
+    view.defaults.get(&(path_text(&plugin.collection_path), plugin.name.clone())).copied()
+}
+
+fn is_enabled(view: &View, plugin: &Plugin) -> bool {
+    plugin.loadable && explicit(view, &plugin.name).or_else(|| default_enabled(view, plugin)).unwrap_or(false)
+}
+
+fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
+    let enabled = is_enabled(view, plugin);
+    let mut problems: Vec<PluginProblem> = plugin.problems.iter().map(to_row_problem).collect();
+    if plugin.loadable {
+        problems.extend(view.job_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| to_row_problem(&Problem::new(kind::JOB, message.clone()).piece(piece.clone()))));
+    }
+    let state = if !plugin.loadable {
+        PluginState::Problem
+    } else if !enabled {
+        PluginState::Disabled
+    } else if problems.is_empty() {
+        PluginState::Ok
+    } else {
+        PluginState::Problem
+    };
+    PluginRow {
+        machine: LOCAL.to_owned(),
+        name: plugin.name.clone(),
+        collection: Some(plugin.collection.clone()),
+        origin: if plugin.origin == ::plugins::Origin::Mine { PluginOrigin::Mine } else { PluginOrigin::Collection },
+        version: plugin.version.clone(),
+        description: plugin.description.clone(),
+        path: if plugin.folder.as_os_str().is_empty() { String::new() } else { path_text(&plugin.folder) },
+        enabled,
+        can_toggle: plugin.loadable,
+        new: explicit(view, &plugin.name).is_none() && default_enabled(view, plugin) == Some(false),
+        state,
+        problems,
+    }
+}
+
+fn built_in_row() -> PluginRow {
+    PluginRow {
+        machine: LOCAL.to_owned(),
+        name: BUILT_IN.to_owned(),
+        collection: None,
+        origin: PluginOrigin::BuiltIn,
+        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        description: BUILT_IN_DESCRIPTION.to_owned(),
+        path: "daemon".to_owned(),
+        enabled: true,
+        can_toggle: false,
+        new: false,
+        state: PluginState::Ok,
+        problems: Vec::new(),
+    }
+}
+
+fn plugin_rows(view: &View) -> Vec<PluginRow> {
+    let mut rows: Vec<PluginRow> = view.registry.plugins.iter().map(|plugin| plugin_row(view, plugin)).collect();
+    rows.push(built_in_row());
+    rows
+}
+
+fn collection_rows(view: &View) -> Vec<CollectionRow> {
+    view.registry
+        .collections
+        .iter()
+        .map(|collection| CollectionRow {
+            machine: LOCAL.to_owned(),
+            name: collection.name.clone(),
+            path: path_text(&collection.path),
+            own: collection.own,
+            problems: collection.problems.iter().map(to_row_problem).collect(),
+            plugins: view.registry.plugins.iter().filter(|plugin| plugin.collection_path == collection.path && plugin.collection == collection.name).count() as u32,
+        })
+        .collect()
+}
+
+/// The row of the plugin an id names, with the part of `plugin.show` that the list leaves out.
+fn find(view: &View, name: &str) -> Option<(PluginRow, Value, Value)> {
+    if name == BUILT_IN {
+        return Some((built_in_row(), Value::Null, Value::Null));
+    }
+    let plugin = view.registry.plugin(name)?;
+    Some((plugin_row(view, plugin), plugin.entry.clone(), plugin.manifest.clone().unwrap_or(Value::Null)))
+}
+
+// ---- Reading everything -------------------------------------------------------------------------------------------------------
+
+/// `<CloudDocs>/<top>/plugins/personal` when the workspace root lies in an iCloud Drive folder (so a second Mac on the same iCloud finds
+/// the same collection), else `<config home>/plugins/personal`.
+pub(crate) fn default_collection_dir(workspaces_root: Option<&Path>, home: &Path, config_home: &Path) -> PathBuf {
+    let cloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    let top = workspaces_root.and_then(|root| root.strip_prefix(&cloud).ok()).and_then(|inside| inside.components().next()).and_then(|first| match first {
+        std::path::Component::Normal(name) => Some(name.to_owned()),
+        _ => None,
+    });
+    match top {
+        Some(top) => cloud.join(top).join("plugins/personal"),
+        None => config_home.join("plugins/personal"),
+    }
+}
+
+/// Makes the collection folder, its `scratch` folder and its index, unless the index is there: an index is never overwritten.
+fn create_default_collection(dir: &Path) -> io::Result<()> {
+    let index = dir.join(INDEX_FILE);
+    if index.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir.join("scratch"))?;
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&index) {
+        Ok(mut file) => io::Write::write_all(&mut file, DEFAULT_INDEX.as_bytes()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes `plugins.collections` into `daemon.json` in `home`, keeping every other key of the file and of `plugins`.
+fn write_collections_in(home: &Path, list: &[String], apply: impl FnOnce(&Config)) -> Result<Config, String> {
+    let path = home.join(config::FILE);
+    let mut plugins = match std::fs::read_to_string(&path) {
+        Ok(text) if text.trim().is_empty() => json!({}),
+        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", path.display()))?.get("plugins").cloned().unwrap_or_else(|| json!({})),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    plugins["collections"] = json!(list);
+    config::write_key(home, "plugins", &plugins, apply)
+}
+
+fn write_collections(inner: &Inner, list: &[String]) -> Result<(), String> {
+    write_collections_in(&inner.options.paths.config_home, list, |applied| *lock(&inner.config) = applied.clone()).map(drop)
+}
+
+/// Makes the default collection (see `default_collection_dir`) and answers its folder. `None` when it cannot be made.
+fn make_default_collection(workspaces_root: Option<&str>, config_home: &Path) -> Option<String> {
+    let root = workspaces_root.map(expand_home);
+    let dir = default_collection_dir(root.as_deref(), &home(), config_home);
+    match create_default_collection(&dir) {
+        Ok(()) => Some(path_text(&dir)),
+        Err(e) => {
+            tracing::warn!(error = %e, dir = %dir.display(), "cannot make the default plugin collection");
+            None
+        }
+    }
+}
+
+/// A config with no `plugins.collections` gets the default collection written into `daemon.json`, so the choice sticks when
+/// `agent_workspaces.root` changes later. The daemon does this before it starts watching `daemon.json`: its own write must not come
+/// back as a `config.changed` event of a person's edit. Any failure leaves the config as it was; the default is then used from memory.
+pub(crate) fn pin_default_collection(config_home: &Path, config: Config) -> Config {
+    if config.plugins.collections.is_some() {
+        return config;
+    }
+    let Some(dir) = make_default_collection(config.agent_workspaces.root.as_deref(), config_home) else { return config };
+    write_collections_in(config_home, &[dir], |_| {}).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the default plugin collection is in use but not written to daemon.json");
+        config
+    })
+}
+
+/// The list the machine loads: `plugins.collections`, else the default collection. After a person removes the key from a running
+/// daemon's `daemon.json` the default stays in use from memory and is not written back: the write would answer the person's edit with
+/// an edit of the daemon's own.
+fn listed(inner: &Inner) -> Vec<String> {
+    let (collections, root) = {
+        let config = lock(&inner.config);
+        (config.plugins.collections.clone(), config.agent_workspaces.root.clone())
+    };
+    collections.unwrap_or_else(|| make_default_collection(root.as_deref(), &inner.options.paths.config_home).into_iter().collect())
+}
+
+fn collection_problem(raw: &str, message: String) -> Source {
+    Source { path: PathBuf::from(raw), index: None, problems: vec![Problem::new(kind::INDEX, message)] }
+}
+
+fn sources(raw_list: &[String], last_good: &mut BTreeMap<PathBuf, Index>) -> Vec<Source> {
+    let home = home();
+    let mut taken: Vec<PathBuf> = Vec::new();
+    let mut sources = Vec::new();
+    for raw in raw_list {
+        let text = raw.trim();
+        if text.is_empty() {
+            sources.push(collection_problem(raw, "plugins.collections has an empty entry".into()));
+            continue;
+        }
+        let dir = expand_home(text);
+        if !dir.is_absolute() {
+            sources.push(collection_problem(raw, format!("plugins.collections entry {raw:?} must be an absolute path or start with ~")));
+            continue;
+        }
+        if taken.contains(&dir) {
+            sources.push(Source { path: dir, index: None, problems: vec![Problem::new(kind::DUPLICATE, format!("{raw:?} is listed twice in plugins.collections"))] });
+            continue;
+        }
+        taken.push(dir.clone());
+        match index::load(&dir, &home) {
+            Ok(index) => {
+                last_good.insert(dir.clone(), index.clone());
+                sources.push(Source { path: dir, index: Some(index), problems: Vec::new() });
+            }
+            Err(problem) => {
+                let kept = last_good.get(&dir).cloned();
+                sources.push(Source { path: dir, index: kept, problems: vec![problem] });
+            }
+        }
+    }
+    last_good.retain(|dir, _| taken.contains(dir));
+    sources
+}
+
+fn read_switches(config_home: &Path, previous: &StateFile) -> (StateFile, Option<String>) {
+    let path = config_home.join(STATE_FILE);
+    let error_file = config_home.join(STATE_ERROR_FILE);
+    let parsed = match std::fs::read_to_string(&path) {
+        Ok(text) if text.trim().is_empty() => Ok(StateFile::default()),
+        Ok(text) => serde_json::from_str::<StateFile>(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(StateFile::default()),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    };
+    match parsed {
+        Ok(file) => {
+            config_file::clear_error(&error_file);
+            (file, None)
+        }
+        Err(reason) => {
+            tracing::warn!(%reason, "plugins.json not applied");
+            config_file::write_error(&error_file, &reason);
+            (previous.clone(), Some(reason))
+        }
+    }
+}
+
+/// Reads the collections, the switches and the database again, replaces the registry, and sends `plugin.changed` when what a client
+/// sees is not what the last reload saw.
+pub(crate) fn reload(inner: &Arc<Inner>) {
+    let runtime = &inner.plugins;
+    let _one_at_a_time = lock(&runtime.reloading);
+    let raw_list = listed(inner);
+    let (mut last_good, previous_switches) = {
+        let view = lock(&runtime.view);
+        (view.last_good.clone(), view.switches.clone())
+    };
+    let sources = sources(&raw_list, &mut last_good);
+    let registry = ::plugins::scan(&sources);
+    let (switches, switches_error) = read_switches(&inner.options.paths.config_home, &previous_switches);
+    let defaults = {
+        let listed: Vec<(String, String, Vec<String>)> = sources
+            .iter()
+            .zip(&registry.collections)
+            .filter_map(|(source, collection)| {
+                let names = source.index.as_ref()?.entries.iter().filter_map(|entry| if let ::plugins::Parsed::Good(entry) = entry { Some(entry.name.clone()) } else { None });
+                Some((path_text(&source.path), collection.name.clone(), names.collect()))
+            })
+            .collect();
+        let seen: Vec<Seen> = listed.iter().map(|(path, name, plugins)| Seen { path, name, plugins: plugins.iter().map(String::as_str).collect() }).collect();
+        lock(&runtime.db).sync(&seen).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "cannot read or write plugins.db");
+            Defaults::new()
+        })
+    };
+    let watched = watch_targets(&sources, &registry);
+    let changed = {
+        let mut view = lock(&runtime.view);
+        view.last_good = last_good;
+        view.registry = registry;
+        view.switches = switches;
+        view.switches_error = switches_error;
+        view.defaults = defaults;
+        note_view(&mut view)
+    };
+    rewatch(inner, watched);
+    if changed {
+        publish_changed(inner);
+    }
+}
+
+/// Remembers what the view shows now. True when a client that read it before would read something else.
+fn note_view(view: &mut View) -> bool {
+    let shown = json!({ "plugins": plugin_rows(view), "collections": collection_rows(view), "switches_error": view.switches_error }).to_string();
+    let first = view.published.is_none();
+    let changed = view.published.as_deref() != Some(&shown);
+    view.published = Some(shown);
+    changed && !first
+}
+
+fn publish_changed(inner: &Inner) {
+    inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
+}
+
+// ---- Watching the folders -----------------------------------------------------------------------------------------------------
+
+struct Targets {
+    /// The folders to watch: each collection and each plugin folder that exists.
+    dirs: BTreeSet<PathBuf>,
+    /// The paths an event may name for the reload to matter: plugin folders (also missing ones, which a collection folder may gain).
+    interesting: BTreeSet<PathBuf>,
+}
+
+fn watch_targets(sources: &[Source], registry: &Registry) -> Targets {
+    let mut dirs = BTreeSet::new();
+    let mut interesting = BTreeSet::new();
+    for source in sources.iter().filter(|source| source.path.is_absolute()) {
+        if source.path.is_dir() {
+            dirs.insert(source.path.clone());
+        }
+        interesting.insert(source.path.clone());
+    }
+    for plugin in registry.plugins.iter().filter(|plugin| !plugin.folder.as_os_str().is_empty()) {
+        if plugin.folder.is_dir() {
+            dirs.insert(plugin.folder.clone());
+        }
+        interesting.insert(plugin.folder.clone());
+    }
+    Targets { dirs, interesting }
+}
+
+/// Watches the folders non-recursively: a plugin at an outside path can be a whole repository, and only its top level matters here.
+/// An event counts when it names an index, a `plugin.yaml` or a plugin folder itself, so the churn of a repository's own files does not reload.
+fn rewatch(inner: &Inner, targets: Targets) {
+    let mut watching = lock(&inner.plugins.watching);
+    if watching.folders.as_ref().is_some_and(|(dirs, _)| *dirs == targets.dirs) {
+        return;
+    }
+    watching.folders = None;
+    let Some(wake) = watching.wake.clone() else { return };
+    let interesting = targets.interesting;
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        let matters = event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == INDEX_FILE || name == MANIFEST_FILE) || interesting.contains(path));
+        if matters {
+            let _ = wake.send(());
+        }
+    });
+    let mut watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(e) => return tracing::warn!(error = %e, "cannot start the plugin folder watcher"),
+    };
+    for dir in &targets.dirs {
+        if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+            tracing::warn!(error = %e, dir = %dir.display(), "cannot watch a plugin folder");
+        }
+    }
+    // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
+    watching.folders = Some((targets.dirs, watcher));
+}
+
+/// Reads everything once and starts the watches and the thread that reloads after them.
+pub(crate) fn start(inner: &Arc<Inner>) {
+    let (wake, requests) = mpsc::channel::<()>();
+    lock(&inner.plugins.watching).wake = Some(wake);
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("plugins-reload".into()).spawn(move || {
+        while requests.recv().is_ok() {
+            while requests.recv_timeout(DEBOUNCE).is_ok() {}
+            let Some(inner) = reach.upgrade() else { return };
+            reload(&inner);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the plugin reload thread");
+    }
+    reload(inner);
+    let reach = Arc::downgrade(inner);
+    let switches = config_file::watch("plugins-state-watch", &inner.options.paths.config_home, STATE_FILE, move |_settled| {
+        let Some(inner) = reach.upgrade() else { return false };
+        reload(&inner);
+        true
+    });
+    match switches {
+        Ok(watch) => lock(&inner.plugins.watching).switches = Some(watch),
+        Err(e) => tracing::warn!(error = %e, "cannot watch plugins.json"),
+    }
+}
+
+// ---- Ops ----------------------------------------------------------------------------------------------------------------------
+
+fn this_machine(machine: &str) -> Result<(), RpcError> {
+    if machine != LOCAL {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"));
+    }
+    Ok(())
+}
+
+fn only_local(machine: Option<&str>) -> Result<(), RpcError> {
+    machine.map_or(Ok(()), this_machine)
+}
+
+fn not_found(name: &str) -> RpcError {
+    RpcError::new(ErrorKind::NotFound, format!("no plugin {name:?} on this machine")).hint("ktrl plugin list shows the plugins")
+}
+
+/// Adding or removing a collection decides what code this machine runs, so it is the person's call. A caller is an agent when it proved
+/// a session's token; the hub checks this before it forwards, because a forwarded call has no caller on the other machine.
+pub(crate) fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
+    if caller.is_some_and(|caller| caller.verified) {
+        return Err(RpcError::new(ErrorKind::Invalid, PERSON_ONLY).hint(PERSON_ONLY_HINT));
+    }
+    Ok(())
+}
+
+fn show(inner: &Inner, input: &PluginRef) -> Result<PluginDetail, RpcError> {
+    this_machine(&input.machine)?;
+    let (row, index_entry, manifest) = find(&lock(&inner.plugins.view), input.plugin.trim()).ok_or_else(|| not_found(input.plugin.trim()))?;
+    Ok(PluginDetail { row, index_entry, manifest })
+}
+
+/// Writes `plugins.<name>.enabled` in `plugins.json` and keeps every other entry of the file. The file is replaced by a rename, so the
+/// watcher never reads half of it.
+fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Result<(), RpcError> {
+    let refuse = |reason: String| RpcError::new(ErrorKind::Invalid, format!("{reason}; nothing changed"));
+    let path = config_home.join(STATE_FILE);
+    let _writing = config::writing();
+    let mut document = match std::fs::read_to_string(&path) {
+        Ok(text) if text.trim().is_empty() => json!({}),
+        Ok(text) => {
+            serde_json::from_str::<StateFile>(&text).map_err(|e| refuse(format!("{} does not read ({e}): fix or delete it first", path.display())))?;
+            serde_json::from_str::<Value>(&text).map_err(|e| refuse(format!("{}: {e}", path.display())))?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(refuse(format!("cannot read {}: {e}", path.display()))),
+    };
+    document["plugins"][name]["enabled"] = json!(enabled);
+    let text = serde_json::to_string_pretty(&document).expect("a JSON value renders") + "\n";
+    std::fs::create_dir_all(config_home).map_err(|e| refuse(format!("cannot create {}: {e}", config_home.display())))?;
+    let staged = config_home.join(format!("{STATE_FILE}.tmp"));
+    std::fs::write(&staged, text).and_then(|()| std::fs::rename(&staged, &path)).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
+}
+
+fn switch(inner: &Arc<Inner>, input: &PluginRef, enabled: bool) -> Result<PluginRow, RpcError> {
+    this_machine(&input.machine)?;
+    let name = input.plugin.trim();
+    if name == BUILT_IN {
+        return Err(RpcError::new(ErrorKind::Invalid, "ktrlr is the built-in plugin and is always on").hint("only plugins of a collection can be switched"));
+    }
+    {
+        let view = lock(&inner.plugins.view);
+        let plugin = view.registry.plugin(name).ok_or_else(|| not_found(name))?;
+        if let Some(blocking) = plugin.problems.iter().find(|problem| problem.blocks()) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has a problem that blocks it: {}", blocking.message)).hint("fix it, then switch the plugin"));
+        }
+    }
+    write_switch(&inner.options.paths.config_home, name, enabled)?;
+    reload(inner);
+    find(&lock(&inner.plugins.view), name).map(|(row, _, _)| row).ok_or_else(|| not_found(name))
+}
+
+/// The list as `plugins.collections` would hold it now.
+fn current_list(inner: &Inner) -> Vec<String> {
+    listed(inner)
+}
+
+fn same_folder(a: &str, b: &str) -> bool {
+    let canonical = |path: &str| {
+        let expanded = expand_home(path.trim());
+        dunce::canonicalize(&expanded).unwrap_or(expanded)
+    };
+    canonical(a) == canonical(b)
+}
+
+fn collection_add(inner: &Arc<Inner>, caller: Option<&Caller>, input: &CollectionAddIn) -> Result<CollectionRow, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let given = input.path.trim();
+    let dir = expand_home(given);
+    if !dir.is_absolute() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{given:?} is not an absolute path on this machine")).hint("write the whole path or start it with ~"));
+    }
+    if !dir.is_dir() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a folder on this machine; nothing changed", dir.display())));
+    }
+    if !dir.join(INDEX_FILE).is_file() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no {INDEX_FILE}; nothing changed", dir.display())).hint(format!("create {INDEX_FILE} there (schema: 1, name, plugins), or use the default collection")));
+    }
+    let mut list = current_list(inner);
+    if list.iter().any(|listed| same_folder(listed, given)) {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("{given} is already a collection of this machine; nothing changed")));
+    }
+    list.push(given.to_owned());
+    write_collections(inner, &list).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    reload(inner);
+    let view = lock(&inner.plugins.view);
+    collection_rows(&view).into_iter().find(|row| same_folder(&row.path, given)).ok_or_else(|| RpcError::new(ErrorKind::Internal, "the collection was added but is not in the list"))
+}
+
+fn collection_remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &CollectionRemoveIn) -> Result<CollectionRemoveOut, RpcError> {
+    refuse_agent(caller)?;
+    this_machine(&input.machine)?;
+    let wanted = input.collection.trim();
+    let rows = collection_rows(&lock(&inner.plugins.view));
+    let by_path: Vec<&CollectionRow> = rows.iter().filter(|row| row.path == wanted || same_folder(&row.path, wanted)).collect();
+    let by_name: Vec<&CollectionRow> = rows.iter().filter(|row| row.name == wanted).collect();
+    let row = match (by_path.as_slice(), by_name.as_slice()) {
+        ([row], _) | ([], [row]) => (*row).clone(),
+        ([], []) => return Err(RpcError::new(ErrorKind::NotFound, format!("no collection {wanted:?} on this machine")).hint("ktrl plugin collection list shows them")),
+        _ => return Err(RpcError::new(ErrorKind::Invalid, format!("{wanted:?} names more than one collection")).hint("give the collection's folder")),
+    };
+    let list = current_list(inner);
+    let kept: Vec<String> = list.iter().filter(|listed| !(listed.trim() == row.path || same_folder(listed, &row.path))).cloned().collect();
+    if kept.len() == list.len() {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("collection {wanted:?} is not in plugins.collections")));
+    }
+    write_collections(inner, &kept).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    reload(inner);
+    Ok(CollectionRemoveOut { machine: LOCAL.to_owned(), name: row.name, path: row.path })
+}
+
+pub fn plugin_handlers(router: &mut Router) {
+    router.bind_free::<PluginList>(|inner, _, input: PluginListIn| {
+        only_local(input.machine.as_deref())?;
+        Ok(PluginListOut { plugins: plugin_rows(&lock(&inner.plugins.view)), machines: Vec::new() })
+    });
+    router.bind_free::<PluginCollectionList>(|inner, _, input: CollectionListIn| {
+        only_local(input.machine.as_deref())?;
+        Ok(CollectionListOut { collections: collection_rows(&lock(&inner.plugins.view)), machines: Vec::new() })
+    });
+    router.bind_free::<PluginShow>(|inner, _, input| show(inner, &input));
+    router.bind_free::<PluginEnable>(|inner, _, input| switch(inner, &input, true));
+    router.bind_free::<PluginDisable>(|inner, _, input| switch(inner, &input, false));
+    router.bind_free::<PluginCollectionAdd>(|inner, caller, input| collection_add(inner, caller, &input));
+    router.bind_free::<PluginCollectionRemove>(|inner, caller, input| collection_remove(inner, caller, &input));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_collection_follows_the_workspace_root_into_icloud_drive() {
+        let home = Path::new("/Users/me");
+        let config_home = Path::new("/Users/me/.config/ktrlr");
+        let cloud = "/Users/me/Library/Mobile Documents/com~apple~CloudDocs";
+        for (root, expected) in [
+            (Some(format!("{cloud}/Ktrlr/workspaces")), format!("{cloud}/Ktrlr/plugins/personal")),
+            (Some(format!("{cloud}/Hive/Shared/ws")), format!("{cloud}/Hive/plugins/personal")),
+            (Some(format!("{cloud}/Ktrlr")), format!("{cloud}/Ktrlr/plugins/personal")),
+            (Some(cloud.to_owned()), "/Users/me/.config/ktrlr/plugins/personal".to_owned()),
+            (Some("/Users/me/code/workspaces".to_owned()), "/Users/me/.config/ktrlr/plugins/personal".to_owned()),
+            (Some("/Users/other/Library/Mobile Documents/com~apple~CloudDocs/X".to_owned()), "/Users/me/.config/ktrlr/plugins/personal".to_owned()),
+            (None, "/Users/me/.config/ktrlr/plugins/personal".to_owned()),
+        ] {
+            assert_eq!(default_collection_dir(root.as_deref().map(Path::new), home, config_home), Path::new(&expected), "{root:?}");
+        }
+    }
+
+    #[test]
+    fn the_default_collection_gets_an_index_and_a_scratch_folder_and_an_existing_index_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let collection = dir.path().join("plugins/personal");
+        create_default_collection(&collection).unwrap();
+        assert!(collection.join("scratch").is_dir());
+        let index = index::load(&collection, Path::new("/home")).unwrap();
+        assert_eq!((index.name.as_str(), index.default.as_deref(), index.entries.len()), ("personal", Some("scratch"), 1));
+
+        std::fs::write(collection.join(INDEX_FILE), "schema: 1\nname: mine\n").unwrap();
+        std::fs::remove_dir(collection.join("scratch")).unwrap();
+        create_default_collection(&collection).unwrap();
+        assert_eq!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap(), "schema: 1\nname: mine\n");
+        assert!(!collection.join("scratch").exists(), "nothing is made when the index is there");
+    }
+
+    #[test]
+    fn a_bad_collection_entry_is_a_problem_row_and_the_rest_load() {
+        let (good, again) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for dir in [&good, &again] {
+            std::fs::write(dir.path().join(INDEX_FILE), "schema: 1\nname: c\n").unwrap();
+        }
+        let good_path = good.path().to_str().unwrap().to_owned();
+        let list = vec![String::new(), "relative/dir".to_owned(), good_path.clone(), format!("{good_path}/"), "/no/such/collection".to_owned(), again.path().to_str().unwrap().to_owned()];
+        let mut last_good = BTreeMap::new();
+        let found = sources(&list, &mut last_good);
+        let summary: Vec<(bool, Option<&str>)> = found.iter().map(|s| (s.index.is_some(), s.problems.first().map(|p| p.kind.as_str()))).collect();
+        assert_eq!(summary, [(false, Some("index")), (false, Some("index")), (true, None), (false, Some("duplicate")), (false, Some("index")), (true, None)]);
+        assert!(found[0].problems[0].message.contains("empty"));
+        assert!(found[1].problems[0].message.contains("absolute"));
+    }
+
+    #[test]
+    fn a_collection_whose_index_stops_reading_keeps_its_last_good_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(INDEX_FILE), "schema: 1\nname: c\nplugins:\n  - {name: a, folder: a, description: d}\n").unwrap();
+        let list = vec![dir.path().to_str().unwrap().to_owned()];
+        let mut last_good = BTreeMap::new();
+        assert_eq!(sources(&list, &mut last_good)[0].index.as_ref().unwrap().entries.len(), 1);
+        std::fs::write(dir.path().join(INDEX_FILE), "schema: 1\nname: [broken\n").unwrap();
+        let found = sources(&list, &mut last_good);
+        assert_eq!((found[0].index.as_ref().map(|i| i.entries.len()), found[0].problems[0].kind.as_str()), (Some(1), "index"));
+        assert_eq!(sources(&[], &mut last_good).len(), 0);
+        assert!(last_good.is_empty(), "a collection that left the list is forgotten");
+    }
+
+    #[test]
+    fn the_switch_file_refuses_what_it_does_not_know_and_keeps_the_last_good_copy() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(STATE_FILE), r#"{"plugins": {"lab": {"enabled": false}}}"#).unwrap();
+        let (good, error) = read_switches(home.path(), &StateFile::default());
+        assert_eq!((good.plugins["lab"].enabled, error), (Some(false), None));
+        for bad in [r#"{"plugins": {"lab": {"enabled": "yes"}}}"#, r#"{"plugins": {"lab": {"nope": 1}}}"#, r#"{"nope": 1}"#, "{ nope"] {
+            std::fs::write(home.path().join(STATE_FILE), bad).unwrap();
+            let (kept, error) = read_switches(home.path(), &good);
+            assert_eq!((&kept, error.is_some()), (&good, true), "{bad}");
+            assert!(home.path().join(STATE_ERROR_FILE).is_file());
+        }
+        std::fs::write(home.path().join(STATE_FILE), "{}").unwrap();
+        assert_eq!(read_switches(home.path(), &good), (StateFile::default(), None));
+        assert!(!home.path().join(STATE_ERROR_FILE).exists());
+    }
+
+    #[test]
+    fn writing_a_switch_keeps_the_other_entries_and_refuses_a_file_that_does_not_read() {
+        let home = tempfile::tempdir().unwrap();
+        write_switch(home.path(), "lab", true).unwrap();
+        write_switch(home.path(), "other", false).unwrap();
+        write_switch(home.path(), "lab", false).unwrap();
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join(STATE_FILE)).unwrap()).unwrap();
+        assert_eq!(written, json!({"plugins": {"lab": {"enabled": false}, "other": {"enabled": false}}}));
+        std::fs::write(home.path().join(STATE_FILE), "{ nope").unwrap();
+        let error = write_switch(home.path(), "lab", true).unwrap_err();
+        assert!(error.message.contains("nothing changed"), "{}", error.message);
+        assert_eq!(std::fs::read_to_string(home.path().join(STATE_FILE)).unwrap(), "{ nope");
+    }
+
+    fn view_with(registry: Registry) -> View {
+        View { registry, ..View::default() }
+    }
+
+    fn one_plugin(loadable: bool) -> Plugin {
+        Plugin {
+            name: "lab".into(),
+            collection: "c".into(),
+            collection_path: "/c".into(),
+            origin: ::plugins::Origin::Mine,
+            folder: "/c/lab".into(),
+            description: "d".into(),
+            version: None,
+            problems: if loadable { vec![] } else { vec![Problem::new("folder_missing", "folder missing")] },
+            loadable,
+            entry: json!({"name": "lab"}),
+            manifest: None,
+        }
+    }
+
+    #[test]
+    fn a_row_is_new_until_it_is_switched_and_a_job_problem_shows_on_its_plugin() {
+        let mut view = view_with(Registry { collections: vec![], plugins: vec![one_plugin(true)] });
+        view.defaults.insert(("/c".into(), "lab".into()), false);
+        let row = plugin_row(&view, &view.registry.plugins[0]);
+        assert_eq!((row.enabled, row.new, row.state), (false, true, PluginState::Disabled));
+
+        view.switches.plugins.insert("lab".into(), Switch { enabled: Some(true) });
+        let row = plugin_row(&view, &view.registry.plugins[0]);
+        assert_eq!((row.enabled, row.new, row.state, row.problems.len()), (true, false, PluginState::Ok, 0));
+
+        view.job_problems.insert(("lab".into(), "workflow:sweep".into()), "panicked".into());
+        let row = plugin_row(&view, &view.registry.plugins[0]);
+        assert_eq!((row.state, row.problems.len()), (PluginState::Problem, 1));
+        assert_eq!((row.problems[0].kind.as_str(), row.problems[0].piece.as_deref(), row.problems[0].message.as_str()), ("job", Some("workflow:sweep"), "panicked"));
+    }
+
+    #[test]
+    fn a_plugin_with_a_blocking_problem_is_never_enabled_even_when_switched_on() {
+        let mut view = view_with(Registry { collections: vec![], plugins: vec![one_plugin(false)] });
+        view.defaults.insert(("/c".into(), "lab".into()), true);
+        view.switches.plugins.insert("lab".into(), Switch { enabled: Some(true) });
+        let row = plugin_row(&view, &view.registry.plugins[0]);
+        assert_eq!((row.enabled, row.can_toggle, row.state, row.problems[0].kind.as_str()), (false, false, PluginState::Problem, "folder_missing"));
+    }
+
+    #[test]
+    fn the_built_in_plugin_is_always_on_and_cannot_be_toggled() {
+        let row = built_in_row();
+        assert_eq!((row.enabled, row.can_toggle, row.origin, row.collection, row.path.as_str()), (true, false, PluginOrigin::BuiltIn, None, "daemon"));
+        assert_eq!(row.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    }
+
+    fn open_daemon(config: Value, collection: &Path) -> (tempfile::TempDir, crate::Daemon) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ktrlr_proto::Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        let mut config = config;
+        config["plugins"] = json!({"collections": [collection]});
+        std::fs::write(paths.config_home.join(config::FILE), config.to_string()).unwrap();
+        let mut options = crate::DaemonOptions::new(paths);
+        options.seed_builtins = false;
+        (dir, crate::Daemon::open(options).unwrap())
+    }
+
+    #[test]
+    fn a_job_problem_shows_on_its_plugin_until_it_is_cleared_and_the_loaders_can_ask_what_is_enabled() {
+        let collection = tempfile::tempdir().unwrap();
+        std::fs::create_dir(collection.path().join("lab")).unwrap();
+        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\ndefault: lab\nplugins:\n  - {name: lab, folder: lab, description: d}\n  - {name: gone, folder: gone, description: d}\n").unwrap();
+        let (_dir, daemon) = open_daemon(json!({}), collection.path());
+        let inner = &daemon.inner;
+        assert_eq!((enabled(inner, "lab"), enabled(inner, "gone"), enabled(inner, "nothing"), enabled(inner, BUILT_IN)), (true, false, false, true));
+        assert_eq!(default_plugin(inner).as_deref(), Some("lab"));
+
+        set_job_problem(inner, "lab", "workflow:sweep", Some("panicked: boom".into()));
+        let rows = plugin_rows(&lock(&inner.plugins.view));
+        let lab = rows.iter().find(|row| row.name == "lab").unwrap();
+        assert_eq!((lab.state, lab.problems.len(), lab.problems[0].kind.as_str(), lab.problems[0].piece.as_deref()), (PluginState::Problem, 1, "job", Some("workflow:sweep")));
+        assert!(enabled(inner, "lab"), "a failed job does not switch its plugin off");
+        set_job_problem(inner, "lab", "workflow:sweep", None);
+        let rows = plugin_rows(&lock(&inner.plugins.view));
+        assert_eq!(rows.iter().find(|row| row.name == "lab").unwrap().state, PluginState::Ok);
+    }
+
+    #[test]
+    fn only_a_caller_that_proved_a_session_token_is_an_agent() {
+        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
+        assert_eq!(refuse_agent(Some(&agent)).unwrap_err().message, PERSON_ONLY);
+        assert!(refuse_agent(Some(&Caller::free("s-1"))).is_ok(), "an unproved claim is a free name");
+        assert!(refuse_agent(None).is_ok());
+    }
+
+    #[test]
+    fn a_view_reports_a_change_only_after_the_first_read() {
+        let mut view = View::default();
+        assert!(!note_view(&mut view), "the first read is not a change");
+        assert!(!note_view(&mut view));
+        view.job_problems.insert(("lab".into(), "x".into()), "p".into());
+        view.registry.plugins.push(one_plugin(true));
+        assert!(note_view(&mut view));
+        assert!(!note_view(&mut view));
+    }
+}

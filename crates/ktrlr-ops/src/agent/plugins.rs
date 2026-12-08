@@ -1,0 +1,339 @@
+//! Plugins: bundles of workspaces, workflows and the rest, listed in the collections a machine loads. A collection is a folder with a
+//! `ktrlr-plugins.yaml`. Each machine reads its own collections, so every row names its machine.
+
+use clap::Args;
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::core::machines::{LOCAL, MachineStatus};
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "plugins";
+
+/// The message of the refusal an agent gets for adding or removing a collection.
+pub const PERSON_ONLY: &str = "adding or removing a collection is the person's call";
+/// Its hint.
+pub const PERSON_ONLY_HINT: &str = "ask the person to do it in Settings > Plugins";
+
+fn local() -> String {
+    LOCAL.to_owned()
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+fn check_machine(machine: &str) -> Result<(), RpcError> {
+    if machine.trim().is_empty() {
+        return Err(invalid("give the machine's name"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginOrigin {
+    /// In the person's own collection (the first one), or at an outside path it lists.
+    Mine,
+    /// In another collection the machine loads live.
+    Collection,
+    /// `ktrlr`, the plugin of the daemon itself.
+    BuiltIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginState {
+    /// Loaded and enabled, with no problem.
+    Ok,
+    /// Loadable, and switched off on this machine.
+    Disabled,
+    /// A problem blocks it, or it is enabled and one of its parts is broken.
+    Problem,
+}
+
+/// What is wrong with a plugin or a collection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginProblem {
+    /// A stable word: `index`, `entry`, `folder_missing`, `path_missing`, `unreadable`, `outside_path`, `plugin_yaml`, `duplicate`, `reserved` or `job`.
+    pub kind: String,
+    pub message: String,
+    /// The piece the problem is about, when it is narrower than the plugin: the job that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginRow {
+    pub machine: String,
+    /// The plugin's id, as its collection's index names it. An entry whose name is bad shows as written, or as `plugins[<i>]`.
+    pub name: String,
+    /// The collection's name. None for the built-in plugin.
+    #[serde(default)]
+    pub collection: Option<String>,
+    pub origin: PluginOrigin,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub description: String,
+    /// The plugin's folder on its machine. `daemon` for the built-in plugin.
+    pub path: String,
+    /// Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.
+    pub enabled: bool,
+    /// False for the built-in plugin.
+    pub can_toggle: bool,
+    /// The plugin showed up in a collection this machine already knew (a sync or a pull) and nobody has enabled or disabled it yet. It starts disabled.
+    pub new: bool,
+    pub state: PluginState,
+    pub problems: Vec<PluginProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CollectionRow {
+    pub machine: String,
+    /// The index's name, else the folder's.
+    pub name: String,
+    /// The collection's folder on its machine.
+    pub path: String,
+    /// The first collection of the machine's list: the person's own, which holds the default plugin.
+    pub own: bool,
+    pub problems: Vec<PluginProblem>,
+    /// How many plugin entries it lists, bad ones included.
+    pub plugins: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PluginListIn {
+    /// Only this machine's plugins: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for PluginListIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PluginListOut {
+    /// Local plugins first, then each linked machine's. Each machine lists the built-in plugin, then its collections' plugins in index order.
+    pub plugins: Vec<PluginRow>,
+    /// Every machine the list asked, so a machine that is missing never looks like no rows.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct PluginList;
+
+impl Op for PluginList {
+    const SPEC: Spec = Spec {
+        name: "plugin.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the plugins of every machine with their state and problems",
+        guidance: "Answer with each plugin the machine's collections (`plugins.collections` in daemon.json) list, in collection and index order, then the built-in `ktrlr` plugin. \
+                   A bad index entry, a missing or unreadable folder, a broken plugin.yaml, an outside path in a collection that is not the first, and an id taken twice each show as a problem on that row; the other plugins load. \
+                   state is ok, disabled or problem. new is true for a plugin that appeared in a known collection and has not been enabled yet. \
+                   The list merges every linked machine: machines says how each answered, and a machine that does not answer has no rows. machine narrows the list to one machine.",
+    };
+    type In = PluginListIn;
+    type Out = PluginListOut;
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CollectionListIn {
+    /// Only this machine's collections: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for CollectionListIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CollectionListOut {
+    /// Local collections first, then each linked machine's, each in the order of its machine's `plugins.collections`.
+    pub collections: Vec<CollectionRow>,
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct PluginCollectionList;
+
+impl Op for PluginCollectionList {
+    const SPEC: Spec = Spec {
+        name: "plugin_collection.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the plugin collections each machine loads",
+        guidance: "Answer with the collections in the order of each machine's `plugins.collections` (daemon.json): the first is the person's own. \
+                   A collection whose index does not read keeps its last good copy and shows a problem; an entry of the list that is empty, not an absolute path or listed twice is a row with a problem. \
+                   The list merges every linked machine. machine narrows it to one machine.",
+    };
+    type In = CollectionListIn;
+    type Out = CollectionListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PluginRef {
+    /// The machine that holds the plugin. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The plugin's id, as plugin.list shows it.
+    #[arg(index = 1)]
+    pub plugin: String,
+}
+
+impl Validate for PluginRef {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.plugin.trim().is_empty() {
+            return Err(invalid("give the plugin's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginDetail {
+    #[serde(flatten)]
+    pub row: PluginRow,
+    /// The plugin's entry in its collection's index, as written. Null for the built-in plugin.
+    pub index_entry: Value,
+    /// The plugin's plugin.yaml as data. Null when the folder has none or it does not pass.
+    pub manifest: Value,
+}
+
+pub struct PluginShow;
+
+impl Op for PluginShow {
+    const SPEC: Spec = Spec {
+        name: "plugin.show",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read one plugin with its index entry and plugin.yaml",
+        guidance: "Answer with the plugin as plugin.list shows it, plus index_entry (the entry as its collection's index wrote it) and manifest (plugin.yaml as data, null when there is none or it has a problem). \
+                   Nothing is written. An id that two collections list answers the first holder.",
+    };
+    type In = PluginRef;
+    type Out = PluginDetail;
+}
+
+pub struct PluginEnable;
+
+impl Op for PluginEnable {
+    const SPEC: Spec = Spec {
+        name: "plugin.enable",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Switch a plugin on for a machine",
+        guidance: "Writes `plugins.<id>.enabled: true` in the machine's plugins.json and answers the plugin's row. The switch is per machine: another machine with the same plugin keeps its own. \
+                   Refused for `ktrlr` (always on), for an id no collection lists, and for a plugin with a blocking problem (a missing folder, a bad entry, a duplicate id): fix that first.",
+    };
+    type In = PluginRef;
+    type Out = PluginRow;
+}
+
+pub struct PluginDisable;
+
+impl Op for PluginDisable {
+    const SPEC: Spec = Spec {
+        name: "plugin.disable",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Switch a plugin off for a machine",
+        guidance: "Writes `plugins.<id>.enabled: false` in the machine's plugins.json and answers the plugin's row. Nothing new of the plugin starts on that machine; chats already running finish. \
+                   Refused for `ktrlr` (always on), for an id no collection lists, and for a plugin with a blocking problem.",
+    };
+    type In = PluginRef;
+    type Out = PluginRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CollectionAddIn {
+    /// The machine that loads the collection. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The collection's folder on that machine. `~` expands there. It holds a ktrlr-plugins.yaml.
+    #[arg(index = 1)]
+    pub path: String,
+}
+
+impl Validate for CollectionAddIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.path.trim().is_empty() {
+            return Err(invalid("give the collection's folder"));
+        }
+        Ok(())
+    }
+}
+
+pub struct PluginCollectionAdd;
+
+impl Op for PluginCollectionAdd {
+    const SPEC: Spec = Spec {
+        name: "plugin_collection.add",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Load a plugin collection on a machine",
+        guidance: "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. \
+                   Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to add it in Settings > Plugins.",
+    };
+    type In = CollectionAddIn;
+    type Out = CollectionRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CollectionRemoveIn {
+    /// The machine that loads the collection. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The collection's name or folder, as plugin_collection.list shows it.
+    #[arg(index = 1)]
+    pub collection: String,
+}
+
+impl Validate for CollectionRemoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.collection.trim().is_empty() {
+            return Err(invalid("give the collection's name or folder"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CollectionRemoveOut {
+    pub machine: String,
+    /// The collection's name.
+    pub name: String,
+    /// The folder the machine no longer lists. Its files stay.
+    pub path: String,
+}
+
+pub struct PluginCollectionRemove;
+
+impl Op for PluginCollectionRemove {
+    const SPEC: Spec = Spec {
+        name: "plugin_collection.remove",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop loading a plugin collection on a machine",
+        guidance: "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to remove it in Settings > Plugins.",
+    };
+    type In = CollectionRemoveIn;
+    type Out = CollectionRemoveOut;
+}

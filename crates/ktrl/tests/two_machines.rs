@@ -5232,3 +5232,145 @@ fn two_machines_piece_rename() {
     assert_ne!(nowhere.status.code(), Some(0), "{}", stderr(&nowhere));
     assert!(local.path("config/workspaces/same").is_dir(), "nothing changed");
 }
+
+// ---- Plugins -----------------------------------------------------------------------------------------------------------------
+// Both machines list a plugin `same` with different descriptions. The remote also has `only-box`. Each machine's collection sits in the
+// default place (`config/plugins/personal`), where the daemon finds an index that is already there and never replaces it.
+
+struct Plugins {
+    machines: Machines,
+}
+
+impl Plugins {
+    fn new() -> Plugins {
+        let machines = Machines::new();
+        for (scratch, extra, description) in [(&machines.local, "", "Here"), (&machines.remote, "  - {name: only-box, folder: only-box, description: Only on the box}\n", "There")] {
+            let collection = scratch.path("config/plugins/personal");
+            for folder in ["same", "only-box"] {
+                std::fs::create_dir_all(collection.join(folder)).unwrap();
+            }
+            scratch.write_file("config/plugins/personal/ktrlr-plugins.yaml", &format!("schema: 1\nname: personal\nplugins:\n  - {{name: same, folder: same, description: {description}}}\n{extra}"));
+            scratch.write_file("config/plugins/personal/same/plugin.yaml", &format!("schema: 1\nbin: [bin/{description}]\n"));
+        }
+        machines.link(json!({}));
+        Plugins { machines }
+    }
+
+    fn extra_collection(&self, scratch: &Scratch, name: &str) -> String {
+        let dir = scratch.path(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        scratch.write_file(&format!("{name}/ktrlr-plugins.yaml"), &format!("schema: 1\nname: {name}\n"));
+        dir.to_string_lossy().into_owned()
+    }
+}
+
+fn plugin_rows(listed: &Value) -> Vec<(&str, &str, bool)> {
+    listed["plugins"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["name"].as_str().unwrap(), r["enabled"].as_bool().unwrap())).collect()
+}
+
+#[test]
+fn two_machines_plugin_list() {
+    let f = Plugins::new();
+    let local = &f.machines.local;
+    let listed = local.json(&["plugin", "list"]);
+    assert_eq!(plugin_rows(&listed), [("local", "same", true), ("local", "ktrlr", true), (REMOTE, "same", true), (REMOTE, "only-box", true), (REMOTE, "ktrlr", true)], "{listed}");
+    let machines: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(machines, [("local", "connected"), (REMOTE, "connected")], "{listed}");
+    assert_eq!(listed["plugins"][0]["description"], "Here");
+    assert_eq!(listed["plugins"][2]["description"], "There");
+
+    let only_box = local.json(&["plugin", "list", "--machine", REMOTE]);
+    assert_eq!(plugin_rows(&only_box), [(REMOTE, "same", true), (REMOTE, "only-box", true), (REMOTE, "ktrlr", true)], "{only_box}");
+    assert_eq!(plugin_rows(&local.json(&["plugin", "list", "--machine", "local"])), [("local", "same", true), ("local", "ktrlr", true)]);
+    assert_eq!(local.run(&["plugin", "list", "--machine", "nowhere"]).status.code(), Some(3));
+    assert_eq!(f.machines.remote.json(&["plugin", "list"])["plugins"][0]["machine"], "local", "the remote names itself local");
+}
+
+#[test]
+fn two_machines_plugin_collection_list() {
+    let f = Plugins::new();
+    let local = &f.machines.local;
+    let listed = local.json(&["plugin", "collection", "list"]);
+    let rows: Vec<(&str, &str, bool, u64)> = listed["collections"].as_array().unwrap().iter().map(|c| (c["machine"].as_str().unwrap(), c["name"].as_str().unwrap(), c["own"].as_bool().unwrap(), c["plugins"].as_u64().unwrap())).collect();
+    assert_eq!(rows, [("local", "personal", true, 1), (REMOTE, "personal", true, 2)], "{listed}");
+    assert_eq!(listed["collections"][1]["path"], f.machines.remote.path("config/plugins/personal").to_str().unwrap(), "a path is a folder of its own machine");
+    let only_box = local.json(&["plugin", "collection", "list", "--machine", REMOTE]);
+    assert_eq!(only_box["collections"].as_array().unwrap().len(), 1, "{only_box}");
+    assert_eq!(local.run(&["plugin", "collection", "list", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_plugin_show() {
+    let f = Plugins::new();
+    let local = &f.machines.local;
+    let there = local.json(&["plugin", "show", "same", "--machine", REMOTE]);
+    assert_eq!((there["machine"].as_str(), there["description"].as_str(), there["index_entry"]["description"].as_str(), there["manifest"]["bin"][0].as_str()), (Some(REMOTE), Some("There"), Some("There"), Some("bin/There")), "{there}");
+    let here = local.json(&["plugin", "show", "same"]);
+    assert_eq!((here["machine"].as_str(), here["description"].as_str(), here["manifest"]["bin"][0].as_str()), (Some("local"), Some("Here"), Some("bin/Here")), "{here}");
+
+    assert_eq!(local.run(&["plugin", "show", "only-box"]).status.code(), Some(3), "only-box is not a plugin of the local machine");
+    assert_eq!(local.json(&["plugin", "show", "only-box", "--machine", REMOTE])["name"], "only-box");
+    assert_eq!(local.run(&["plugin", "show", "same", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_plugin_disable() {
+    let f = Plugins::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let off = local.json(&["plugin", "disable", "same", "--machine", REMOTE]);
+    assert_eq!((off["machine"].as_str(), off["name"].as_str(), off["enabled"].as_bool(), off["state"].as_str()), (Some(REMOTE), Some("same"), Some(false), Some("disabled")), "{off}");
+    assert_eq!(plugin_rows(&remote.json(&["plugin", "list"]))[0], ("local", "same", false), "the remote switched it off");
+    assert_eq!(plugin_rows(&local.json(&["plugin", "list", "--machine", "local"]))[0], ("local", "same", true), "the local plugin of the same name stays on");
+    assert!(remote.path("config/plugins.json").is_file() && !local.path("config/plugins.json").exists(), "only the target machine wrote its switch file");
+
+    let built_in = local.run(&["plugin", "disable", "ktrlr", "--machine", REMOTE]);
+    assert_eq!(built_in.status.code(), Some(2), "{}", stderr(&built_in));
+    let nowhere = local.run(&["plugin", "disable", "same", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
+#[test]
+fn two_machines_plugin_enable() {
+    let f = Plugins::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    local.json(&["plugin", "disable", "same"]);
+    remote.json(&["plugin", "disable", "same"]);
+    let on = local.json(&["plugin", "enable", "same", "--machine", REMOTE]);
+    assert_eq!((on["machine"].as_str(), on["enabled"].as_bool(), on["state"].as_str()), (Some(REMOTE), Some(true), Some("ok")), "{on}");
+    assert_eq!(plugin_rows(&remote.json(&["plugin", "list"]))[0], ("local", "same", true));
+    assert_eq!(plugin_rows(&local.json(&["plugin", "list", "--machine", "local"]))[0], ("local", "same", false), "the local plugin stays off");
+
+    let unknown = local.run(&["plugin", "enable", "nothing", "--machine", REMOTE]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn two_machines_plugin_collection_add() {
+    let f = Plugins::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let extra = f.extra_collection(remote, "extra");
+    let added = local.json(&["plugin", "collection", "add", &extra, "--machine", REMOTE]);
+    assert_eq!((added["machine"].as_str(), added["name"].as_str(), added["own"].as_bool(), added["path"].as_str()), (Some(REMOTE), Some("extra"), Some(false), Some(extra.as_str())), "{added}");
+    let names = |scratch: &Scratch| -> Vec<String> { scratch.json(&["plugin", "collection", "list", "--machine", "local"])["collections"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_owned()).collect() };
+    assert_eq!(names(remote), ["personal", "extra"]);
+    assert_eq!(names(local), ["personal"], "the local machine does not load it");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(remote.path("config/daemon.json")).unwrap()).unwrap();
+    assert_eq!(config["plugins"]["collections"].as_array().unwrap().len(), 2, "{config}");
+
+    let missing = local.run(&["plugin", "collection", "add", &common::missing_path("plugins")]);
+    assert_eq!(missing.status.code(), Some(2), "{}", stderr(&missing));
+    assert_eq!(names(local), ["personal"], "a refusal changes nothing");
+    assert_eq!(local.run(&["plugin", "collection", "add", &extra, "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_plugin_collection_remove() {
+    let f = Plugins::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let gone = local.json(&["plugin", "collection", "remove", "personal", "--machine", REMOTE]);
+    assert_eq!((gone["machine"].as_str(), gone["name"].as_str()), (Some(REMOTE), Some("personal")), "{gone}");
+    assert_eq!(remote.json(&["plugin", "collection", "list"])["collections"], json!([]));
+    assert_eq!(local.json(&["plugin", "collection", "list", "--machine", "local"])["collections"].as_array().unwrap().len(), 1, "the local collection of the same name stays");
+    assert!(remote.path("config/plugins/personal/ktrlr-plugins.yaml").is_file(), "the folder stays");
+    assert_eq!(local.run(&["plugin", "collection", "remove", "personal", "--machine", "nowhere"]).status.code(), Some(3));
+}

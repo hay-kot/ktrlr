@@ -28,14 +28,15 @@ const REVIEWS: &str = "reviews";
 const INBOX: &str = "inbox";
 const MEMORIES: &str = "memories";
 const KV: &str = "kv";
+const PLUGINS: &str = "plugins";
 
 /// The topics the hub asks every machine for.
 const TOPICS: [&str; 5] = ["sessions", "runs", "tasks", "workspaces", "drive"];
 
-/// The topics to ask a machine for: `tags`, `reviews`, `inbox`, `memories` and `kv` only from a ktrl that says it has them, since an older one refuses a topic it does not know.
+/// The topics to ask a machine for: `tags`, `reviews`, `inbox`, `memories`, `kv` and `plugins` only from a ktrl that says it has them, since an older one refuses a topic it does not know.
 pub(super) fn topics(features: &[String]) -> Vec<&'static str> {
     let mut topics = TOPICS.to_vec();
-    for topic in [TAGS, REVIEWS, INBOX, MEMORIES, KV] {
+    for topic in [TAGS, REVIEWS, INBOX, MEMORIES, KV, PLUGINS] {
         if features.iter().any(|f| f == topic) {
             topics.push(topic);
         }
@@ -317,6 +318,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Memories
     } else if event.kind.starts_with("kv.") {
         Topic::Kv
+    } else if event.kind.starts_with("plugin.") {
+        Topic::Plugins
     } else {
         return;
     };

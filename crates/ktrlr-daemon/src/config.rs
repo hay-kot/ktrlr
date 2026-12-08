@@ -45,6 +45,8 @@ pub struct Config {
     /// The person this daemon works for, as writes record their author. None is the OS login name; set it when two
     /// people share a login name. A preference that tells people apart, not an account.
     pub user: Option<String>,
+    /// The plugin collections this machine loads.
+    pub plugins: PluginsConfig,
 }
 
 impl Config {
@@ -110,6 +112,15 @@ pub fn check_wiring(agent: &str, wiring: AgentWiring) -> Result<(), String> {
         return Err(format!("agent_wiring.{agent}.skills: {agent} takes skills only from files in the checkout"));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PluginsConfig {
+    /// Folders that each hold a `ktrlr-plugins.yaml`, in order: the first is the person's own and holds the default plugin. `~` expands.
+    /// Absent: the daemon makes a default collection and writes it here. `[]`: no collections. An entry that is empty, not absolute or
+    /// listed twice is not refused here: it shows as a problem on its own row and the rest load, so one bad entry never rejects the file.
+    pub collections: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -224,7 +235,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), user: None }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), user: None, plugins: PluginsConfig::default() }
     }
 }
 
@@ -385,8 +396,14 @@ fn read(home: &Path) -> Result<Config, String> {
 }
 
 /// Serializes the daemon's own writes to `daemon.json` with each other and with the watcher's reload, so neither
-/// applies a config the other has already replaced.
+/// applies a config the other has already replaced. The writes to `plugins.json` take it too, so one lock orders every write to a
+/// file in the config home that the person also edits.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds the lock of the daemon's own config writes. Do not call `write_key` or `write_keys` while holding it: they take it themselves.
+pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Sets the top-level `key` of `daemon.json` in `home` to `value` and returns the config the file now holds.
 /// The rest of the file stays byte for byte. A result the daemon would refuse is not written, so an op can never leave

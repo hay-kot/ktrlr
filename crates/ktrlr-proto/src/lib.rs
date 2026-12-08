@@ -258,10 +258,12 @@ pub enum Topic {
     Memories,
     /// Key/value records: `kv.changed {machine, ns, key, value}` after `kv.set` or after a `kv.delete` that removed a value (`value` is null then).
     Kv,
+    /// Plugins: `plugin.changed {machine}` after a collection, an index, a `plugin.yaml`, `plugins.json` or a plugin's problems change what `plugin.list` answers. It only says the list changed; a client reads `plugin.list` again.
+    Plugins,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories, Topic::Kv];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories, Topic::Kv, Topic::Plugins];
 
     /// The topic's name on the wire, as serde writes it.
     pub fn as_str(self) -> &'static str {
@@ -280,6 +282,7 @@ impl Topic {
             Topic::Inbox => "inbox",
             Topic::Memories => "memories",
             Topic::Kv => "kv",
+            Topic::Plugins => "plugins",
         }
     }
 }
