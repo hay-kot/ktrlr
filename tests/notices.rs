@@ -88,6 +88,20 @@ version = "2.3.4"
     assert_eq!(fingerprint, lock_inputs(&reversed, &workspace));
 }
 
+// Keep in step with `notices` in scripts/notices.ts.
+const NOTICES: [(&str, &str, &[&str]); 2] = [
+    (
+        "THIRD-PARTY-NOTICES",
+        "licenses/inventory.json",
+        &["Cargo dependencies", "quickjs-jit-sys", "gpui-pre"],
+    ),
+    (
+        "deploy/cloud/THIRD-PARTY-NOTICES",
+        "licenses/cloud-inventory.json",
+        &["Cargo dependencies", "lettre", "rusqlite", "solid-js"],
+    ),
+];
+
 #[test]
 fn third_party_notices_are_current_and_complete() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -119,42 +133,43 @@ fn third_party_notices_are_current_and_complete() {
         })
         .map(|package| package["name"].as_str().unwrap())
         .collect();
-    let notices = read("THIRD-PARTY-NOTICES");
-    let inventory: serde_json::Value =
-        serde_json::from_str(&read("licenses/inventory.json")).unwrap();
-    let mut inputs = BTreeSet::new();
-    for path in inventory["inputs"].as_array().unwrap() {
-        inputs.insert(path.as_str().unwrap());
-    }
-    assert!(inputs.contains("Cargo.lock"));
-    for component in inventory["components"].as_array().unwrap() {
-        for path in component["files"].as_array().unwrap() {
-            let path = path.as_str().unwrap();
-            inputs.insert(path);
+    for (output, inventory, expected) in NOTICES {
+        let notices = read(output);
+        let inventory: serde_json::Value = serde_json::from_str(&read(inventory)).unwrap();
+        let mut inputs = BTreeSet::new();
+        for path in inventory["inputs"].as_array().unwrap() {
+            inputs.insert(path.as_str().unwrap());
+        }
+        assert!(inputs.contains("Cargo.lock"));
+        for component in inventory["components"].as_array().unwrap() {
+            for path in component["files"].as_array().unwrap() {
+                let path = path.as_str().unwrap();
+                inputs.insert(path);
+                assert!(
+                    notices.contains(read(path).trim()),
+                    "{path} missing from {output}; run just notices"
+                );
+            }
+        }
+        for path in inputs {
+            let content = read(path);
+            let content = if path == "Cargo.lock" {
+                lock_inputs(&content, &workspace_names)
+            } else if path == "Cargo.toml" {
+                manifest_inputs(&content)
+            } else {
+                content
+            };
+            let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
             assert!(
-                notices.contains(read(path).trim()),
-                "{path} missing from THIRD-PARTY-NOTICES; run just notices"
+                notices
+                    .lines()
+                    .any(|line| line == format!("Input-SHA256: {hash} {path}")),
+                "{path} changed; review licenses and run just notices ({output})"
             );
         }
+        for text in expected {
+            assert!(notices.contains(text), "{output} lacks {text}");
+        }
     }
-    for path in inputs {
-        let content = read(path);
-        let content = if path == "Cargo.lock" {
-            lock_inputs(&content, &workspace_names)
-        } else if path == "Cargo.toml" {
-            manifest_inputs(&content)
-        } else {
-            content
-        };
-        let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
-        assert!(
-            notices
-                .lines()
-                .any(|line| line == format!("Input-SHA256: {hash} {path}")),
-            "{path} changed; review licenses and run just notices"
-        );
-    }
-    assert!(notices.contains("Cargo dependencies"));
-    assert!(notices.contains("quickjs-jit-sys"));
-    assert!(notices.contains("gpui-pre"));
 }

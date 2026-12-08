@@ -2,11 +2,6 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 
 process.chdir(resolve(import.meta.dir, ".."));
-const inventory = await Bun.file("licenses/inventory.json").json();
-const inputs = [...new Set<string>([
-  ...inventory.inputs,
-  ...inventory.components.flatMap((component: { files: string[] }) => component.files),
-])].sort();
 
 const metadata = Bun.spawnSync([
   "cargo", "metadata", "--no-deps", "--format-version", "1", "--locked",
@@ -40,27 +35,56 @@ const version = Bun.spawnSync([tool, "--version"]);
 if (version.exitCode !== 0 || version.stdout.toString().trim() !== "cargo-about 0.9.3") {
   throw new Error("Install cargo-about 0.9.3 (see licenses/README.md)");
 }
-const generated = Bun.spawnSync([
-  tool, "generate", "--locked", "--fail", "scripts/notices.hbs",
-], { stdout: "pipe", stderr: "inherit" });
-if (generated.exitCode !== 0) throw new Error("cargo-about failed");
 
-let text = "Ktrlr third-party notices\n=========================\n"
-  + "Regenerate with just notices. See licenses/README.md.\n\n";
-for (const path of inputs) {
-  // Normalize checkout line endings so the same check works on Windows.
-  const content = (await Bun.file(path).text()).replaceAll("\r\n", "\n");
-  const input = path === "Cargo.lock" ? lockInputs(content)
-    : path === "Cargo.toml" ? manifestInputs(content) : content;
-  const hash = createHash("sha256").update(input).digest("hex");
-  text += `Input-SHA256: ${hash} ${path}\n`;
-}
-text += "\n" + generated.stdout.toString().replaceAll("\r\n", "\n");
-for (const component of inventory.components) {
-  text += `\n----------------------------------------------------------------------\n${component.name}\n${component.source}\n\n`;
-  for (const path of component.files) {
-    text += `--- ${path} ---\n${(await Bun.file(path).text()).replaceAll("\r\n", "\n").trim()}\n\n`;
+// Keep in step with NOTICES in tests/notices.rs.
+const notices = [
+  {
+    title: "Ktrlr third-party notices",
+    inventory: "licenses/inventory.json",
+    about: ["scripts/notices.hbs"],
+    output: "THIRD-PARTY-NOTICES",
+  },
+  {
+    // The container image ships only the ktrlr-cloud binary, so its notices cover
+    // that binary's Linux dependency graph, not the whole workspace.
+    title: "Ktrlr Cloud image third-party notices",
+    inventory: "licenses/cloud-inventory.json",
+    about: [
+      "--manifest-path", "crates/cloud-server/Cargo.toml",
+      "--config", "licenses/cloud-about.toml",
+      "scripts/cloud-notices.hbs",
+    ],
+    output: "deploy/cloud/THIRD-PARTY-NOTICES",
+  },
+];
+
+for (const { title, inventory: inventoryPath, about, output } of notices) {
+  const inventory = await Bun.file(inventoryPath).json();
+  const inputs = [...new Set<string>([
+    ...inventory.inputs,
+    ...inventory.components.flatMap((component: { files: string[] }) => component.files),
+  ])].sort();
+  const generated = Bun.spawnSync([tool, "generate", "--locked", "--fail", ...about],
+    { stdout: "pipe", stderr: "inherit" });
+  if (generated.exitCode !== 0) throw new Error(`cargo-about failed for ${output}`);
+
+  let text = `${title}\n${"=".repeat(title.length)}\n`
+    + "Regenerate with just notices. See licenses/README.md.\n\n";
+  for (const path of inputs) {
+    // Normalize checkout line endings so the same check works on Windows.
+    const content = (await Bun.file(path).text()).replaceAll("\r\n", "\n");
+    const input = path === "Cargo.lock" ? lockInputs(content)
+      : path === "Cargo.toml" ? manifestInputs(content) : content;
+    const hash = createHash("sha256").update(input).digest("hex");
+    text += `Input-SHA256: ${hash} ${path}\n`;
   }
+  text += "\n" + generated.stdout.toString().replaceAll("\r\n", "\n");
+  for (const component of inventory.components) {
+    text += `\n----------------------------------------------------------------------\n${component.name}\n${component.source}\n\n`;
+    for (const path of component.files) {
+      text += `--- ${path} ---\n${(await Bun.file(path).text()).replaceAll("\r\n", "\n").trim()}\n\n`;
+    }
+  }
+  await Bun.write(output, text);
+  console.log(`Wrote ${output}`);
 }
-await Bun.write("THIRD-PARTY-NOTICES", text);
-console.log("Wrote THIRD-PARTY-NOTICES");
