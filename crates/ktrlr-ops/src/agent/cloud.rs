@@ -245,6 +245,176 @@ impl Op for CloudPush {
     type Out = CloudPushOut;
 }
 
+/// How long a share link lives: `never`, `1d`, `7d` or `30d`.
+pub const SHARE_EXPIRIES: &[&str] = &["never", "1d", "7d", "30d"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudShareIn {
+    /// The Drive project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path in the project: a Markdown or HTML file.
+    #[arg(index = 2)]
+    pub path: String,
+    /// How long the link lives from now: `never`, `1d`, `7d` or `30d`. Sharing again sets it anew and keeps the link.
+    #[serde(default = "never")]
+    #[arg(long, default_value = "never")]
+    pub expires: String,
+}
+
+fn never() -> String {
+    "never".into()
+}
+
+impl Validate for CloudShareIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.project.trim().is_empty() {
+            return Err(invalid("give the Drive project's id, as drive.projects shows it"));
+        }
+        if self.path.trim().is_empty() {
+            return Err(invalid("give the document's path in the project"));
+        }
+        if !SHARE_EXPIRIES.contains(&self.expires.trim()) {
+            return Err(invalid(format!("expires is one of {}", SHARE_EXPIRIES.join(", "))));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudShareOut {
+    /// The machine whose Drive holds the document.
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    /// The document's id on the server.
+    pub document: String,
+    /// The read link: anyone with it reads the document without signing in.
+    pub url: String,
+    /// RFC 3339, UTC. Absent for a link that never expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// True when the hub sent the document's content first, because the server did not have it yet.
+    pub pushed: bool,
+}
+
+pub struct CloudShare;
+
+impl Op for CloudShare {
+    const SPEC: Spec = Spec {
+        name: "cloud.share",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Make a Ktrlr Cloud read link for one Drive document",
+        guidance: "Pushes the document first when the server does not have this content (as cloud.push does), then makes its read link and answers the url. \
+                   Anyone with the link reads the document without signing in; the page shows its name and the owner's display name, not the machine or project. \
+                   A document has one link: sharing it again keeps the url and sets expires anew. Revoke it with cloud.unshare. Needs `ktrl cloud login` first.",
+    };
+    type In = CloudShareIn;
+    type Out = CloudShareOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudUnshareIn {
+    /// The Drive project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path in the project.
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for CloudUnshareIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.project.trim().is_empty() {
+            return Err(invalid("give the Drive project's id, as drive.projects shows it"));
+        }
+        if self.path.trim().is_empty() {
+            return Err(invalid("give the document's path in the project"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudUnshareOut {
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    /// The document's id on the server. The document stays there; only its link is gone.
+    pub document: String,
+}
+
+pub struct CloudUnshare;
+
+impl Op for CloudUnshare {
+    const SPEC: Spec = Spec {
+        name: "cloud.unshare",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Revoke a Drive document's Ktrlr Cloud read link",
+        guidance: "The link stops working at once and answers like a link that never existed; the document stays on the server. \
+                   Revoking a document with no link succeeds. Fails when this hub never pushed the document to the server in cloud.url.",
+    };
+    type In = CloudUnshareIn;
+    type Out = CloudUnshareOut;
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudSharesIn {
+    /// Only links to documents from this machine: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for CloudSharesIn {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudShareLink {
+    /// The machine whose Drive holds the document. For a document another hub pushed, the name that hub gave it.
+    pub machine: String,
+    /// The Drive project's id (`box/drive/shared`) when this hub pushed the document; else the project as the server names it.
+    pub project: String,
+    pub path: String,
+    /// False for a document another hub of the account pushed: cloud.unshare from here does not reach it.
+    pub from_this_hub: bool,
+    pub document: String,
+    /// The read link.
+    pub url: String,
+    /// RFC 3339, UTC. Absent for a link that never expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudSharesOut {
+    /// The server the links are on.
+    pub url: String,
+    /// Live links of the account, newest first.
+    pub shares: Vec<CloudShareLink>,
+}
+
+pub struct CloudShares;
+
+impl Op for CloudShares {
+    const SPEC: Spec = Spec {
+        name: "cloud.shares",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the account's live Ktrlr Cloud read links",
+        guidance: "Asks the server for the account's links that have not expired or been revoked, each with its document's source. \
+                   machine narrows them to one machine's documents.",
+    };
+    type In = CloudSharesIn;
+    type Out = CloudSharesOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

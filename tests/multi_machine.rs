@@ -121,6 +121,8 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("drive.delete", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.resolve", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("cloud.push", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub reads the document there and pushes it itself (Ktrlr Cloud decision 6)"),
+    ("cloud.share", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub pushes the document from there and makes its link itself (Ktrlr Cloud decision 6)"),
+    ("cloud.unshare", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub finds what it pushed from there and revokes the link itself (Ktrlr Cloud decision 6)"),
     ("schedule.pause", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.resume", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.run", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
@@ -204,6 +206,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("steps", "steps of a run"),
     ("task_blockers", "links between two task items"),
     ("task_comments", "comments on a task item"),
+    ("shares", "Ktrlr Cloud read links, at most one per document; the document names its source machine"),
 ];
 
 const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[

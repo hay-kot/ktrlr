@@ -224,6 +224,42 @@ fn login_status_push_and_logout_against_the_real_server() {
     assert!(uploads.iter().all(|u| u["machine"] == "local" && u["project"] == "local/drive/shared" && u["server"] == cloud.url()), "{status}");
     assert_eq!(conn.call("cloud.status", json!({"machine": "box"})).unwrap()["uploads"], json!([]));
 
+    // PUT /api/v1/documents/{id}/share, after a push the server already has.
+    let shared = conn.call("cloud.share", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    assert_eq!((shared["document"].as_str(), shared["pushed"].as_bool(), shared.get("expires_at")), (Some(document.as_str()), Some(false), None), "{shared}");
+    let link = shared["url"].as_str().unwrap().to_owned();
+    let slug = link.strip_prefix(&format!("{}/s/", cloud.url())).expect("a /s/ link on the server").to_owned();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert_eq!(cloud.server().store().shared_document(&slug, now).unwrap().unwrap().document.content, "# Plan, edited\n");
+    let later = conn.call("cloud.share", json!({"project": "local/drive/shared", "path": "plan.md", "expires": "7d"})).unwrap();
+    assert_eq!(later["url"], link, "sharing again keeps the link: {later}");
+    assert!(later["expires_at"].is_string(), "{later}");
+    let bad = conn.call("cloud.share", json!({"project": "local/drive/shared", "path": "plan.md", "expires": "90d"})).unwrap_err();
+    assert!(message(&bad).contains("expires"), "{bad}");
+
+    // A share of a document the server lacks pushes it first.
+    h.drive("shared/new.md", "# New\n");
+    let fresh = conn.call("cloud.share", json!({"project": "local/drive/shared", "path": "new.md", "expires": "1d"})).unwrap();
+    assert_eq!(fresh["pushed"], true, "{fresh}");
+    assert_eq!(cloud.documents("ada@example.com").len(), 3);
+
+    // GET /api/v1/shares
+    let listed = conn.call("cloud.shares", json!({})).unwrap();
+    let links = listed["shares"].as_array().unwrap();
+    assert_eq!(links.len(), 2, "{listed}");
+    let plan = links.iter().find(|l| l["path"] == "plan.md").unwrap();
+    assert_eq!((plan["url"].as_str(), plan["project"].as_str(), plan["machine"].as_str(), plan["from_this_hub"].as_bool()), (Some(link.as_str()), Some("local/drive/shared"), Some("local"), Some(true)), "{listed}");
+    assert_eq!(conn.call("cloud.shares", json!({"machine": "box"})).unwrap()["shares"], json!([]));
+
+    // DELETE /api/v1/documents/{id}/share
+    let revoked = conn.call("cloud.unshare", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    assert_eq!(revoked["document"], document.as_str(), "{revoked}");
+    assert!(cloud.server().store().shared_document(&slug, now).unwrap().is_none(), "the link is gone");
+    assert_eq!(conn.call("cloud.shares", json!({})).unwrap()["shares"].as_array().unwrap().len(), 1);
+    conn.call("cloud.unshare", json!({"project": "local/drive/shared", "path": "plan.md"})).expect("revoking twice is fine");
+    let never = conn.call("cloud.unshare", json!({"project": "local/drive/shared", "path": "never-pushed.md"})).unwrap_err();
+    assert!(message(&never).contains("never pushed"), "{never}");
+
     // A read token signs in but cannot push, and the refusal changes nothing.
     let reader = cloud.token("bo@example.com", Scope::Read);
     let login = conn.call("cloud.login", json!({"token": reader})).unwrap();

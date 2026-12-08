@@ -3367,7 +3367,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl cloud push <project> <path>` sends one Markdown or HTML document, by the
   project id `drive projects` shows (`box/drive/hay-kot/ktrlr`), and answers its
   `url`; unchanged content is skipped (`--force` sends it anyway). `ktrl cloud status
-  [--machine box]` says whether the hub can push and lists what it pushed. `ktrl
+  [--machine box]` says whether the hub can push and lists what it pushed.
+  `ktrl cloud share <project> <path> [--expires never|1d|7d|30d]` pushes the
+  document if the server lacks it and answers a read link anyone can open without
+  signing in; sharing again keeps the link and sets the expiry anew. `ktrl cloud
+  unshare <project> <path>` revokes it, and `ktrl cloud shares [--machine box]`
+  lists the account's live links. `ktrl
   cloud logout` removes the token. Signing in and out is the person's call: an
   agent's session is refused. Never put a token in a command line or a file.
 - Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a

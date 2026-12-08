@@ -5630,3 +5630,56 @@ fn two_machines_cloud_status() {
     let rows = only_box["uploads"].as_array().unwrap();
     assert_eq!((rows.len(), rows[0]["machine"].as_str()), (1, Some("box")), "{only_box}");
 }
+
+#[test]
+fn two_machines_cloud_share() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+
+    let there = local.json(&["cloud", "share", "box/drive/shared", "notes.md"]);
+    let here = local.json(&["cloud", "share", "local/drive/shared", "notes.md", "--expires", "7d"]);
+    assert_eq!((there["machine"].as_str(), there["pushed"].as_bool()), (Some("box"), Some(true)), "the hub pushed the box's document first: {there}");
+    assert_ne!(there["url"], here["url"], "the same path on two machines is two links");
+    assert!(here["expires_at"].is_string() && there.get("expires_at").is_none(), "{here} {there}");
+    let documents = cloud.documents();
+    let box_doc = documents.iter().find(|d| d.machine == "box").unwrap();
+    assert_eq!(box_doc.id, there["document"].as_str().unwrap(), "the box's link reads the box's document");
+    assert!(!machines.remote.path("config/cloud-token").exists(), "the box needs no token");
+}
+
+#[test]
+fn two_machines_cloud_unshare() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+    local.json(&["cloud", "share", "box/drive/shared", "notes.md"]);
+    let here = local.json(&["cloud", "share", "local/drive/shared", "notes.md"]);
+
+    let revoked = local.json(&["cloud", "unshare", "box/drive/shared", "notes.md"]);
+    assert_eq!(revoked["machine"], "box", "{revoked}");
+    let left = local.json(&["cloud", "shares"]);
+    let links = left["shares"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "only the box's link went: {left}");
+    assert_eq!((links[0]["machine"].as_str(), links[0]["url"].clone()), (Some("local"), here["url"].clone()));
+}
+
+#[test]
+fn two_machines_cloud_shares() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    cloud.login(local);
+    local.json(&["cloud", "share", "box/drive/shared", "notes.md"]);
+    local.json(&["cloud", "share", "local/drive/shared", "notes.md"]);
+
+    let all = local.json(&["cloud", "shares"]);
+    let mut projects: Vec<&str> = all["shares"].as_array().unwrap().iter().map(|l| l["project"].as_str().unwrap()).collect();
+    projects.sort();
+    assert_eq!(projects, ["box/drive/shared", "local/drive/shared"], "{all}");
+    let only_box = local.json(&["cloud", "shares", "--machine", "box"]);
+    let rows = only_box["shares"].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["machine"].as_str()), (1, Some("box")), "{only_box}");
+}

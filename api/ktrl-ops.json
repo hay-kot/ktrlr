@@ -909,6 +909,175 @@
       "toolset": "cloud"
     },
     {
+      "effect": "write",
+      "guidance": "Pushes the document first when the server does not have this content (as cloud.push does), then makes its read link and answers the url. Anyone with the link reads the document without signing in; the page shows its name and the owner's display name, not the machine or project. A document has one link: sharing it again keeps the url and sets expires anew. Revoke it with cloud.unshare. Needs `ktrl cloud login` first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "expires": {
+            "default": "never",
+            "description": "How long the link lives from now: `never`, `1d`, `7d` or `30d`. Sharing again sets it anew and keeps the link.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The document's path in the project: a Markdown or HTML file.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The Drive project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "CloudShareIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.share",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "document": {
+            "description": "The document's id on the server.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "RFC 3339, UTC. Absent for a link that never expires.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose Drive holds the document.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "pushed": {
+            "description": "True when the hub sent the document's content first, because the server did not have it yet.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "The read link: anyone with it reads the document without signing in.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "document",
+          "url",
+          "pushed"
+        ],
+        "title": "CloudShareOut",
+        "type": "object"
+      },
+      "summary": "Make a Ktrlr Cloud read link for one Drive document",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "read",
+      "guidance": "Asks the server for the account's links that have not expired or been revoked, each with its document's source. machine narrows them to one machine's documents.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only links to documents from this machine: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "CloudSharesIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.shares",
+      "output_schema": {
+        "$defs": {
+          "CloudShareLink": {
+            "properties": {
+              "created_at": {
+                "description": "RFC 3339, UTC.",
+                "type": "string"
+              },
+              "document": {
+                "type": "string"
+              },
+              "expires_at": {
+                "description": "RFC 3339, UTC. Absent for a link that never expires.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_this_hub": {
+                "description": "False for a document another hub of the account pushed: cloud.unshare from here does not reach it.",
+                "type": "boolean"
+              },
+              "machine": {
+                "description": "The machine whose Drive holds the document. For a document another hub pushed, the name that hub gave it.",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project's id (`box/drive/shared`) when this hub pushed the document; else the project as the server names it.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The read link.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "project",
+              "path",
+              "from_this_hub",
+              "document",
+              "url",
+              "created_at"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "shares": {
+            "description": "Live links of the account, newest first.",
+            "items": {
+              "$ref": "#/$defs/CloudShareLink"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "The server the links are on.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "shares"
+        ],
+        "title": "CloudSharesOut",
+        "type": "object"
+      },
+      "summary": "List the account's live Ktrlr Cloud read links",
+      "toolset": "cloud"
+    },
+    {
       "effect": "read",
       "guidance": "Asks the server who the token belongs to, with a short deadline, and lists the uploads this hub recorded, each with the machine whose Drive holds the document. error says what is missing or wrong. machine narrows the uploads to one machine's documents.",
       "input_schema": {
@@ -1057,6 +1226,59 @@
         "type": "object"
       },
       "summary": "Show whether this hub can push to Ktrlr Cloud, and what it pushed",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
+      "guidance": "The link stops working at once and answers like a link that never existed; the document stays on the server. Revoking a document with no link succeeds. Fails when this hub never pushed the document to the server in cloud.url.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path in the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The Drive project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "CloudUnshareIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.unshare",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "document": {
+            "description": "The document's id on the server. The document stays there; only its link is gone.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "document"
+        ],
+        "title": "CloudUnshareOut",
+        "type": "object"
+      },
+      "summary": "Revoke a Drive document's Ktrlr Cloud read link",
       "toolset": "cloud"
     },
     {

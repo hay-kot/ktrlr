@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_cloud_proto::{Account, ApiError, DocumentPush, DocumentPushed};
+use ktrlr_cloud_proto::{Account, ApiError, DocumentPush, DocumentPushed, Share, ShareCreate};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -97,9 +97,48 @@ impl Client {
         answer(response)
     }
 
+    /// `PUT /api/v1/documents/{id}/share`: make the document's read link, or set a new expiry on the one it has.
+    /// `expires_in` is `""` (never), `1d`, `7d` or `30d`.
+    pub fn share(&self, document: &str, expires_in: &str) -> Result<Share, CallError> {
+        let body = ShareCreate { expires_in: expires_in.to_owned() };
+        let response = agent(STATUS_DEADLINE).put(self.url(&format!("/api/v1/documents/{}/share", path_part(document)))).header("Authorization", self.bearer()).send_json(&body);
+        answer(response)
+    }
+
+    /// `DELETE /api/v1/documents/{id}/share`: revoke the document's read link. A document with no link answers the same.
+    pub fn unshare(&self, document: &str) -> Result<(), CallError> {
+        let response = agent(STATUS_DEADLINE).delete(self.url(&format!("/api/v1/documents/{}/share", path_part(document)))).header("Authorization", self.bearer()).call();
+        answer_empty(response)
+    }
+
+    /// `GET /api/v1/shares`: the account's live read links.
+    pub fn shares(&self) -> Result<Vec<Share>, CallError> {
+        let response = agent(STATUS_DEADLINE).get(self.url("/api/v1/shares")).header("Authorization", self.bearer()).call();
+        answer(response)
+    }
+
+    /// The read link anyone can open.
+    pub fn share_url(&self, slug: &str) -> String {
+        self.url(&format!("/s/{slug}"))
+    }
+
     /// The document's page on the server.
     pub fn document_url(&self, document: &str) -> String {
         self.url(&format!("/documents/{document}"))
+    }
+}
+
+/// Document ids come from the server; this keeps one that holds a `/` or `?` from reaching another route.
+fn path_part(id: &str) -> String {
+    id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn answer_empty(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(), CallError> {
+    match answer::<serde_json::Value>(response) {
+        Ok(_) => Ok(()),
+        // A 204 has no body, so it does not parse; the status alone says it worked.
+        Err(CallError::Server(status, _)) if (200..300).contains(&status) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use base64::Engine;
 use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush};
 use ktrlr_kernel::Timestamp;
-use ktrlr_ops::agent::cloud::{CloudAccount, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPush, CloudPushIn, CloudPushOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
+use ktrlr_ops::agent::cloud::{CloudAccount, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPush, CloudPushIn, CloudPushOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
 use ktrlr_ops::core::drive::{DriveFileOut, DriveReadOut, EntryKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -187,6 +187,55 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
     Ok(CloudPushOut { url: client.document_url(&document.id), machine, project: input.project.trim().to_owned(), path, document: document.id, sha256: upload.sha256, version: document.version, skipped: false, changed: pushed.changed })
 }
 
+fn db_error(e: rusqlite::Error) -> RpcError {
+    RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}"))
+}
+
+/// Pushes first, so the link always reads what the Drive holds now; an unchanged document costs no upload.
+fn share(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudShareIn) -> Result<CloudShareOut, RpcError> {
+    let pushed = push(inner, caller, CloudPushIn { project: input.project.clone(), path: input.path.clone(), force: false })?;
+    let (base, token) = ready(inner)?;
+    let client = Client::new(&base, &token);
+    let expires_in = match input.expires.trim() {
+        "never" => "",
+        other => other,
+    };
+    let link = client.share(&pushed.document, expires_in).map_err(|e| e.into_rpc("; the link did not change"))?;
+    Ok(CloudShareOut { url: client.share_url(&link.slug), expires_at: link.expires_at, machine: pushed.machine, project: pushed.project, path: pushed.path, document: pushed.document, pushed: pushed.changed })
+}
+
+fn unshare(inner: &Arc<Inner>, input: CloudUnshareIn) -> Result<CloudUnshareOut, RpcError> {
+    let id = input.project.trim();
+    let (machine, project) = crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (base, token) = ready(inner)?;
+    let path = input.path.trim();
+    let upload = inner.cloud_uploads.get(&base, machine, project, path).map_err(db_error)?.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no link here")).hint("ktrl cloud shares lists the account's links"))?;
+    Client::new(&base, &token).unshare(&upload.document).map_err(|e| e.into_rpc("; the link did not change"))?;
+    Ok(CloudUnshareOut { machine: machine.to_owned(), project: id.to_owned(), path: path.to_owned(), document: upload.document })
+}
+
+fn shares(inner: &Arc<Inner>, input: CloudSharesIn) -> Result<CloudSharesOut, RpcError> {
+    let (base, token) = ready(inner)?;
+    let client = Client::new(&base, &token);
+    let links = client.shares().map_err(|e| e.into_rpc(""))?;
+    let ours: std::collections::HashMap<String, Upload> = inner.cloud_uploads.list(None).map_err(db_error)?.into_iter().filter(|u| u.server == base).map(|u| (u.document.clone(), u)).collect();
+    let only = input.machine.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let shares = links
+        .into_iter()
+        .map(|link| {
+            let url = client.share_url(&link.slug);
+            let doc = link.document;
+            let (machine, project, from_this_hub) = match ours.get(&doc.id) {
+                Some(upload) => (upload.machine.clone(), format!("{}/drive/{}", upload.machine, upload.project), true),
+                None => (doc.machine, doc.project, false),
+            };
+            CloudShareLink { machine, project, path: doc.path, from_this_hub, document: doc.id, url, expires_at: link.expires_at, created_at: link.created_at }
+        })
+        .filter(|link| only.is_none_or(|m| link.machine == m))
+        .collect();
+    Ok(CloudSharesOut { url: base, shares })
+}
+
 fn kind_words(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Dir => "a folder",
@@ -200,6 +249,9 @@ pub fn handlers(router: &mut Router) {
     router.bind_free::<CloudLogout>(|inner, caller, _| logout(inner, caller));
     router.bind_free::<CloudStatus>(|inner, _, input| status(inner, input));
     router.bind_free::<CloudPush>(push);
+    router.bind_free::<CloudShare>(share);
+    router.bind_free::<CloudUnshare>(|inner, _, input| unshare(inner, input));
+    router.bind_free::<CloudShares>(|inner, _, input| shares(inner, input));
 }
 
 /// The name of this computer, for people to read.
