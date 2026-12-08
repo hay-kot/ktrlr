@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Agents can now add and remove plugin collections, install, update, pin and remove plugins, trust sources and sign in to Ktrlr Cloud. These ops no longer refuse an agent's session.
+
 ## [0.1.175] - 2026-12-08
 
 ### Features

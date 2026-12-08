@@ -11,7 +11,7 @@ use std::sync::Arc;
 use base64::Engine;
 use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, ProjectKind, Thread};
 use ktrlr_kernel::Timestamp;
-use ktrlr_ops::agent::cloud::{CloudAccount, CloudDelete, CloudDeleteIn, CloudDeleteOut, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
+use ktrlr_ops::agent::cloud::{CloudAccount, CloudDelete, CloudDeleteIn, CloudDeleteOut, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload};
 use ktrlr_ops::agent::drive::DriveCloudThreadsOut;
 use ktrlr_ops::core::drive::{DriveFileOut, DriveReadOut, EntryKind};
 use ktrlr_ops::core::machines::LOCAL;
@@ -27,14 +27,6 @@ use crate::{Caller, Inner, Router, lock};
 
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
-}
-
-/// The token decides whose account the hub writes to, so signing in or out is the person's call, as `plugin_secret.set` is.
-fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
-    if caller.is_some_and(|caller| caller.verified) {
-        return Err(invalid(PERSON_ONLY).hint(PERSON_ONLY_HINT));
-    }
-    Ok(())
 }
 
 fn settings(inner: &Inner) -> (CloudConfig, PathBuf) {
@@ -79,8 +71,7 @@ fn stage_token(file: &Path, token: &str) -> Result<PathBuf, RpcError> {
     Ok(staged)
 }
 
-fn login(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudLoginIn) -> Result<CloudLoginOut, RpcError> {
-    refuse_agent(caller)?;
+fn login(inner: &Arc<Inner>, input: CloudLoginIn) -> Result<CloudLoginOut, RpcError> {
     let token = input.token.trim();
     if token.is_empty() {
         return Err(invalid("no token: pipe it to `ktrl cloud login`, or type it when asked").hint("make a token with scope push on the cloud's account page"));
@@ -110,8 +101,7 @@ fn login(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudLoginIn) -> Re
 
 /// Revokes the token on the server first, then deletes the file whatever the server said: a person signing out must not
 /// be stuck holding the token because the server is down.
-fn logout(inner: &Arc<Inner>, caller: Option<&Caller>) -> Result<CloudLogoutOut, RpcError> {
-    refuse_agent(caller)?;
+fn logout(inner: &Arc<Inner>) -> Result<CloudLogoutOut, RpcError> {
     let (cloud, file) = settings(inner);
     let (revoked, revoke_error) = match (cloud.base_url(), read_token(&file)) {
         (Some(base), Some(token)) => match Client::new(&base, &token).revoke_self() {
@@ -412,8 +402,8 @@ fn kind_words(kind: EntryKind) -> &'static str {
 }
 
 pub fn handlers(router: &mut Router) {
-    router.bind_free::<CloudLogin>(login);
-    router.bind_free::<CloudLogout>(|inner, caller, _| logout(inner, caller));
+    router.bind_free::<CloudLogin>(|inner, _, input| login(inner, input));
+    router.bind_free::<CloudLogout>(|inner, _, _| logout(inner));
     router.bind_free::<CloudStatus>(|inner, _, input| status(inner, input));
     router.bind_free::<CloudPush>(push);
     router.bind_free::<CloudShare>(share);
@@ -451,14 +441,6 @@ fn host_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_agent_cannot_sign_the_hub_in_or_out() {
-        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
-        assert_eq!(refuse_agent(Some(&agent)).unwrap_err().message, PERSON_ONLY);
-        assert!(refuse_agent(Some(&Caller::free("s-1"))).is_ok());
-        assert!(refuse_agent(None).is_ok());
-    }
 
     #[cfg(unix)]
     #[test]

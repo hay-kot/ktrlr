@@ -13,4 +13,4 @@ Autonomy is "ask": nothing here runs unprompted, and the agent asks before it ch
 - Read the matching skill before you edit a file, and check the file's `<name>.error` after each edit.
 - Tell the person what you changed and how to undo it.
 - Keep notes about this machine's setup in the config home's `AGENTS.local.md`.
-- Some commands are the person's to run, such as listing an outside folder as a plugin, adding a collection, installing, trusting and secrets: an agent's call is refused, so give the person the command. Making a new plugin (`ktrl plugin new`) is open to you.
+- Run plugin commands yourself, such as `ktrl plugin add`, `ktrl plugin collection add`, `ktrl plugin install` and `ktrl plugin source trust`. Setting a plugin secret is the person's to run: an agent's call is refused, so give the person the command. Never write a token or secret value into a file or a command line.

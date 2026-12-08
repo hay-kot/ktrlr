@@ -3382,8 +3382,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   comments by other people post an item to the inbox in `cloud.inbox`. `ktrl
   cloud logout` revokes the token on the server and removes the file; when the
   server cannot be reached it still removes the file, and `revoke_error` says to
-  revoke the token on the account page. Signing in and out is the person's call: an
-  agent's session is refused. Never put a token in a command line or a file.
+  revoke the token on the account page. Never put a token in a command line or a file.
 - Schedules are the `schedules:` of a workspace manifest (`id`, `name`, `cron`,
   `prompt`, `disabled`, `on_missed: run|skip`). Each machine's daemon fires the
   schedules of the workspaces it serves: when one comes due it starts a chat in
@@ -4470,9 +4469,7 @@ that does not exist): the daemon's problems in step 8 have the last word.
    plugin's page in Settings (`ktrlr do app.settings '{"section": "plugin:lab"}'`).
 
 What only the person runs (an agent's session is refused, so say the command
-and ask): `plugin add`, `plugin collection add|remove`,
-`plugin install|update|pin|remove`, `plugin source trust|untrust`,
-`plugin secret set|unset` and `cloud login|logout`. Making a plugin
+and ask): `plugin secret set|unset`. Making a plugin
 (`plugin new`), switching plugins and jobs, setting inputs and bindings, and
 `plugin copy|move` are open to agents: say what you made or switched.
 
@@ -4543,8 +4540,7 @@ use as a release.
   `path:`, written `~/...` under the home folder) and switches it on there; the id
   defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
   makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
-  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id. `plugin add`
-  is the person's call like collection changes; agents may run `plugin new`. Deleting the workspace at the top of an
+  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id. Deleting the workspace at the top of an
   outside path removes its plugin's entry; the folder stays. The root's old
   `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
   an outside-path plugin named after the folder (two folders with one name get the
@@ -4584,8 +4580,7 @@ use as a release.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
-  `ktrlr-plugins.yaml`) change `plugins.collections`. Adding or removing a collection
-  is the person's call: an agent's session is refused, and asks the person to run it.
+  `ktrlr-plugins.yaml`) change `plugins.collections`.
   Settings has a Plugins group: All plugins, then a page per plugin that is on for a
   reachable machine or has a problem or a new arrival (Scratch first; the set stays
   fixed while Settings is open, and an entry that no longer qualifies fades). Each
@@ -4689,8 +4684,6 @@ use as a release.
   `plugin source list`. `plugins.installed` in `daemon.json` sets where the copies go
   (default `plugins` in the data home, `~` expands, absolute; applies on the next
   install or update).
-  Install, update, pin, remove and `source trust|untrust` are the person's call: an
-  agent's session is refused (at the hub too), and asks the person to run it.
 - **Plugin inputs, inboxes and Drive folders** are what a plugin's `plugin.yaml`
   declares for each machine to fill in, so its files hold no inbox id and no path:
   ```yaml

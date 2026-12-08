@@ -13,7 +13,7 @@ use ::plugins::index::{BUILT_IN, SCRATCH, valid_name, valid_version};
 use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
-    AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PERSON_ONLY, PERSON_ONLY_HINT, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList, PluginSourceTrust,
+    AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList, PluginSourceTrust,
     PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut, VersionsIn, VersionsOut, WaitingInstall,
 };
 use ktrlr_ops::agent::plugins::PluginRow;
@@ -23,30 +23,21 @@ use serde_json::{Value, json};
 
 use crate::plugin_db::{Install, Pending};
 use crate::plugins::{installed_dir, reload, row_of, with_db, with_registry};
-use crate::{Caller, Inner, Router, lock};
+use crate::{Inner, Router, lock};
 
 /// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
 static INSTALLING: Mutex<()> = Mutex::new(());
 
 pub fn handlers(router: &mut Router) {
-    router.bind_free::<PluginInstall>(|inner, caller, input| install(inner, caller, &input));
-    router.bind_free::<PluginUpdate>(|inner, caller, input| update(inner, caller, &input));
-    router.bind_free::<PluginPin>(|inner, caller, input| pin(inner, caller, &input));
-    router.bind_free::<PluginRemove>(|inner, caller, input| remove(inner, caller, &input));
-    router.bind_free::<PluginCatalog>(|inner, _caller, input| catalog(inner, &input));
-    router.bind_free::<PluginVersions>(|inner, _caller, input| versions(inner, &input));
-    router.bind_free::<PluginSourceList>(|inner, _caller, input| source_list(inner, &input));
-    router.bind_free::<PluginSourceTrust>(|inner, caller, input| trust(inner, caller, &input));
-    router.bind_free::<PluginSourceUntrust>(|inner, caller, input| untrust(inner, caller, &input));
-}
-
-/// Installing, updating and removing decide what code a machine runs, so they are the person's call, and so is trusting a source. The
-/// hub checks this before it forwards, because a forwarded call has no caller on the other machine.
-pub(crate) fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
-    if caller.is_some_and(|caller| caller.verified) {
-        return Err(RpcError::new(ErrorKind::Invalid, PERSON_ONLY).hint(PERSON_ONLY_HINT));
-    }
-    Ok(())
+    router.bind_free::<PluginInstall>(|inner, _, input| install(inner, &input));
+    router.bind_free::<PluginUpdate>(|inner, _, input| update(inner, &input));
+    router.bind_free::<PluginPin>(|inner, _, input| pin(inner, &input));
+    router.bind_free::<PluginRemove>(|inner, _, input| remove(inner, &input));
+    router.bind_free::<PluginCatalog>(|inner, _, input| catalog(inner, &input));
+    router.bind_free::<PluginVersions>(|inner, _, input| versions(inner, &input));
+    router.bind_free::<PluginSourceList>(|inner, _, input| source_list(inner, &input));
+    router.bind_free::<PluginSourceTrust>(|inner, _, input| trust(inner, &input));
+    router.bind_free::<PluginSourceUntrust>(|inner, _, input| untrust(inner, &input));
 }
 
 fn this_machine(machine: &str) -> Result<(), RpcError> {
@@ -209,8 +200,7 @@ fn source_list(inner: &Arc<Inner>, input: &SourceListIn) -> Result<SourceListOut
     Ok(SourceListOut { sources: source_rows(inner)?, machines: Vec::new() })
 }
 
-fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Result<TrustOut, RpcError> {
-    refuse_agent(caller)?;
+fn trust(inner: &Arc<Inner>, input: &SourceRef) -> Result<TrustOut, RpcError> {
     this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
     let name = source_row(inner, &resolved)?.name.unwrap_or_default();
@@ -236,8 +226,7 @@ fn trust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Resu
     Ok(TrustOut { source: source_row(inner, &resolved)?, installed, failed })
 }
 
-fn untrust(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SourceRef) -> Result<SourceRow, RpcError> {
-    refuse_agent(caller)?;
+fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError> {
     this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
     with_db(inner, |db| {
@@ -324,8 +313,7 @@ fn usable_id(inner: &Inner, id: &str) -> Result<(), RpcError> {
     taken.unwrap_or(Ok(()))
 }
 
-fn install(inner: &Arc<Inner>, caller: Option<&Caller>, input: &InstallIn) -> Result<InstallOut, RpcError> {
-    refuse_agent(caller)?;
+fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError> {
     this_machine(&input.machine)?;
     let spec = fetch::parse_spec(input.spec.trim()).map_err(invalid)?;
     let id = input.as_id.as_deref().map(str::trim).filter(|id| !id.is_empty()).unwrap_or(&spec.plugin).to_owned();
@@ -546,8 +534,7 @@ fn hand_edits(inner: &Inner, install: &Install, copy: &Path) -> Result<Vec<Strin
     Ok(named.filter(|files| !files.is_empty()).unwrap_or_else(|| vec!["(the copy differs from what was installed)".to_owned()]))
 }
 
-fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
-    refuse_agent(caller)?;
+fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     this_machine(&input.machine)?;
     let _one = lock(&INSTALLING);
     let install = installed(inner, input.plugin.trim())?;
@@ -621,8 +608,7 @@ fn update(inner: &Arc<Inner>, caller: Option<&Caller>, input: &UpdateIn) -> Resu
     Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to: label(&updated), changed, stopped })
 }
 
-fn pin(inner: &Arc<Inner>, caller: Option<&Caller>, input: &PinIn) -> Result<PluginRow, RpcError> {
-    refuse_agent(caller)?;
+fn pin(inner: &Arc<Inner>, input: &PinIn) -> Result<PluginRow, RpcError> {
     this_machine(&input.machine)?;
     let _one = lock(&INSTALLING);
     let install = installed(inner, input.plugin.trim())?;
@@ -641,8 +627,7 @@ fn pin(inner: &Arc<Inner>, caller: Option<&Caller>, input: &PinIn) -> Result<Plu
     row_of(inner, &install.id)
 }
 
-fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
-    refuse_agent(caller)?;
+fn remove(inner: &Arc<Inner>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
     this_machine(&input.machine)?;
     let _one = lock(&INSTALLING);
     let install = installed(inner, input.plugin.trim())?;
@@ -670,45 +655,8 @@ fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &RemoveIn) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn an_agent_is_refused_at_the_hub_and_on_the_machine_and_nothing_waits() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = ktrlr_proto::Paths::under(dir.path());
-        std::fs::create_dir_all(&paths.config_home).unwrap();
-        let mut options = crate::DaemonOptions::new(paths);
-        options.built_in_plugin = false;
-        let daemon = crate::Daemon::open(options).unwrap();
-        let inner = &daemon.inner;
-        let source = dir.path().join("source");
-        std::fs::create_dir_all(&source).unwrap();
-        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
-        let calls = |machine: &str| {
-            [
-                ("plugin.install", json!({"machine": machine, "spec": format!("x@{}", source.display())})),
-                ("plugin.update", json!({"machine": machine, "plugin": "x"})),
-                ("plugin.pin", json!({"machine": machine, "plugin": "x"})),
-                ("plugin.remove", json!({"machine": machine, "plugin": "x"})),
-                ("plugin_source.trust", json!({"machine": machine, "source": source})),
-                ("plugin_source.untrust", json!({"machine": machine, "source": source})),
-            ]
-        };
-        for machine in ["local", "box"] {
-            for (method, params) in calls(machine) {
-                let refused = crate::call(inner, Some(&agent), method, params).unwrap_err();
-                assert_eq!(refused.message, PERSON_ONLY, "{machine} {method}: the hub refuses before it forwards");
-            }
-        }
-        for (method, params) in calls("local") {
-            assert_eq!(crate::call_here(inner, Some(&agent), method, params).unwrap_err().message, PERSON_ONLY, "{method} on the machine");
-        }
-        let listed = crate::call(inner, Some(&agent), "plugin_source.list", json!({"machine": "local"})).unwrap();
-        assert_eq!(listed["sources"], json!([]), "a refused install leaves no pending row and trusts nothing");
-        daemon.stop();
-    }
 
     #[test]
     fn what_a_plugin_adds_lists_its_workspaces_workflows_servers_mods_skills_and_bin() {

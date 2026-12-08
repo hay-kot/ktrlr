@@ -12,11 +12,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "plugins";
 
-/// The message of the refusal an agent gets for adding or removing a collection.
-pub const PERSON_ONLY: &str = "choosing which plugins and collections a machine lists is the person's call";
-/// Its hint.
-pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin add, or ktrl plugin collection add|remove; to make a plugin, use plugin.new";
-
 fn local() -> String {
     LOCAL.to_owned()
 }
@@ -403,8 +398,7 @@ impl Op for PluginAdd {
         summary: "List a folder outside the collection as a plugin",
         guidance: "Adds an entry with `path:` to the machine's own collection index (ktrlr-plugins.yaml) and switches the plugin on there; the folder stays where it is and is read in place. \
                    A folder with an agent-workspace.yaml at its top is one workspace, `<plugin>:<plugin>`. \
-                   Refused when the folder is missing, is inside a collection, is already listed, or when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]` (pass name). \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Refused when the folder is missing, is inside a collection, is already listed, or when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]` (pass name).",
     };
     type In = PluginAddIn;
     type Out = PluginRow;
@@ -483,8 +477,7 @@ impl Op for PluginCollectionAdd {
         toolset: TOOLSET,
         summary: "Load a plugin collection on a machine",
         guidance: "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. \
-                   Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it.",
     };
     type In = CollectionAddIn;
     type Out = CollectionRow;
@@ -529,8 +522,7 @@ impl Op for PluginCollectionRemove {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Stop loading a plugin collection on a machine",
-        guidance: "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+        guidance: "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder.",
     };
     type In = CollectionRemoveIn;
     type Out = CollectionRemoveOut;

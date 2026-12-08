@@ -15,7 +15,7 @@ use std::time::Duration;
 use ::plugins::index::{self, BUILT_IN, SCRATCH};
 use ::plugins::scan::Plugin;
 use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
-use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PERSON_ONLY, PERSON_ONLY_HINT, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target};
+use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -26,7 +26,7 @@ use crate::config_file::{self, Watch};
 use crate::paths::expand_home;
 use crate::plugin_db::{Defaults, Install, PluginDb, Seen};
 use crate::config::Config;
-use crate::{Caller, Inner, Router, config, lock};
+use crate::{Inner, Router, config, lock};
 
 const STATE_FILE: &str = "plugins.json";
 const STATE_ERROR_FILE: &str = "plugins.error";
@@ -925,15 +925,6 @@ fn not_found(name: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no plugin {name:?} on this machine")).hint("ktrl plugin list shows the plugins")
 }
 
-/// Adding or removing a collection decides what code this machine runs, so it is the person's call. A caller is an agent when it proved
-/// a session's token; the hub checks this before it forwards, because a forwarded call has no caller on the other machine.
-pub(crate) fn refuse_agent(caller: Option<&Caller>) -> Result<(), RpcError> {
-    if caller.is_some_and(|caller| caller.verified) {
-        return Err(RpcError::new(ErrorKind::Invalid, PERSON_ONLY).hint(PERSON_ONLY_HINT));
-    }
-    Ok(())
-}
-
 /// Where one plugin's pieces are, for `plugin.pieces`.
 pub(crate) struct PieceSource {
     pub folder: PathBuf,
@@ -1173,8 +1164,7 @@ fn same_folder(a: &str, b: &str) -> bool {
     canonical(a) == canonical(b)
 }
 
-fn collection_add(inner: &Arc<Inner>, caller: Option<&Caller>, input: &CollectionAddIn) -> Result<CollectionRow, RpcError> {
-    refuse_agent(caller)?;
+fn collection_add(inner: &Arc<Inner>, input: &CollectionAddIn) -> Result<CollectionRow, RpcError> {
     this_machine(&input.machine)?;
     let given = input.path.trim();
     let dir = expand_home(given);
@@ -1198,8 +1188,7 @@ fn collection_add(inner: &Arc<Inner>, caller: Option<&Caller>, input: &Collectio
     collection_rows(&view).into_iter().find(|row| same_folder(&row.path, given)).ok_or_else(|| RpcError::new(ErrorKind::Internal, "the collection was added but is not in the list"))
 }
 
-fn collection_remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &CollectionRemoveIn) -> Result<CollectionRemoveOut, RpcError> {
-    refuse_agent(caller)?;
+fn collection_remove(inner: &Arc<Inner>, input: &CollectionRemoveIn) -> Result<CollectionRemoveOut, RpcError> {
     this_machine(&input.machine)?;
     let wanted = input.collection.trim();
     let rows = collection_rows(&lock(&inner.plugins.view));
@@ -1234,8 +1223,8 @@ pub fn plugin_handlers(router: &mut Router) {
     router.bind_free::<ktrlr_ops::agent::plugins::PluginPieces>(|inner, _, input| crate::plugin_pieces::pieces(inner, &input));
     router.bind_free::<PluginEnable>(|inner, _, input| switch(inner, &input, true));
     router.bind_free::<PluginDisable>(|inner, _, input| switch(inner, &input, false));
-    router.bind_free::<PluginCollectionAdd>(|inner, caller, input| collection_add(inner, caller, &input));
-    router.bind_free::<PluginCollectionRemove>(|inner, caller, input| collection_remove(inner, caller, &input));
+    router.bind_free::<PluginCollectionAdd>(|inner, _, input| collection_add(inner, &input));
+    router.bind_free::<PluginCollectionRemove>(|inner, _, input| collection_remove(inner, &input));
 }
 
 #[cfg(test)]
@@ -1573,14 +1562,6 @@ mod tests {
         apply_job_edit(&mut document, &JobEdit { owner: None, job: "workflow:ci".into(), on: None });
         apply_job_edit(&mut document, &JobEdit { owner: Some("lab".into()), job: "workflow:renamed".into(), on: Some(true) });
         assert_eq!(document, json!({"plugins": {"old": {"enabled": true, "jobs": {}}, "lab": {"jobs": {"workflow:renamed": true}}}}));
-    }
-
-    #[test]
-    fn only_a_caller_that_proved_a_session_token_is_an_agent() {
-        let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
-        assert_eq!(refuse_agent(Some(&agent)).unwrap_err().message, PERSON_ONLY);
-        assert!(refuse_agent(Some(&Caller::free("s-1"))).is_ok(), "an unproved claim is a free name");
-        assert!(refuse_agent(None).is_ok());
     }
 
     #[test]

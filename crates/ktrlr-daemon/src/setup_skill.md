@@ -51,13 +51,11 @@ Do each step only if it is not done. Each one ends with a check that it worked.
 
 ## What only the person can do
 
-An agent's call is refused for these. Explain the step, give the exact command, and let them run it (in a terminal, or with `!` in front in this chat):
+An agent's call is refused for this. Explain the step, give the exact command, and let them run it (in a terminal, or with `!` in front in this chat):
 
-- listing a folder from elsewhere as a plugin: `ktrl plugin add <path>` (making a new one, `ktrl plugin new <id>`, is open to you)
-- adding or removing a plugin collection: `ktrl plugin collection add <path>`
-- installing, updating, pinning or removing a plugin, and trusting a source: `ktrl plugin install ...`, `ktrl plugin source trust <source>`
 - setting a plugin secret: `ktrl plugin secret set <plugin> <key>` (it reads the value from stdin; never ask for a secret in the chat)
-- signing in to Ktrlr Cloud: `ktrl cloud login --url <url>`
+
+You can run `ktrl cloud login --url <url>` yourself. It reads the token from stdin: never ask for a token in the chat or put one in a command line or a file.
 
 ## At the end
 

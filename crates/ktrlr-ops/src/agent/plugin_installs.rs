@@ -13,11 +13,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "plugins";
 
-/// The message of the refusal an agent gets for installing, updating or removing a plugin, or for trusting a source.
-pub const PERSON_ONLY: &str = "installing plugins and trusting their sources is the person's call";
-/// Its hint.
-pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin install|update|pin|remove, or ktrl plugin source trust|untrust";
-
 fn local() -> String {
     LOCAL.to_owned()
 }
@@ -129,8 +124,7 @@ impl Op for PluginInstall {
         guidance: "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. \
                    Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. \
                    A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. \
-                   Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
     };
     type In = InstallIn;
     type Out = InstallOut;
@@ -249,8 +243,7 @@ impl Op for PluginSourceTrust {
         toolset: TOOLSET,
         summary: "Trust a plugin source on a machine and run the installs that waited for it",
         guidance: "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. \
-                   Later installs and updates from the source run without asking. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Later installs and updates from the source run without asking.",
     };
     type In = SourceRef;
     type Out = TrustOut;
@@ -265,8 +258,7 @@ impl Op for PluginSourceUntrust {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Stop trusting a plugin source on a machine",
-        guidance: "Removes the source's trust on that machine and drops the installs waiting on it. Plugins already installed from it stay and keep running; installing or updating from it asks for trust again. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+        guidance: "Removes the source's trust on that machine and drops the installs waiting on it. Plugins already installed from it stay and keep running; installing or updating from it asks for trust again.",
     };
     type In = SourceRef;
     type Out = SourceRow;
@@ -419,8 +411,7 @@ impl Op for PluginUpdate {
         summary: "Update an installed plugin, or move it to another version",
         guidance: "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. \
                    Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. \
-                   Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
     };
     type In = UpdateIn;
     type Out = UpdateOut;
@@ -460,8 +451,7 @@ impl Op for PluginPin {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Pin an installed plugin to what it has now, or let it follow its source's default branch",
-        guidance: "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+        guidance: "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version.",
     };
     type In = PinIn;
     type Out = PluginRow;
@@ -514,8 +504,7 @@ impl Op for PluginRemove {
         toolset: TOOLSET,
         summary: "Remove an installed plugin from a machine",
         guidance: "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. \
-                   Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index. \
-                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+                   Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index.",
     };
     type In = RemoveIn;
     type Out = RemoveOut;

@@ -14,11 +14,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "cloud";
 
-/// The message of the refusal an agent gets for signing the hub in or out.
-pub const PERSON_ONLY: &str = "signing ktrlr in to or out of Ktrlr Cloud is the person's call";
-/// Its hint.
-pub const PERSON_ONLY_HINT: &str = "ask the person to run `ktrl cloud login` and paste a push token from the cloud's account page";
-
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
 }
@@ -83,8 +78,7 @@ impl Op for CloudLogin {
         summary: "Sign this hub in to a Ktrlr Cloud server with an API token",
         guidance: "Checks the token with the server, then keeps it in the token file (`cloud.token_file` in daemon.json, default `cloud-token` in the config home, mode 0600) \
                    and saves url as `cloud.url`. Nothing is saved when the server refuses the token. Make the token on the cloud's account page with scope push. \
-                   `ktrl cloud login --url <address>` reads the token from stdin. Run it on the hub: it pushes every machine's documents, so other machines need no token. \
-                   The person's call: a caller that is an agent's session is refused.",
+                   `ktrl cloud login --url <address>` reads the token from stdin. Run it on the hub: it pushes every machine's documents, so other machines need no token.",
     };
     type In = CloudLoginIn;
     type Out = CloudLoginOut;
@@ -118,8 +112,7 @@ impl Op for CloudLogout {
         toolset: TOOLSET,
         summary: "Revoke and remove this hub's Ktrlr Cloud token",
         guidance: "Revokes the token on the server, then deletes the token file even when the server cannot be reached; `removed` is false when there was no file. \
-                   `revoked` says the server stopped accepting the token; `revoke_error` says why it could not, and the token then stays valid until it expires or is revoked on the account page. cloud.url stays. \
-                   The person's call: a caller that is an agent's session is refused.",
+                   `revoked` says the server stopped accepting the token; `revoke_error` says why it could not, and the token then stays valid until it expires or is revoked on the account page. cloud.url stays.",
     };
     type In = CloudLogoutIn;
     type Out = CloudLogoutOut;

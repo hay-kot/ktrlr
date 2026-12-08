@@ -12,15 +12,15 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::paths::expand_home;
-use crate::plugins::{refuse_agent, reload, row_of, with_registry, write_switch};
-use crate::{Caller, Inner, Router, config, lock};
+use crate::plugins::{reload, row_of, with_registry, write_switch};
+use crate::{Inner, Router, config, lock};
 
 /// Makes two edits of the index run one after the other, so neither loses the other's entry.
 static EDITING: Mutex<()> = Mutex::new(());
 
 pub fn plugin_index_handlers(router: &mut Router) {
-    router.bind_free::<PluginAdd>(|inner, caller, input| add(inner, caller, &input));
-    router.bind_free::<PluginNew>(|inner, _caller, input| new(inner, &input));
+    router.bind_free::<PluginAdd>(|inner, _, input| add(inner, &input));
+    router.bind_free::<PluginNew>(|inner, _, input| new(inner, &input));
 }
 
 fn invalid(message: String) -> RpcError {
@@ -92,7 +92,7 @@ pub(crate) fn top_workspace_name(dir: &Path) -> Option<String> {
     (!manifest.name.trim().is_empty()).then(|| manifest.name.trim().to_owned())
 }
 
-/// Lists `dir` as a plugin of the own collection and switches it on. The caller has already refused agents and other machines.
+/// Lists `dir` as a plugin of the own collection and switches it on. The caller has already refused other machines.
 pub(crate) fn add_outside(inner: &Arc<Inner>, dir: &Path, name: Option<&str>, description: Option<&str>) -> Result<String, RpcError> {
     if !dir.is_absolute() {
         return Err(invalid(format!("{} is not an absolute path on this machine", dir.display())).hint("write the whole path or start it with ~"));
@@ -133,8 +133,7 @@ fn switch_on(inner: &Arc<Inner>, name: &str) -> Result<(), RpcError> {
     switched.map_err(|e| e.hint(format!("the plugin is listed but not switched on: ktrl plugin enable {name}")))
 }
 
-fn add(inner: &Arc<Inner>, caller: Option<&Caller>, input: &PluginAddIn) -> Result<PluginRow, RpcError> {
-    refuse_agent(caller)?;
+fn add(inner: &Arc<Inner>, input: &PluginAddIn) -> Result<PluginRow, RpcError> {
     this_machine(&input.machine)?;
     let name = add_outside(inner, &expand_home(input.path.trim()), input.name.as_deref(), input.description.as_deref())?;
     row_of(inner, &name)
@@ -179,12 +178,12 @@ pub(crate) fn remove_outside(inner: &Arc<Inner>, plugin: &str) -> Result<(), Rpc
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use crate::Caller;
 
     use super::*;
-    use ktrlr_ops::agent::plugins::PERSON_ONLY;
 
     #[test]
-    fn an_agent_may_make_a_plugin_but_adding_an_outside_folder_is_refused_at_the_hub_and_on_the_machine() {
+    fn an_agent_may_make_a_plugin_and_add_an_outside_folder() {
         let dir = tempfile::tempdir().unwrap();
         let paths = ktrlr_proto::Paths::under(dir.path());
         let collection = dir.path().join("plugins");
@@ -200,25 +199,17 @@ mod tests {
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
-        for machine in ["local", "box"] {
-            let refused = crate::call(inner, Some(&agent), "plugin.add", json!({"machine": machine, "path": outside})).unwrap_err();
-            assert_eq!(refused.message, PERSON_ONLY, "{machine}: the hub refuses before it forwards");
-        }
-        let here = crate::call_here(inner, Some(&agent), "plugin.add", json!({"path": outside})).unwrap_err();
-        assert_eq!(here.message, PERSON_ONLY, "a call that reaches the handler is refused there too");
-        assert_eq!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap(), index);
-
         let made = crate::call(inner, Some(&agent), "plugin.new", json!({"name": "lab"})).unwrap();
         assert_eq!((made["name"].as_str(), made["enabled"].as_bool()), (Some("lab"), Some(true)), "{made}");
         assert!(collection.join("lab").join("workspaces").is_dir());
         assert!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap().contains("name: lab"));
         let taken = crate::call(inner, Some(&agent), "plugin.new", json!({"name": "lab"})).unwrap_err();
-        assert_ne!(taken.message, PERSON_ONLY, "a taken id is refused for its own reason: {}", taken.message);
+        assert!(taken.message.contains("lab"), "a taken id is refused for its own reason: {}", taken.message);
         for name in ["ktrlr", "scratch", "Bad_Name"] {
             assert!(crate::call(inner, Some(&agent), "plugin.new", json!({"name": name})).is_err(), "{name} is refused for an agent too");
         }
-        let added = crate::call(inner, Some(&Caller::free("s-1")), "plugin.add", json!({"path": outside})).unwrap();
-        assert_eq!(added["name"], "outside", "an unproved session name is a person's call");
+        let added = crate::call(inner, Some(&agent), "plugin.add", json!({"path": outside})).unwrap();
+        assert_eq!(added["name"], "outside");
         daemon.stop();
     }
 

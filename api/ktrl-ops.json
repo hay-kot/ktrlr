@@ -776,7 +776,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Checks the token with the server, then keeps it in the token file (`cloud.token_file` in daemon.json, default `cloud-token` in the config home, mode 0600) and saves url as `cloud.url`. Nothing is saved when the server refuses the token. Make the token on the cloud's account page with scope push. `ktrl cloud login --url <address>` reads the token from stdin. Run it on the hub: it pushes every machine's documents, so other machines need no token. The person's call: a caller that is an agent's session is refused.",
+      "guidance": "Checks the token with the server, then keeps it in the token file (`cloud.token_file` in daemon.json, default `cloud-token` in the config home, mode 0600) and saves url as `cloud.url`. Nothing is saved when the server refuses the token. Make the token on the cloud's account page with scope push. `ktrl cloud login --url <address>` reads the token from stdin. Run it on the hub: it pushes every machine's documents, so other machines need no token.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -853,7 +853,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Revokes the token on the server, then deletes the token file even when the server cannot be reached; `removed` is false when there was no file. `revoked` says the server stopped accepting the token; `revoke_error` says why it could not, and the token then stays valid until it expires or is revoked on the account page. cloud.url stays. The person's call: a caller that is an agent's session is refused.",
+      "guidance": "Revokes the token on the server, then deletes the token file even when the server cannot be reached; `removed` is false when there was no file. `revoked` says the server stopped accepting the token; `revoke_error` says why it could not, and the token then stays valid until it expires or is revoked on the account page. cloud.url stays.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "CloudLogoutIn",
@@ -20346,7 +20346,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Adds an entry with `path:` to the machine's own collection index (ktrlr-plugins.yaml) and switches the plugin on there; the folder stays where it is and is read in place. A folder with an agent-workspace.yaml at its top is one workspace, `<plugin>:<plugin>`. Refused when the folder is missing, is inside a collection, is already listed, or when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]` (pass name). The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Adds an entry with `path:` to the machine's own collection index (ktrlr-plugins.yaml) and switches the plugin on there; the folder stays where it is and is read in place. A folder with an agent-workspace.yaml at its top is one workspace, `<plugin>:<plugin>`. Refused when the folder is missing, is inside a collection, is already listed, or when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]` (pass name).",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -21346,7 +21346,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -22694,7 +22694,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Pinned, plugin.update without a version moves only to the newest tag; unpinned, it follows the default branch. Nothing is fetched and the copy does not change. To pin another version, run plugin.update with version.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -22943,7 +22943,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Deletes the copy and the plugin's switches, inputs and secrets on that machine, and keeps a record that it was removed. Its inboxes, items, runs and Drive folders stay; purge also deletes its state and run folders. Refused while one of its chats is live (the error lists them; stop ends them first). Only installed plugins: a plugin of a collection leaves by its index.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -23263,7 +23263,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Fetches the plugin again, at version when given (older or newer: that is how to roll back, and it pins the plugin there), else the newest tag for a pinned plugin or the default branch for one that follows it, and replaces the copy whole. Its switches, inputs, secrets, bindings, state and run folders stay, so ended chats still resume. Refused while one of its chats is live (the error lists them; stop passes them through session.stop first), when the copy was edited by hand (the error names the files; force replaces them), and when the machine no longer trusts the source.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -24005,7 +24005,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Appends the folder to `plugins.collections` in the machine's daemon.json and answers the collection's row. The path is on that machine. Refused when the folder or its ktrlr-plugins.yaml is missing (create the index first), and when the machine already lists it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -24324,7 +24324,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Removes the collection from `plugins.collections` in the machine's daemon.json. The collection's folder and files stay as they are. A name that two collections share is refused: give the folder.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -25651,7 +25651,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. Later installs and updates from the source run without asking. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Records the source as trusted on that machine, once for every plugin of it, and installs each pending install of it there. An install that fails stays pending and shows in failed. Later installs and updates from the source run without asking.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -26130,7 +26130,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Removes the source's trust on that machine and drops the installs waiting on it. Plugins already installed from it stay and keep running; installing or updating from it asks for trust again. The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+      "guidance": "Removes the source's trust on that machine and drops the installs waiting on it. Plugins already installed from it stay and keep running; installing or updating from it asks for trust again.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
