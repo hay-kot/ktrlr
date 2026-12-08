@@ -10,7 +10,7 @@ use base64::Engine;
 use ktrlr_cloud_proto::{Account, ApiToken};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::config::{Config, Policy, normalize_email, policy_for};
 use crate::store::{Store, new_id};
@@ -143,6 +143,7 @@ pub struct Auth {
     store: Store,
     config: watch::Receiver<Arc<Config>>,
     clock: Clock,
+    mail_queued: Arc<Notify>,
 }
 
 impl Auth {
@@ -151,7 +152,13 @@ impl Auth {
             store,
             config,
             clock,
+            mail_queued: Arc::new(Notify::new()),
         }
+    }
+
+    /// Wakes when a sign-in mail joins the outbox.
+    pub fn mail_queued(&self) -> Arc<Notify> {
+        self.mail_queued.clone()
     }
 
     fn now(&self) -> i64 {
@@ -205,6 +212,7 @@ impl Auth {
             )?;
             tx.commit()
         })?;
+        self.mail_queued.notify_one();
         Ok(())
     }
 
@@ -476,12 +484,17 @@ impl Auth {
         })?)
     }
 
-    /// Deletes expired codes and sessions.
+    /// Deletes expired codes and sessions, and mail that went out or whose code has expired: a mail holds a live
+    /// code, so it is kept no longer than it is useful.
     pub fn sweep(&self) -> Result<()> {
         let now = self.now();
         self.store.with(|c| {
             c.execute("DELETE FROM sign_in_codes WHERE expires_at <= ?1", [now])?;
-            c.execute("DELETE FROM web_sessions WHERE expires_at <= ?1", [now])
+            c.execute("DELETE FROM web_sessions WHERE expires_at <= ?1", [now])?;
+            c.execute(
+                "DELETE FROM mail_outbox WHERE sent_at IS NOT NULL OR created_at <= ?1",
+                [now - CODE_TTL_MS],
+            )
         })?;
         Ok(())
     }

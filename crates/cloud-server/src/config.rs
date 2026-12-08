@@ -34,6 +34,25 @@ pub struct Config {
     /// against the address its `X-Forwarded-For` names; from anywhere else the header is ignored, so a client cannot
     /// pick its own rate-limit bucket.
     pub trusted_proxies: Vec<String>,
+    /// The relay that sends sign-in mail. Without it (and without `dev_log_mail`) codes wait in the outbox.
+    pub smtp: Option<Smtp>,
+    /// Write each mail to the log instead of sending it, for development and screenshots. Never on a real server:
+    /// anyone who reads the log can sign in as anyone.
+    pub dev_log_mail: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Smtp {
+    /// `smtps://user@host:465` (TLS), `smtp://user@host:587?tls=required` (STARTTLS), or `smtp://host:25` with no
+    /// TLS, for a relay on the same machine. The password goes in `password_file`, never here.
+    pub url: String,
+    /// The sender, such as `ktrlr cloud <cloud@example.com>`.
+    pub from: String,
+    /// A file whose content (trimmed) is the SMTP password, relative to the data folder. Read for each batch of mail,
+    /// so a rotated secret applies without an edit here.
+    #[serde(default)]
+    pub password_file: Option<String>,
 }
 
 /// A group of email addresses and what they may do.
@@ -92,6 +111,8 @@ impl Default for Config {
             public_url: None,
             policies: Vec::new(),
             trusted_proxies: Vec::new(),
+            smtp: None,
+            dev_log_mail: false,
         }
     }
 }
@@ -128,6 +149,9 @@ impl Config {
             ));
         }
         self.proxies()?;
+        if let Some(smtp) = &self.smtp {
+            crate::mailer::check_smtp(smtp).map_err(|e| format!("smtp: {e}"))?;
+        }
         for (at, policy) in self.policies.iter().enumerate() {
             if policy.name.trim().is_empty() {
                 return Err(format!("policies[{at}] needs a name"));
@@ -303,6 +327,19 @@ mod tests {
             ("{", "EOF"),
             (r#"{"trusted_proxies": ["10.0.0.0/33"]}"#, "trusted_proxies"),
             (r#"{"trusted_proxies": ["proxy.local"]}"#, "trusted_proxies"),
+            (
+                r#"{"smtp": {"url": "http://mail", "from": "a@b.c"}}"#,
+                "smtp",
+            ),
+            (
+                r#"{"smtp": {"url": "smtps://u:secret@mail", "from": "a@b.c"}}"#,
+                "password_file",
+            ),
+            (
+                r#"{"smtp": {"url": "smtps://mail", "from": "not an address"}}"#,
+                "from",
+            ),
+            (r#"{"smtp": {"url": "smtps://mail"}}"#, "from"),
             (
                 r#"{"policies": [{"name": "", "matches": ["*"]}]}"#,
                 "needs a name",

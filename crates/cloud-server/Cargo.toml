@@ -18,6 +18,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.3"
 jiff = "1.0"
+# rustls with ring, as the rest of the workspace; webpki roots, so a container needs no system CA bundle.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "rustls-tls"] }
 memory-serve = "2.4"
 notify = "7"
 rusqlite = { version = "0.43", features = ["bundled"] }

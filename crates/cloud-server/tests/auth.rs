@@ -425,7 +425,7 @@ fn isolation_a_locked_account_does_not_lock_out_another() {
 }
 
 #[test]
-fn sweep_deletes_expired_codes_and_sessions() {
+fn sweep_deletes_expired_codes_sessions_and_mail() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     env.code("ada@example.com");
     let session = env.sign_in("bob@example.com");
@@ -440,6 +440,14 @@ fn sweep_deletes_expired_codes_and_sessions() {
             })
             .unwrap()
     };
-    assert_eq!((count("sign_in_codes"), count("web_sessions")), (0, 0));
+    assert_eq!(
+        (
+            count("sign_in_codes"),
+            count("web_sessions"),
+            count("mail_outbox")
+        ),
+        (0, 0, 0),
+        "unsent mail goes once its code has expired"
+    );
     unauthenticated(env.auth.resolve_session(&session));
 }

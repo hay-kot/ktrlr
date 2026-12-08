@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use crate::auth::{Auth, system_clock};
 use crate::config::{self, Applied, Config, Reloader};
 use crate::http::{AppState, Limits, router};
+use crate::mailer::Outbox;
 use crate::store::Store;
 
 /// Applies a new log filter. The binary swaps its global subscriber's filter; tests pass none, because a
@@ -24,6 +25,8 @@ pub struct Server {
     auth: Auth,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
+    /// The outbox and the sweeper: stopped with the server.
+    workers: Vec<JoinHandle<()>>,
     _watcher: notify::RecommendedWatcher,
 }
 
@@ -53,8 +56,21 @@ impl Server {
             config: config_rx.clone(),
             auth: auth.clone(),
             limits: Arc::new(Limits::default()),
-            clock,
+            clock: clock.clone(),
         });
+        let workers = vec![
+            tokio::spawn(
+                Outbox {
+                    auth: auth.clone(),
+                    store: store.clone(),
+                    config: config_rx.clone(),
+                    data: data.to_path_buf(),
+                    clock: clock.clone(),
+                }
+                .run(),
+            ),
+            tokio::spawn(sweep(auth.clone())),
+        ];
         let task = tokio::spawn(supervise(
             app, listener, addr_tx, applied_rx, stop_rx, on_log,
         ));
@@ -66,6 +82,7 @@ impl Server {
             auth,
             stop: Some(stop_tx),
             task,
+            workers,
             _watcher: watcher,
         })
     }
@@ -97,6 +114,24 @@ impl Server {
             let _ = stop.send(());
         }
         let _ = (&mut self.task).await;
+        for worker in &self.workers {
+            worker.abort();
+        }
+    }
+}
+
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn sweep(auth: Auth) {
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + SWEEP_EVERY, SWEEP_EVERY);
+    loop {
+        tick.tick().await;
+        let auth = auth.clone();
+        match tokio::task::spawn_blocking(move || auth.sweep()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "sweep failed"),
+            Err(e) => tracing::error!(error = %e, "sweep failed"),
+        }
     }
 }
 
