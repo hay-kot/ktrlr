@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.157] - 2026-12-08
+
 ### Features
 
 - A workflow can start a code session: a `session` node clones a remote built from each new message, with an optional agent, prompt, tags and task to assign, at most `max_live` at a time (default 3).
