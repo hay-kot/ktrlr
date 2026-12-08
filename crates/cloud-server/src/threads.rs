@@ -52,8 +52,15 @@ impl Actor {
     }
 
     /// Writes under `agent` as the badge instead of the token's name: a hub that holds one token writes for many
-    /// sessions, and each names itself. A signed-in person has no badge to replace.
-    pub fn badged(self, agent: Option<&str>) -> Result<Actor, AuthError> {
+    /// sessions, and each names itself. A signed-in person has no badge to replace. `person` drops the badge: the hub
+    /// writes for the person who owns the token, as their browser would.
+    pub fn badged(self, agent: Option<&str>, person: bool) -> Result<Actor, AuthError> {
+        if person {
+            if agent.is_some() {
+                return Err(invalid("a write is the person's or an agent's, not both"));
+            }
+            return Ok(Actor { token: None, ..self });
+        }
         let Some(agent) = agent.map(str::trim) else {
             return Ok(self);
         };
@@ -645,6 +652,7 @@ mod tests {
                     }),
                     body: body.into(),
                     agent: None,
+                    person: false,
                 },
                 1_000,
             )
@@ -741,6 +749,7 @@ mod tests {
                 anchor: None,
                 body: "late".into(),
                 agent: None,
+                person: false,
             },
             1,
         );
@@ -851,20 +860,29 @@ mod tests {
     #[test]
     fn a_token_writes_under_the_badge_it_names_and_a_person_has_none() {
         let e = env();
-        let agent = e.other.clone().badged(Some(" fix-login ")).unwrap();
+        let agent = e.other.clone().badged(Some(" fix-login "), false).unwrap();
         assert_eq!(agent.token.as_deref(), Some("fix-login"));
         assert_eq!(
-            e.other.clone().badged(None).unwrap().token.as_deref(),
+            e.other.clone().badged(None, false).unwrap().token.as_deref(),
             Some("claude")
         );
+        assert_eq!(
+            e.other.clone().badged(None, true).unwrap().token,
+            None,
+            "the hub writes for the token's person"
+        );
+        assert!(matches!(
+            e.other.clone().badged(Some("claude"), true),
+            Err(AuthError::Invalid(_))
+        ));
         for bad in ["", "a\nb", &"x".repeat(MAX_AGENT_CHARS + 1)] {
             assert!(matches!(
-                e.other.clone().badged(Some(bad)),
+                e.other.clone().badged(Some(bad), false),
                 Err(AuthError::Invalid(_))
             ));
         }
         assert!(matches!(
-            e.owner.clone().badged(Some("claude")),
+            e.owner.clone().badged(Some("claude"), false),
             Err(AuthError::Invalid(_))
         ));
     }

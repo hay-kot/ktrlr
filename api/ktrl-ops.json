@@ -1009,7 +1009,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Posts the reply to the thread on the server as the hub's account, then pulls the document's threads again so drive.comments has it. A session proved by KTRLR_TOKEN on the hub replies under its session name as the badge readers see; another caller gets the token's name. Needs `ktrl cloud login` first.",
+      "guidance": "Posts the reply to the thread on the server as the hub's account, then pulls the document's threads again so drive.comments has it. A session proved by KTRLR_TOKEN on the hub replies under its session name as the badge readers see; any other caller, such as the app or ktrl in the person's own shell, replies as the person with no badge. Needs `ktrl cloud login` first.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1045,7 +1045,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The badge the web shows on the reply: the calling session's name. Absent for a caller that is no session.",
+            "description": "The badge the web shows on the reply: the calling session's name. Absent for the person's own reply.",
             "type": [
               "string",
               "null"

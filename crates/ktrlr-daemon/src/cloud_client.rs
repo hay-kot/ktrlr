@@ -15,6 +15,30 @@ const STATUS_DEADLINE: Duration = Duration::from_secs(10);
 const PUSH_DEADLINE: Duration = Duration::from_secs(60);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Whose write the hub sends with its one token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Writer {
+    /// The person who owns the token, with no badge, as their browser writes.
+    Person,
+    /// An agent session, under its name as the badge.
+    Agent(String),
+    /// Under the token's own name, which the server fills in.
+    Token,
+}
+
+impl Writer {
+    pub fn agent(&self) -> Option<&str> {
+        match self {
+            Writer::Agent(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn is_person(&self) -> bool {
+        *self == Writer::Person
+    }
+}
+
 pub struct Client {
     base: String,
     token: String,
@@ -123,17 +147,17 @@ impl Client {
         answer(response)
     }
 
-    /// `POST /api/v1/documents/{id}/threads/{thread}/comments`: a reply, under `agent` as its badge when given.
-    pub fn reply(&self, document: &str, thread: &str, body: &str, agent: Option<&str>) -> Result<Comment, CallError> {
-        let body = CommentBody { body: body.to_owned(), agent: agent.map(str::to_owned) };
+    /// `POST /api/v1/documents/{id}/threads/{thread}/comments`: a reply, as `writer`.
+    pub fn reply(&self, document: &str, thread: &str, body: &str, writer: &Writer) -> Result<Comment, CallError> {
+        let body = CommentBody { body: body.to_owned(), agent: writer.agent().map(str::to_owned), person: writer.is_person() };
         let url = self.url(&format!("/api/v1/documents/{}/threads/{}/comments", path_part(document), path_part(thread)));
         let response = self::agent(STATUS_DEADLINE).post(url).header("Authorization", self.bearer()).send_json(&body);
         answer(response)
     }
 
     /// `PATCH /api/v1/documents/{id}/threads/{thread}`: resolve the thread, or open it again.
-    pub fn resolve(&self, document: &str, thread: &str, resolved: bool, agent: Option<&str>) -> Result<Thread, CallError> {
-        let body = ThreadUpdate { resolved, agent: agent.map(str::to_owned) };
+    pub fn resolve(&self, document: &str, thread: &str, resolved: bool, writer: &Writer) -> Result<Thread, CallError> {
+        let body = ThreadUpdate { resolved, agent: writer.agent().map(str::to_owned), person: writer.is_person() };
         let url = self.url(&format!("/api/v1/documents/{}/threads/{}", path_part(document), path_part(thread)));
         let response = self::agent(STATUS_DEADLINE).patch(url).header("Authorization", self.bearer()).send_json(&body);
         answer(response)

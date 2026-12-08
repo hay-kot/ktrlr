@@ -434,10 +434,13 @@ impl DocComments {
         let sent_reviews: Vec<&Value> = reviews.and_then(Value::as_array).into_iter().flatten().filter(|r| r["status"].as_str().is_none_or(|s| s == "sent")).collect();
         let sent = sent_reviews.iter().flat_map(|r| comments(r, true)).collect();
         // A DocState lists them apart, oldest first; drive.comments mixes them into its reviews, newest first.
-        let cloud = match v.get("cloud").and_then(Value::as_array) {
+        let mut cloud: Vec<CloudThread> = match v.get("cloud").and_then(Value::as_array) {
             Some(threads) => threads.iter().filter_map(CloudThread::from_json).collect(),
             None => reviews.and_then(Value::as_array).into_iter().flatten().rev().filter_map(CloudThread::from_json).collect(),
         };
+        // Document order, as the draft's cards: by the anchor's lines, then a thread on the whole document. The sort is
+        // stable, so threads on the same lines, and the unanchored ones, stay oldest first.
+        cloud.sort_by_key(|t| (t.lines.is_none(), t.lines));
         DocComments { draft, sent, sent_reviews: sent_reviews.len(), cloud }
     }
 }
@@ -1045,6 +1048,17 @@ mod tests {
         assert!(read.sent.is_empty(), "a cloud thread is not a sent review");
         let answer = json!({ "reviews": [thread("th-2", Some("Ada")), thread("th-1", None)] });
         assert_eq!(DocComments::from_json(&answer).cloud.iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(), ["th-1", "th-2"], "oldest first");
+    }
+
+    #[test]
+    fn cloud_threads_sort_by_their_lines_with_the_unanchored_ones_last() {
+        let thread = |id: &str, line: Option<u32>| json!({ "id": format!("box/rv-{id}"), "cloud": { "thread": id }, "comments": [match line {
+            Some(n) => json!({ "id": "c", "text": "t", "quote": "q", "start_line": n, "end_line": n, "cloud": { "author": "bea" } }),
+            None => json!({ "id": "c", "text": "t", "cloud": { "author": "bea" } }),
+        }] });
+        let state = json!({ "cloud": [thread("whole", None), thread("late", Some(13)), thread("early", Some(7)), thread("also-early", Some(7)), thread("whole-2", None)] });
+        let order: Vec<String> = DocComments::from_json(&state).cloud.into_iter().map(|t| t.thread).collect();
+        assert_eq!(order, ["early", "also-early", "late", "whole", "whole-2"]);
     }
 
     #[test]

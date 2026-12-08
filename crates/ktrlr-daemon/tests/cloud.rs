@@ -383,7 +383,7 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let doc = store.owned_doc(&ada.id, &document).unwrap().unwrap();
     let bea = ktrlr_cloud_server::threads::Actor { account_id: bea.id, token: None };
     let anchor = ktrlr_cloud_proto::Anchor { start_line: 3, end_line: 3, quote: "Ship it on Friday.".into() };
-    let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: "Why Friday?".into(), agent: None };
+    let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: "Why Friday?".into(), agent: None, person: false };
     let thread = store.create_thread(&doc, &bea, &create, 1_000).unwrap();
 
     let inbox = conn.call("inbox.create", json!({"title": "Cloud"})).unwrap()["id"].as_str().unwrap().to_owned();
@@ -425,7 +425,9 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let comments = listed["reviews"][0]["comments"].as_array().unwrap();
     assert_eq!((comments.len(), comments[1]["cloud"]["agent"].as_str()), (2, Some("fix-dates")), "the reply is home at once: {listed}");
     let person = conn.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "text": "Thanks."})).unwrap();
-    assert_eq!(person.get("agent"), None, "a caller that is no session gets the token's name: {person}");
+    assert_eq!(person.get("agent"), None, "a caller that proved no session is the person: {person}");
+    let theirs = store.threads(&document, false).unwrap()[0].comments.last().unwrap().clone();
+    assert_eq!((theirs.body.as_str(), theirs.author.as_ref().unwrap().agent.as_deref()), ("Thanks.", None), "the web shows it as the person's, with no badge");
     assert_eq!(conn.call("cloud.pull_comments", json!({})).unwrap()["documents"][0]["new"], 0, "the hub's own replies are not news");
     assert_eq!(conn.call("inbox_item.list", json!({"inbox": inbox})).unwrap()["items"].as_array().unwrap().len(), 1, "nor do they post");
 

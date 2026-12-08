@@ -896,7 +896,7 @@ async fn create_thread(
 ) -> ApiResult<(StatusCode, Json<Thread>)> {
     let Json(body) = body?;
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
-    let actor = actor.badged(body.agent.as_deref())?;
+    let actor = actor.badged(body.agent.as_deref(), body.person)?;
     let store = state.store.clone();
     let now = state.now();
     let document_id = doc.document_id.clone();
@@ -914,7 +914,7 @@ async fn reply_thread(
 ) -> ApiResult<(StatusCode, Json<Comment>)> {
     let Json(body) = body?;
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
-    let actor = actor.badged(body.agent.as_deref())?;
+    let actor = actor.badged(body.agent.as_deref(), body.person)?;
     let store = state.store.clone();
     let now = state.now();
     let document_id = doc.document_id.clone();
@@ -932,7 +932,7 @@ async fn resolve_thread(
 ) -> ApiResult<Json<Thread>> {
     let Json(body) = body?;
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
-    let actor = actor.badged(body.agent.as_deref())?;
+    let actor = actor.badged(body.agent.as_deref(), body.person)?;
     let store = state.store.clone();
     let now = state.now();
     let document_id = doc.document_id.clone();

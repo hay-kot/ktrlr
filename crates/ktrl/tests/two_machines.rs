@@ -5614,7 +5614,7 @@ impl Cloud {
         let doc = store.owned_doc(&ada.id, document).unwrap().unwrap();
         let line = doc.content.lines().position(|l| l.contains(quote)).unwrap() as u32 + 1;
         let anchor = ktrlr_cloud_proto::Anchor { start_line: line, end_line: line, quote: quote.into() };
-        let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: body.into(), agent: None };
+        let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: body.into(), agent: None, person: false };
         let actor = ktrlr_cloud_server::threads::Actor { account_id: bea.id, token: None };
         store.create_thread(&doc, &actor, &create, 1_000).unwrap().id
     }

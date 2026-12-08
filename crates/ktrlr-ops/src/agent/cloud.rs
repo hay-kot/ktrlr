@@ -535,7 +535,7 @@ pub struct CloudReplyOut {
     pub thread: String,
     /// The reply's id on the server.
     pub comment: String,
-    /// The badge the web shows on the reply: the calling session's name. Absent for a caller that is no session.
+    /// The badge the web shows on the reply: the calling session's name. Absent for the person's own reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
@@ -550,7 +550,7 @@ impl Op for CloudReply {
         toolset: TOOLSET,
         summary: "Reply to a Ktrlr Cloud comment thread",
         guidance: "Posts the reply to the thread on the server as the hub's account, then pulls the document's threads again so drive.comments has it. \
-                   A session proved by KTRLR_TOKEN on the hub replies under its session name as the badge readers see; another caller gets the token's name. \
+                   A session proved by KTRLR_TOKEN on the hub replies under its session name as the badge readers see; any other caller, such as the app or ktrl in the person's own shell, replies as the person with no badge. \
                    Needs `ktrl cloud login` first.",
     };
     type In = CloudReplyIn;

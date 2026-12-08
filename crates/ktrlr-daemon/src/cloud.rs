@@ -20,7 +20,7 @@ use reviews::{CloudAnchor, CloudCommentIn, CloudNews, CloudThreadIn, CloudThread
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::cloud_client::{CallError, Client};
+use crate::cloud_client::{CallError, Client, Writer};
 use crate::cloud_uploads::Upload;
 use crate::config::{self, CloudConfig};
 use crate::{Caller, Inner, Router, lock};
@@ -321,11 +321,15 @@ pub(crate) fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
     Ok(CloudPullCommentsOut { url: base, documents })
 }
 
-/// The badge a write goes under: the name of the session `KTRLR_TOKEN` proved on this machine. Anyone else writes under the
-/// token's name, which the server fills in.
-fn badge(inner: &Inner, caller: Option<&Caller>) -> Option<String> {
-    let caller = caller.filter(|c| c.verified && c.foreign_machine.is_none())?;
-    crate::agent_sessions::resolve(&inner.state(), &caller.id).ok().map(|session| session.name)
+/// Whose write it is. A session `KTRLR_TOKEN` proved on this machine writes under its name as the badge. A caller that
+/// proved no session is the person: the app, or ktrl in their own shell. A proved session this machine cannot name
+/// writes under the token's name, so it never passes for the person.
+fn writer(inner: &Inner, caller: Option<&Caller>) -> Writer {
+    let Some(caller) = caller.filter(|c| c.verified) else { return Writer::Person };
+    if caller.foreign_machine.is_some() {
+        return Writer::Token;
+    }
+    crate::agent_sessions::resolve(&inner.state(), &caller.id).map_or(Writer::Token, |session| Writer::Agent(session.name))
 }
 
 /// Pulls the document again after a write, so drive.comments has it at once. A failed pull leaves it for the next one.
@@ -340,10 +344,11 @@ fn reply(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudReplyIn) -> Re
     let (base, token) = ready(inner)?;
     let upload = uploaded(inner, &base, input.project.trim(), input.path.trim())?;
     let client = Client::new(&base, &token);
-    let agent = badge(inner, caller);
+    let writer = writer(inner, caller);
     let thread = input.thread.trim();
-    let comment = client.reply(&upload.document, thread, input.text.trim(), agent.as_deref()).map_err(|e| e.into_rpc("; nothing was posted"))?;
+    let comment = client.reply(&upload.document, thread, input.text.trim(), &writer).map_err(|e| e.into_rpc("; nothing was posted"))?;
     pull_after(inner, caller, &client, &upload);
+    let agent = comment.author.and_then(|a| a.agent);
     Ok(CloudReplyOut { machine: upload.machine.clone(), project: project_id(&upload), path: upload.path, document: upload.document, thread: thread.to_owned(), comment: comment.id, agent })
 }
 
@@ -351,7 +356,7 @@ fn resolve(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudResolveIn) -
     let (base, token) = ready(inner)?;
     let upload = uploaded(inner, &base, input.project.trim(), input.path.trim())?;
     let client = Client::new(&base, &token);
-    let thread = client.resolve(&upload.document, input.thread.trim(), !input.reopen, badge(inner, caller).as_deref()).map_err(|e| e.into_rpc("; the thread did not change"))?;
+    let thread = client.resolve(&upload.document, input.thread.trim(), !input.reopen, &writer(inner, caller)).map_err(|e| e.into_rpc("; the thread did not change"))?;
     pull_after(inner, caller, &client, &upload);
     Ok(CloudResolveOut { machine: upload.machine.clone(), project: project_id(&upload), path: upload.path, document: upload.document, thread: thread.id, resolved: thread.resolved_at.is_some() })
 }

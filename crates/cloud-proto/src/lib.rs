@@ -304,6 +304,10 @@ pub struct ThreadCreate {
     /// A signed-in person may not set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// With a push token: write as the token's account with no badge, as its browser does. The hub sets it for the
+    /// person's own calls, so a reply from the app is theirs, not an agent's. Not with `agent`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 /// `POST .../threads/{id}/comments` and `PATCH .../comments/{id}`. An edit keeps the comment's badge and ignores `agent`.
@@ -314,6 +318,10 @@ pub struct CommentBody {
     /// A signed-in person may not set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// With a push token: write as the token's account with no badge, as its browser does. The hub sets it for the
+    /// person's own calls, so a reply from the app is theirs, not an agent's. Not with `agent`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 /// `PATCH .../threads/{id}`: resolve or reopen. The document's owner and the thread's author may.
@@ -324,6 +332,10 @@ pub struct ThreadUpdate {
     /// A signed-in person may not set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// With a push token: write as the token's account with no badge, as its browser does. The hub sets it for the
+    /// person's own calls, so a reply from the app is theirs, not an agent's. Not with `agent`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 /// `GET /api/v1/search?q=<words>&limit=<n>`: the caller's documents whose title, path or text hold every word, best
