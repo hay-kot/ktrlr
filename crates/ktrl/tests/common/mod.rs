@@ -298,8 +298,19 @@ impl Scratch {
         listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).and_then(|m| m["link"].as_str()).unwrap_or("").to_owned()
     }
 
+    /// Waits until machine `name`'s link is `state`. A timeout names the row as last seen, with its error, so a link that kept
+    /// failing says why.
     pub fn wait_for_link(&self, name: &str, state: &str) {
-        wait_for(&format!("{name} to be {state}"), || self.link_state(name) == state);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let listed = self.json(&["machine", "list"]);
+            let row = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).cloned().unwrap_or_default();
+            if row["link"] == state {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {name} to be {state}; last seen: {row}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 

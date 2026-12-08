@@ -2394,7 +2394,9 @@ fn agent_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config()
     wait_until("the outside workspace to list", || workspace_ids(&mut conn).contains(&external_id.to_owned()));
 
     std::fs::write(h.paths.config_home.join("plugins.json"), json!({"plugins": {"gtm": {"enabled": true}}, "overrides": {"gtm:gtm": {"command": "codex"}}}).to_string()).unwrap();
-    wait_until("this machine's command override to apply", || conn.call("workspace.show", json!({"workspace": external_id})).unwrap()["command"] == "codex");
+    // The write above is not atomic: a reload that reads the file empty switches gtm back to its default for a moment, so its
+    // workspace is briefly not there.
+    wait_until("this machine's command override to apply", || conn.call("workspace.show", json!({"workspace": external_id})).is_ok_and(|shown| shown["command"] == "codex"));
 }
 
 #[test]
@@ -4659,7 +4661,8 @@ fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
 /// Installs a `gh` that answers only the call the daemon makes for `host`: `pr view <branch> --json ...` with GH_HOST set for a host other than github.com.
 /// A `gh` that answers a batched pull request lookup on `host` (None: no `--hostname`, so github.com): each alias `p<i>` gets the
 /// pull request `node` when its branch is `branch`, else none. It logs one line per call to `gh-pr-calls.log`, with the number of
-/// branches the call asks for, and fails, printing nothing, while `gh-fail` exists.
+/// branches the call asks for, and fails, printing nothing, while `gh-fail` exists. It reads `gh-fail` before it logs, so a test that
+/// waits for a logged call and then changes `gh-fail` reaches the next call.
 fn fake_gh(h: &Harness, branch: &str, host: Option<&str>, node: &str) {
     let host_check = match host {
         Some(host) => format!(r#"case "$*" in *"--hostname {host} "*) ;; *) exit 1;; esac"#),
@@ -4671,8 +4674,10 @@ d=$(dirname "$0")
 [ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
 [ "$1 $2 $3" = "api -i graphql" ] || exit 1
 {host_check}
+failing=0
+[ -f "$d/gh-fail" ] && failing=1
 echo "call $(printf '%s\n' "$@" | grep -c '^b[0-9]*=')" >> "$d/gh-pr-calls.log"
-[ -f "$d/gh-fail" ] && {{ echo 'error connecting to api.github.com' >&2; exit 1; }}
+[ "$failing" = 1 ] && {{ echo 'error connecting to api.github.com' >&2; exit 1; }}
 printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Limit: 5000\r\n\r\n{{"data":{{'
 sep=""
 for arg in "$@"; do
@@ -5345,7 +5350,30 @@ fn search_data(nodes: Vec<Value>) -> String {
 /// there. A search exits with the code in `gh-exit`, if any.
 fn fake_search_gh(h: &Harness, answer: &str) {
     let path = h.paths.data_home.join("fake-gh");
-    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *latestReviews*) echo detail >> \"$d/gh-calls.log\"; cat \"$d/gh-detail.json\"; exit 0;; esac\ncase \"$*\" in *issueOrPullRequest*) echo lookup >> \"$d/gh-calls.log\"; if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\necho search >> \"$d/gh-calls.log\"\n[ -f \"$d/gh-head\" ] && cat \"$d/gh-head\"\ncat \"$d/gh-answer.json\"\nexit $(cat \"$d/gh-exit\" 2>/dev/null || echo 0)\n";
+    // Both logs are written after every input file is read: a test that waits for a logged call and then changes an input must
+    // reach the next call, never this one.
+    let script = r#"#!/bin/sh
+d=$(dirname "$0")
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 9
+out=$(mktemp)
+kind=""
+answer() {
+  if [ -f "$d/gh-fail" ]; then echo 'HTTP 401: Bad credentials' >&2; return 1; fi
+  case "$*" in *latestReviews*) kind=detail; cat "$d/gh-detail.json"; return 0;; esac
+  case "$*" in *issueOrPullRequest*) kind=lookup; if [ -f "$d/gh-lookup.json" ]; then cat "$d/gh-lookup.json"; else echo '{"data":{}}'; fi; return 0;; esac
+  kind=search
+  [ -f "$d/gh-head" ] && cat "$d/gh-head"
+  cat "$d/gh-answer.json"
+  return $(cat "$d/gh-exit" 2>/dev/null || echo 0)
+}
+answer "$@" > "$out"
+code=$?
+echo "$*" >> "$d/gh-args.log"
+[ -n "$kind" ] && echo "$kind" >> "$d/gh-calls.log"
+cat "$out"
+rm -f "$out"
+exit $code
+"#;
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     set_search_answer(h, answer);
@@ -7941,7 +7969,10 @@ fn exec_workflow(h: &Harness, command: &str, timeout: &str, inbox: &str) -> Stri
     )
 }
 
-const EXEC_LISTING: &str = "echo run >> \"$LIST_DIR/exec-runs.log\"; cat \"$LIST_DIR/list.json\"";
+/// Logs the run after it read the listing: `refresh_exec` returns once a run is logged, and a listing set after that must reach the
+/// next poll, never one still running. Logged first, a poll could read a listing the test set after it returned, and a start
+/// node's first poll only records the ids it sees.
+const EXEC_LISTING: &str = "cat \"$LIST_DIR/list.json\"; echo run >> \"$LIST_DIR/exec-runs.log\"";
 
 fn exec_runs(h: &Harness) -> usize {
     std::fs::read_to_string(h.paths.data_home.join("exec-runs.log")).map_or(0, |log| log.lines().count())
@@ -8621,8 +8652,9 @@ fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
     assert_eq!(ids(&mut conn, json!({})).len(), 2, "the owner sees both");
 
     std::fs::write(&file, json!({"user": "hayden-home"}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
-    assert_eq!(conn.call("user.show", json!({})).unwrap()["user"], "hayden-home", "applied without a restart");
+    // user.set wrote the file too, and the watcher's event for that write can come after this edit: take events until one
+    // carries the edit.
+    sub.event_until(|kind, _| kind == "config.changed" && conn.call("user.show", json!({})).unwrap()["user"] == "hayden-home");
     assert_eq!(ids(&mut conn, json!({})), [shared["id"].as_str().unwrap()], "another user's private memory is left out");
     assert_eq!(ids(&mut conn, json!({"include_private": true})).len(), 2);
     let recalled = conn.call("memory.recall", json!({"repo": "acme/app"})).unwrap();
