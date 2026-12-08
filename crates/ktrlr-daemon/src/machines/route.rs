@@ -423,6 +423,8 @@ pub(super) fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) ->
     params["machine"] = json!(LOCAL);
     let wait = match method {
         "repo.commit" => crate::repo_changes::COMMIT_TIMEOUT,
+        // A fetch from a slow source runs longer than the link's deadline; the machine bounds it with its own git limits.
+        "plugin.install" | "plugin.update" | "plugin_source.trust" | "plugin.catalog" | "plugin.versions" => ::plugins::fetch::OP_LIMIT,
         "terminal.hc" => hc_wait(&params),
         _ => Duration::ZERO,
     };

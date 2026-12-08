@@ -11,7 +11,7 @@ name = "plugins"
 path = "src/lib.rs"
 
 [dependencies]
-ktrlr-spawn = { path = "../spawn" }
+ktrlr-gitdiff = { path = "../gitdiff" }
 semver = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }

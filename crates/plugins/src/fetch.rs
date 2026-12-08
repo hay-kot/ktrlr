@@ -8,13 +8,24 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use gitdiff::{Git, GitError};
 
 use sha2::{Digest, Sha256};
 
 use crate::index::{self, Entry, Parsed};
 use crate::{INDEX_FILE, Index};
+
+/// How long one git call may run. A source that is slow or does not answer fails with git's purpose named, instead of holding the
+/// daemon's call open.
+pub const GIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long a fetching op (install, update, trust, catalog, versions) may take on its machine: at most four network calls (the tag
+/// list, a blob-less fetch, the plain fetch it falls back to, and the blobs a sparse checkout reads), plus the local work. The hub
+/// waits this much more for the machine's answer.
+pub const OP_LIMIT: Duration = Duration::from_secs(GIT_LIMIT.as_secs() * 4 + 30);
 
 /// What the spec asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,15 +426,21 @@ fn show_index(tmp: &Path, source: &str) -> Result<String, String> {
         .map_err(|e| format!("{source} has no {INDEX_FILE}, so it is not a plugin collection ({e})"))
 }
 
-/// Runs git and returns stdout. Output goes through `spawn` because the daemon forbids a raw `.output()`.
+/// Runs git within `GIT_LIMIT` and returns stdout.
 fn git(dir: Option<&Path>, args: &[&str], purpose: &str) -> Result<String, String> {
-    let mut command = Command::new("git");
-    command.args(args).env("GIT_TERMINAL_PROMPT", "0").env("GIT_ASKPASS", "").stdin(Stdio::null());
+    git_within(dir, args, purpose, GIT_LIMIT)
+}
+
+fn git_within(dir: Option<&Path>, args: &[&str], purpose: &str, limit: Duration) -> Result<String, String> {
+    let mut command = Git::new().env("GIT_ASKPASS", "").timeout(limit);
     if let Some(dir) = dir {
-        command.current_dir(dir);
+        command = command.dir(dir);
     }
-    let output = spawn::output(&mut command).map_err(|e| format!("cannot run git to {purpose}: {e}"))?;
-    if output.status.success() {
+    let output = command.run(args).map_err(|e| match e {
+        GitError::Timeout => format!("git took more than {} s to {purpose}; the source is slow or does not answer", limit.as_secs_f32()),
+        e => format!("cannot run git to {purpose}: {e}"),
+    })?;
+    if output.success {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -518,6 +535,17 @@ mod tests {
 
     fn home() -> PathBuf {
         PathBuf::from("/home/me")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_source_that_does_not_answer_fails_at_the_limit_and_says_why() {
+        let started = std::time::Instant::now();
+        let silent = ["-c", "protocol.ext.allow=always", "ls-remote", "ext::sh -c sleep% 30"];
+        let error = git_within(None, &silent, "list the tags of x", Duration::from_millis(300)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(error, "git took more than 0.3 s to list the tags of x; the source is slow or does not answer");
+        assert!(OP_LIMIT >= GIT_LIMIT * 4, "a fetching op runs up to four network calls");
     }
 
     #[test]

@@ -4832,7 +4832,7 @@ dependencies = [
 name = "ktrlr-plugins"
 version = "0.1.0"
 dependencies = [
- "ktrlr-spawn",
+ "ktrlr-gitdiff",
  "semver",
  "serde",
  "serde_json",

@@ -6103,6 +6103,29 @@ fn two_machines_plugin_install() {
     assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
 }
 
+/// A fetch outlives the link's change deadline: the hub waits the fetch's own limit for install and trust, so a slow source is not a
+/// lost reply. Writes that do not fetch keep the short deadline.
+#[test]
+fn two_machines_plugin_install_outlives_the_change_deadline() {
+    let g = Graveyard::new();
+    let local = &g.f.machines.local;
+    g.f.machines.link(json!({"change_ms": 1}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let quick = local.run(&["plugin", "disable", "same", "--machine", REMOTE]);
+        if stderr(&quick).contains("did not answer") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the 1 ms change deadline never applied: {}", stderr(&quick));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let asked = local.json(&["plugin", "install", &format!("graveyard@{}:0.1.0", g.url), "--machine", REMOTE]);
+    assert_eq!(asked["needs_trust"]["collection"], "hay-kot", "{asked}");
+    let trusted = local.json(&["plugin", "source", "trust", &g.url, "--machine", REMOTE]);
+    assert_eq!((trusted["installed"][0]["name"].as_str(), trusted["failed"].clone()), (Some("graveyard"), json!([])), "{trusted}");
+    assert!(g.remote_copy().join("workflows/sweep.yaml").is_file());
+}
+
 #[test]
 fn two_machines_plugin_source_trust() {
     let g = Graveyard::new();
