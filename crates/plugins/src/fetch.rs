@@ -184,6 +184,18 @@ pub fn versions(location: &Location, plugin: &str) -> Result<Vec<String>, String
     Ok(found)
 }
 
+/// The commit the source's default branch is at now, without fetching it: None for a folder, which is read as it is.
+pub fn head_commit(location: &Location) -> Result<Option<String>, String> {
+    let Location::Git(url) = location else { return Ok(None) };
+    let out = git(None, &["ls-remote", url, "HEAD"], &format!("read the default branch of {url}"))?;
+    Ok(out.split_whitespace().next().map(str::to_owned))
+}
+
+/// Whether version `a` comes after `b`, by semver precedence.
+pub fn is_newer(a: &str, b: &str) -> bool {
+    compare_versions(a, b) == std::cmp::Ordering::Greater
+}
+
 fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let split = |v: &str| -> ([u64; 3], Option<String>) {

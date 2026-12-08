@@ -4684,6 +4684,12 @@ use as a release.
   replaces them). Switches, inputs, secrets, bindings, state and run folders stay, so
   ended chats resume. `ktrl plugin pin <id> [--on false]` pins a plugin to what it has
   or lets it follow the default branch again; nothing is fetched.
+  `ktrl plugin check_updates [--machine box]` asks each installed plugin's source on that
+  machine what an update would fetch (the newest tag when pinned, the default branch's
+  commit or the folder's content otherwise; a ref pin is not checked) and answers
+  `available` and `failed`. The daemon also checks a minute after it starts and every
+  6 hours. A find shows on the row as `installed.update` (`version` or `commit`), and in
+  Settings > All plugins as "0.2.0 available" with a Check for updates button.
   `ktrl plugin remove <id> [--stop] [--purge] [--machine box]` deletes the copy and its
   switches, inputs and secrets, and keeps inboxes, items, runs and Drive folders.
   `--purge` also deletes `plugin-state/<id>`. The id then shows under `removed` in

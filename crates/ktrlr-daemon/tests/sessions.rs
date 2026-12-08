@@ -10602,6 +10602,11 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     let offered: Vec<(Value, Value, bool)> = catalog["plugins"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["installed"].clone(), p["problem"].is_string())).collect();
     assert_eq!(offered, [(json!("graveyard"), json!("graveyard"), false), (json!("elsewhere"), Value::Null, true)], "{catalog}");
 
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["update"], Value::Null, "no check has run yet");
+    let checked = conn.call("plugin.check_updates", json!({})).unwrap();
+    assert_eq!((checked["checked"].clone(), checked["available"].clone(), checked["failed"].clone()), (json!(["graveyard"]), json!([{"plugin": "graveyard", "version": "0.2.0"}]), json!([])), "a pinned plugin is behind its newest tag: {checked}");
+    assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["update"], json!({"version": "0.2.0"}), "the find is on the row");
+
     assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["live_chats"], json!([chat]));
     let live = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap_err();
     assert!(live["message"].as_str().unwrap().contains("live chats") && live["message"].as_str().unwrap().contains(&chat), "{live}");
@@ -10613,6 +10618,7 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert_eq!(std::fs::read_to_string(copy.join("workflows/sweep.yaml")).unwrap(), SWEEP);
     assert!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap().contains("second edition"));
     assert!(run.join("CLAUDE.md").is_file(), "the run folder stays across an update");
+    assert_eq!(updated["plugin"]["installed"]["update"], Value::Null, "a find about the old copy says nothing about the new one: {updated}");
     assert_eq!(updated["plugin"]["installed"]["live_chats"], json!([]), "{updated}");
 
     let back = conn.call("plugin.update", json!({"plugin": "graveyard", "version": "0.1.0"})).unwrap();
@@ -10621,6 +10627,8 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert_eq!(unpinned["installed"]["pinned"], false);
     let followed = conn.call("plugin.update", json!({"plugin": "graveyard"})).unwrap();
     assert_eq!((followed["to"].as_str(), followed["plugin"]["installed"]["git_ref"].clone()), (Some("0.2.0"), Value::Null), "an unpinned plugin follows the default branch: {followed}");
+    let checked = conn.call("plugin.check_updates", json!({})).unwrap();
+    assert_eq!((checked["available"].clone(), checked["failed"].clone()), (json!([]), json!([])), "a copy of the default branch is current: {checked}");
 
     let removed = conn.call("plugin.remove", json!({"plugin": "graveyard", "purge": true})).unwrap();
     assert_eq!((removed["plugin"].as_str(), removed["purged"].as_bool()), (Some("graveyard"), Some(true)));

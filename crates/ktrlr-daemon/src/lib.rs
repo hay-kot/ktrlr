@@ -53,6 +53,7 @@ mod plugin_index;
 mod plugin_migrate;
 mod plugin_mods;
 mod plugin_pieces;
+mod plugin_updates;
 mod plugins;
 mod plugin_installs;
 mod plugin_move;
@@ -136,6 +137,7 @@ pub fn all_handlers(router: &mut Router) {
     plugin_secrets::handlers(router);
     plugin_move::handlers(router);
     plugin_installs::handlers(router);
+    plugin_updates::handlers(router);
     plugin_bindings::handlers(router);
     plugin_mods::handlers(router);
     cloud::handlers(router);
@@ -422,6 +424,7 @@ impl Daemon {
         machines::start_manager(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);
+        plugin_updates::start(&inner);
         // Before the loader's first read, so moved workspaces list under their new keys with their chats from the start.
         plugin_migrate::run(&inner);
         agent_workspaces::start(&inner);

@@ -1080,6 +1080,39 @@ test("Browse sources installs on this computer by default, refuses quietly on an
   }
 });
 
+test("updates available show on the Installed row, the plugin page and its source, and Check for updates asks every reachable machine", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }, { name: "far", state: "error", error: "timed out" }];
+  const behind = installedRow({ machine: "box", installed: { ...installedRow().installed, update: { version: "0.2.0" } } });
+  pluginLists([installedRow(), behind], [], machines);
+  const source = { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: true, pending: [], waiting: [], installed: ["graveyard"], removed: [] };
+  daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [source], machines } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    const section = view.pluginsSection({}, plainCx);
+    expect(texts(control(section, "st-plugin-avail-graveyard")!)).toEqual(["0.2.0 available"]);
+    expect(texts(control(section, "st-psrc-avail-github.com/hay-kot/plugins")!)).toEqual(["Updates available: graveyard 0.2.0 on box."]);
+    view.pluginMachine.graveyard = "box";
+    expect(texts(pageOf(view.pluginPage({}, "graveyard", plainCx)))).toContain("0.2.0 available");
+    view.pluginMachine.graveyard = "local";
+    expect(control(pageOf(view.pluginPage({}, "graveyard", plainCx)), "st-plugin-avail-local-graveyard"), "this computer's copy is current").toBeUndefined();
+
+    daemonAnswers["plugin.check_updates"] = { ok: true, result: { machine: "box", checked: ["graveyard"], available: [], failed: [{ plugin: "graveyard", error: "git ls-remote timed out" }] } };
+    control(section, "st-pinst-check")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls.filter(([m]) => m === "plugin.check_updates"), "every reachable machine, not the one that is down").toEqual([["plugin.check_updates", { machine: "local" }], ["plugin.check_updates", { machine: "box" }]]);
+    expect(disk.toasts.at(-1)?.title).toBe("Couldn't check every plugin");
+    expect(daemonCalls.filter(([m]) => m === "plugin.list").length, "then the lists are read again").toBeGreaterThan(1);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
 test("an installed plugin shows its source, updates at once without live chats, and asks before it stops chats or removes", async () => {
   daemonCalls.length = 0;
   resetDisk(null);

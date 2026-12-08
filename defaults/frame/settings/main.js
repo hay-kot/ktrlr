@@ -264,6 +264,7 @@ export default class Settings extends View {
     this.browseField.on("focus", (_e, cx) => { this.browseFocused = true; cx.notify(); });
     this.browseField.on("blur", (_e, cx) => { this.browseFocused = false; cx.notify(); });
     this.browseField.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
+    this.updatesChecking = false; // Check for updates is waiting on the machines
     this.collectionAdd = null; // the Add collection form while open: { machine, busy, error }
     this.collectionField = InputState.new({ placeholder: "Folder with a ktrlr-plugins.yaml, such as ~/plugins" });
     this.collectionField.on("focus", (_e, cx) => { this.collectionFocused = true; cx.notify(); });
@@ -1272,8 +1273,10 @@ export default class Settings extends View {
 
   // An installed copy's source, and the question its Update or Remove asks before it acts.
   installedAbout(t, row) {
+    const update = row.installed.update;
     return v_flex().gap(2)
       .child(div().id(`st-plugin-from-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).child(this.installedFrom(row.installed)))
+      .when(Boolean(update), (el) => el.child(h_flex().pt(2).child(Chip.new(`st-plugin-avail-${row.machine}-${row.name}`, { label: this.updateText(update), tone: "accent" }))))
       .when(Boolean(this.confirming(row)), (el) => el.child(div().id(`st-plugin-ask-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground).child(this.confirmText(row))));
   }
 
@@ -1283,6 +1286,31 @@ export default class Settings extends View {
     const at = from.git_ref ?? (from.commit ? from.commit.slice(0, 7) : null);
     const follows = from.pinned ? `pinned at ${at ?? "its version"}` : "follows the default branch";
     return `From ${from.source} · ${follows}`;
+  }
+
+  // What plugin.update would bring, from the machine's last update check.
+  updateText(update) {
+    if (update.version) return `${update.version} available`;
+    if (update.commit) return `Commit ${update.commit.slice(0, 7)} available`;
+    return "Newer copy available";
+  }
+
+  // Asks every reachable machine to check its installed plugins' sources now; the finds come back on the rows.
+  checkUpdates(data, cx) {
+    if (this.updatesChecking) return;
+    const machines = data.machines.filter((m) => m.state === "connected").map((m) => m.name);
+    this.updatesChecking = true;
+    cx.notify();
+    cx.spawn(async () => {
+      const answers = await Promise.all(machines.map((machine) => daemonCall("plugin.check_updates", { machine }).then((answer) => [machine, answer])));
+      this.updatesChecking = false;
+      const problems = answers.flatMap(([machine, answer]) => answer.ok
+        ? (answer.result.failed ?? []).map((f) => `${f.plugin} on ${this.machineInText(machine)}: ${f.error}`)
+        : [`${this.machineInText(machine)}: ${answer.error?.message || "The daemon didn't answer."}`]);
+      if (problems.length) notify({ title: "Couldn't check every plugin", body: problems.join("\n"), level: "needs" });
+      this.loadPlugins(cx);
+      cx.notify();
+    });
   }
 
   chatCount(n) {
@@ -1857,9 +1885,14 @@ export default class Settings extends View {
   pluginLink(t, entry, machines, down) {
     const first = entry.rows.find((r) => r.machine === "local") ?? entry.rows[0];
     const about = [first.description, first.version].filter(Boolean).join(" · ");
+    const behind = entry.rows.filter((r) => r.installed?.update);
+    const update = behind.length === 0 ? null
+      : Chip.new(`st-plugin-avail-${entry.id}`, { label: this.updateText(behind[0].installed.update), tone: "accent" });
+    const where = machines.length > 1 && behind.length ? `On ${behind.map((r) => this.machineInText(r.machine)).join(", ")}` : null;
     return div().id(`st-plugin-open-${entry.id}`).w_full().cursor_pointer().hover((st) => st.bg(t.row_step))
       .on_click((_e, cx) => this.open(`plugin:${entry.id}`, cx))
-      .child(this.row(t, this.pluginName(t, entry.id), about || null, h_flex().items_center().gap(4)
+      .child(this.row(t, this.pluginName(t, entry.id), about || null, h_flex().items_center().gap(8)
+        .when(update !== null, (el) => el.child(div().id(`st-plugin-avail-slot-${entry.id}`).flex_none().when(Boolean(where), (d) => d.tooltip(where)).child(update)))
         .child(this.machineDots(t, entry, machines, down))
         .child(svg("icons/ui/chevron-right.svg").size(14).text_color(t.dim))));
   }
@@ -1886,8 +1919,12 @@ export default class Settings extends View {
       ...(g.plugins.length ? g.plugins.map((e) => this.pluginLink(t, e, machines, down))
         : [div().id(`${g.id}-empty`).w_full().px(SETTING.padX).py(SETTING.padY).text_size(TEXT.body).text_color(t.dim).child("No plugins in this collection.")]),
     ]);
+    const anyInstalled = installed.length > 0;
+    const check = this.button(t, "st-pinst-check", this.updatesChecking ? "Checking..." : "Check for updates", (_e, cx) => this.checkUpdates(data, cx), this.updatesChecking || !anyInstalled);
     return v_flex().id("st-pblock-installed").w_full()
-      .child(this.heading(t, "Installed"))
+      .child(h_flex().w_full().items_center().justify_between()
+        .child(this.heading(t, "Installed"))
+        .child(div().id("st-pinst-check-slot").pb(8).when(!anyInstalled, (el) => el.tooltip("No installed plugins to check. Collections change by their own folders.")).child(check)))
       .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted)
         .child(machines.length > 1 ? "One row per plugin. The dots are machines: on, off (a ring) and a problem." : "One row per plugin; each opens its page."))
       .child(rows.length ? this.card(t, rows) : div().px(2).text_size(TEXT.body).text_color(t.dim).child("No plugins yet."));
@@ -1927,9 +1964,12 @@ export default class Settings extends View {
       ...[...sources].map(([key, list]) => {
         const trusted = list.filter((s) => s.trusted).map((s) => this.machineInText(s.machine));
         const installedFrom = [...new Set(list.flatMap((s) => s.installed ?? []))];
+        const behind = (data.plugins ?? []).filter((p) => p.installed?.update && list.some((s) => s.machine === p.machine && s.source === p.installed.source))
+          .map((p) => `${p.name} ${this.updateText(p.installed.update).replace(/ available$/, "")}${named ? ` on ${this.machineInText(p.machine)}` : ""}`);
         const about = v_flex().gap(2).child(line(list[0].source, true))
           .child(line(trusted.length ? `Trusted on ${trusted.join(", ")}.` : "Not trusted on any machine."))
-          .when(installedFrom.length > 0, (el) => el.child(line(`Installed from it: ${installedFrom.join(", ")}.`)));
+          .when(installedFrom.length > 0, (el) => el.child(line(`Installed from it: ${installedFrom.join(", ")}.`)))
+          .when(behind.length > 0, (el) => el.child(div().id(`st-psrc-avail-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground).child(`Updates available: ${behind.join(", ")}.`)));
         const browse = this.button(t, `st-psrc-browse-${key}`, "Browse", (_e, cx) => this.openBrowse(list[0].machine, list[0].source, cx));
         return div().id(`st-psrc-s-${key}`).w_full().child(this.row(t, list[0].name || list[0].source, about, browse));
       }),

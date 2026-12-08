@@ -313,6 +313,7 @@ impl Catalog {
                 info::<agent::plugin_installs::PluginRemove>(),
                 info::<agent::plugin_installs::PluginCatalog>(),
                 info::<agent::plugin_installs::PluginVersions>(),
+                info::<agent::plugin_installs::PluginCheckUpdates>(),
                 info::<agent::plugin_installs::PluginSourceList>(),
                 info::<agent::plugin_installs::PluginSourceTrust>(),
                 info::<agent::plugin_installs::PluginSourceUntrust>(),

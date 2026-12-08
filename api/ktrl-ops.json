@@ -20384,6 +20384,26 @@
       "name": "plugin.add",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -20421,6 +20441,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -20717,6 +20748,106 @@
       "toolset": "plugins"
     },
     {
+      "effect": "read",
+      "guidance": "Asks each installed plugin's source, on the machine, whether `plugin.update` would fetch something newer: the newest tag for a pinned plugin, the default branch's commit for one that follows it, the folder's content for a folder source. A plugin pinned to a ref is not checked. The answer also lands on the plugin rows as `installed.update`, and `plugin.changed` says so. The daemon checks by itself a minute after it starts and every 6 hours. Nothing is installed or written.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose installed plugins to check. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "CheckUpdatesIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.check_updates",
+      "output_schema": {
+        "$defs": {
+          "CheckFailure": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin",
+              "error"
+            ],
+            "type": "object"
+          },
+          "UpdateRow": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "plugin"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "available": {
+            "description": "The ones with a newer copy in their source.",
+            "items": {
+              "$ref": "#/$defs/UpdateRow"
+            },
+            "type": "array"
+          },
+          "checked": {
+            "description": "The installed plugins it checked, by id.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failed": {
+            "description": "The ones whose source did not answer, with why.",
+            "items": {
+              "$ref": "#/$defs/CheckFailure"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "checked",
+          "available",
+          "failed"
+        ],
+        "title": "CheckUpdatesOut",
+        "type": "object"
+      },
+      "summary": "Check the sources of a machine's installed plugins for newer copies",
+      "toolset": "plugins"
+    },
+    {
       "effect": "write",
       "guidance": "Writes the file into the plugin's workflows/ with the same rewrites as plugin.move, and leaves the original and its state as they are. The copy starts switched off on every machine, so it does not deliver the original's items a second time: switch it on with plugin_job.set when the original is off. A workspace copy takes its authored files, not the generated agent files or docs/, and its schedules start off.",
       "input_schema": {
@@ -20882,6 +21013,26 @@
       "name": "plugin.disable",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -20919,6 +21070,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -21126,6 +21288,26 @@
       "name": "plugin.enable",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -21163,6 +21345,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -21412,6 +21605,26 @@
             ],
             "type": "object"
           },
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -21449,6 +21662,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -21785,6 +22009,26 @@
       "name": "plugin.list",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -21822,6 +22066,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -22363,6 +22618,26 @@
       "name": "plugin.new",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -22400,6 +22675,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -22723,6 +23009,26 @@
       "name": "plugin.pin",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -22760,6 +23066,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -23035,6 +23352,26 @@
       "name": "plugin.show",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -23072,6 +23409,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -23304,6 +23652,26 @@
       "name": "plugin.update",
       "output_schema": {
         "$defs": {
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "InstalledFrom": {
             "properties": {
               "commit": {
@@ -23341,6 +23709,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [
@@ -25710,6 +26089,26 @@
             ],
             "type": "object"
           },
+          "AvailableUpdate": {
+            "description": "A newer copy of an installed plugin in its source.",
+            "properties": {
+              "commit": {
+                "description": "The default branch's commit, for a plugin that follows it, when it differs from the installed one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The newest `<plugin>-v<semver>` tag, for a pinned plugin.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "FailedInstall": {
             "description": "An install a trust released that did not go through.",
             "properties": {
@@ -25764,6 +26163,17 @@
               "source": {
                 "description": "The source: a git URL, or a folder on the plugin's machine.",
                 "type": "string"
+              },
+              "update": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AvailableUpdate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after\nthe daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came."
               }
             },
             "required": [

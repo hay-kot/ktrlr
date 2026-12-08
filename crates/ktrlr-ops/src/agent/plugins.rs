@@ -139,6 +139,21 @@ pub struct InstalledFrom {
     /// Its chats live on the machine now, as `<machine>/<session>`. Update and remove refuse while any runs, unless asked to stop them.
     #[serde(default)]
     pub live_chats: Vec<String>,
+    /// What `ktrl plugin update` would fetch, from the machine's last update check (`plugin.check_updates`, also run a minute after
+    /// the daemon starts and every 6 hours). None when the check found nothing newer, or no check has run since this copy came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<AvailableUpdate>,
+}
+
+/// A newer copy of an installed plugin in its source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AvailableUpdate {
+    /// The newest `<plugin>-v<semver>` tag, for a pinned plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The default branch's commit, for a plugin that follows it, when it differs from the installed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

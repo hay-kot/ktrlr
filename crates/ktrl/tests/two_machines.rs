@@ -6356,6 +6356,19 @@ fn two_machines_plugin_versions() {
 }
 
 #[test]
+fn two_machines_plugin_check_updates() {
+    let g = Graveyard::new();
+    g.on_box("0.1.0");
+    let local = &g.f.machines.local;
+    let checked = local.json(&["plugin", "check_updates", "--machine", REMOTE]);
+    assert_eq!((checked["machine"].as_str(), checked["available"].clone()), (Some(REMOTE), json!([{"plugin": "graveyard", "version": "0.2.0"}])), "{checked}");
+    let row = local.json(&["plugin", "list", "--machine", REMOTE])["plugins"].as_array().unwrap().iter().find(|p| p["name"] == "graveyard").unwrap().clone();
+    assert_eq!((row["machine"].as_str(), row["installed"]["update"].clone()), (Some(REMOTE), json!({"version": "0.2.0"})), "box's row carries box's find: {row}");
+    let here = local.json(&["plugin", "check_updates"]);
+    assert_eq!((here["checked"].clone(), here["available"].clone()), (json!([]), json!([])), "this computer installed nothing: {here}");
+}
+
+#[test]
 fn two_machines_plugin_update() {
     let g = Graveyard::new();
     g.on_box("0.1.0");

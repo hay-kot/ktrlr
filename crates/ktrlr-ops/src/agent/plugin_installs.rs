@@ -7,7 +7,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::plugins::PluginRow;
+use crate::agent::plugins::{AvailableUpdate, PluginRow};
 use crate::core::machines::{LOCAL, MachineStatus};
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -353,6 +353,65 @@ impl Op for PluginVersions {
     };
     type In = VersionsIn;
     type Out = VersionsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CheckUpdatesIn {
+    /// The machine whose installed plugins to check. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for CheckUpdatesIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckUpdatesOut {
+    pub machine: String,
+    /// The installed plugins it checked, by id.
+    pub checked: Vec<String>,
+    /// The ones with a newer copy in their source.
+    pub available: Vec<UpdateRow>,
+    /// The ones whose source did not answer, with why.
+    pub failed: Vec<CheckFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateRow {
+    pub plugin: String,
+    #[serde(flatten)]
+    pub update: AvailableUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckFailure {
+    pub plugin: String,
+    pub error: String,
+}
+
+pub struct PluginCheckUpdates;
+
+impl Op for PluginCheckUpdates {
+    const SPEC: Spec = Spec {
+        name: "plugin.check_updates",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Check the sources of a machine's installed plugins for newer copies",
+        guidance: "Asks each installed plugin's source, on the machine, whether `plugin.update` would fetch something newer: the newest tag for a pinned plugin, \
+                   the default branch's commit for one that follows it, the folder's content for a folder source. A plugin pinned to a ref is not checked. \
+                   The answer also lands on the plugin rows as `installed.update`, and `plugin.changed` says so. The daemon checks by itself a minute after \
+                   it starts and every 6 hours. Nothing is installed or written.",
+    };
+    type In = CheckUpdatesIn;
+    type Out = CheckUpdatesOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

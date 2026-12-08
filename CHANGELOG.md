@@ -6,6 +6,7 @@
 
 #### Features
 
+- Settings > All plugins shows when an installed plugin has an update, on its row, its page and its source, with a Check for updates button. Each machine checks its own installs a minute after its daemon starts and every 6 hours, or on `ktrl plugin check_updates`.
 - Settings > All plugins > Sources has Add collection. Pick the machine, then type or choose the folder that holds the collection's `ktrlr-plugins.yaml`.
 
 #### Improvements

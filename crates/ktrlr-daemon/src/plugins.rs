@@ -101,6 +101,8 @@ struct View {
     published: Option<String>,
     /// The built-in plugin's folder on this machine, for its row.
     built_in_folder: String,
+    /// The last update check's finds, by installed plugin id.
+    updates: BTreeMap<String, crate::plugin_updates::Checked>,
 }
 
 #[derive(Default)]
@@ -518,6 +520,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
             commit: install.commit.clone(),
             pinned: install.pinned,
             live_chats: Vec::new(),
+            update: view.updates.get(&install.id).and_then(|checked| checked.about(install)),
         }),
     }
 }
@@ -807,6 +810,23 @@ fn note_view(view: &mut View) -> bool {
     let changed = view.published.as_deref() != Some(&shown);
     view.published = Some(shown);
     changed && !first
+}
+
+/// Every plugin this machine installed, as `plugins.db` has them.
+pub(crate) fn installs(inner: &Inner) -> Vec<Install> {
+    lock(&inner.plugins.view).installs.values().cloned().collect()
+}
+
+/// Replaces the update check's finds, and sends `plugin.changed` when the rows read differently.
+pub(crate) fn set_updates(inner: &Inner, updates: BTreeMap<String, crate::plugin_updates::Checked>) {
+    let changed = {
+        let mut view = lock(&inner.plugins.view);
+        view.updates = updates;
+        note_view(&mut view)
+    };
+    if changed {
+        inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
+    }
 }
 
 /// A switch changes which pieces run, so the poller and the scheduler look now instead of at their next turn.
