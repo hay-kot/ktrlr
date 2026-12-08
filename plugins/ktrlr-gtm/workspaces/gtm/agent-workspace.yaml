@@ -6,5 +6,5 @@ mcps:
   - playwright
 context: |
   This is the ktrlr go-to-market workspace: positioning, messaging, the docs
-  site and the story of why ktrlr forked herdr. The repo root is ../.. and the
-  website lives in ../../site. AGENTS.md holds the brief.
+  site and the story of why ktrlr forked herdr. The repo root is ../../../.. and the
+  website lives in ../../../../site. AGENTS.md holds the brief.

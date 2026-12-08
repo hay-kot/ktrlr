@@ -31,7 +31,7 @@ So the capture side exists. What is missing is a repeatable demo world and scrip
 
 ## Plan
 
-A GTM workspace skill, `demo-capture`, plus scripts under `workspaces/gtm/demo/`:
+A GTM workspace skill, `demo-capture`, plus scripts under `plugins/ktrlr-gtm/workspaces/gtm/demo/`:
 
 1. **World.** `demo/seed.sh` fills a scratch home: two or three made-up repos (`acme/api`, `acme/web`, `acme/infra`) as small local git repos, an epic with tasks and comments, and sessions on those repos. Names match the landing page's stand-in, so the copy stays true.
 2. **Fake agents.** `demo/fake-agent` is a small script that the demo sessions run instead of a real agent. It prints a scripted transcript at a human pace and sends real OSC 7501 status (working, then blocked or done), so the sidebar, badges and Tasks view show real states. No model calls, no cost, the same result every run. Real agents stay an option for a one-off take.
@@ -52,4 +52,4 @@ Default is always the scratch app. Capturing your real window needs an explicit 
 
 - Fake agents (repeatable, free) or real agents (truer, costs tokens, differs each run)? Recommendation: fake by default.
 - A fixed window size for all captures, e.g. 1440x900 at 2x?
-- Should the demo world live in the GTM workspace (`workspaces/gtm/demo/`) or in `scripts/` beside `capture`, so the product's own UI tests can reuse it?
+- Should the demo world live in the GTM workspace (`plugins/ktrlr-gtm/workspaces/gtm/demo/`) or in `scripts/` beside `capture`, so the product's own UI tests can reuse it?

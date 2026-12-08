@@ -1,7 +1,7 @@
 schema: 1
 name: ktrlr-repo
 plugins:
-  # The repo root is the plugin: its workspaces/ holds one folder per agent workspace (ktrlr-gtm:<name>).
+  # plugins/ktrlr-gtm/workspaces/ holds one folder per agent workspace (ktrlr-gtm:<name>).
   - name: ktrlr-gtm
-    folder: .
+    folder: plugins/ktrlr-gtm
     description: "Ktrlr go-to-market: positioning, messaging, the docs site and the fork story."

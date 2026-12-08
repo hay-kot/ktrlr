@@ -8,10 +8,10 @@
 .playwright-mcp/
 
 # Agent files ktrlr generates in each agent workspace of the ktrlr-gtm plugin.
-/workspaces/*/AGENTS.gen.md
-/workspaces/*/CLAUDE.md
-/workspaces/*/.mcp.json
-/workspaces/*/.claude/
-/workspaces/*/.agents/
-/workspaces/*/.codex/
-/workspaces/*/.pi/
+/plugins/ktrlr-gtm/workspaces/*/AGENTS.gen.md
+/plugins/ktrlr-gtm/workspaces/*/CLAUDE.md
+/plugins/ktrlr-gtm/workspaces/*/.mcp.json
+/plugins/ktrlr-gtm/workspaces/*/.claude/
+/plugins/ktrlr-gtm/workspaces/*/.agents/
+/plugins/ktrlr-gtm/workspaces/*/.codex/
+/plugins/ktrlr-gtm/workspaces/*/.pi/

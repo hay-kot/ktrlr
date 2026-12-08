@@ -4,17 +4,17 @@
 
 This workspace is for how ktrlr presents itself: who it is for, what we say about it, why it exists as a fork of herdr, and the website and docs that carry that message. It is not for product code. If a messaging question shows a product gap, write it down in `docs/` (or as a ktrl task) and leave the code alone.
 
-The repo root is `../..`. Work happens on a branch, never on `main`.
+The repo root is `../../../..` (`git rev-parse --show-toplevel` from anywhere in it). Work happens on a branch, never on `main`.
 
 ## Sources of truth
 
 Read these before you write about the product. Do not claim a feature the repo does not have.
 
-- `../../README.md`: the current user-facing pitch and feature tour.
-- `../../UPSTREAM.md`: the fork from herdr-app, what we renamed, what we kept, how we track upstream.
-- `../../docs/`: commands, mods, labels, security, the ktrl protocol.
-- `../../defaults/AGENTS.md`: the full app guide that ships to users.
-- `../../CHANGELOG.md`: what shipped and when.
+- `../../../../README.md`: the current user-facing pitch and feature tour.
+- `../../../../UPSTREAM.md`: the fork from herdr-app, what we renamed, what we kept, how we track upstream.
+- `../../../../docs/`: commands, mods, labels, security, the ktrl protocol.
+- `../../../../defaults/AGENTS.md`: the full app guide that ships to users.
+- `../../../../CHANGELOG.md`: what shipped and when.
 - herdr itself (https://github.com/herdrdev/herdr-app and herdr.dev): to compare honestly, read it rather than recalling it.
 
 ## What lives here
@@ -23,7 +23,7 @@ Read these before you write about the product. Do not claim a feature the repo d
 - `docs/why-fork.md`: the "why we forked herdr" story, with the facts from `UPSTREAM.md` and an honest account of what ktrlr adds.
 - `docs/decisions/`: short records of decisions (site tool, hosting), one file each.
 - `docs/open-questions.md`: what we have not settled yet.
-- `../../site/`: the website and docs. It is a placeholder while the message is still moving.
+- `../../../../site/`: the website and docs. It is a placeholder while the message is still moving.
 
 ## How to work
 
