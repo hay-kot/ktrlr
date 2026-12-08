@@ -7539,6 +7539,59 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
     assert!(!inboxes.iter().any(|row| row["title"] == "Open PRs"), "a deleted bound inbox is not made again behind the person's back");
 }
 
+#[test]
+fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt_and_its_chat_gets_the_plugin_env() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["lab"]);
+    let lab = team.join("lab");
+    std::fs::create_dir_all(lab.join("workspaces/ops")).unwrap();
+    std::fs::write(lab.join("workspaces/ops/agent-workspace.yaml"), format!("version: 6\nname: Ops\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
+    std::fs::write(
+        lab.join("plugin.yaml"),
+        "schema: 1\ninputs:\n  repo: { type: string, default: me/infra }\n  token: { type: secret }\ninboxes:\n  - { key: log, title: Lab log }\n  - { key: builds, title: Lab builds }\n",
+    )
+    .unwrap();
+    wait_until("the plugin's inboxes to be bound", || {
+        let listed = conn.call("plugin_binding.list", json!({"plugin": "lab"})).unwrap();
+        listed["bindings"].as_array().unwrap().iter().all(|row| !row["target"].is_null()) && listed["bindings"].as_array().unwrap().len() == 2
+    });
+    let bound = conn.call("plugin_binding.list", json!({"plugin": "lab"})).unwrap();
+    let log = bound["bindings"].as_array().unwrap().iter().find(|row| row["binding"] == "inbox.log").unwrap()["target"].as_str().unwrap().to_owned();
+
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}]"#);
+    let chat = "  - id: triage\n    type: chat\n    workspace: $workspace.ops\n    prompt: \"Check {{inputs.repo}}, post to {{inbox.log}}: {{title}}\"\n  - id: leak\n    type: chat\n    workspace: $workspace.ops\n    prompt: \"use {{inputs.token}}\"\n";
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", "$inbox.builds").replace("wires:\n", &format!("{chat}wires:\n  - {{ from: builds, to: triage }}\n  - {{ from: builds, to: leak }}\n"));
+    std::fs::write(lab.join("workflows/triage.yaml"), text).unwrap();
+    wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:triage").is_some());
+    conn.call("plugin_job.set", json!({"job": "workflow:lab:triage", "on": true})).unwrap();
+    let builds = bound["bindings"].as_array().unwrap().iter().find(|row| row["binding"] == "inbox.builds").unwrap()["target"].as_str().unwrap().to_owned();
+    wait_until("the first poll to land", || item_titles(&mut conn, &builds).len() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}]"#);
+    refresh_exec(&h, &mut conn, &builds);
+
+    wait_until("a chat in the plugin's workspace", || scheduled_chats(&mut conn).iter().any(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/triage"));
+    let started = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/triage").unwrap();
+    assert_eq!(started["workspace"], "local/workspace/lab:ops", "{started}");
+    let agent = chat_terminals(&h).into_iter().last().unwrap();
+    let line = agent.argv.last().unwrap();
+    assert!(line.contains(&format!("Check me/infra, post to {log}: Build 2")), "{line}");
+    let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
+    assert_eq!(env.get("KTRLR_INBOX_LOG"), Some(&log));
+    assert_eq!(env.get("KTRLR_INPUT_REPO").map(String::as_str), Some("me/infra"));
+    assert_eq!(std::fs::canonicalize(&env["KTRLR_PLUGIN_PATH"]).unwrap(), std::fs::canonicalize(&lab).unwrap());
+    assert_eq!(std::fs::canonicalize(&env["KTRLR_WORKSPACE_PATH"]).unwrap(), std::fs::canonicalize(lab.join("workspaces/ops")).unwrap());
+
+    wait_until("the secret prompt to fail its start", || {
+        let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
+        runs["runs"].as_array().unwrap().iter().any(|run| run["status"] == "failed")
+    });
+    assert!(!scheduled_chats(&mut conn).iter().any(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/leak"), "a prompt that names a secret starts no chat");
+    let rows = conn.call("workflow.list", json!({})).unwrap().to_string();
+    assert!(rows.contains("a secret never goes into a prompt"), "the node says why: {rows}");
+}
+
 fn job_row_maybe(conn: &mut Conn, job: &str) -> Option<Value> {
     let listed = conn.call("plugin_job.list", json!({})).unwrap();
     listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).cloned()

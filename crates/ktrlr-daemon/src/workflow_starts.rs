@@ -108,9 +108,17 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     let mut props = Map::new();
     props.insert(NODE_PROP.to_owned(), json!(job.address()));
     props.insert(ITEM_PROP.to_owned(), json!(id));
+    let plugin = crate::plugins::owner_of(inner, crate::plugins::Piece::Workflow(&job.workflow_id));
     let params = match &job.start {
-        Start::Chat(chat) => chat_params(job, chat, machine, title, message, props),
-        Start::Session(session) => session_params(job, session, machine, title, message, props),
+        Start::Chat(chat) => chat_params(inner, plugin.as_deref(), job, chat, machine, title, message, props),
+        Start::Session(session) => session_params(inner, plugin.as_deref(), job, session, machine, title, message, props),
+    };
+    let params = match params {
+        Ok(params) => params,
+        Err(error) => {
+            record_run(inner, job, id, title, None, Err(error.clone()));
+            return Err(error);
+        }
     };
     let created = crate::call(inner, None, "session.create", Value::Object(params));
     let session = created.as_ref().ok().and_then(|created| created["id"].as_str()).map(str::to_owned);
@@ -153,7 +161,7 @@ fn assign_task(inner: &Arc<Inner>, task: &str, session: &str) -> Result<(), Stri
         .map_err(|e| format!("started session {session}, but cannot assign task {task}: {}", e.message))
 }
 
-fn session_params(job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Map<String, Value> {
+fn session_params(inner: &Inner, plugin: Option<&str>, job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<Map<String, Value>, String> {
     let mut params = Map::new();
     params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
     params.insert("machine".into(), json!(machine));
@@ -162,22 +170,25 @@ fn session_params(job: &Pending, start: &SessionStart, machine: &str, title: &st
         params.insert("agent".into(), json!(agent));
     }
     if let Some(prompt) = &start.prompt {
-        params.insert("prompt".into(), json!(template::render(prompt, message)));
+        let prompt = crate::plugin_bindings::render_refs(inner, plugin, prompt, machine == LOCAL)?;
+        params.insert("prompt".into(), json!(template::render(&prompt, message)));
     }
     if !start.tags.is_empty() {
         params.insert("tags".into(), json!(start.tags));
     }
     params.insert("props".into(), Value::Object(props));
-    params
+    Ok(params)
 }
 
-fn chat_params(job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Map<String, Value> {
+fn chat_params(inner: &Inner, plugin: Option<&str>, job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<Map<String, Value>, String> {
     let started_as = format!("the \"{}\" node of the workflow \"{}\"", job.node, job.workflow_name);
-    let prompt = crate::scheduler::unattended_prompt(&started_as, &chat.workspace, &template::render(&chat.prompt, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
+    let workspace = crate::plugin_bindings::workspace_key(inner, plugin, &chat.workspace)?;
+    let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
+    let prompt = crate::scheduler::unattended_prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
     let mut params = Map::new();
     params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
-    params.insert("workspace".into(), json!(format!("{machine}/workspace/{}", chat.workspace)));
+    params.insert("workspace".into(), json!(format!("{machine}/workspace/{workspace}")));
     params.insert("prompt".into(), json!(prompt));
     params.insert("props".into(), Value::Object(props));
-    params
+    Ok(params)
 }

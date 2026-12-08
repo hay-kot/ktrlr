@@ -3378,7 +3378,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   inbox id), `KTRLR_DRIVE_<KEY>` (the bound folder) and `KTRLR_INPUT_<KEY>` for each
   non-secret input: this machine's value in `plugins.json`
   (`{ "plugins": { "homelab": { "inputs": { "gitea_repo": "me/infra" } } } }`, a hand
-  edit applies live), else the default. The node's own `env` wins. A bound inbox
+  edit applies live), else the default. The node's own `env` wins. Chats in the
+  plugin's workspaces (from the app, a schedule or a chat node) get the same env plus
+  `KTRLR_WORKSPACE_PATH`. A chat or session node of the plugin's workflow names a
+  workspace of its plugin as `workspace: $workspace.<name>`, and its `prompt` may use
+  `{{inputs.<key>}}`, and when the chat runs on this machine `{{inbox.<key>}}` (the
+  inbox id) and `{{drive.<key>}}` (the folder); a secret in a prompt fails the start
+  with the reason on the node (the chat has it as env). A bound inbox
   that is deleted is not made again: it shows as a `piece` problem
   `binding:inbox.<key>` on the plugin. `ktrl plugin binding list [--machine box]
   [--plugin p]` shows each key (`inbox.alerts`, `drive.notes`) on every machine with

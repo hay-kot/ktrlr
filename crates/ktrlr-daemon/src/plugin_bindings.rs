@@ -371,3 +371,71 @@ pub fn handlers(router: &mut Router) {
     router.bind_free::<PluginInputList>(|inner, _, input| list_inputs(inner, &input));
     router.bind_free::<PluginInputSet>(|inner, _, input| set_input(inner, &input));
 }
+
+/// What a chat of a workspace gets beside its own env: its plugin's env (`process_env`) and `KTRLR_WORKSPACE_PATH`, the folder it
+/// runs in, which a plugin's MCP server definitions refer to instead of a path. A session that is no workspace's chat gets nothing.
+pub(crate) fn session_env(inner: &Inner, session: &sessions::Session) -> Vec<(String, String)> {
+    let Some(key) = session.workspace.as_deref() else { return Vec::new() };
+    let mut env = plugins::workspace_owner(inner, key).and_then(|plugin| process_env(inner, &plugin)).map(|(env, _)| env).unwrap_or_default();
+    env.push(("KTRLR_WORKSPACE_PATH".to_owned(), session.path.clone()));
+    env
+}
+
+/// The prefix of a chat node's reference to a workspace of its own plugin.
+const WORKSPACE_REF: &str = "$workspace.";
+
+/// A chat node's `workspace` as a key: `$workspace.<name>` is `<plugin>:<name>` of the workflow's plugin (bare for the default plugin).
+pub(crate) fn workspace_key(inner: &Inner, plugin: Option<&str>, workspace: &str) -> Result<String, String> {
+    let Some(name) = workspace.strip_prefix(WORKSPACE_REF) else { return Ok(workspace.to_owned()) };
+    let Some(plugin) = plugin else { return Err(format!("{workspace} needs the workflow to belong to a plugin")) };
+    if plugins::default_plugin(inner).as_deref() == Some(plugin) { Ok(name.to_owned()) } else { Ok(format!("{plugin}:{name}")) }
+}
+
+/// One `{{inputs.<key>}}`, `{{inbox.<key>}}` or `{{drive.<key>}}` of a prompt, as this machine fills it in.
+fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: bool) -> Result<String, String> {
+    match kind {
+        "inputs" => {
+            let input = plugin.provides.inputs.get(key).ok_or_else(|| format!("plugin {} has no input {key}", plugin.name))?;
+            if input.kind == InputType::Secret {
+                return Err(format!("{{{{inputs.{key}}}}} is a secret, and a secret never goes into a prompt: the chat has it as ${}", ::plugins::secrets::env_name(key)));
+            }
+            let values = plugins::input_values(inner, &plugin.name);
+            values.get(key).filter(|value| input.kind.accepts(value)).or(input.default.as_ref()).map(input_text).ok_or_else(|| format!("input {key} of plugin {} has no value on this machine: ktrl plugin input set {} {key} <value>", plugin.name, plugin.name))
+        }
+        "inbox" | "drive" if !here => Err(format!("{{{{{kind}.{key}}}}} names an inbox or folder of this machine, and the chat runs on another: use ${} there, which that machine binds", if kind == "inbox" { format!("KTRLR_INBOX_{}", env_key(key)) } else { format!("KTRLR_DRIVE_{}", env_key(key)) })),
+        "inbox" | "drive" => {
+            let kind_name = if kind == "inbox" { INBOX } else { DRIVE };
+            let bindings = plugins::with_db(inner, |db| db.bindings()).unwrap_or_default();
+            let bound = bindings.iter().find(|binding| binding.plugin == plugin.name && binding.kind == kind_name && binding.key == key).ok_or_else(|| format!("plugin {} binds no {kind_name} {key} on this machine", plugin.name))?;
+            Ok(if kind == "inbox" { bound.target.clone() } else { drive_folder(inner, &bound.target).to_string_lossy().into_owned() })
+        }
+        _ => unreachable!("only the three kinds reach here"),
+    }
+}
+
+/// Fills in the plugin references of a start node's prompt: `{{inputs.<key>}}` (never a secret), and on the machine that binds them
+/// `{{inbox.<key>}}` (the inbox id) and `{{drive.<key>}}` (the folder). Every other `{{...}}` stays for the message template.
+pub(crate) fn render_refs(inner: &Inner, plugin: Option<&str>, text: &str, here: bool) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut found: Option<Bindable> = None;
+    while let Some(open) = rest.find("{{") {
+        let Some(close) = rest[open + 2..].find("}}") else { break };
+        let inside = rest[open + 2..open + 2 + close].trim();
+        let reference = inside.split_once('.').filter(|(kind, key)| matches!(*kind, "inputs" | "inbox" | "drive") && !key.is_empty());
+        out.push_str(&rest[..open]);
+        match reference {
+            Some((kind, key)) => {
+                let Some(name) = plugin else { return Err(format!("{{{{{inside}}}}} needs the workflow to belong to a plugin")) };
+                if found.is_none() {
+                    found = Some(plugins::bindable(inner).into_iter().find(|candidate| candidate.name == name).ok_or_else(|| format!("plugin {name} does not load on this machine"))?);
+                }
+                out.push_str(&prompt_ref(inner, found.as_ref().expect("set above"), kind, key, here)?);
+            }
+            None => out.push_str(&rest[open..open + 2 + close + 2]),
+        }
+        rest = &rest[open + 2 + close + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}

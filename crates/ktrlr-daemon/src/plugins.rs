@@ -217,6 +217,11 @@ pub(crate) fn owner_of(inner: &Inner, piece: Piece) -> Option<String> {
     owner_of_in(&lock(&inner.plugins.view), piece)
 }
 
+/// The plugin a workspace key belongs to: `<plugin>` of `<plugin>:<name>`, the default plugin for a bare key, none for a path.
+pub(crate) fn workspace_owner(inner: &Inner, key: &str) -> Option<String> {
+    owner_of(inner, Piece::Schedule { workspace: key, id: "" })
+}
+
 /// The plugin that bare ids point at: the `default` of the first collection.
 pub(crate) fn default_plugin(inner: &Inner) -> Option<String> {
     default_in(&lock(&inner.plugins.view))

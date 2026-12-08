@@ -923,7 +923,7 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
         Kind::Code => agent_sessions::agent_argv(&agent_sessions::login_shell(), &line, None),
         Kind::Chat => agent_sessions::command_argv(&agent_sessions::login_shell(), &line),
     };
-    let spec = run_spec(&inner.machines.machine_id, &session, None, &agent_name(command), Role::Agent, argv);
+    let spec = run_spec(inner, &session, None, &agent_name(command), Role::Agent, argv);
     inner.terminals.run(&spec)?;
     let terminals = agent_sessions::live_terminals(inner, &session);
     let mut state = inner.state();
@@ -1346,6 +1346,7 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: A
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
+    cmd.envs(crate::plugin_bindings::session_env(inner, session));
     let mut child = spawn::spawn(&mut cmd).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command))))?;
     let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin is piped")));
     let stdout = child.stdout.take().expect("stdout is piped");
