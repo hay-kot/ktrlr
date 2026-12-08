@@ -1139,7 +1139,9 @@ The main ones:
   off macOS), Copy path, Send to agent (a document) and Delete (Delete folder), as they apply. For a Markdown
   document the top bar menu also has Copy as Markdown and Save as Markdown (the
   file's exact text, front matter kept; they are not commands, an agent uses
-  `ktrl drive file`). An item that
+  `ktrl drive file`). A Markdown or HTML document also has Copy share link,
+  which runs `cloud.share` and puts the Ktrlr Cloud read link on the clipboard
+  (an agent runs `ktrl cloud share`). An item that
   cannot act now is faded with its reason (a project on a machine that is
   offline, Reveal on another machine, a folder with something in it). Rename
   and New folder open a dialog that shows the daemon's refusal and stays open.

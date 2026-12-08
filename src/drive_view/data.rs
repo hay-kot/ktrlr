@@ -471,6 +471,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (session, text);
         Err(no_daemon())
     }
+    /// The document's Ktrlr Cloud read link (`cloud.share`), pushed first when the server lacks it.
+    fn share(&self, project: &str, path: &str) -> Result<String, WriteError> {
+        let _ = (project, path);
+        Err(no_daemon())
+    }
     /// The documents of `project` that match `query`, best first.
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
         let _ = (project, query);
@@ -657,6 +662,11 @@ impl Backend for DaemonBackend {
 
     fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
         write("session.send", json!({ "session": session, "text": text })).map(drop)
+    }
+
+    fn share(&self, project: &str, path: &str) -> Result<String, WriteError> {
+        let reply = write("cloud.share", json!({ "project": project, "path": path }))?;
+        reply["url"].as_str().map(str::to_owned).ok_or_else(|| WriteError { kind: ktrlr_proto::ErrorKind::Internal, message: "cloud.share answered no url".to_owned() })
     }
 
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {

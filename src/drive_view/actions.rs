@@ -44,6 +44,8 @@ pub struct Facts {
     pub has_children: bool,
     /// The target is a Markdown document.
     pub markdown: bool,
+    /// The target is a document Ktrlr Cloud reads: Markdown or HTML.
+    pub shareable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +57,7 @@ pub enum Action {
     CopyPath,
     CopyMarkdown,
     SaveMarkdown,
+    CopyShareLink,
     Send,
     EditTags,
     Delete,
@@ -70,6 +73,7 @@ impl Action {
             Action::CopyPath => "copy-path",
             Action::CopyMarkdown => "copy-markdown",
             Action::SaveMarkdown => "save-markdown",
+            Action::CopyShareLink => "copy-share-link",
             Action::Send => "send",
             Action::EditTags => "edit-tags",
             Action::Delete => "delete",
@@ -77,7 +81,7 @@ impl Action {
     }
 }
 
-const ALL: [Action; 10] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::Send, Action::EditTags, Action::Delete];
+const ALL: [Action; 11] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::CopyShareLink, Action::Send, Action::EditTags, Action::Delete];
 
 pub fn parse(id: &str) -> Option<Action> {
     ALL.into_iter().find(|a| a.id() == id)
@@ -99,6 +103,7 @@ pub fn flash_label(action: Action) -> Option<&'static str> {
     match action {
         Action::CopyMarkdown => Some("Copied"),
         Action::SaveMarkdown => Some("Saved"),
+        Action::CopyShareLink => Some("Copied"),
         _ => None,
     }
 }
@@ -151,6 +156,10 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
     if top_bar && facts.markdown && matches!(target, Target::Document(_)) {
         out.push(MenuEntry::item(Action::CopyMarkdown.id(), "Copy as Markdown", None, false));
         out.push(MenuEntry::item(Action::SaveMarkdown.id(), "Save as Markdown\u{2026}", None, false));
+    }
+    // The hub reads the document on its machine to push it, so an offline machine fades it like a write.
+    if facts.shareable && matches!(target, Target::Document(_)) {
+        out.push(write(Action::CopyShareLink, "Copy share link", None));
     }
     match target {
         Target::Root => {}
@@ -304,7 +313,7 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts {
-        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false, markdown: false }
+        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false, markdown: false, shareable: false }
     }
 
     fn labels(entries: &[MenuEntry]) -> Vec<String> {
@@ -481,6 +490,20 @@ mod tests {
             assert_eq!(parse(action.id()), Some(action));
         }
         assert_eq!(parse("nope"), None);
+    }
+
+    #[test]
+    fn a_markdown_or_html_document_offers_copy_share_link_after_its_copy_items_and_an_offline_machine_fades_it() {
+        let doc = Target::Document("a.md".into());
+        let shareable = Facts { markdown: true, shareable: true, ..facts() };
+        let top = labels(&entries(&doc, &shareable, true));
+        assert_eq!(&top[5..9], ["Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
+        assert!(labels(&entries(&doc, &shareable, false)).contains(&"Copy share link".to_owned()), "the row menu has it too");
+        assert!(!labels(&entries(&doc, &facts(), false)).iter().any(|l| l.starts_with("Copy share link")), "an image or other file has nothing to share");
+        assert!(!labels(&entries(&Target::Folder("plans".into()), &shareable, false)).iter().any(|l| l.starts_with("Copy share link")));
+        let offline = Facts { machine: "box".into(), local: false, offline: Some("box is offline".into()), ..shareable };
+        assert!(labels(&entries(&doc, &offline, false)).contains(&"Copy share link (faded: box is offline)".to_owned()));
+        assert_eq!(parse("copy-share-link"), Some(Action::CopyShareLink));
     }
 
     #[test]

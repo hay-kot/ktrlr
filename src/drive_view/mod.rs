@@ -582,6 +582,15 @@ impl DriveView {
         }
     }
 
+    fn is_shareable(&self, path: &str) -> bool {
+        let shareable = |kind: Kind| matches!(kind, Kind::Markdown | Kind::Html);
+        match (self.entry(path), &self.document) {
+            (Some(entry), _) => shareable(entry.kind),
+            (None, Some(Load::Ready(doc))) => doc.path == path && shareable(doc.kind),
+            _ => false,
+        }
+    }
+
     fn has_children(&self, folder: &str) -> bool {
         match &self.entries {
             Load::Ready(entries) => entries.iter().any(|e| e.path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))),
@@ -602,13 +611,14 @@ impl DriveView {
         let record = self.project_record(project);
         let machine = record.map_or_else(|| project.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine).to_owned(), |p| p.machine.clone());
         let link = crate::daemon::with_machines(|m| m.items.get(&machine).cloned());
-        Facts { local: machine == crate::daemon::LOCAL_MACHINE, root: record.and_then(|p| p.root.clone()), offline: offline_text(&machine, link.as_ref()), has_children, markdown: false, machine }
+        Facts { local: machine == crate::daemon::LOCAL_MACHINE, root: record.and_then(|p| p.root.clone()), offline: offline_text(&machine, link.as_ref()), has_children, markdown: false, shareable: false, machine }
     }
 
     fn target_facts(&self, target: &Target) -> Option<Facts> {
         let project = self.project.as_deref()?;
         let markdown = matches!(target, Target::Document(path) if self.is_markdown(path));
-        Some(Facts { markdown, ..self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))) })
+        let shareable = matches!(target, Target::Document(path) if self.is_shareable(path));
+        Some(Facts { markdown, shareable, ..self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))) })
     }
 
     fn project_name(&self, id: &str) -> String {
@@ -722,6 +732,7 @@ impl DriveView {
             },
             Action::CopyMarkdown => self.copy_markdown(project, path, window, cx),
             Action::SaveMarkdown => self.save_markdown(project, path, window, cx),
+            Action::CopyShareLink => self.copy_share_link(project, path, window, cx),
             Action::Delete => cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": path }) }),
             Action::EditTags => {
                 let id = if path.is_empty() { project } else { format!("{project}/{path}") };
@@ -746,6 +757,18 @@ impl DriveView {
                 },
                 Err(e) => failed(this, &file_error_text(e), cx),
             }
+        });
+    }
+
+    /// Copy share link: `cloud.share` pushes the document from its machine through the hub and answers the read
+    /// link, which goes on the clipboard. The app never talks to Ktrlr Cloud itself.
+    pub fn copy_share_link(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(window, cx, move |b| b.share(&project, &path), move |this, result, _, cx| match result {
+            Ok(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                this.confirm_export(Action::CopyShareLink, "Copied the share link", cx);
+            }
+            Err(e) => this.notice("Couldn't share it", &e.message, true, cx),
         });
     }
 
@@ -2984,6 +3007,12 @@ mod tests {
             Ok(super::data::Resolved { names: names.iter().map(|n| answer(n, "b")).collect(), paths: paths.iter().map(|p| answer(p, "b.md")).collect() })
         }
 
+        fn share(&self, project: &str, path: &str) -> Result<String, WriteError> {
+            self.refusal()?;
+            self.writes.lock().unwrap().push(format!("share {project} {path}"));
+            Ok(format!("https://cloud.example.com/s/{}", path.replace('/', "-")))
+        }
+
         fn search(&self, project: &str, query: &str) -> Result<super::data::Found, ReadError> {
             self.searches.lock().unwrap().push((project.to_owned(), query.to_owned()));
             Ok(super::data::Found { hits: self.hits.lock().unwrap().clone(), indexing: false })
@@ -3953,6 +3982,21 @@ mod tests {
         pick(&view, super::Action::CopyMarkdown, cx);
         assert_eq!(clipboard(cx).as_deref(), Some("---\ntitle: Plan\n---\n# Plan\r\n"));
         assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Copied as Markdown")), "no menu is open, so a toast says it");
+    }
+
+    #[gpui::test]
+    fn copy_share_link_asks_the_daemon_and_puts_the_link_on_the_clipboard(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        pick(&view, super::Action::CopyShareLink, cx);
+        assert_eq!(clipboard(cx).as_deref(), Some("https://cloud.example.com/s/plans-a.md"));
+        assert_eq!(shelf.writes.lock().unwrap().last().map(String::as_str), Some(format!("share {LOCAL} plans/a.md").as_str()), "through cloud.share, never HTTP from the app");
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Copied the share link")));
+
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Invalid, message: "no Ktrlr Cloud token".into() });
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into())));
+        pick(&view, super::Action::CopyShareLink, cx);
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, body, error: true } if title == "Couldn't share it" && body.contains("token"))));
     }
 
     #[gpui::test]
