@@ -361,6 +361,58 @@ pub struct DocComments {
     pub sent: Vec<DocComment>,
     /// How many reviews `sent` comes from.
     pub sent_reviews: usize,
+    /// Threads people wrote on the document's Ktrlr Cloud copy, oldest first: `cloud.pull_comments` brings them.
+    pub cloud: Vec<CloudThread>,
+}
+
+/// A Ktrlr Cloud thread as the rail shows it, read-only: the server keeps it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CloudThread {
+    /// The thread's id on the server.
+    pub thread: String,
+    pub quote: String,
+    pub lines: Option<(u32, u32)>,
+    /// Who resolved it; None while it is open.
+    pub resolved_by: Option<String>,
+    pub outdated: bool,
+    /// The first comment, then the replies.
+    pub comments: Vec<CloudPost>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CloudPost {
+    pub author: String,
+    /// The badge of an agent that wrote it: its session's name.
+    pub agent: Option<String>,
+    pub text: String,
+    pub deleted: bool,
+}
+
+impl CloudThread {
+    fn from_json(review: &Value) -> Option<CloudThread> {
+        let cloud = review.get("cloud").filter(|c| c.is_object())?;
+        let comments: Vec<&Value> = review["comments"].as_array().into_iter().flatten().collect();
+        let first = comments.first();
+        Some(CloudThread {
+            thread: cloud["thread"].as_str()?.to_owned(),
+            quote: first.and_then(|c| c["quote"].as_str()).unwrap_or_default().to_owned(),
+            lines: first.and_then(|c| lines_of(c)),
+            resolved_by: cloud["resolved_by"].as_str().map(str::to_owned),
+            outdated: cloud["outdated"].as_bool().unwrap_or(false),
+            comments: comments
+                .iter()
+                .map(|c| {
+                    let who = &c["cloud"];
+                    CloudPost {
+                        author: who["author"].as_str().unwrap_or_default().to_owned(),
+                        agent: who["agent"].as_str().map(str::to_owned),
+                        text: c["text"].as_str().unwrap_or_default().to_owned(),
+                        deleted: who["deleted"].as_bool().unwrap_or(false),
+                    }
+                })
+                .collect(),
+        })
+    }
 }
 
 impl DocComments {
@@ -371,7 +423,12 @@ impl DocComments {
         let reviews = v.get("sent").or_else(|| v.get("reviews"));
         let sent_reviews: Vec<&Value> = reviews.and_then(Value::as_array).into_iter().flatten().filter(|r| r["status"].as_str().is_none_or(|s| s == "sent")).collect();
         let sent = sent_reviews.iter().flat_map(|r| comments(r, true)).collect();
-        DocComments { draft, sent, sent_reviews: sent_reviews.len() }
+        // A DocState lists them apart, oldest first; drive.comments mixes them into its reviews, newest first.
+        let cloud = match v.get("cloud").and_then(Value::as_array) {
+            Some(threads) => threads.iter().filter_map(CloudThread::from_json).collect(),
+            None => reviews.and_then(Value::as_array).into_iter().flatten().rev().filter_map(CloudThread::from_json).collect(),
+        };
+        DocComments { draft, sent, sent_reviews: sent_reviews.len(), cloud }
     }
 }
 
@@ -944,6 +1001,22 @@ mod tests {
         let read = DocComments::from_json(&answer);
         assert!(read.draft.is_empty());
         assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)], "a dismissed review is not a comment to show");
+    }
+
+    #[test]
+    fn cloud_threads_read_from_a_doc_state_and_from_a_comments_answer() {
+        let post = |author: &str, agent: Option<&str>, text: &str| json!({ "id": format!("box/rc-{text}"), "text": text, "quote": "Ship it", "start_line": 4, "end_line": 4, "cloud": { "id": "c", "author": author, "agent": agent } });
+        let thread = |id: &str, resolved: Option<&str>| json!({ "id": format!("box/rv-{id}"), "status": if resolved.is_some() { "dismissed" } else { "open" }, "cloud": { "thread": id, "resolved_by": resolved }, "comments": [post("bea", None, "Why?"), post("Ada", Some("fix-dates"), "Moved.")] });
+        let state = json!({ "draft": null, "sent": [], "cloud": [thread("th-1", None), thread("th-2", Some("Ada"))] });
+        let read = DocComments::from_json(&state);
+        assert_eq!(read.cloud.iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(), ["th-1", "th-2"]);
+        let first = &read.cloud[0];
+        assert_eq!((first.quote.as_str(), first.lines, first.resolved_by.as_deref()), ("Ship it", Some((4, 4)), None));
+        assert_eq!(first.comments[1], CloudPost { author: "Ada".into(), agent: Some("fix-dates".into()), text: "Moved.".into(), deleted: false });
+        assert_eq!(read.cloud[1].resolved_by.as_deref(), Some("Ada"));
+        assert!(read.sent.is_empty(), "a cloud thread is not a sent review");
+        let answer = json!({ "reviews": [thread("th-2", Some("Ada")), thread("th-1", None)] });
+        assert_eq!(DocComments::from_json(&answer).cloud.iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(), ["th-1", "th-2"], "oldest first");
     }
 
     #[test]

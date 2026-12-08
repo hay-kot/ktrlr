@@ -14,7 +14,7 @@ use gpui_base::input::{InputEvent, TextareaState};
 use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
-use super::data::{DocComment, DocComments, Kind, NewComment, PageAnchor, Region, SendCommentsError, SentComments, WriteError};
+use super::data::{CloudPost, CloudThread, DocComment, DocComments, Kind, NewComment, PageAnchor, Region, SendCommentsError, SentComments, WriteError};
 use super::web::bridge::{self, PageElement, PageMessage, PageSelection};
 use super::dialogs::{DialogEvent, SendToAgentDialog};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
@@ -270,7 +270,7 @@ impl Comments {
     }
 
     fn visible(&self) -> bool {
-        self.key.is_some() && self.shown().next().is_some()
+        self.key.is_some() && (self.shown().next().is_some() || !self.data.cloud.is_empty())
     }
 
     /// The comments the reader shows: the draft, and the sent ones while the history is on.
@@ -1182,6 +1182,10 @@ impl DriveView {
         let mut cards: Vec<AnyElement> = Vec::new();
         let draft: Vec<&DocComment> = self.comments.data.draft.iter().collect();
         self.push_cards(&mut cards, &draft, 0, "drive-comments-outdated", body, cx);
+        if !self.comments.data.cloud.is_empty() {
+            cards.push(div().debug_selector(|| "drive-comments-cloud".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Ktrlr Cloud")).into_any_element());
+            cards.extend(self.comments.data.cloud.iter().enumerate().map(|(ix, thread)| render_cloud_thread(ix, thread)));
+        }
         if self.comments.history && !self.comments.data.sent.is_empty() {
             cards.push(div().debug_selector(|| "drive-comments-sent".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Sent reviews")).into_any_element());
             let sent: Vec<&DocComment> = self.comments.data.sent.iter().collect();
@@ -1383,6 +1387,58 @@ impl DriveView {
             })
             .into_any_element()
     }
+}
+
+/// A Ktrlr Cloud thread's card: who opened it and the badge of an agent that did, the lines, a one-line excerpt of its
+/// quote, then each comment with its author. Read-only: replies and resolves go through `ktrl cloud`, and the server
+/// keeps the thread. A resolved thread stays in place, faded.
+fn render_cloud_thread(ix: usize, thread: &CloudThread) -> AnyElement {
+    let author = |post: &CloudPost, size: f32| {
+        let name = if post.deleted { "Deleted comment".to_owned() } else { post.author.clone() };
+        div()
+            .flex()
+            .items_center()
+            .gap(z(6.0))
+            .min_w_0()
+            .child(div().truncate().text_size(z(size)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
+            .when_some(post.agent.clone(), |d, agent| d.child(ui::chip(agent, None, Tone::Neutral)))
+    };
+    let lines = thread.lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") });
+    let first = thread.comments.first();
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(z(8.0))
+        .min_w_0()
+        .when_some(first, |d, post| d.child(author(post, tokens::text::BODY)))
+        .when(thread.outdated, |d| d.child(ui::chip("Outdated", None, Tone::Neutral)))
+        .when(thread.resolved_by.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)))
+        .child(div().flex_1())
+        .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
+    let replies = thread.comments.iter().skip(1).map(|post| {
+        div().flex().flex_col().gap(z(2.0)).pl(z(10.0)).border_l_1().border_color(c("border")).child(author(post, tokens::text::DETAIL)).child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone()))
+    });
+    let resolved: Option<SharedString> = thread.resolved_by.as_ref().map(|who| format!("Resolved by {who}").into());
+    div()
+        .id(("drive-cloud-thread", ix))
+        .debug_selector(move || format!("drive-cloud-thread-{ix}"))
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(z(8.0))
+        .px(z(14.0))
+        .py(z(12.0))
+        .rounded(z(tokens::radius::LG))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("surface"))
+        .when(resolved.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
+        .child(head)
+        .when(!thread.quote.is_empty(), |d| d.child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&thread.quote).to_owned())))
+        .when_some(first.filter(|p| !p.deleted), |d, post| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone())))
+        .children(replies)
+        .when_some(resolved, |d, tip| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into()))
+        .into_any_element()
 }
 
 /// A region's size, as a card and the composer label it: `120×80`.

@@ -4216,7 +4216,7 @@ mod tests {
     fn commented<'a>(cx: &'a mut gpui::TestAppContext, body: &str, draft: Vec<super::data::DocComment>, sent: Vec<super::data::DocComment>) -> (Arc<Shelf>, gpui::Entity<DriveView>, &'a mut gpui::VisualTestContext) {
         let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/a.md", "plans/other.md", "plans/b.md"]);
         *shelf.body.lock().unwrap() = Some(body.to_owned());
-        *shelf.comments.lock().unwrap() = super::data::DocComments { sent_reviews: usize::from(!sent.is_empty()), draft, sent };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { sent_reviews: usize::from(!sent.is_empty()), draft, sent, cloud: vec![] };
         view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
         draw(cx);
         draw(cx);
@@ -4364,7 +4364,7 @@ mod tests {
         testing::forget();
         let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/other.md", "plans/page.html"]);
         *shelf.body.lock().unwrap() = Some("<section id=pricing><p>Pro plan $20</p></section>".into());
-        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("gone", "text the page lost", false), remark("whole", "", false)], sent: vec![], sent_reviews: 0 };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("gone", "text the page lost", false), remark("whole", "", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         view.update(cx, |v, _| v.web_factory = testing::factory);
         view.update_in(cx, |v, window, cx| v.read("plans/page.html".into(), window, cx));
         draw(cx);
@@ -4520,6 +4520,29 @@ mod tests {
         view.read_with(cx, |v, _| assert!(!v.comments.history, "each document opens with the history off"));
     }
 
+    /// Ktrlr Cloud slice 9: threads people wrote in the web show under the draft, read-only, with each author and an
+    /// agent's session name as its badge. A document with only cloud threads still opens the column.
+    #[gpui::test]
+    fn cloud_threads_show_under_the_draft_with_their_authors(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = sendable(cx, false);
+        let post = |author: &str, agent: Option<&str>, text: &str| super::data::CloudPost { author: author.into(), agent: agent.map(Into::into), text: text.into(), deleted: false };
+        let open = super::data::CloudThread { thread: "th-1".into(), quote: "alpha one".into(), lines: Some((3, 3)), resolved_by: None, outdated: false, comments: vec![post("bea", None, "Why alpha?"), post("Ada", Some("fix-dates"), "Renamed it.")] };
+        let resolved = super::data::CloudThread { thread: "th-2".into(), resolved_by: Some("Ada".into()), comments: vec![post("bea", None, "Typo")], ..Default::default() };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { cloud: vec![open, resolved], ..Default::default() };
+        view.update_in(cx, |v, window, cx| v.read("plans/other.md".into(), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comments").is_some(), "cloud threads alone open the column");
+        let label = cx.debug_bounds("drive-comments-cloud").expect("the threads sit under their own label");
+        let first = cx.debug_bounds("drive-cloud-thread-0").unwrap();
+        let second = cx.debug_bounds("drive-cloud-thread-1").unwrap();
+        assert!(label.bottom() <= first.top() && first.bottom() < second.top(), "oldest first, under the label");
+        view.read_with(cx, |v, _| assert!(v.comments.shown().next().is_none(), "they are not draft comments to edit or send"));
+    }
+
     #[gpui::test]
     fn the_history_button_is_faded_in_place_without_a_sent_review(cx: &mut gpui::TestAppContext) {
         let (_, view, _, cx) = sendable(cx, true);
@@ -4564,7 +4587,7 @@ mod tests {
         assert!(cx.debug_bounds("drive-send-comments").is_some(), "Send stays in the bar, faded");
         assert!(cx.debug_bounds("drive-comments").is_none(), "no comments: no column");
         let before = cx.debug_bounds("drive-send-comments").unwrap();
-        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "alpha one", false), remark("b", "alpha one", false)], sent: vec![], sent_reviews: 0 };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "alpha one", false), remark("b", "alpha one", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         crate::daemon::count_drive_comment_change_for_test(LOCAL, "plans/a.md");
         view.update_in(cx, |v, window, cx| v.changed(window, cx));
         draw(cx);
@@ -4580,7 +4603,7 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.read("plans/retry.md".into(), window, cx));
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert!(v.comments.failed));
-        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![], sent_reviews: 0 };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         shelf.comments_fail.store(false, std::sync::atomic::Ordering::Relaxed);
         view.update_in(cx, |v, window, cx| v.comments_event(window, cx));
         cx.run_until_parked();
@@ -4593,7 +4616,7 @@ mod tests {
         // The daemon's counts are shared by every test, so this one reads a document no other test counts.
         view.update_in(cx, |v, window, cx| v.read("plans/quiet.md".into(), window, cx));
         cx.run_until_parked();
-        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![], sent_reviews: 0 };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         crate::daemon::count_drive_comment_change_for_test(LOCAL, "plans/elsewhere.md");
         // `changed` also reads again for counts other tests bump, so the event's own check is called.
         view.update_in(cx, |v, window, cx| v.comments_event(window, cx));
@@ -4605,7 +4628,7 @@ mod tests {
     fn commented_quotes_and_search_words_are_painted_together_and_each_survives_the_other_going(cx: &mut gpui::TestAppContext) {
         let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md", "plans/b.md"]);
         *shelf.body.lock().unwrap() = Some("The Rollout plan and the **launch** notes\n".into());
-        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "**launch**", false), remark("gone", "not in it", false)], sent: vec![], sent_reviews: 0 };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "**launch**", false), remark("gone", "not in it", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         *shelf.hits.lock().unwrap() = vec![hit("plans/b.md", "Rollout", &[(0, 7)])];
         type_query(&view, "rollout", cx);
         settle_debounce(cx);
@@ -4686,7 +4709,7 @@ mod tests {
         let (shelf, view, events, cx) = shelved(cx, "plans/other.md", &["plans/a.md", "plans/other.md"]);
         *shelf.body.lock().unwrap() = Some("# Plan\n\nalpha one\n".into());
         if draft {
-            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-1", "alpha one", false)], sent: vec![], sent_reviews: 0 };
+            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-1", "alpha one", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         }
         running(&view, vec![agent("s-1", "build", "local", "", "working"), agent("s-2", "stuck", "local", "", "blocked"), agent("box/s-3", "far", "box", "", "idle")], true, cx);
         view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
@@ -5002,7 +5025,7 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(shelf.comment_calls.lock().unwrap().last().cloned(), Some(format!("send_comments {LOCAL} plans/a.md s-1 note={expected}")));
             view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
-            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-9", "alpha one", false)], sent: vec![], sent_reviews: 0 };
+            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-9", "alpha one", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
             view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
             cx.run_until_parked();
         }
@@ -5023,7 +5046,7 @@ mod tests {
             let note = note.map(str::to_owned);
             view.update_in(cx, |v, window, cx| v.send_comments_command(LOCAL.to_owned(), None, Some("s-1".into()), note, false, Box::new(|_| {}), false, window, cx));
             cx.run_until_parked();
-            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-9", "alpha one", false)], sent: vec![], sent_reviews: 0 };
+            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-9", "alpha one", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
             view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
             cx.run_until_parked();
         }
