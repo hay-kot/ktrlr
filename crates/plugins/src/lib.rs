@@ -5,6 +5,7 @@
 //! that entry and never stops the others from loading (plugin design doc, "Failure isolation").
 //! It also keeps this machine's secret inputs ([`secrets`]).
 
+pub mod edit;
 pub mod index;
 pub mod manifest;
 pub mod problem;

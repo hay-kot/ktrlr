@@ -15,14 +15,14 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ::workspaces::external::{self, EXTERNAL_FILE, External};
-use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace, load_workspace};
+use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace};
 use ::workspaces::seed;
 use ::workspaces::skills::{RenderedSkill, SkillPackage};
 use ::workspaces::store::{MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
 use ::workspaces::write::{create_workspace, write_workspace};
 use ktrlr_ops::Catalog;
-use ktrlr_ops::agent::workspaces::{LibraryMcp, ScheduleIn, WorkspaceAdd, WorkspaceAddIn, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceUpdate, WorkspaceUpdateIn, LibraryPackage, LibraryPreset, ScheduleRow, WorkspaceDetail, WorkspaceId, WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow};
+use ktrlr_ops::agent::workspaces::{LibraryMcp, ScheduleIn, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceUpdate, WorkspaceUpdateIn, LibraryPackage, LibraryPreset, ScheduleRow, WorkspaceDetail, WorkspaceId, WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -777,19 +777,23 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
         let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
         (status.external, status.path.clone(), status.plugin.clone())
     };
-    if let (true, Some(plugin)) = (external, &plugin) {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is plugin {plugin}'s outside path: ktrlr does not delete that folder")).hint(format!("remove the entry {plugin} from ktrlr-plugins.yaml, or switch the plugin off: ktrl plugin disable {plugin}")));
-    }
     let root = writable_root(inner)?;
     let chats = workspace_chats(inner, &id.key);
     if !input.confirmed {
-        let folder = if external { "its folder stays and it is removed from external-workspaces.yml" } else { "its folder goes to the Trash on the machine that holds it" };
+        let folder = match (external, &plugin) {
+            (true, Some(plugin)) => format!("its folder stays and its plugin {plugin} is removed from ktrlr-plugins.yaml"),
+            (true, None) => "its folder stays and it is removed from external-workspaces.yml".to_owned(),
+            (false, _) => "its folder goes to the Trash on the machine that holds it".to_owned(),
+        };
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not deleted yet: {folder}, and {} chat(s) are deleted", chats.len())).hint("repeat the call with confirmed true"));
     }
     for chat in &chats {
         crate::chats::delete(inner, chat)?;
     }
-    let trashed = if external {
+    let trashed = if let (true, Some(plugin)) = (external, &plugin) {
+        crate::plugin_index::remove_outside(inner, plugin)?;
+        false
+    } else if external {
         external::remove_external(&root, Path::new(&id.key)).map_err(write_error)?;
         false
     } else if path.exists() {
@@ -906,32 +910,10 @@ fn forget_tags(inner: &Arc<Inner>, key: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-fn add(inner: &Arc<Inner>, input: &WorkspaceAddIn) -> Result<WorkspaceRow, RpcError> {
-    this_machine(&input.machine)?;
-    let _write = lock(&inner.workspaces.write_guard);
-    let root = writable_root(inner)?;
-    let path = expand_home(input.path.trim());
-    if !path.is_absolute() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not an absolute path", path.display())));
-    }
-    if !path.is_dir() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a folder on this machine", path.display())));
-    }
-    // A broken manifest would list as a broken workspace nobody can fix from here, so it is refused up front.
-    if path.join(MANIFEST_FILE).is_file() {
-        load_workspace(&path.join(MANIFEST_FILE)).map_err(write_error)?;
-    }
-    let stored = external::add_external(&root, &path).map_err(write_error)?;
-    // An external folder is read-only to ktrlr: it is listed here, and its agent files are written when a chat opens it.
-    reload(inner);
-    row_of(inner, &stored.to_string_lossy())
-}
-
 pub fn workspace_handlers(router: &mut Router) {
     router.bind_free::<WorkspaceCreate>(|inner, _, input| create(inner, &input));
     router.bind_free::<WorkspaceUpdate>(|inner, _, input| update(inner, &input));
     router.bind_free::<WorkspaceDelete>(|inner, _, input| delete(inner, &input));
-    router.bind_free::<WorkspaceAdd>(|inner, _, input| add(inner, &input));
     router.bind_free::<WorkspaceList>(|inner, _, _| {
         let mut workspaces = lock(&inner.workspaces.service).rows.clone();
         let state = inner.state();

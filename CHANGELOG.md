@@ -6,6 +6,7 @@
 
 - [CLI only] Push Drive documents to Ktrlr Cloud. `ktrl cloud login --url <server>` takes a push token from stdin and keeps it in a file only your user can read. `ktrl cloud push <project> <path>` sends a Markdown or HTML document, from this computer or a linked machine: the hub reads it there and sends it, so the other machine needs no token. The server keeps one copy per machine, project and path, and a document you did not change is not sent again. `ktrl cloud status` shows the account and what you pushed. Try it: `ktrl cloud push box/drive/shared notes.md`
 - Plugins can hold workspaces. A folder `workspaces/<name>/` with an `agent-workspace.yaml` in a plugin shows up as the workspace `<plugin>:<name>`, and a plugin listed by `path` whose folder has an `agent-workspace.yaml` at its top is one workspace `<plugin>:<plugin>`. Switching the plugin off on a machine hides its workspaces there. Workflows can start chats in them (`workspace: orchestration:orchestration`), and each gets its own Drive folder.
+- `ktrl plugin add <path>` lists a folder from anywhere as a plugin and `ktrl plugin new <name>` makes an empty one in your collection; both switch the plugin on for that machine. Add existing folder in the workspace form now does `plugin add`, and `ktrl workspace add` is gone.
 
 ## [0.1.162] - 2026-12-08
 

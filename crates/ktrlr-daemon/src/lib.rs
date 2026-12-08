@@ -45,6 +45,7 @@ mod repo_info;
 mod memories;
 mod pieces;
 mod plugin_db;
+mod plugin_index;
 mod plugins;
 mod plugin_secrets;
 mod user;
@@ -117,6 +118,7 @@ pub fn all_handlers(router: &mut Router) {
     workspace_handlers(router);
     pieces::piece_handlers(router);
     plugins::plugin_handlers(router);
+    plugin_index::plugin_index_handlers(router);
     plugin_secrets::handlers(router);
     cloud::handlers(router);
     rules_handlers(router);

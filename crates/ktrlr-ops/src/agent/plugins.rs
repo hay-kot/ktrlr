@@ -13,9 +13,9 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 const TOOLSET: &str = "plugins";
 
 /// The message of the refusal an agent gets for adding or removing a collection.
-pub const PERSON_ONLY: &str = "adding or removing a collection is the person's call";
+pub const PERSON_ONLY: &str = "choosing which plugins and collections a machine lists is the person's call";
 /// Its hint.
-pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin collection add|remove";
+pub const PERSON_ONLY_HINT: &str = "ask the person to run it: ktrl plugin add|new, or ktrl plugin collection add|remove";
 
 fn local() -> String {
     LOCAL.to_owned()
@@ -251,6 +251,95 @@ impl Op for PluginDisable {
                    Refused for `ktrlr` (always on), for an id no collection lists, and for a plugin with a blocking problem.",
     };
     type In = PluginRef;
+    type Out = PluginRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PluginAddIn {
+    /// The machine whose own collection gets the entry. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The plugin's folder on that machine, outside the collection. `~` expands there.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The plugin's id. Default: the folder's name, when that is a usable id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
+    /// One line for lists. Default: the name of the workspace at the folder's top, else the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub description: Option<String>,
+}
+
+impl Validate for PluginAddIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.path.trim().is_empty() {
+            return Err(invalid("give the plugin's folder"));
+        }
+        Ok(())
+    }
+}
+
+pub struct PluginAdd;
+
+impl Op for PluginAdd {
+    const SPEC: Spec = Spec {
+        name: "plugin.add",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List a folder outside the collection as a plugin",
+        guidance: "Adds an entry with `path:` to the machine's own collection index (ktrlr-plugins.yaml) and switches the plugin on there; the folder stays where it is and is read in place. \
+                   A folder with an agent-workspace.yaml at its top is one workspace, `<plugin>:<plugin>`. \
+                   Refused when the folder is missing, is inside a collection, is already listed, or when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]` (pass name). \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = PluginAddIn;
+    type Out = PluginRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PluginNewIn {
+    /// The machine whose own collection gets the plugin. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The plugin's id and folder name: `[a-z0-9-]`, no `--`.
+    #[arg(index = 1)]
+    pub name: String,
+    /// One line for lists. Default: "New plugin."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub description: Option<String>,
+}
+
+impl Validate for PluginNewIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.name.trim().is_empty() {
+            return Err(invalid("give the plugin's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct PluginNew;
+
+impl Op for PluginNew {
+    const SPEC: Spec = Spec {
+        name: "plugin.new",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Make an empty plugin in the machine's own collection",
+        guidance: "Makes the folder `<name>/` with an empty `workspaces/` in the machine's own collection, adds its entry to ktrlr-plugins.yaml and switches it on there. \
+                   Refused when the id is taken, reserved (scratch, ktrlr) or not `[a-z0-9-]`, or when the folder exists. \
+                   The person's call: a caller that is an agent's session is refused, and an agent asks the person to run it.",
+    };
+    type In = PluginNewIn;
     type Out = PluginRow;
 }
 

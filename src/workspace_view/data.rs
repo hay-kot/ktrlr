@@ -296,8 +296,20 @@ impl Backend for DaemonBackend {
         Ok(crate::daemon::call("workspace.update", input)?)
     }
 
-    fn add(&self, input: Value) -> Result<Value, Failure> {
-        Ok(crate::daemon::call("workspace.add", input)?)
+    /// Lists the folder as a plugin of its machine's own collection; its workspace is the one at the folder's top. Answers that
+    /// workspace's row. Plugin ops take no idempotency key: a retry of a lost reply is refused as already listed.
+    fn add(&self, mut input: Value) -> Result<Value, Failure> {
+        if let Some(fields) = input.as_object_mut() {
+            fields.remove(super::KEY_PARAM);
+        }
+        let plugin = crate::daemon::call("plugin.add", input)?;
+        let (machine, name) = (plugin["machine"].as_str().unwrap_or_default(), plugin["name"].as_str().unwrap_or_default());
+        let id = format!("{machine}/workspace/{name}:{name}");
+        crate::daemon::call("workspace.show", json!({ "workspace": id })).map_err(|_| Failure {
+            message: format!("The folder is now the plugin {name}, but it has no agent-workspace.yaml at its top, so it has no workspace."),
+            hint: "Add an agent-workspace.yaml there, or open the plugin in Settings > Plugins.".into(),
+            op_id: None,
+        })
     }
 
     fn schedules(&self, machine: &str) -> Result<Vec<Schedule>, Failure> {

@@ -103,6 +103,16 @@ pub(crate) fn manifest_of(inner: &Inner, plugin: &str) -> Option<Value> {
     view.registry.plugin(plugin).map(|found| found.manifest.clone().unwrap_or(Value::Null))
 }
 
+/// Reads this machine's registry: the collections, in order (the first is the person's own), and every plugin they list.
+pub(crate) fn with_registry<R>(inner: &Inner, read: impl FnOnce(&Registry) -> R) -> R {
+    read(&lock(&inner.plugins.view).registry)
+}
+
+/// The plugin's row as `plugin.list` shows it now.
+pub(crate) fn row_of(inner: &Inner, name: &str) -> Result<PluginRow, RpcError> {
+    find(&lock(&inner.plugins.view), name).map(|(row, _, _)| row).ok_or_else(|| not_found(name))
+}
+
 /// The folders of this machine's enabled plugins, for the workspace loader. A plugin that is switched off, or has a blocking
 /// problem, offers no workspaces here.
 pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::PluginFolder> {
@@ -626,7 +636,7 @@ fn show(inner: &Inner, input: &PluginRef) -> Result<PluginDetail, RpcError> {
 
 /// Writes `plugins.<name>.enabled` in `plugins.json` and keeps every other entry of the file. The file is replaced by a rename, so the
 /// watcher never reads half of it.
-fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Result<(), RpcError> {
+pub(crate) fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Result<(), RpcError> {
     let refuse = |reason: String| RpcError::new(ErrorKind::Invalid, format!("{reason}; nothing changed"));
     let path = config_home.join(STATE_FILE);
     let _writing = config::writing();

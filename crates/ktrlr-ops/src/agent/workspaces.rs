@@ -433,50 +433,10 @@ impl Op for WorkspaceDelete {
         summary: "Delete an agent workspace and its chats",
         guidance: "Needs confirmed true. Without it the call fails with kind invalid and says what it would do: the folder goes to the Trash of the machine, and N chats are deleted. \
                    With it, stop and delete the workspace's chats, then move the folder to the Trash of the machine. \
-                   An external workspace is only removed from external-workspaces.yml: its folder is never touched.",
+                   The workspace at the top of a plugin's outside path is only removed from the collection index, with its plugin entry: its folder is never touched.",
     };
     type In = WorkspaceDeleteIn;
     type Out = WorkspaceDeleteOut;
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct WorkspaceAddIn {
-    /// The machine whose root registers the folder. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
-    #[arg(long, default_value = LOCAL)]
-    pub machine: String,
-    /// The absolute path of the folder, on that machine.
-    #[arg(index = 1)]
-    pub path: String,
-}
-
-impl Validate for WorkspaceAddIn {
-    fn validate(&self) -> Result<(), RpcError> {
-        if self.machine.trim().is_empty() {
-            return Err(invalid("give the machine's name"));
-        }
-        if self.path.trim().is_empty() {
-            return Err(invalid("give the folder's path"));
-        }
-        Ok(())
-    }
-}
-
-pub struct WorkspaceAdd;
-
-impl Op for WorkspaceAdd {
-    const SPEC: Spec = Spec {
-        name: "workspace.add",
-        effect: Effect::Write,
-        layer: Layer::Agent,
-        toolset: TOOLSET,
-        summary: "Register an existing folder as an external agent workspace",
-        guidance: "Check on that machine that path is an absolute folder with an agent-workspace.yaml that is valid, outside the workspace root, and not registered yet. Then add it to external-workspaces.yml of the root. \
-                   The folder is read-only here: workspace.update refuses it. The key of the workspace is its path. \
-                   Fails with kind invalid when the folder is missing, has no manifest or is inside the root.",
-    };
-    type In = WorkspaceAddIn;
-    type Out = WorkspaceRow;
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "plugin.list" => list(inner, caller, params),
         "plugin_collection.list" => collection_list(inner, caller, params),
         // A forwarded call carries no caller on the other machine, so the refusal for an agent is made here, whichever machine it names.
-        "plugin_collection.add" | "plugin_collection.remove" => match crate::plugins::refuse_agent(caller) {
+        "plugin_collection.add" | "plugin_collection.remove" | "plugin.add" | "plugin.new" => match crate::plugins::refuse_agent(caller) {
             Ok(()) => by_machine(inner, method, params),
             Err(e) => Routed::Done(Err(e)),
         },

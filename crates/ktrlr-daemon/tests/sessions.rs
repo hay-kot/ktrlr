@@ -2772,8 +2772,8 @@ fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid
 
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
-    let external = conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
-    let refused = conn.call("workspace.update", json!({"workspace": external["id"], "name": "x"})).unwrap_err();
+    conn.call("plugin.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
+    let refused = conn.call("workspace.update", json!({"workspace": "local/workspace/gtm:gtm", "name": "x"})).unwrap_err();
     assert_eq!(kind(&refused), "invalid");
     assert!(message(&refused).contains("external"), "{refused}");
     assert!(std::fs::read_to_string(outside.path().join("gtm/agent-workspace.yaml")).unwrap().contains("name: GTM"));
@@ -2808,13 +2808,14 @@ fn workspace_delete_needs_confirmed_then_deletes_its_chats_and_trashes_the_folde
 }
 
 #[test]
-fn deleting_an_external_workspace_only_unregisters_it() {
+fn deleting_an_outside_path_workspace_only_removes_its_plugin_entry() {
     let h = Harness::start();
     let mut conn = h.conn();
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
-    let external = conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
-    let id = external["id"].as_str().unwrap().to_owned();
+    conn.call("plugin.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
+    let id = "local/workspace/gtm:gtm".to_owned();
+    let external = conn.call("workspace.show", json!({"workspace": &id})).unwrap();
     assert_eq!((external["external"].as_bool(), workspace_ids(&mut conn).contains(&id)), (Some(true), true), "{external}");
 
     let refused = conn.call("workspace.delete", json!({"workspace": &id})).unwrap_err();
@@ -2824,7 +2825,8 @@ fn deleting_an_external_workspace_only_unregisters_it() {
     assert!(outside.path().join("gtm/agent-workspace.yaml").is_file(), "the folder stays");
     assert!(!fake_trash(&h).exists(), "nothing went to the Trash");
     assert!(!workspace_ids(&mut conn).contains(&id));
-    assert!(!std::fs::read_to_string(root_of(&h).join("external-workspaces.yml")).unwrap().contains("gtm"));
+    let index = std::fs::read_to_string(h.paths.config_home.join("plugins/personal/ktrlr-plugins.yaml")).unwrap();
+    assert!(!index.contains("gtm") && index.contains("scratch"), "{index}");
 }
 
 fn workspace_problems(conn: &mut Conn, key: &str) -> Option<Vec<String>> {
@@ -2873,36 +2875,66 @@ fn a_bad_external_entry_or_an_unreadable_root_leaves_the_other_workspaces_listed
 }
 
 #[test]
-fn workspace_add_registers_a_good_folder_and_refuses_the_rest() {
+fn plugin_add_lists_an_outside_folder_and_refuses_the_rest() {
     let h = Harness::start();
     let mut conn = h.conn();
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
-    std::fs::create_dir_all(outside.path().join("bare")).unwrap();
-    std::fs::create_dir_all(outside.path().join("bad")).unwrap();
-    std::fs::write(outside.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
-    let inside = root_of(&h).join("inside");
-    workspace_folder(&root_of(&h), "inside", "Inside");
+    std::fs::create_dir_all(outside.path().join("Bad_Name")).unwrap();
+    let collection = h.paths.config_home.join("plugins/personal");
+    let inside = collection.join("scratch");
 
     let good = outside.path().join("gtm");
-    let row = conn.call("workspace.add", json!({"machine": "local", "path": good.to_str().unwrap()})).unwrap();
-    assert_eq!((row["name"].as_str(), row["external"].as_bool(), row["machine"].as_str()), (Some("GTM"), Some(true), Some("local")), "{row}");
-    assert!(workspace_ids(&mut conn).contains(&row["id"].as_str().unwrap().to_owned()), "the next read sees the add");
+    let row = conn.call("plugin.add", json!({"machine": "local", "path": good.to_str().unwrap()})).unwrap();
+    assert_eq!((row["name"].as_str(), row["description"].as_str(), row["enabled"].as_bool(), row["machine"].as_str()), (Some("gtm"), Some("GTM"), Some(true), Some("local")), "{row}");
+    assert!(workspace_ids(&mut conn).contains(&"local/workspace/gtm:gtm".to_owned()), "the next read sees the add");
     assert!(!good.join("AGENTS.gen.md").exists(), "an add writes nothing into the folder");
+    let switches = std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap();
+    assert!(switches.contains("\"gtm\"") && switches.contains("true"), "a plugin added here is on here: {switches}");
+    let named = conn.call("plugin.add", json!({"path": outside.path().join("Bad_Name").to_str().unwrap(), "name": "renamed", "description": "Mine."})).unwrap();
+    assert_eq!((named["name"].as_str(), named["description"].as_str()), (Some("renamed"), Some("Mine.")));
 
-    for (path, why) in [
-        (outside.path().join("missing"), "not a folder"),
-        (outside.path().join("bare"), "no agent-workspace.yaml"),
-        (outside.path().join("bad"), "agent-workspace.yaml"),
-        (inside, "inside the workspace root"),
-        (good, "already registered"),
+    for (input, kind_wanted, why) in [
+        (json!({"path": outside.path().join("missing").to_str().unwrap()}), "invalid", "not a folder"),
+        (json!({"path": inside.to_str().unwrap()}), "invalid", "inside the collection"),
+        (json!({"path": good.to_str().unwrap(), "name": "other"}), "conflict", "already the plugin gtm"),
+        (json!({"path": outside.path().to_str().unwrap(), "name": "gtm"}), "conflict", "taken"),
+        (json!({"path": outside.path().to_str().unwrap(), "name": "scratch"}), "invalid", "reserved"),
+        (json!({"path": outside.path().to_str().unwrap(), "name": "ktrlr"}), "invalid", "reserved"),
+        (json!({"path": outside.path().to_str().unwrap(), "name": "Nope"}), "invalid", "not a plugin id"),
+        (json!({"path": "relative/dir"}), "invalid", "absolute"),
     ] {
-        let error = conn.call("workspace.add", json!({"path": path.to_str().unwrap()})).unwrap_err();
-        assert_eq!(kind(&error), "invalid", "{path:?}: {error}");
-        assert!(message(&error).contains(why), "{path:?}: {error}");
+        let error = conn.call("plugin.add", input.clone()).unwrap_err();
+        assert_eq!(kind(&error), kind_wanted, "{input}: {error}");
+        assert!(message(&error).contains(why), "{input}: {error}");
     }
-    assert_eq!(kind(&conn.call("workspace.add", json!({"path": "relative/dir"})).unwrap_err()), "invalid");
-    assert_eq!(kind(&conn.call("workspace.add", json!({"machine": "box", "path": "/x"})).unwrap_err()), "not_found", "box is no linked machine");
+    assert_eq!(kind(&conn.call("plugin.add", json!({"machine": "box", "path": "/x"})).unwrap_err()), "not_found", "box is no linked machine");
+
+    let made = conn.call("plugin.new", json!({"name": "homelab"})).unwrap();
+    assert_eq!((made["name"].as_str(), made["enabled"].as_bool(), made["origin"].as_str()), (Some("homelab"), Some(true), Some("mine")), "{made}");
+    assert!(collection.join("homelab/workspaces").is_dir());
+    workspace_folder(&collection.join("homelab/workspaces"), "ops", "Ops");
+    wait_until("the new plugin's workspace to load", || workspace_ids(&mut conn).contains(&"local/workspace/homelab:ops".to_owned()));
+    assert_eq!(kind(&conn.call("plugin.new", json!({"name": "homelab"})).unwrap_err()), "conflict");
+    std::fs::create_dir_all(collection.join("stray")).unwrap();
+    assert_eq!(kind(&conn.call("plugin.new", json!({"name": "stray"})).unwrap_err()), "conflict", "an existing folder is not taken over");
+    let index = std::fs::read_to_string(collection.join("ktrlr-plugins.yaml")).unwrap();
+    assert!(index.contains("name: \"homelab\"") && index.contains("path: ") && !index.contains("stray"), "{index}");
+}
+
+#[test]
+fn an_agent_cannot_add_or_make_a_plugin() {
+    let h = chat_harness();
+    let outside = tempfile::tempdir().unwrap();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let token = token_of(&h, &id);
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
+    for (method, params) in [("plugin.add", json!({"path": outside.path().to_str().unwrap()})), ("plugin.new", json!({"name": "mine"}))] {
+        let error = agent.call(method, params).unwrap_err();
+        assert!(message(&error).contains("person"), "{method}: {error}");
+    }
 }
 
 /// A connection whose `hello` names `session` and sends `token`.
@@ -3523,7 +3555,7 @@ fn schedules_false_in_daemon_json_stops_firing_live_and_true_starts_it_again() {
     let outside = h.dir.path().join("outside");
     std::fs::create_dir_all(outside.join("gtm")).unwrap();
     std::fs::write(outside.join("gtm/agent-workspace.yaml"), format!("version: 6\nname: GTM\ncommand: {}\n{DAILY}", json!(CHAT_COMMAND))).unwrap();
-    conn.call("workspace.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
+    conn.call("plugin.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
     std::fs::write(&file, json!({"agent_workspaces": {"external": {"gtm": {"schedules": false}}}}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
     let rows = conn.call("schedule.list", json!({})).unwrap();
@@ -3834,10 +3866,9 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
 
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
-    conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
-    // The external row is read by the same reload that made the folder of a normal one, so a wait on `plan` is no proof.
+    conn.call("plugin.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
     conn.call("workspace.create", json!({"dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/later", "local/drive/workspaces/plan", "local/drive/personal"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/gtm--gtm", "local/drive/workspaces/later", "local/drive/workspaces/plan", "local/drive/personal"]);
 
     let root = h.dir.path().join("vault");
     std::fs::create_dir_all(&root).unwrap();
@@ -9295,9 +9326,8 @@ fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
     assert!(std::fs::read_to_string(lab.join("agent-workspace.yaml")).unwrap().contains("Lab operations"), "a folder plugin's workspace is edited in place");
     let refused = conn.call("workspace.update", json!({"workspace": "local/workspace/orchestration:orchestration", "name": "x"})).unwrap_err();
     assert!(refused["message"].as_str().unwrap().contains("never writes"), "{refused}");
-    let refused = conn.call("workspace.delete", json!({"workspace": "local/workspace/orchestration:orchestration", "confirmed": true})).unwrap_err();
-    assert!(refused["data"]["hint"].as_str().unwrap_or_default().contains("ktrlr-plugins.yaml") || refused.to_string().contains("ktrlr-plugins.yaml"), "{refused}");
-    assert!(outside.is_dir());
+    let unconfirmed = conn.call("workspace.delete", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap_err();
+    assert!(message(&unconfirmed).contains("folder stays") && message(&unconfirmed).contains("ktrlr-plugins.yaml"), "{unconfirmed}");
 
     let drive = h.paths.data_home.join("drive/workspaces");
     wait_until("the plugin workspace's Drive project", || drive.join("lab--ops").is_dir() && drive.join("orchestration--orchestration").is_dir() && drive.join("loose").is_dir());

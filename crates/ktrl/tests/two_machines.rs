@@ -2622,39 +2622,49 @@ fn two_machines_workspace_delete() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("agent-workspace.yaml"), "version: 6\nname: Ext\ncommand: claude\n").unwrap();
     }
-    let on_box = local.json(&["workspace", "add", remote.path("outside/ext").to_str().unwrap(), "--machine", REMOTE]);
-    let on_local = local.json(&["workspace", "add", local.path("outside/ext").to_str().unwrap()]);
-    let (box_id, local_id) = (on_box["id"].as_str().unwrap(), on_local["id"].as_str().unwrap());
-    assert!(box_id.starts_with("box/workspace/") && local_id.starts_with("local/workspace/"), "{on_box} {on_local}");
+    local.json(&["plugin", "add", remote.path("outside/ext").to_str().unwrap(), "--machine", REMOTE]);
+    local.json(&["plugin", "add", local.path("outside/ext").to_str().unwrap()]);
+    let (box_id, local_id) = ("box/workspace/ext:ext", "local/workspace/ext:ext");
 
     let out = local.json(&["workspace", "delete", box_id, "--confirmed"]);
     assert_eq!((out["id"].as_str(), out["trashed"].as_bool()), (Some(box_id), Some(false)), "{out}");
     assert!(remote.path("outside/ext/agent-workspace.yaml").is_file(), "the folder stays");
     let ids: Vec<String> = local.json(&["workspace", "list"])["workspaces"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
-    assert!(!ids.iter().any(|id| id == box_id) && ids.iter().any(|id| id == local_id), "only the box registration went: {ids:?}");
+    assert!(!ids.iter().any(|id| id == box_id) && ids.iter().any(|id| id == local_id), "only the box entry went: {ids:?}");
+    assert!(!std::fs::read_to_string(remote.path("config/plugins/personal/ktrlr-plugins.yaml")).unwrap().contains("ext"));
 }
 
 #[test]
-fn two_machines_workspace_add() {
+fn two_machines_plugin_add() {
     let f = Workspaces::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);
     let folder = remote.path("outside/gtm");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("agent-workspace.yaml"), "version: 6\nname: GTM\ncommand: claude\n").unwrap();
+    let remote_index = remote.path("config/plugins/personal/ktrlr-plugins.yaml");
+    let local_index = local.path("config/plugins/personal/ktrlr-plugins.yaml");
+    let local_before = std::fs::read_to_string(&local_index).unwrap_or_default();
 
-    let there = local.json(&["workspace", "add", folder.to_str().unwrap(), "--machine", REMOTE]);
-    assert_eq!((there["machine"].as_str(), there["external"].as_bool(), there["name"].as_str()), (Some(REMOTE), Some(true), Some("GTM")), "{there}");
-    assert!(there["id"].as_str().unwrap().starts_with("box/workspace/"), "{there}");
-    assert!(std::fs::read_to_string(remote.path("config/workspaces/external-workspaces.yml")).unwrap().contains("gtm"));
-    assert!(!local.path("config/workspaces/external-workspaces.yml").exists(), "the local root registered nothing");
+    let there = local.json(&["plugin", "add", folder.to_str().unwrap(), "--machine", REMOTE]);
+    assert_eq!((there["machine"].as_str(), there["name"].as_str(), there["enabled"].as_bool()), (Some(REMOTE), Some("gtm"), Some(true)), "{there}");
+    assert!(std::fs::read_to_string(&remote_index).unwrap().contains("gtm"));
+    assert_eq!(std::fs::read_to_string(&local_index).unwrap_or_default(), local_before, "the local collection lists nothing new");
+    let listed = local.json(&["workspace", "list", "--machine", REMOTE]);
+    assert!(listed["workspaces"].as_array().unwrap().iter().any(|w| w["id"] == "box/workspace/gtm:gtm" && w["plugin"] == "gtm"), "{listed}");
 
-    // Both scratch homes share this disk, so the same path is also good on the local machine: it registers there and the box file stays as it was.
-    let box_file = std::fs::read_to_string(remote.path("config/workspaces/external-workspaces.yml")).unwrap();
-    let here = local.json(&["workspace", "add", folder.to_str().unwrap()]);
-    assert_eq!(here["machine"], "local", "{here}");
-    assert!(local.path("config/workspaces/external-workspaces.yml").is_file());
-    assert_eq!(std::fs::read_to_string(remote.path("config/workspaces/external-workspaces.yml")).unwrap(), box_file);
-    let nowhere = local.run(&["workspace", "add", folder.to_str().unwrap(), "--machine", "nowhere"]);
+    let nowhere = local.run(&["plugin", "add", folder.to_str().unwrap(), "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
+#[test]
+fn two_machines_plugin_new() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let made = local.json(&["plugin", "new", "lab", "--machine", REMOTE]);
+    assert_eq!((made["machine"].as_str(), made["name"].as_str()), (Some(REMOTE), Some("lab")), "{made}");
+    assert!(remote.path("config/plugins/personal/lab/workspaces").is_dir());
+    assert!(!local.path("config/plugins/personal/lab").exists());
+    let nowhere = local.run(&["plugin", "new", "lab", "--machine", "nowhere"]);
     assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
 }
 

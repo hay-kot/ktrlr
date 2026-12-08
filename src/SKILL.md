@@ -128,8 +128,8 @@ external workspace is read-only; its schedules list who owns each, and Run here
 makes the workspace's machine the owner; Add schedule, Remove and each row's
 fields edit the manifest's schedules, saved with the rest). A click on a workspace row's name in
 the Chats section opens it too. `workspace.new {machine?, existing?}` opens the
-form that makes a workspace, or with `existing: true` registers a folder by its
-path. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
+form that makes a workspace, or with `existing: true` lists a folder by its
+path as a plugin (`plugin.add`) and opens the workspace at its top. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
 and an external workspace is only unregistered.
 
 ```sh

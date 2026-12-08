@@ -1926,14 +1926,14 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   context and problems. Save sends `workspace.update` with only the fields that
   changed and shows the daemon's error in the form. A name in the manifest that
   the machine does not have stays checked, marked "Not on this machine". An
-  external workspace (registered with `workspace.add`) is read-only: its fields
+  external workspace (one at the top of a plugin's outside path) is read-only: its fields
   fade with the reason and there is no Save. `workspace.new {machine?, existing?}`
   opens the same view to make one (folder name, name, command, pickers; Save is
-  `workspace.create`), or with `existing: true` to register a folder by its path
-  on that machine (`workspace.add`); both then show the editor on the new
+  `workspace.create`), or with `existing: true` to list a folder by its path on
+  that machine as a plugin (`plugin.add`; its workspace is `<plugin>:<plugin>`); both then show the editor on the new
   workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
   folder to the Trash on <machine> and deletes N chats"; an external workspace is
-  only unregistered), sends `workspace.delete` with `confirmed`, and closes the
+  only unregistered, and an outside-path plugin's entry leaves `ktrlr-plugins.yaml`), sends `workspace.delete` with `confirmed`, and closes the
   workspace's editor tabs. A click on a workspace row's name in the Chats section
   (or Enter on the row) opens its editor; the rest of the row, and Left and
   Right, fold it. The row has the same Edit and Delete in its ⋮ and right-click menu, and the Chats heading's folder
@@ -3260,9 +3260,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   fails and says what it would do until you add `--confirmed`: then it deletes the
   workspace's chats and moves its folder to the Trash of the machine that holds
   it (an external workspace is only unregistered, its folder stays).
-  `ktrl workspace add <path> [--machine box]` registers an existing folder with a
-  valid manifest, outside the root, as an external workspace; the path is on that
-  machine. `ktrl piece rename workflow|workspace <from> <to> [--machine box]`
+  To add a workspace folder from elsewhere, list it as a plugin with
+  `ktrl plugin add <path>` (see Plugins). `ktrl piece rename workflow|workspace <from> <to> [--machine box]`
   changes a workflow's id or a workspace's folder name and moves everything the
   id keys: inbox items and read marks, tags, schedule state, chats, memories and
   the Drive project. It backs up the databases first and answers the backup
@@ -3304,6 +3303,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   folder with the same bare key wins, and the plugin's shows as a problem on it.
   Rows carry `plugin`, each gets the Drive project `workspaces/<plugin>--<name>`, and
   a workflow's chat node names one by key (`workspace: orchestration:orchestration`).
+  `ktrl plugin add <path> [--name N] [--description D] [--machine box]` lists a folder
+  outside the collection as a plugin of that machine's own collection (an entry with
+  `path:`, written `~/...` under the home folder) and switches it on there; the id
+  defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
+  makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
+  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id, and are the
+  person's call like collection changes. Deleting the workspace at the top of an
+  outside path removes its plugin's entry; the folder stays.
   For now `scratch` (the default plugin) holds every workflow and every schedule of a
   workspace in the root (not an external one); a plugin workspace's schedules are
   its plugin's. Disabling a plugin on a machine stops those workflows and
