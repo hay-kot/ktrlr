@@ -75,6 +75,13 @@ const CONVERSATION = [
   { key: "width", title: "Line length", about: "The widest the conversation's column gets, in points.", def: 760, min: 400, max: 1600, step: 20, show: (v) => `${Math.round(v)}` },
 ];
 
+// settings.json notifications.toasts: the defaults match `Toasts` in src/sessions/notify.rs.
+const TOASTS = [
+  { key: "limit", title: "At most", about: "Toasts on screen at once. More show as a \"+N more\" row that opens the notifications list.", def: 3, min: 1, max: 10, step: 1, show: (v) => `${Math.round(v)}` },
+  { key: "seconds", title: "Stays for", about: "Seconds before a toast leaves on its own; hovering it pauses the clock. One that needs you, a warning or an error stays twice as long.", def: 8, min: 2, max: 60, step: 1, show: (v) => `${Math.round(v)} s` },
+  { key: "stale_seconds", title: "Skip older than", about: "Seconds: a notification older than this when it arrives, such as unread ones from before Ktrlr opened, goes to the list without a toast.", def: 60, min: 10, max: 3600, step: 10, show: (v) => `${Math.round(v)} s` },
+];
+
 // settings.json markdown.<view>: the defaults match `MarkdownSizes` in src/settings.rs. Drive's row is
 // drive.reader.text_size, the same number as Settings > Drive's Text size. A view shows while its feature is on.
 const MARKDOWN_SIZES = [
@@ -2145,7 +2152,8 @@ export default class Settings extends View {
     const problem = value === "custom" ? soundProblem() : null;
     const name = file ? file.split(/[\\/]/).pop() : null;
     const detail = value === "none" ? "No sound." : problem ?? (name && value === "custom" ? name : "Ktrlr's own sounds.");
-    return v_flex().w_full().gap(26).child(this.notifications(t, cx)).child(this.group(t, "Sounds", [
+    const toasts = this.group(t, "Toasts", TOASTS.map((spec) => this.stepperRow(t, "st-toasts", ["notifications", "toasts"], spec)), "The pop-ups in the window's corner. Every notification also stays in the list under the bell.");
+    return v_flex().w_full().gap(26).child(this.notifications(t, cx)).child(toasts).child(this.group(t, "Sounds", [
       this.row(
           t,
           "Sound",
