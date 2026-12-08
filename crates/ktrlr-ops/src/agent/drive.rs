@@ -1,7 +1,7 @@
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
-use reviews::{DocState, Region, Review};
+use reviews::{CloudNews, CloudThreads, DocState, Region, Review};
 use serde::{Deserialize, Serialize};
 
 use super::reviews::StatusFilter;
@@ -521,4 +521,54 @@ impl Op for DriveDiscardComments {
     };
     type In = DriveDiscardCommentsIn;
     type Out = DocState;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveCloudThreadsIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path relative to the project.
+    #[arg(index = 2)]
+    pub path: String,
+    /// Every thread the server has for the document. Only the JSON call sets it: cloud.pull_comments sends it.
+    #[arg(skip)]
+    pub threads: CloudThreads,
+}
+
+impl Validate for DriveCloudThreadsIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.threads.server.trim().is_empty() || self.threads.document.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "threads needs the server and the document's id on it").hint("cloud.pull_comments calls this; run that instead"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveCloudThreadsOut {
+    pub project: String,
+    pub path: String,
+    /// How many threads the document has on the server now.
+    pub threads: u32,
+    /// The comments this machine had not seen before, oldest thread first.
+    pub news: Vec<CloudNews>,
+}
+
+pub struct DriveCloudThreads;
+
+impl Op for DriveCloudThreads {
+    const SPEC: Spec = Spec {
+        name: "drive.cloud_threads",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Store a Drive document's Ktrlr Cloud threads on its machine",
+        guidance: "The hub's cloud.pull_comments calls this with what the server has; call cloud.pull_comments instead. \
+                   It replaces the document's threads from that server document with the ones given, so drive.comments lists them, and answers the comments that are new here. \
+                   project is the id drive.projects gave, which names the machine; the call runs on that machine. \
+                   It sends drive.comments_changed.",
+    };
+    type In = DriveCloudThreadsIn;
+    type Out = DriveCloudThreadsOut;
 }

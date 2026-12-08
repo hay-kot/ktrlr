@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine;
-use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush};
+use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, Thread};
 use ktrlr_kernel::Timestamp;
-use ktrlr_ops::agent::cloud::{CloudAccount, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPush, CloudPushIn, CloudPushOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
+use ktrlr_ops::agent::cloud::{CloudAccount, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload, PERSON_ONLY, PERSON_ONLY_HINT};
+use ktrlr_ops::agent::drive::DriveCloudThreadsOut;
 use ktrlr_ops::core::drive::{DriveFileOut, DriveReadOut, EntryKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
+use reviews::{CloudAnchor, CloudCommentIn, CloudNews, CloudThreadIn, CloudThreads};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -236,6 +238,120 @@ fn shares(inner: &Arc<Inner>, input: CloudSharesIn) -> Result<CloudSharesOut, Rp
     Ok(CloudSharesOut { url: base, shares })
 }
 
+/// The upload record of a document, for an op that names it by its Drive project and path.
+fn uploaded(inner: &Inner, base: &str, id: &str, path: &str) -> Result<Upload, RpcError> {
+    let (machine, project) = crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{id:?} is not a Drive project id")).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    inner
+        .cloud_uploads
+        .get(base, machine, project, path)
+        .map_err(db_error)?
+        .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}")).hint("ktrl cloud push it first; ktrl cloud status lists what this hub pushed"))
+}
+
+fn project_id(upload: &Upload) -> String {
+    format!("{}/drive/{}", upload.machine, upload.project)
+}
+
+/// An RFC 3339 time from the server. One this build cannot read sorts first rather than failing the pull.
+fn server_time(text: &str) -> Timestamp {
+    serde_json::from_value(json!(text)).unwrap_or(Timestamp(0))
+}
+
+fn thread_in(thread: Thread) -> CloudThreadIn {
+    let resolved_by = thread.resolved_at.as_ref().map(|_| thread.resolved_by.as_ref().map_or_else(|| "someone".to_owned(), |a| a.name.clone()));
+    CloudThreadIn {
+        id: thread.id,
+        author: thread.author.name,
+        agent: thread.author.agent,
+        anchor: thread.anchor.map(|a| CloudAnchor { start_line: a.start_line, end_line: a.end_line, quote: a.quote }),
+        outdated: thread.outdated,
+        resolved_by,
+        created_at: server_time(&thread.created_at),
+        comments: thread
+            .comments
+            .into_iter()
+            .map(|c| CloudCommentIn {
+                author: c.author.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                agent: c.author.as_ref().and_then(|a| a.agent.clone()),
+                author_id: c.author.and_then(|a| a.id),
+                id: c.id,
+                body: c.body,
+                deleted: c.deleted,
+                created_at: server_time(&c.created_at),
+            })
+            .collect(),
+    }
+}
+
+/// Reads one document's threads from the server and stores them on its machine. Answers what it pulled and the comments by
+/// other accounts that are new there: the hub's own replies and the owner's comments in the web are not news.
+pub(crate) fn pull_one(inner: &Arc<Inner>, caller: Option<&Caller>, client: &Client, upload: &Upload) -> Result<(CloudPulled, Vec<CloudNews>), RpcError> {
+    let list = client.threads(&upload.document).map_err(|e| e.into_rpc(""))?;
+    let threads = CloudThreads { server: upload.server.clone(), document: upload.document.clone(), url: client.document_url(&upload.document), version: list.document_sha256, threads: list.threads.into_iter().map(thread_in).collect() };
+    let project = project_id(upload);
+    let stored: DriveCloudThreadsOut = decode("drive.cloud_threads", crate::call(inner, caller, "drive.cloud_threads", json!({ "project": project, "path": upload.path, "threads": threads }))?)?;
+    let news: Vec<CloudNews> = stored.news.into_iter().filter(|n| n.author_id.as_deref() != Some(upload.account.as_str())).collect();
+    let pulled = CloudPulled { machine: upload.machine.clone(), project, path: upload.path.clone(), document: upload.document.clone(), threads: stored.threads, new: news.len() as u32, error: None };
+    Ok((pulled, news))
+}
+
+fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPullCommentsIn) -> Result<CloudPullCommentsOut, RpcError> {
+    let (base, token) = ready(inner)?;
+    let client = Client::new(&base, &token);
+    let uploads = match (input.project.as_deref().map(str::trim), input.path.as_deref().map(|p| p.trim())) {
+        (Some(project), Some(path)) => vec![uploaded(inner, &base, project, path)?],
+        (Some(project), None) => {
+            let (machine, name) = crate::machines::drive_route::split(project).ok_or_else(|| invalid(format!("{project:?} is not a Drive project id")).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+            inner.cloud_uploads.list(Some(machine)).map_err(db_error)?.into_iter().filter(|u| u.server == base && u.project == name).collect()
+        }
+        _ => inner.cloud_uploads.list(None).map_err(db_error)?.into_iter().filter(|u| u.server == base).collect(),
+    };
+    let single = input.path.is_some();
+    let mut documents = Vec::new();
+    for upload in &uploads {
+        match pull_one(inner, caller, &client, upload) {
+            Ok((pulled, _news)) => documents.push(pulled),
+            Err(e) if single => return Err(e),
+            Err(e) => documents.push(CloudPulled { machine: upload.machine.clone(), project: project_id(upload), path: upload.path.clone(), document: upload.document.clone(), threads: 0, new: 0, error: Some(e.message) }),
+        }
+    }
+    Ok(CloudPullCommentsOut { url: base, documents })
+}
+
+/// The badge a write goes under: the name of the session `KTRLR_TOKEN` proved on this machine. Anyone else writes under the
+/// token's name, which the server fills in.
+fn badge(inner: &Inner, caller: Option<&Caller>) -> Option<String> {
+    let caller = caller.filter(|c| c.verified && c.foreign_machine.is_none())?;
+    crate::agent_sessions::resolve(&inner.state(), &caller.id).ok().map(|session| session.name)
+}
+
+/// Pulls the document again after a write, so drive.comments has it at once. A failed pull leaves it for the next one.
+fn pull_after(inner: &Arc<Inner>, caller: Option<&Caller>, client: &Client, upload: &Upload) {
+    if let Err(e) = pull_one(inner, caller, client, upload) {
+        tracing::warn!(error = %e.message, document = %upload.document, "the cloud write went through, but pulling the threads again failed");
+    }
+}
+
+fn reply(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudReplyIn) -> Result<CloudReplyOut, RpcError> {
+    let (base, token) = ready(inner)?;
+    let upload = uploaded(inner, &base, input.project.trim(), input.path.trim())?;
+    let client = Client::new(&base, &token);
+    let agent = badge(inner, caller);
+    let thread = input.thread.trim();
+    let comment = client.reply(&upload.document, thread, input.text.trim(), agent.as_deref()).map_err(|e| e.into_rpc("; nothing was posted"))?;
+    pull_after(inner, caller, &client, &upload);
+    Ok(CloudReplyOut { machine: upload.machine.clone(), project: project_id(&upload), path: upload.path, document: upload.document, thread: thread.to_owned(), comment: comment.id, agent })
+}
+
+fn resolve(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudResolveIn) -> Result<CloudResolveOut, RpcError> {
+    let (base, token) = ready(inner)?;
+    let upload = uploaded(inner, &base, input.project.trim(), input.path.trim())?;
+    let client = Client::new(&base, &token);
+    let thread = client.resolve(&upload.document, input.thread.trim(), !input.reopen, badge(inner, caller).as_deref()).map_err(|e| e.into_rpc("; the thread did not change"))?;
+    pull_after(inner, caller, &client, &upload);
+    Ok(CloudResolveOut { machine: upload.machine.clone(), project: project_id(&upload), path: upload.path, document: upload.document, thread: thread.id, resolved: thread.resolved_at.is_some() })
+}
+
 fn kind_words(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::Dir => "a folder",
@@ -252,6 +368,9 @@ pub fn handlers(router: &mut Router) {
     router.bind_free::<CloudShare>(share);
     router.bind_free::<CloudUnshare>(|inner, _, input| unshare(inner, input));
     router.bind_free::<CloudShares>(|inner, _, input| shares(inner, input));
+    router.bind_free::<CloudPullComments>(pull_comments);
+    router.bind_free::<CloudReply>(reply);
+    router.bind_free::<CloudResolve>(resolve);
 }
 
 /// The name of this computer, for people to read.

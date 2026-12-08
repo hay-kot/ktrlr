@@ -826,6 +826,105 @@
     },
     {
       "effect": "write",
+      "guidance": "Reads the comment threads of documents this hub pushed and stores them on each document's machine, so drive.comments lists them next to the person's own: each thread is a review with cloud {server, document, thread, url, outdated, resolved_by}, status open, or dismissed once resolved, and each comment has cloud {id, author, agent}. Reply with cloud.reply and resolve with cloud.resolve, using cloud.thread. Needs `ktrl cloud login` first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "Only this document of the project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "Only this Drive project's documents: its id from drive.projects, `<machine>/drive/<project>`. Default: every document this\nhub pushed to the server in cloud.url.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "CloudPullCommentsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.pull_comments",
+      "output_schema": {
+        "$defs": {
+          "CloudPulled": {
+            "description": "One document a pull read.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "error": {
+                "description": "Why this document was not pulled: the server or its machine did not answer. The others still were.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "machine": {
+                "description": "The machine whose Drive holds the document.",
+                "type": "string"
+              },
+              "new": {
+                "description": "How many comments by other accounts arrived since the last pull.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "threads": {
+                "description": "How many threads it has on the server.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "machine",
+              "project",
+              "path",
+              "document",
+              "threads",
+              "new"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/$defs/CloudPulled"
+            },
+            "type": "array"
+          },
+          "url": {
+            "description": "The server the threads came from.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "documents"
+        ],
+        "title": "CloudPullCommentsOut",
+        "type": "object"
+      },
+      "summary": "Copy Ktrlr Cloud comment threads into ktrlr",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
       "guidance": "Reads the document on its project's machine and sends it from the hub, so a document on a linked machine needs nothing on that machine. Only Markdown and HTML documents push. The server keeps one document per source (machine, project, path) and replaces it on the next push. The hub skips a document whose content it already pushed to this server (by SHA-256) and answers skipped; force sends it anyway. Needs `ktrl cloud login` first. A push that fails changed nothing on the server.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -906,6 +1005,154 @@
         "type": "object"
       },
       "summary": "Push one Drive document to Ktrlr Cloud",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
+      "guidance": "Posts the reply to the thread on the server as the hub's account, then pulls the document's threads again so drive.comments has it. A session proved by KTRLR_TOKEN on the hub replies under its session name as the badge readers see; another caller gets the token's name. Needs `ktrl cloud login` first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path in the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The Drive project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The reply, Markdown.",
+            "type": "string"
+          },
+          "thread": {
+            "description": "The thread's id on the server: `cloud.thread` of the review drive.comments lists.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "thread",
+          "text"
+        ],
+        "title": "CloudReplyIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.reply",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The badge the web shows on the reply: the calling session's name. Absent for a caller that is no session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comment": {
+            "description": "The reply's id on the server.",
+            "type": "string"
+          },
+          "document": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "document",
+          "thread",
+          "comment"
+        ],
+        "title": "CloudReplyOut",
+        "type": "object"
+      },
+      "summary": "Reply to a Ktrlr Cloud comment thread",
+      "toolset": "cloud"
+    },
+    {
+      "effect": "write",
+      "guidance": "Resolves the thread on the server (reopen opens it again), then pulls the document's threads again: a resolved thread's review is dismissed. Resolve a thread once its comment is dealt with. Needs `ktrl cloud login` first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path in the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The Drive project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "reopen": {
+            "default": false,
+            "description": "Open a resolved thread again instead.",
+            "type": "boolean"
+          },
+          "thread": {
+            "description": "The thread's id on the server: `cloud.thread` of the review drive.comments lists.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "thread"
+        ],
+        "title": "CloudResolveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "cloud.resolve",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "document": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "thread": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "document",
+          "thread",
+          "resolved"
+        ],
+        "title": "CloudResolveOut",
+        "type": "object"
+      },
+      "summary": "Resolve or reopen a Ktrlr Cloud comment thread",
       "toolset": "cloud"
     },
     {
@@ -5981,6 +6228,268 @@
       },
       "summary": "Find where a file of a session's diff is on the session's machine",
       "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "The hub's cloud.pull_comments calls this with what the server has; call cloud.pull_comments instead. It replaces the document's threads from that server document with the ones given, so drive.comments lists them, and answers the comments that are new here. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
+      "input_schema": {
+        "$defs": {
+          "CloudAnchor": {
+            "properties": {
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "quote": {
+                "type": "string"
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start_line",
+              "end_line",
+              "quote"
+            ],
+            "type": "object"
+          },
+          "CloudCommentIn": {
+            "properties": {
+              "agent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "type": "string"
+              },
+              "author_id": {
+                "description": "The author's account id on the server, so the hub tells its own account's comments from other people's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "deleted": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "body",
+              "created_at"
+            ],
+            "type": "object"
+          },
+          "CloudThreadIn": {
+            "properties": {
+              "agent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudAnchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "1-based lines of the file, front matter included, and the quoted text. Absent for a thread on the whole document."
+              },
+              "author": {
+                "type": "string"
+              },
+              "comments": {
+                "description": "Oldest first; the first one opened the thread.",
+                "items": {
+                  "$ref": "#/$defs/CloudCommentIn"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "CloudThreads": {
+            "description": "A document's threads on a Ktrlr Cloud server, as `cloud.pull_comments` hands them to the document's machine.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "server": {
+                "type": "string"
+              },
+              "threads": {
+                "description": "Every thread the server has for the document: a thread that is not here was deleted there.",
+                "items": {
+                  "$ref": "#/$defs/CloudThreadIn"
+                },
+                "type": "array"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              },
+              "version": {
+                "description": "The SHA-256 of the content the server's anchors refer to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "url",
+              "version",
+              "threads"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path relative to the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "threads": {
+            "$ref": "#/$defs/CloudThreads",
+            "description": "Every thread the server has for the document. Only the JSON call sets it: cloud.pull_comments sends it."
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "threads"
+        ],
+        "title": "DriveCloudThreadsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.cloud_threads",
+      "output_schema": {
+        "$defs": {
+          "CloudNews": {
+            "description": "A comment a pull brought in that the document's machine did not have yet.",
+            "properties": {
+              "agent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "type": "string"
+              },
+              "author_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comment": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "thread",
+              "comment",
+              "author",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "news": {
+            "description": "The comments this machine had not seen before, oldest thread first.",
+            "items": {
+              "$ref": "#/$defs/CloudNews"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "threads": {
+            "description": "How many threads the document has on the server now.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "threads",
+          "news"
+        ],
+        "title": "DriveCloudThreadsOut",
+        "type": "object"
+      },
+      "summary": "Store a Drive document's Ktrlr Cloud threads on its machine",
+      "toolset": "drive"
     },
     {
       "effect": "write",

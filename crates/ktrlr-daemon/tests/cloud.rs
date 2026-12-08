@@ -64,11 +64,17 @@ struct Harness {
 
 impl Harness {
     fn start() -> Self {
+        Self::start_with(|_| {})
+    }
+
+    /// Runs `seed` on the paths before the daemon opens them.
+    fn start_with(seed: impl FnOnce(&Paths)) -> Self {
         let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
         let dir = tempfile::Builder::new().prefix("kc").tempdir_in(tmp).unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         std::fs::create_dir_all(&paths.config_home).unwrap();
+        seed(&paths);
         let mut options = DaemonOptions::new(paths.clone());
         options.seed_builtins = false;
         let daemon = Daemon::open(options).unwrap();
@@ -119,6 +125,15 @@ impl Conn {
         let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
         assert!(n > 0, "the connection closed");
         serde_json::from_str(&line).unwrap()
+    }
+
+    /// A connection that proves it runs in session `id` with its `KTRLR_TOKEN`.
+    fn as_session(paths: &Paths, id: &str, token: &str) -> Conn {
+        let stream = Stream::connect(&paths.socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+        conn.call("hello", json!({"generation": GENERATION, "caller": id, "token": token})).unwrap();
+        conn
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
@@ -326,4 +341,80 @@ fn cloud_settings_in_daemon_json_apply_live_and_a_bad_edit_keeps_the_last_good_o
     sub.event_until("config.changed");
     let status = conn.call("cloud.status", json!({})).unwrap();
     assert_eq!((status["url"].clone(), status["token_file"].as_str()), (Value::Null, h.token_file().to_str()), "{status}");
+}
+
+/// An active session with a known `KTRLR_TOKEN`, written before the daemon starts: what an agent terminal of a real session proves.
+fn seed_agent_session(paths: &Paths, id: &str, name: &str, token: &str) {
+    use sha2::{Digest, Sha256};
+    std::fs::create_dir_all(&paths.data_home).unwrap();
+    let mut store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+    let mut session = sessions::new_session(id.into(), name.into(), String::new(), String::new(), false, Default::default(), sessions::Timestamp::now());
+    session.state = sessions::State::Active;
+    session.token_hash = Some(Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect());
+    store.save(&session).unwrap();
+}
+
+#[test]
+fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
+    let cloud = Cloud::start();
+    let agent_token = "a".repeat(64);
+    let h = Harness::start_with(|paths| seed_agent_session(paths, "s-fixdates", "fix-dates", &agent_token));
+    let mut conn = h.conn();
+    let plan = "# Plan\n\nShip it on Friday.\n";
+    h.drive("shared/plan.md", plan);
+    let token = cloud.token("ada@example.com", Scope::Push);
+    conn.call("cloud.login", json!({"url": cloud.url(), "token": token})).unwrap();
+    let pushed = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    let document = pushed["document"].as_str().unwrap().to_owned();
+
+    // A reader comments in the web.
+    let store = cloud.server().store();
+    let ada = store.account_by_email("ada@example.com").unwrap().unwrap();
+    let bea = store.create_account("bea@example.com").unwrap();
+    let doc = store.owned_doc(&ada.id, &document).unwrap().unwrap();
+    let bea = ktrlr_cloud_server::threads::Actor { account_id: bea.id, token: None };
+    let anchor = ktrlr_cloud_proto::Anchor { start_line: 3, end_line: 3, quote: "Ship it on Friday.".into() };
+    let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: "Why Friday?".into(), agent: None };
+    let thread = store.create_thread(&doc, &bea, &create, 1_000).unwrap();
+
+    // GET /api/v1/documents/{id}/threads
+    let mut events = h.conn();
+    events.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let pulled = conn.call("cloud.pull_comments", json!({})).unwrap();
+    assert_eq!(pulled["documents"], json!([{"machine": "local", "project": "local/drive/shared", "path": "plan.md", "document": document, "threads": 1, "new": 1}]), "{pulled}");
+    events.event_until("drive.comments_changed");
+    let listed = conn.call("drive.comments", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    let review = &listed["reviews"][0];
+    assert_eq!((review["status"].as_str(), review["author"].as_str(), review["cloud"]["thread"].as_str()), (Some("open"), Some("bea"), Some(thread.id.as_str())), "{listed}");
+    let root = &review["comments"][0];
+    assert_eq!((root["text"].as_str(), root["start_line"].as_u64(), root["quote"].as_str()), (Some("Why Friday?"), Some(3), Some("Ship it on Friday.")), "{root}");
+    let again = conn.call("cloud.pull_comments", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    assert_eq!(again["documents"][0]["new"], 0, "nothing new the second time: {again}");
+
+    // POST /api/v1/documents/{id}/threads/{thread}/comments, under the session's name.
+    let mut agent = Conn::as_session(&h.paths, "s-fixdates", &agent_token);
+    let replied = agent.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "text": "Moved it to Monday."})).unwrap();
+    assert_eq!(replied["agent"], "fix-dates", "{replied}");
+    let on_server = store.threads(&document, false).unwrap();
+    let reply = on_server[0].comments.last().unwrap();
+    assert_eq!((reply.body.as_str(), reply.author.as_ref().unwrap().agent.as_deref()), ("Moved it to Monday.", Some("fix-dates")), "the web shows the session's name");
+    let listed = conn.call("drive.comments", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
+    let comments = listed["reviews"][0]["comments"].as_array().unwrap();
+    assert_eq!((comments.len(), comments[1]["cloud"]["agent"].as_str()), (2, Some("fix-dates")), "the reply is home at once: {listed}");
+    let person = conn.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "text": "Thanks."})).unwrap();
+    assert_eq!(person.get("agent"), None, "a caller that is no session gets the token's name: {person}");
+    assert_eq!(conn.call("cloud.pull_comments", json!({})).unwrap()["documents"][0]["new"], 0, "the hub's own replies are not news");
+
+    // PATCH /api/v1/documents/{id}/threads/{thread}
+    let resolved = agent.call("cloud.resolve", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id})).unwrap();
+    assert_eq!(resolved["resolved"], true, "{resolved}");
+    let listed = conn.call("drive.comments", json!({"project": "local/drive/shared", "path": "plan.md", "status": ["dismissed"]})).unwrap();
+    assert_eq!(listed["reviews"][0]["cloud"]["resolved_by"], "ada", "{listed}");
+    let reopened = conn.call("cloud.resolve", json!({"project": "local/drive/shared", "path": "plan.md", "thread": thread.id, "reopen": true})).unwrap();
+    assert_eq!(reopened["resolved"], false);
+
+    let missing = conn.call("cloud.reply", json!({"project": "local/drive/shared", "path": "plan.md", "thread": "th-nope", "text": "x"})).unwrap_err();
+    assert!(message(&missing).contains("404") && message(&missing).contains("nothing was posted"), "{missing}");
+    let never = conn.call("cloud.pull_comments", json!({"project": "local/drive/shared", "path": "other.md"})).unwrap_err();
+    assert!(message(&never).contains("never pushed"), "{never}");
 }

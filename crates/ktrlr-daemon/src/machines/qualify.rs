@@ -551,6 +551,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.comments",
     "drive.comments_sent",
     "drive.discard_comments",
+    "drive.cloud_threads",
     "drive.projects",
     "drive.resolve",
     "drive.search",
@@ -868,8 +869,10 @@ fn doc_state(machine: &str, state: &mut Value) {
     if let Some(draft) = state.get_mut("draft").filter(|d| !d.is_null()) {
         review_view(machine, draft);
     }
-    for row in state.get_mut("sent").and_then(Value::as_array_mut).into_iter().flatten() {
-        review_view(machine, row);
+    for key in ["sent", "cloud"] {
+        for row in state.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            review_view(machine, row);
+        }
     }
 }
 
@@ -914,7 +917,7 @@ pub(crate) fn review_summary(machine: &str, row: &mut Value) {
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" => drive_project_id(machine, reply, "project"),
+        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => drive_project_id(machine, reply, "project"),
         "drive.show" | "drive.send_comments" => {
             qualify_field(machine, reply, "session");
             drive_project_id(machine, reply, "project");

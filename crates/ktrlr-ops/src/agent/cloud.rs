@@ -415,6 +415,192 @@ impl Op for CloudShares {
     type Out = CloudSharesOut;
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudPullCommentsIn {
+    /// Only this Drive project's documents: its id from drive.projects, `<machine>/drive/<project>`. Default: every document this
+    /// hub pushed to the server in cloud.url.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(index = 1)]
+    pub project: Option<String>,
+    /// Only this document of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(index = 2)]
+    pub path: Option<String>,
+}
+
+impl Validate for CloudPullCommentsIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.project.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            return Err(invalid("give the Drive project's id, as drive.projects shows it, or leave it out for every document"));
+        }
+        if self.path.is_some() && self.project.is_none() {
+            return Err(invalid("a path needs its project"));
+        }
+        Ok(())
+    }
+}
+
+/// One document a pull read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudPulled {
+    /// The machine whose Drive holds the document.
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    /// The document's id on the server.
+    pub document: String,
+    /// How many threads it has on the server.
+    pub threads: u32,
+    /// How many comments by other accounts arrived since the last pull.
+    pub new: u32,
+    /// Why this document was not pulled: the server or its machine did not answer. The others still were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudPullCommentsOut {
+    /// The server the threads came from.
+    pub url: String,
+    pub documents: Vec<CloudPulled>,
+}
+
+pub struct CloudPullComments;
+
+impl Op for CloudPullComments {
+    const SPEC: Spec = Spec {
+        name: "cloud.pull_comments",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Copy Ktrlr Cloud comment threads into ktrlr",
+        guidance: "Reads the comment threads of documents this hub pushed and stores them on each document's machine, so drive.comments lists them next to the person's own: \
+                   each thread is a review with cloud {server, document, thread, url, outdated, resolved_by}, status open, or dismissed once resolved, and each comment has cloud {id, author, agent}. \
+                   Reply with cloud.reply and resolve with cloud.resolve, using cloud.thread. Needs `ktrl cloud login` first.",
+    };
+    type In = CloudPullCommentsIn;
+    type Out = CloudPullCommentsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudReplyIn {
+    /// The Drive project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path in the project.
+    #[arg(index = 2)]
+    pub path: String,
+    /// The thread's id on the server: `cloud.thread` of the review drive.comments lists.
+    #[arg(index = 3)]
+    pub thread: String,
+    /// The reply, Markdown.
+    #[arg(index = 4)]
+    pub text: String,
+}
+
+fn document_and_thread(project: &str, path: &str, thread: &str) -> Result<(), RpcError> {
+    if project.trim().is_empty() {
+        return Err(invalid("give the Drive project's id, as drive.projects shows it"));
+    }
+    if path.trim().is_empty() {
+        return Err(invalid("give the document's path in the project"));
+    }
+    if thread.trim().is_empty() {
+        return Err(invalid("give the thread's id: cloud.thread of the review drive.comments lists"));
+    }
+    Ok(())
+}
+
+impl Validate for CloudReplyIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        document_and_thread(&self.project, &self.path, &self.thread)?;
+        if self.text.trim().is_empty() {
+            return Err(invalid("the reply is empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudReplyOut {
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    pub document: String,
+    pub thread: String,
+    /// The reply's id on the server.
+    pub comment: String,
+    /// The badge the web shows on the reply: the calling session's name. Absent for a caller that is no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+pub struct CloudReply;
+
+impl Op for CloudReply {
+    const SPEC: Spec = Spec {
+        name: "cloud.reply",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Reply to a Ktrlr Cloud comment thread",
+        guidance: "Posts the reply to the thread on the server as the hub's account, then pulls the document's threads again so drive.comments has it. \
+                   A session proved by KTRLR_TOKEN on the hub replies under its session name as the badge readers see; another caller gets the token's name. \
+                   Needs `ktrl cloud login` first.",
+    };
+    type In = CloudReplyIn;
+    type Out = CloudReplyOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CloudResolveIn {
+    /// The Drive project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path in the project.
+    #[arg(index = 2)]
+    pub path: String,
+    /// The thread's id on the server: `cloud.thread` of the review drive.comments lists.
+    #[arg(index = 3)]
+    pub thread: String,
+    /// Open a resolved thread again instead.
+    #[serde(default)]
+    #[arg(long)]
+    pub reopen: bool,
+}
+
+impl Validate for CloudResolveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        document_and_thread(&self.project, &self.path, &self.thread)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudResolveOut {
+    pub machine: String,
+    pub project: String,
+    pub path: String,
+    pub document: String,
+    pub thread: String,
+    pub resolved: bool,
+}
+
+pub struct CloudResolve;
+
+impl Op for CloudResolve {
+    const SPEC: Spec = Spec {
+        name: "cloud.resolve",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Resolve or reopen a Ktrlr Cloud comment thread",
+        guidance: "Resolves the thread on the server (reopen opens it again), then pulls the document's threads again: a resolved thread's review is dismissed. \
+                   Resolve a thread once its comment is dealt with. Needs `ktrl cloud login` first.",
+    };
+    type In = CloudResolveIn;
+    type Out = CloudResolveOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

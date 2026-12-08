@@ -5576,6 +5576,19 @@ impl Cloud {
         self.server().store().documents(&account.id).unwrap()
     }
 
+    /// A reader's thread on the server document `document`, as the web makes one. Answers its id.
+    fn comment(&self, document: &str, quote: &str, body: &str) -> String {
+        let store = self.server().store();
+        let ada = store.create_account("ada@example.com").unwrap();
+        let bea = store.create_account("bea@example.com").unwrap();
+        let doc = store.owned_doc(&ada.id, document).unwrap().unwrap();
+        let line = doc.content.lines().position(|l| l.contains(quote)).unwrap() as u32 + 1;
+        let anchor = ktrlr_cloud_proto::Anchor { start_line: line, end_line: line, quote: quote.into() };
+        let create = ktrlr_cloud_proto::ThreadCreate { document_sha256: doc.sha256.clone(), anchor: Some(anchor), body: body.into(), agent: None };
+        let actor = ktrlr_cloud_server::threads::Actor { account_id: bea.id, token: None };
+        store.create_thread(&doc, &actor, &create, 1_000).unwrap().id
+    }
+
     /// Signs `scratch`'s daemon in with `ktrl cloud login`, the token on stdin.
     fn login(&self, scratch: &Scratch) {
         let account = self.server().store().create_account("ada@example.com").unwrap();
@@ -5879,4 +5892,78 @@ fn two_machines_plugin_mod_roots() {
     let there = local.run(&["plugin", "mod_roots", "--machine", REMOTE]);
     assert_eq!(there.status.code(), Some(2), "{}", stderr(&there));
     assert!(stderr(&there).contains("this computer"), "{}", stderr(&there));
+}
+
+/// The box's `shared/notes.md` pushed by the hub, with one reader thread on it. Answers the thread's id.
+fn box_doc_with_a_thread(cloud: &Cloud, local: &Scratch) -> String {
+    cloud.login(local);
+    let pushed = local.json(&["cloud", "push", "box/drive/shared", "notes.md"]);
+    cloud.comment(pushed["document"].as_str().unwrap(), "There", "Where is there?")
+}
+
+/// The box's own view of its document's cloud threads.
+fn box_cloud_reviews(machines: &Machines, status: &str) -> Vec<Value> {
+    let own = machines.remote.json(&["drive", "comments", "local/drive/shared", "notes.md", "--status", status]);
+    own["reviews"].as_array().unwrap().iter().filter(|r| r.get("cloud").is_some()).cloned().collect()
+}
+
+#[test]
+fn two_machines_cloud_pull_comments() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    let thread = box_doc_with_a_thread(&cloud, local);
+
+    let pulled = local.json(&["cloud", "pull_comments"]);
+    let documents = pulled["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 1, "{pulled}");
+    assert_eq!((documents[0]["project"].as_str(), documents[0]["new"].as_u64()), (Some("box/drive/shared"), Some(1)), "{pulled}");
+    let own = box_cloud_reviews(&machines, "open");
+    assert_eq!((own.len(), own[0]["cloud"]["thread"].as_str()), (1, Some(thread.as_str())), "the box keeps the thread in its own store: {own:?}");
+    let through_hub = local.json(&["drive", "comments", "box/drive/shared", "notes.md"]);
+    let review = &through_hub["reviews"][0];
+    assert!(review["id"].as_str().unwrap().starts_with("box/rv-"), "{through_hub}");
+    assert!(local.json(&["drive", "comments", "local/drive/shared", "notes.md"])["reviews"].as_array().unwrap().is_empty(), "the hub's own notes.md has none");
+}
+
+#[test]
+fn two_machines_drive_cloud_threads() {
+    let machines = drive_machines();
+    let mut hub = Relay::spawn(&machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+    let thread = json!({"id": "th-1", "author": "bea", "created_at": "2026-12-08T10:00:00Z", "comments": [{"id": "c-1", "author": "bea", "author_id": "acct-bea", "body": "Hello", "created_at": "2026-12-08T10:00:00Z"}]});
+    let threads = json!({"server": "https://cloud.example.com", "document": "doc-1", "url": "https://cloud.example.com/documents/doc-1", "version": "sha", "threads": [thread]});
+    let stored = hub.call("drive.cloud_threads", json!({"project": "box/drive/shared", "path": "notes.md", "threads": threads}));
+    assert_eq!((stored["result"]["project"].as_str(), stored["result"]["news"][0]["comment"].as_str()), (Some("box/drive/shared"), Some("c-1")), "{stored}");
+    let own = box_cloud_reviews(&machines, "open");
+    assert_eq!(own[0]["comments"][0]["text"], "Hello", "{own:?}");
+}
+
+#[test]
+fn two_machines_cloud_reply() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    let thread = box_doc_with_a_thread(&cloud, local);
+    local.json(&["cloud", "pull_comments"]);
+
+    let replied = local.json(&["cloud", "reply", "box/drive/shared", "notes.md", &thread, "On the box."]);
+    assert_eq!((replied["machine"].as_str(), replied["project"].as_str()), (Some("box"), Some("box/drive/shared")), "{replied}");
+    let own = box_cloud_reviews(&machines, "open");
+    let comments = own[0]["comments"].as_array().unwrap();
+    assert_eq!((comments.len(), comments[1]["text"].as_str()), (2, Some("On the box.")), "the hub pulled the reply into the box's store: {own:?}");
+}
+
+#[test]
+fn two_machines_cloud_resolve() {
+    let cloud = Cloud::start();
+    let machines = drive_machines();
+    let local = &machines.local;
+    let thread = box_doc_with_a_thread(&cloud, local);
+    local.json(&["cloud", "pull_comments", "box/drive/shared"]);
+
+    let resolved = local.json(&["cloud", "resolve", "box/drive/shared", "notes.md", &thread]);
+    assert_eq!((resolved["machine"].as_str(), resolved["resolved"].as_bool()), (Some("box"), Some(true)), "{resolved}");
+    assert!(box_cloud_reviews(&machines, "open").is_empty());
+    assert_eq!(box_cloud_reviews(&machines, "dismissed")[0]["cloud"]["resolved_by"], "ada");
 }

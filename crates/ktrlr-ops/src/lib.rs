@@ -312,6 +312,9 @@ impl Catalog {
                 info::<agent::cloud::CloudShare>(),
                 info::<agent::cloud::CloudUnshare>(),
                 info::<agent::cloud::CloudShares>(),
+                info::<agent::cloud::CloudPullComments>(),
+                info::<agent::cloud::CloudReply>(),
+                info::<agent::cloud::CloudResolve>(),
                 info::<agent::schedules::ScheduleList>(),
                 info::<agent::schedules::SchedulePause>(),
                 info::<agent::schedules::ScheduleResume>(),
@@ -325,6 +328,7 @@ impl Catalog {
                 info::<agent::drive::DriveSendComments>(),
                 info::<agent::drive::DriveCommentsSent>(),
                 info::<agent::drive::DriveDiscardComments>(),
+                info::<agent::drive::DriveCloudThreads>(),
             ],
         }
     }

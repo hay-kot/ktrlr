@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_cloud_proto::{Account, ApiError, DocumentPush, DocumentPushed, Share, ShareCreate};
+use ktrlr_cloud_proto::{Account, ApiError, Comment, CommentBody, DocumentPush, DocumentPushed, Share, ShareCreate, Thread, ThreadList, ThreadUpdate};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -114,6 +114,28 @@ impl Client {
     /// `GET /api/v1/shares`: the account's live read links.
     pub fn shares(&self) -> Result<Vec<Share>, CallError> {
         let response = agent(STATUS_DEADLINE).get(self.url("/api/v1/shares")).header("Authorization", self.bearer()).call();
+        answer(response)
+    }
+
+    /// `GET /api/v1/documents/{id}/threads`: the document's threads, oldest first.
+    pub fn threads(&self, document: &str) -> Result<ThreadList, CallError> {
+        let response = agent(STATUS_DEADLINE).get(self.url(&format!("/api/v1/documents/{}/threads", path_part(document)))).header("Authorization", self.bearer()).call();
+        answer(response)
+    }
+
+    /// `POST /api/v1/documents/{id}/threads/{thread}/comments`: a reply, under `agent` as its badge when given.
+    pub fn reply(&self, document: &str, thread: &str, body: &str, agent: Option<&str>) -> Result<Comment, CallError> {
+        let body = CommentBody { body: body.to_owned(), agent: agent.map(str::to_owned) };
+        let url = self.url(&format!("/api/v1/documents/{}/threads/{}/comments", path_part(document), path_part(thread)));
+        let response = self::agent(STATUS_DEADLINE).post(url).header("Authorization", self.bearer()).send_json(&body);
+        answer(response)
+    }
+
+    /// `PATCH /api/v1/documents/{id}/threads/{thread}`: resolve the thread, or open it again.
+    pub fn resolve(&self, document: &str, thread: &str, resolved: bool, agent: Option<&str>) -> Result<Thread, CallError> {
+        let body = ThreadUpdate { resolved, agent: agent.map(str::to_owned) };
+        let url = self.url(&format!("/api/v1/documents/{}/threads/{}", path_part(document), path_part(thread)));
+        let response = self::agent(STATUS_DEADLINE).patch(url).header("Authorization", self.bearer()).send_json(&body);
         answer(response)
     }
 

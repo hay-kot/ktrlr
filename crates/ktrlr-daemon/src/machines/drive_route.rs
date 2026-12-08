@@ -22,7 +22,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "drive.projects" => projects(inner, caller, params),
         "drive.search" => search(inner, caller, params),
-        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.comments" | "drive.comment" | "drive.uncomment" | "drive.comments_sent" | "drive.discard_comments" | "drive.resolve" => by_project(inner, method, params),
+        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.comments" | "drive.comment" | "drive.uncomment" | "drive.comments_sent" | "drive.discard_comments" | "drive.cloud_threads" | "drive.resolve" => by_project(inner, method, params),
         _ => Routed::Here(params),
     }
 }

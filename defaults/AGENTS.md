@@ -3494,7 +3494,16 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   document if the server lacks it and answers a read link anyone can open without
   signing in; sharing again keeps the link and sets the expiry anew. `ktrl cloud
   unshare <project> <path>` revokes it, and `ktrl cloud shares [--machine box]`
-  lists the account's live links. `ktrl
+  lists the account's live links. Comments people write in the web come home:
+  `ktrl cloud pull_comments [<project> [<path>]]` copies the threads of the
+  documents this hub pushed into each document's machine (it calls `ktrl drive
+  cloud_threads` there), so `ktrl drive comments` lists each thread as a review with
+  `cloud` (`thread`, `url`, `resolved_by`), status `open`, or `dismissed` once
+  resolved, and each comment with `cloud.author` and `cloud.agent`. `ktrl cloud
+  reply <project> <path> <thread> <text>` answers a thread and `ktrl cloud resolve
+  <project> <path> <thread> [--reopen]` resolves it, both on the server, then pull
+  that document again. An agent's reply shows its session name as the badge
+  readers see. `ktrl
   cloud logout` removes the token. Signing in and out is the person's call: an
   agent's session is refused. Never put a token in a command line or a file.
 - Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a

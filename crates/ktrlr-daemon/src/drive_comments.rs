@@ -12,7 +12,7 @@ use std::sync::Arc;
 use ktrlr_drive::EntryKind;
 use ktrlr_drive::picture::{self, Rect};
 use sha2::{Digest, Sha256};
-use ktrlr_ops::agent::drive::{DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveDiscardComments, DriveSendComments, DriveUncomment};
+use ktrlr_ops::agent::drive::{DriveCloudThreads, DriveCloudThreadsOut, DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveDiscardComments, DriveSendComments, DriveUncomment};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use reviews::{Anchor, CommentKind, DocComment, DocRef, DocState, Region, Review, ReviewStatus};
@@ -53,6 +53,12 @@ pub fn drive_comment_handlers(router: &mut Router) {
         let doc = doc_ref(&input.project, &input.path)?;
         ctx.state.reviews.dismiss_doc_draft(&doc).map_err(review_error)?;
         changed(ctx.state, &input.project, &doc)
+    });
+    router.bind::<DriveCloudThreads>(|ctx: &mut Ctx, input| {
+        let doc = doc_ref(&input.project, &input.path)?;
+        let news = ctx.state.reviews.sync_cloud_threads(&doc, &input.threads).map_err(review_error)?;
+        publish(ctx.state, &doc);
+        Ok(DriveCloudThreadsOut { project: input.project.clone(), path: doc.path, threads: input.threads.threads.len() as u32, news })
     });
     router.bind_free::<DriveSendComments>(|inner, caller, input| crate::machines::drive_send_comments(inner, caller, &input));
 }

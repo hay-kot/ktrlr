@@ -204,7 +204,7 @@ pub struct CloudComment {
 }
 
 /// A document's threads on a Ktrlr Cloud server, as `cloud.pull_comments` hands them to the document's machine.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CloudThreads {
     pub server: String,
     /// The document's id on the server.
