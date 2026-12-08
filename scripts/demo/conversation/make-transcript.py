@@ -78,7 +78,16 @@ export function rateLimit(max: number, windowMs: number) {
 ```
 
 The map lives in one process. If the API runs on more than one instance, move the counts to Redis so the limit holds across them."""})
-    user("Nice. Does the 429 tell the client when to try again?")
+    user("""Nice. Two follow-ups:
+
+- Does the 429 tell the client when to try again?
+- Keep `windowMs` in config, not hard-coded.
+
+Something like:
+
+```ts
+export const limits = { login: { max: 5, windowMs: 60_000 } };
+```""")
     assistant("msg_4", {"type": "text", "text": "Yes: it sets `Retry-After` to the seconds left in the window, so a client can wait exactly that long."})
 
 for repeat in range(int(sys.argv[2]) if len(sys.argv) > 2 else 1):

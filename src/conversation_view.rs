@@ -50,6 +50,8 @@ const THUMB_WIDTH: f32 = 160.0;
 const THUMB_HEIGHT: f32 = 104.0;
 /// The least room either side of the column, in design px: a pane narrower than the column uses its whole width.
 const LANE_MARGIN: f32 = 20.0;
+/// The person's bubble's inner room on each side.
+const BUBBLE_PAD_X: f32 = 14.0;
 /// An attachment chip above the composer's text, in design px: one height, so a picture arriving changes nothing.
 const FILE_CHIP_HEIGHT: f32 = 26.0;
 const FILE_CHIP_WIDTH: f32 = 220.0;
@@ -1012,7 +1014,7 @@ impl ConversationView {
                     .items_end()
                     .gap(z(space::STACK))
                     .when(!images.is_empty(), |d| d.child(self.thumbnails(&id, &images, cx)))
-                    .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, cx)))
+                    .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, window, cx)))
                     .into_any_element()
             }
             "event" => self.render_event(&id, item, cx),
@@ -1045,13 +1047,47 @@ impl ConversationView {
         div().relative().w_full().group(REPLY_GROUP).child(body).child(buttons).into_any_element()
     }
 
-    /// The person's message: its words, with each paste folded to one line that opens.
-    fn bubble(&self, id: &str, segments: Vec<Segment>, cx: &mut Context<Self>) -> impl IntoElement {
+    /// How wide the bubble's text needs to be, or `None` for as wide as the lane allows (an open paste).
+    /// Markdown paragraphs fill their parent, so a short message would stretch its bubble without this.
+    fn bubble_width(&self, id: &str, segments: &[Segment], text_size: f32, window: &mut Window) -> Option<Pixels> {
+        let prose = window.text_style().font();
+        let code = font(ui::mono());
+        let measure = |line: &str, mono: bool| -> f32 {
+            let (font, size) = if mono { (code.clone(), text_size * crate::markdown::typography::CODE_SCALE) } else { (prose.clone(), text_size) };
+            let run = TextRun { len: line.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+            f32::from(window.text_system().shape_line(line.to_owned().into(), z(size), &[run], None).width())
+        };
+        let mut widest: f32 = 0.0;
         let mut pastes = 0;
+        for segment in segments {
+            match segment {
+                Segment::Text(words) => widest = widest.max(words_width(words, f32::from(z(text_size)), &measure)),
+                Segment::Pasted(pasted) => {
+                    pastes += 1;
+                    if self.open.contains(&format!("{id}\u{0}paste{pastes}")) {
+                        return None;
+                    }
+                    let lines = pasted.lines().count().max(1);
+                    widest = widest.max(measure(&format!("Pasted text \u{b7} {lines} lines"), false) + f32::from(z(sidebar_icons::CHEVRON + space::STACK)));
+                }
+            }
+        }
+        Some(px(widest.ceil()))
+    }
+
+    /// The person's message: its words as Markdown, with each paste folded to one line that opens.
+    fn bubble(&self, id: &str, segments: Vec<Segment>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The agent's reply size and line height, so both sides of the conversation read alike.
+        let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
+        let width = self.bubble_width(id, &segments, reader.text_size, window);
+        let (mut pastes, mut texts) = (0, 0);
         let parts: Vec<AnyElement> = segments
             .into_iter()
             .map(|segment| match segment {
-                Segment::Text(words) => div().child(words).into_any_element(),
+                Segment::Text(words) => {
+                    texts += 1;
+                    user_words(format!("conversation-user-{id}-{texts}"), words).into_any_element()
+                }
                 Segment::Pasted(pasted) => {
                     pastes += 1;
                     let key = format!("{id}\u{0}paste{pastes}");
@@ -1081,9 +1117,7 @@ impl ConversationView {
                 }
             })
             .collect();
-        // The agent's reply size and line height, so both sides of the conversation read alike.
-        let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
-        div().flex().flex_col().gap(z(space::STACK)).max_w(relative(0.8)).px(z(14.0)).py(z(space::ROW)).rounded(z(tokens::radius::XL)).bg(c("row_step")).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).children(parts)
+        div().flex().flex_col().gap(z(space::STACK)).max_w(relative(0.8)).when_some(width, |d, width| d.w(width + z(2.0 * BUBBLE_PAD_X))).px(z(BUBBLE_PAD_X)).py(z(space::ROW)).rounded(z(tokens::radius::XL)).bg(c("row_step")).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).children(parts)
     }
 
     /// A message the agent's harness wrote (a background task's end, hook feedback, a compaction): one dim line
@@ -2031,6 +2065,42 @@ impl ConversationView {
 
 /// A turn's elapsed time, counted from the daemon's start instant. The animation redraws it once a second; the view
 /// keeps no timer.
+/// The width the person's Markdown needs, from its source lines: `measure(line, mono)` shapes a line in
+/// the body font or in code's, and `text_size` is the body's size in pixels. It errs wide, since the
+/// source's marks (`**`, backticks, link targets) take room the rendered text does not: a line that
+/// wraps one word early reads worse than a bubble a little wider than its text.
+fn words_width(words: &str, text_size: f32, measure: impl Fn(&str, bool) -> f32) -> f32 {
+    // A code block's 14 px sides and 1 px rim; its header holds the language, Wrap and Copy.
+    const CODE_SIDES: f32 = 30.0;
+    const CODE_HEADER: f32 = 120.0;
+    let slack = text_size * 0.5;
+    let mut fenced = false;
+    let mut widest: f32 = 0.0;
+    for line in words.lines() {
+        let lead = line.trim_start();
+        let width = if lead.starts_with("```") || lead.starts_with("~~~") {
+            fenced = !fenced;
+            if fenced { measure(lead.trim_start_matches(['`', '~']), false) + CODE_HEADER } else { 0.0 }
+        } else if fenced {
+            measure(line, true) + CODE_SIDES
+        } else {
+            let hashes = lead.chars().take_while(|c| *c == '#').count();
+            let heading = (1..=6).contains(&hashes) && lead[hashes..].starts_with(' ');
+            let listed = lead.starts_with(['-', '*', '+']) && lead[1..].starts_with(' ') || lead.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            let scale = if heading { crate::markdown::typography::HEADING_SCALE[hashes - 1] } else { 1.0 };
+            measure(line, false) * scale + if listed { text_size } else { 0.0 }
+        };
+        widest = widest.max(width);
+    }
+    widest + slack
+}
+
+/// The person's words in their bubble: the reply's Markdown and typography, keeping the line breaks
+/// they typed, since a chat message is not a document that reflows.
+fn user_words(id: String, words: String) -> crate::markdown::Body {
+    crate::markdown::Body::new(id, words).hard_breaks(true).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))
+}
+
 /// A part of the person's message: their words, or a block they pasted.
 #[derive(Debug, PartialEq)]
 enum Segment {
@@ -2451,7 +2521,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, words_width, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2756,6 +2826,45 @@ mod tests {
         cx.simulate_mouse_move(lower, Some(MouseButton::Left), Modifiers::default());
         cx.simulate_mouse_up(lower, MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_bubble_is_as_wide_as_its_widest_line_with_room_for_marks_and_code() {
+        // Every character 10 px wide, code's 8.
+        let measure = |line: &str, mono: bool| line.chars().count() as f32 * if mono { 8.0 } else { 10.0 };
+        let slack = 7.0;
+        assert_eq!(words_width("ship it", 14.0, measure), 70.0 + slack, "a short message keeps a short bubble");
+        assert_eq!(words_width("a\nlonger line", 14.0, measure), 110.0 + slack, "the widest typed line sets it");
+        assert_eq!(words_width("- item", 14.0, measure), 60.0 + 14.0 + slack, "a list item leaves room for its indent");
+        assert_eq!(words_width("```sh\nabcdefghijklmnopqrst\n```", 14.0, measure), 20.0 * 8.0 + 30.0 + slack, "code lines measure in mono inside the block's sides");
+        assert_eq!(words_width("```\nx\n```", 14.0, measure), 120.0 + slack, "a block's header keeps room for Wrap and Copy");
+    }
+
+    struct Words(String);
+
+    impl gpui::Render for Words {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().w(gpui::px(480.0)).child(super::user_words("conversation-user-test-1".into(), self.0.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn the_persons_words_render_as_markdown_with_code_headers(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let source = "Two things:\n\n- run `ls`\n- then this:\n\n```sh\necho hi\n```\n";
+        let (_, cx) = cx.add_window_view(|_, _| Words(source.into()));
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let copy = ["echo hi", "echo hi\n"].iter().any(|code| {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            code.hash(&mut hash);
+            cx.debug_bounds(format!("copy-{:x}", hash.finish()).leak()).is_some()
+        });
+        assert!(copy, "a fenced block in the person's message gets the reply's code header");
     }
 
     #[gpui::test]
