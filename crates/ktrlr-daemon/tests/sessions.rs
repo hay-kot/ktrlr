@@ -7981,6 +7981,9 @@ fn an_input_takes_only_its_options_and_bounds_and_a_stored_value_that_stops_fitt
         listed["inputs"].as_array().unwrap().iter().find(|row| row["key"] == key).cloned()
     };
     wait_until("the inputs to list", || row(&mut conn, "days").is_some());
+    let listed = conn.call("plugin_input.list", json!({"plugin": "lab"})).unwrap();
+    let keys: Vec<&str> = listed["inputs"].as_array().unwrap().iter().filter_map(|row| row["key"].as_str()).collect();
+    assert_eq!(keys, ["region", "days"], "inputs list in the order plugin.yaml writes them");
     let region = row(&mut conn, "region").unwrap();
     assert_eq!((region["about"].as_str(), region["options"].clone()), (Some("Where the lab runs"), json!(["eu", "us"])), "{region}");
     let days = row(&mut conn, "days").unwrap();

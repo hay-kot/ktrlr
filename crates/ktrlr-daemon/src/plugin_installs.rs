@@ -445,7 +445,7 @@ fn settle(inner: &Arc<Inner>) {
 /// What the plugin in `folder` adds to a machine, for the trust prompt.
 fn adds_of(folder: &Path) -> PluginAdds {
     let mut adds = PluginAdds::default();
-    let manifest = ::plugins::manifest::read(folder).ok().flatten().unwrap_or(Value::Null);
+    let manifest = ::plugins::manifest::read(folder).ok().flatten().map(|manifest| manifest.document).unwrap_or(Value::Null);
     for name in dir_names(&folder.join(::workspaces::store::PLUGIN_WORKSPACES)) {
         let file = folder.join(::workspaces::store::PLUGIN_WORKSPACES).join(&name).join(::workspaces::store::MANIFEST_FILE);
         let Some(doc) = read_yaml(&file) else { continue };

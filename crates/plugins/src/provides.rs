@@ -1,12 +1,12 @@
 //! What a plugin's `plugin.yaml` declares for each machine to bind: its inputs, its inboxes and its Drive folders (plugin design doc,
 //! "Bindings, inputs and secrets"). Each entry is read on its own: a bad one is a problem on the plugin and leaves the others in force.
 
-use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::MANIFEST_FILE;
+use crate::manifest::Manifest;
 use crate::problem::{Problem, kind};
 use crate::secrets::valid_key;
 
@@ -113,8 +113,8 @@ pub struct DriveSpec {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Provides {
-    /// By key.
-    pub inputs: BTreeMap<String, Input>,
+    /// In the order plugin.yaml writes them.
+    pub inputs: Vec<Input>,
     pub inboxes: Vec<InboxSpec>,
     pub drive: Vec<DriveSpec>,
     /// Executables in the plugin's folder (`bin/orc`) that its processes, and the chats of workspaces that use it, find on PATH.
@@ -123,6 +123,10 @@ pub struct Provides {
 }
 
 impl Provides {
+    pub fn input(&self, key: &str) -> Option<&Input> {
+        self.inputs.iter().find(|input| input.key == key)
+    }
+
     pub fn inbox(&self, key: &str) -> Option<&InboxSpec> {
         self.inboxes.iter().find(|inbox| inbox.key == key)
     }
@@ -256,17 +260,16 @@ fn list<'a>(manifest: &'a Value, section: &str, problems: &mut Vec<Problem>) -> 
 }
 
 /// Reads the declarations of a `plugin.yaml` that passed [`crate::manifest::check`]. Every bad entry is a problem; good ones are kept.
-pub fn read(manifest: &Value) -> (Provides, Vec<Problem>) {
+pub fn read(manifest: &Manifest) -> (Provides, Vec<Problem>) {
     let mut provides = Provides::default();
     let mut problems = Vec::new();
     match manifest.get("inputs") {
         None | Some(Value::Null) => {}
         Some(Value::Object(inputs)) => {
-            for (key, value) in inputs {
+            let written = manifest.input_order.iter().filter_map(|key| inputs.get(key).map(|value| (key, value)));
+            for (key, value) in written {
                 match key_of("inputs", Some(key), &[]).and_then(|key| input(&key, value)) {
-                    Ok(input) => {
-                        provides.inputs.insert(input.key.clone(), input);
-                    }
+                    Ok(input) => provides.inputs.push(input),
                     Err(message) => problems.push(problem(message)),
                 }
             }
@@ -316,9 +319,9 @@ mod tests {
             "schema: 1\ninputs:\n  gitea_repo: { type: string, default: hay-kot/infra }\n  stale_days: { type: number, default: 15, title: Days }\n  token: { type: secret, title: Token }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Homelab }\n  - { key: log, title: Log }\ndrive:\n  - { key: reports, project: shared, path: graveyard }\n",
         );
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(provides.inputs["gitea_repo"].default, Some(json!("hay-kot/infra")));
-        assert_eq!((provides.inputs["stale_days"].kind, provides.inputs["stale_days"].title.as_deref()), (InputType::Number, Some("Days")));
-        assert_eq!(provides.inputs["token"].kind, InputType::Secret);
+        assert_eq!(provides.input("gitea_repo").unwrap().default, Some(json!("hay-kot/infra")));
+        assert_eq!((provides.input("stale_days").unwrap().kind, provides.input("stale_days").unwrap().title.as_deref()), (InputType::Number, Some("Days")));
+        assert_eq!(provides.input("token").unwrap().kind, InputType::Secret);
         assert_eq!(provides.inbox("alerts"), Some(&InboxSpec { key: "alerts".into(), title: "Alerts".into(), folder: Some("Homelab".into()) }));
         assert_eq!(provides.inbox("log").unwrap().folder, None);
         assert_eq!(provides.drive("reports"), Some(&DriveSpec { key: "reports".into(), project: "shared".into(), path: Some("graveyard".into()) }));
@@ -329,7 +332,7 @@ mod tests {
         let (provides, problems) = read_yaml(
             "inputs:\n  Bad-Key: { type: string }\n  when: { type: clock }\n  token: { type: secret, default: abc }\n  days: { type: number, default: soon }\n  repo: { type: string }\ninboxes:\n  - { key: a, title: A }\n  - { key: a, title: Again }\n  - { key: b }\n  - just text\ndrive:\n  - { key: d, project: ../etc }\n  - { key: e, project: shared, path: /abs }\n  - { key: f, project: workspaces/lab }\n",
         );
-        assert_eq!(provides.inputs.keys().collect::<Vec<_>>(), ["repo"]);
+        assert_eq!(provides.inputs.iter().map(|input| input.key.as_str()).collect::<Vec<_>>(), ["repo"]);
         assert_eq!(provides.inboxes.iter().map(|inbox| inbox.key.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(provides.drive.iter().map(|drive| drive.key.as_str()).collect::<Vec<_>>(), ["f"]);
         for reason in ["inputs.Bad-Key", "inputs.when: type", "a secret has no default", "inputs.days: the default is not a number", "inboxes.a: the key is listed twice", "inboxes.b: give the inbox a title", "inboxes: an entry must be a mapping", "drive.d: project", "drive.e: path"] {
@@ -343,10 +346,10 @@ mod tests {
         let (provides, problems) = read_yaml(
             "inputs:\n  region: { type: string, about: Where the lab runs, options: [eu, us], default: eu }\n  days: { type: number, min: 1, max: 30, default: 7 }\n  size: { type: number, options: [1, 2.5] }\n  far: { type: string, options: [eu], default: mars }\n  late: { type: number, max: 5, default: 9 }\n  flip: { type: bool, options: [true] }\n  word: { type: string, min: 1 }\n  upside: { type: number, min: 5, max: 1 }\n  twice: { type: string, options: [a, a] }\n  none: { type: string, options: [] }\n  mixed: { type: number, options: [1, two] }\n",
         );
-        let region = &provides.inputs["region"];
+        let region = &provides.input("region").unwrap();
         assert_eq!((region.about.as_deref(), region.options.clone()), (Some("Where the lab runs"), vec![json!("eu"), json!("us")]));
-        assert_eq!((provides.inputs["days"].min, provides.inputs["days"].max), (Some(1.0), Some(30.0)));
-        assert_eq!(provides.inputs.keys().collect::<Vec<_>>(), ["days", "region", "size"]);
+        assert_eq!((provides.input("days").unwrap().min, provides.input("days").unwrap().max), (Some(1.0), Some(30.0)));
+        assert_eq!(provides.inputs.iter().map(|input| input.key.as_str()).collect::<Vec<_>>(), ["region", "days", "size"], "in the order the file writes them");
         for reason in [
             "inputs.far: the default \"mars\" is not one of \"eu\"",
             "inputs.late: the default 9 is above the maximum 5",
@@ -364,13 +367,13 @@ mod tests {
     #[test]
     fn an_input_checks_a_value_against_its_type_options_and_bounds() {
         let (provides, _) = read_yaml("inputs:\n  days: { type: number, min: 1, max: 30 }\n  size: { type: number, options: [15, 30] }\n  region: { type: string, options: [eu, us] }\n");
-        let days = &provides.inputs["days"];
+        let days = &provides.input("days").unwrap();
         assert!(days.check(&json!(1)).is_ok() && days.check(&json!(30.0)).is_ok());
         assert_eq!(days.check(&json!(0.5)), Err("0.5 is below the minimum 1".into()));
         assert_eq!(days.check(&json!(31)), Err("31 is above the maximum 30".into()));
         assert_eq!(days.check(&json!("7")), Err("\"7\" is not a number".into()));
-        assert!(provides.inputs["size"].check(&json!(15.0)).is_ok(), "a number typed as text reads back as a float");
-        assert_eq!(provides.inputs["region"].check(&json!("mars")), Err("\"mars\" is not one of \"eu\", \"us\"".into()));
+        assert!(provides.input("size").unwrap().check(&json!(15.0)).is_ok(), "a number typed as text reads back as a float");
+        assert_eq!(provides.input("region").unwrap().check(&json!("mars")), Err("\"mars\" is not one of \"eu\", \"us\"".into()));
     }
 
     #[test]

@@ -226,7 +226,7 @@ fn read_folder(plugin: &mut Plugin, resolved: Result<PathBuf, Problem>) {
                 });
                 plugin.provides = provides;
             }
-            plugin.manifest = manifest;
+            plugin.manifest = manifest.map(|manifest| manifest.document);
         }
         Err(problem) => plugin.problems.push(problem),
     }

@@ -17,8 +17,25 @@ fn problem(message: impl Into<String>) -> Problem {
     Problem::new(kind::PLUGIN_YAML, format!("{MANIFEST_FILE}: {}", message.into()))
 }
 
-/// Reads `<folder>/plugin.yaml`: `Ok(None)` when there is none, the document as JSON when it passes, a problem when it does not.
-pub fn read(folder: &Path) -> Result<Option<Value>, Problem> {
+/// A `plugin.yaml` that passed [`check`]: the document as JSON, which derefs to it, and the keys of `inputs` in the order the file
+/// writes them. The JSON object keeps no order of its own unless some crate in the build turns on serde_json's `preserve_order`,
+/// and the daemon's build does not, so the order is carried beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Manifest {
+    pub document: Value,
+    pub input_order: Vec<String>,
+}
+
+impl std::ops::Deref for Manifest {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.document
+    }
+}
+
+/// Reads `<folder>/plugin.yaml`: `Ok(None)` when there is none, the document when it passes, a problem when it does not.
+pub fn read(folder: &Path) -> Result<Option<Manifest>, Problem> {
     let file = folder.join(MANIFEST_FILE);
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
@@ -29,10 +46,10 @@ pub fn read(folder: &Path) -> Result<Option<Value>, Problem> {
 }
 
 /// Checks the text of a `plugin.yaml`. An empty file (or only comments) is an empty manifest.
-pub fn check(text: &str) -> Result<Value, Problem> {
+pub fn check(text: &str) -> Result<Manifest, Problem> {
     let document: Yaml = serde_yaml::from_str(text).map_err(|e| problem(format!("not valid YAML: {e}")))?;
     let map = match document {
-        Yaml::Null => return Ok(Value::Object(Default::default())),
+        Yaml::Null => return Ok(Manifest { document: Value::Object(Default::default()), input_order: Vec::new() }),
         Yaml::Mapping(map) => map,
         _ => return Err(problem("must be a YAML mapping")),
     };
@@ -50,7 +67,12 @@ pub fn check(text: &str) -> Result<Value, Problem> {
             return Err(problem(format!("unknown key {key:?}: plugin.yaml has {}", ALLOWED.join(", "))));
         }
     }
-    serde_json::to_value(&map).map_err(|e| problem(format!("cannot read it as data: {e}")))
+    let input_order = match map.get("inputs") {
+        Some(Yaml::Mapping(inputs)) => inputs.keys().filter_map(Yaml::as_str).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    let document = serde_json::to_value(&map).map_err(|e| problem(format!("cannot read it as data: {e}")))?;
+    Ok(Manifest { document, input_order })
 }
 
 #[cfg(test)]
@@ -63,6 +85,12 @@ mod tests {
         let manifest = check(text).unwrap();
         assert_eq!(manifest["requires"]["ktrlr"], ">=0.2.0");
         assert_eq!(manifest["workspaces"]["ops"]["hidden"], true);
+    }
+
+    #[test]
+    fn the_input_keys_keep_the_order_the_file_writes_them_in() {
+        let manifest = check("inputs:\n  zone: { type: string }\n  api_key: { type: secret }\n  days: { type: number }\n").unwrap();
+        assert_eq!(manifest.input_order, ["zone", "api_key", "days"]);
     }
 
     #[test]
@@ -86,7 +114,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_missing_manifest_is_fine() {
-        assert_eq!(check("# nothing yet\n").unwrap(), serde_json::json!({}));
+        assert_eq!(check("# nothing yet\n").unwrap().document, serde_json::json!({}));
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read(dir.path()), Ok(None));
         std::fs::write(dir.path().join(MANIFEST_FILE), "schema: 1\n").unwrap();

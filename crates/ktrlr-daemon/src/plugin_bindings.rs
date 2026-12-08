@@ -305,7 +305,7 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
     }
     env.extend(path_env(&bin_dirs(inner, &found)));
     let values = plugins::input_values(inner, plugin);
-    for input in found.provides.inputs.values().filter(|input| input.kind != ::plugins::InputType::Secret) {
+    for input in found.provides.inputs.iter().filter(|input| input.kind != ::plugins::InputType::Secret) {
         let value = values.get(&input.key).filter(|value| input.check(value).is_ok()).or(input.default.as_ref());
         if let Some(value) = value {
             env.push((::plugins::secrets::env_name(&input.key), input_text(value)));
@@ -317,7 +317,7 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
 
 /// The stored secrets of the plugin's declared secret inputs. A value stored under a key the plugin no longer declares stays out.
 fn secret_env(inner: &Inner, plugin: &Bindable) -> Vec<(String, String)> {
-    let declared: Vec<String> = plugin.provides.inputs.values().filter(|input| input.kind == InputType::Secret).map(|input| ::plugins::secrets::env_name(&input.key)).collect();
+    let declared: Vec<String> = plugin.provides.inputs.iter().filter(|input| input.kind == InputType::Secret).map(|input| ::plugins::secrets::env_name(&input.key)).collect();
     if declared.is_empty() {
         return Vec::new();
     }
@@ -484,7 +484,7 @@ fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
     for plugin in plugins::bindable(inner).iter().filter(|plugin| wanted.is_none_or(|name| name == plugin.name)) {
         let values = plugins::input_values(inner, &plugin.name);
         let stored = secrets.names(&plugin.name).unwrap_or_default();
-        for input in plugin.provides.inputs.values() {
+        for input in plugin.provides.inputs.iter() {
             let secret = input.kind == InputType::Secret;
             let value = if secret { Value::Null } else { values.get(&input.key).cloned().unwrap_or(Value::Null) };
             let unused = if value.is_null() { None } else { input.check(&value).err() };
@@ -538,8 +538,8 @@ fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcErro
     this_machine(&input.machine)?;
     let (name, key) = (input.plugin.trim(), input.key.trim());
     let plugin = find_plugin(inner, name)?;
-    let declared = plugin.provides.inputs.get(key).ok_or_else(|| {
-        let keys: Vec<&str> = plugin.provides.inputs.keys().map(String::as_str).collect();
+    let declared = plugin.provides.input(key).ok_or_else(|| {
+        let keys: Vec<&str> = plugin.provides.inputs.iter().map(|input| input.key.as_str()).collect();
         RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has no input {key:?}; it has {}; nothing changed", if keys.is_empty() { "none".to_owned() } else { keys.join(", ") })).hint("plugin_input.list shows the inputs")
     })?;
     if declared.kind == InputType::Secret {
@@ -598,7 +598,7 @@ pub(crate) fn workspace_key(inner: &Inner, plugin: Option<&str>, workspace: &str
 fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: bool) -> Result<String, String> {
     match kind {
         "inputs" => {
-            let input = plugin.provides.inputs.get(key).ok_or_else(|| format!("plugin {} has no input {key}", plugin.name))?;
+            let input = plugin.provides.input(key).ok_or_else(|| format!("plugin {} has no input {key}", plugin.name))?;
             if input.kind == InputType::Secret {
                 return Err(format!("{{{{inputs.{key}}}}} is a secret, and a secret never goes into a prompt: the chat has it as ${}", ::plugins::secrets::env_name(key)));
             }
@@ -663,7 +663,7 @@ pub(crate) fn fill_inputs(inner: &Inner, plugin: Option<&str>, mut workflow: ::i
     for node in &mut workflow.nodes {
         let NodeKind::Source(Source::Cron(cron)) = &mut node.kind else { continue };
         let Some(key) = cron.input().map(str::to_owned) else { continue };
-        let input = found.provides.inputs.get(&key).ok_or_else(|| format!("node {:?}: plugin {name} has no input {key}", node.id))?;
+        let input = found.provides.input(&key).ok_or_else(|| format!("node {:?}: plugin {name} has no input {key}", node.id))?;
         if !matches!(input.kind, InputType::Cron | InputType::String) {
             return Err(format!("node {:?}: input {key} is a {}, not a cron expression", node.id, input.kind.name()));
         }
