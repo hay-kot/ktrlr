@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -12,8 +12,9 @@ use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
     Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, Document, DocumentPush,
-    DocumentPushed, Health, Share, ShareCreate, SharedDocument, SignInStart, SignInVerify, Thread,
-    ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated, Version, Viewer,
+    DocumentPushed, Health, SearchHit, Share, ShareCreate, SharedDocument, SignInStart,
+    SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated,
+    Version, Viewer,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -24,6 +25,7 @@ use crate::config::{Config, normalize_email};
 use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
 use crate::live::{Change, Hub};
+use crate::search::{DEFAULT_LIMIT, MAX_QUERY};
 use crate::shares;
 use crate::store::{self, Store};
 use crate::threads::{Actor, Doc};
@@ -101,6 +103,7 @@ pub fn router(state: AppState) -> Router {
             put(share_document).delete(unshare_document),
         )
         .route("/api/v1/shares", get(list_shares))
+        .route("/api/v1/search", get(search))
         .route("/api/v1/public/{slug}", get(public_document))
         // Threads and their events answer the same way for the owner (by document id) and for a link's readers
         // (by slug).
@@ -677,6 +680,38 @@ async fn list_shares(
     Ok(Json(
         blocking(move || Ok(store.shares(&principal.account.id, now)?)).await?,
     ))
+}
+
+#[derive(serde::Deserialize)]
+struct SearchParams {
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+}
+
+/// A read token may search: it may read every document it finds anyway.
+async fn search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Result<Query<SearchParams>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Response> {
+    let principal = state.principal(&headers).await?;
+    let Query(params) = params.map_err(|e| ApiFail::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    if params.q.len() > MAX_QUERY {
+        return Err(ApiFail::new(
+            StatusCode::BAD_REQUEST,
+            format!("q is at most {MAX_QUERY} bytes"),
+        ));
+    }
+    let store = state.store.clone();
+    let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
+    let hits: Vec<SearchHit> =
+        blocking(move || Ok(store.search(&principal.account.id, &params.q, limit)?)).await?;
+    let mut response = Json(hits).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// No sign-in. A slug nobody made, an expired or revoked link, and a link whose owner no policy admits any more

@@ -806,6 +806,96 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn search_finds_the_callers_documents_by_title_path_and_text() {
+    use ktrlr_cloud_proto::{DocumentKind, DocumentPush, SearchHit};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let ada = server.store().create_account("ada@example.com").unwrap();
+    let bo = server.store().create_account("bo@example.com").unwrap();
+    for (account, path, content) in [
+        (
+            &ada.id,
+            "notes/launch.md",
+            "# Launch plan\n\nShip on Friday.",
+        ),
+        (&ada.id, "rollout/steps.md", "# Steps\n\nOne, two."),
+        (&bo.id, "notes/launch.md", "# Launch plan\n\nBo's copy."),
+    ] {
+        server
+            .store()
+            .push_document(
+                account,
+                &DocumentPush {
+                    machine: "box".into(),
+                    project: "shared".into(),
+                    path: path.into(),
+                    kind: DocumentKind::Markdown,
+                    title: content.lines().next().map(|l| l[2..].to_owned()),
+                    content: content.into(),
+                    sha256: sha256_hex(content.as_bytes()),
+                },
+            )
+            .unwrap();
+    }
+    let (read, _) = server
+        .auth()
+        .mint_token(&ada.id, "reader", Scope::Read, "")
+        .unwrap();
+    let auth = format!("Bearer {read}");
+    let find = |q: &'static str| {
+        let (client, auth) = (&client, auth.clone());
+        async move {
+            let found = client
+                .get(
+                    &format!("/api/v1/search?q={q}"),
+                    &[("Authorization", &auth)],
+                )
+                .await;
+            assert_eq!(found.status, 200, "{}", found.body);
+            assert_eq!(found.header("cache-control"), Some("no-store"));
+            found
+                .json::<Vec<SearchHit>>()
+                .into_iter()
+                .map(|h| {
+                    (
+                        h.document.path,
+                        h.snippet.into_iter().map(|p| p.text).collect::<String>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        find("launch").await.len(),
+        1,
+        "only the caller's own documents"
+    );
+    assert_eq!(find("rollout").await[0].0, "rollout/steps.md");
+    let by_text = find("friday").await;
+    assert_eq!(by_text[0].0, "notes/launch.md");
+    assert!(by_text[0].1.contains("Ship on Friday"), "{by_text:?}");
+    assert!(find("").await.is_empty());
+
+    let anonymous = client.get("/api/v1/search?q=launch", &[]).await;
+    assert_eq!(anonymous.status, 401);
+    let long = format!("/api/v1/search?q={}", "a".repeat(201));
+    let too_long = client.get(&long, &[("Authorization", &auth)]).await;
+    assert_eq!(too_long.status, 400, "{}", too_long.body);
+    let bad_limit = client
+        .get("/api/v1/search?q=a&limit=x", &[("Authorization", &auth)])
+        .await;
+    assert_eq!(bad_limit.status, 400, "{}", bad_limit.body);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_share_link_reads_anonymously_until_revoked_expired_or_its_owner_is_locked_out() {
     use ktrlr_cloud_proto::{DocumentKind, DocumentPush, DocumentPushed, Share, SharedDocument};
     use ktrlr_cloud_server::auth::Scope;

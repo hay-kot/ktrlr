@@ -182,6 +182,15 @@ impl Store {
                 id
             }
         };
+        crate::search::index_document(
+            &tx,
+            &id,
+            account_id,
+            push.title.as_deref(),
+            &push.path,
+            push.kind,
+            &push.content,
+        )?;
         let threads_moved = match &previous {
             Some((prev_sha, prev)) => crate::threads::reanchor_threads(
                 &tx,

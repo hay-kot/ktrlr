@@ -325,3 +325,25 @@ pub struct ThreadUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
+
+/// `GET /api/v1/search?q=<words>&limit=<n>`: the caller's documents whose title, path or text hold every word, best
+/// match first. Each word matches as a prefix, so a search works while it is typed. `limit` is 20 by default, at
+/// most 50; an empty `q` finds nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub document: Document,
+    /// The title the reader shows (the file name when the document has none), cut at the matched words.
+    pub title: Vec<TextPart>,
+    /// The document's path, cut at the matched words.
+    pub path: Vec<TextPart>,
+    /// A few words of the text around the best match. Empty when only the title or path matched.
+    pub snippet: Vec<TextPart>,
+}
+
+/// A run of plain text. `hit` marks the words a search matched: a client shows them highlighted, never as markup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextPart {
+    pub text: String,
+    #[serde(default)]
+    pub hit: bool,
+}

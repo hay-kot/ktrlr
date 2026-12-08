@@ -120,6 +120,15 @@ const MIGRATIONS: &[&str] = &[
         deleted_at INTEGER
     );
     CREATE INDEX comments_thread ON comments(thread_id, created_at);",
+    // 6: full-text search over each document's title, path and text (`search.rs`). FTS5 tables take no foreign
+    // keys, so a trigger takes a deleted document out. Documents from before this are indexed when the store opens.
+    "CREATE VIRTUAL TABLE documents_fts USING fts5(
+        title, path, body, document_id UNINDEXED, account_id UNINDEXED,
+        tokenize = 'porter unicode61'
+    );
+    CREATE TRIGGER documents_fts_gone AFTER DELETE ON documents BEGIN
+        DELETE FROM documents_fts WHERE document_id = old.id;
+    END;",
 ];
 
 pub fn schema_version() -> u32 {
@@ -144,6 +153,8 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn).with_context(|| format!("cannot migrate {}", path.display()))?;
+        crate::search::index_missing(&conn)
+            .with_context(|| format!("cannot index {}", path.display()))?;
         Ok(Store {
             conn: Arc::new(Mutex::new(conn)),
             path,
