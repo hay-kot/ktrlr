@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
+use crate::ui::side_width::SideWidth;
+
+mod side_card;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -30,6 +33,8 @@ pub enum ConversationViewEvent {
     OpenImage(Value),
     /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
     OpenDiff,
+    /// The side card's "Open in editor": the session's checkout, as `file.edit` with no path opens it.
+    EditCheckout,
 }
 
 impl EventEmitter<ConversationViewEvent> for ConversationView {}
@@ -108,6 +113,13 @@ pub struct ConversationView {
     completion_closed: Option<String>,
     /// Numbers each `conversation.files` call, so only the newest answer shows.
     files_asked: u64,
+    /// The side card's width and whether it is folded away.
+    side: SideWidth,
+    /// The session's changes for the side card: None until read, Some(None) when it has none to count.
+    changes: Option<Option<side_card::Changes>>,
+    /// The `diff.changed` count the changes were read at.
+    changes_seen: u64,
+    changes_reading: bool,
     /// Tool rows the person opened.
     open: HashSet<String>,
     /// Picks on open question cards: request, then question id, then the picked labels.
@@ -589,6 +601,7 @@ impl ConversationView {
             if this.read_again() {
                 this.load(cx);
             }
+            this.read_changes(cx);
             if this.sync_list() | this.sync_name() {
                 cx.notify();
             }
@@ -652,8 +665,9 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, side: SideWidth::load(side_card::CARD), changes: None, changes_seen: 0, changes_reading: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
+        view.read_changes(cx);
         view
     }
 
@@ -1588,6 +1602,11 @@ impl ConversationView {
             .child(
                 div().flex().flex_none().items_center().gap(z(space::HAIR))
                     .child(
+                        sidebar_icons::header_button("conversation-card-toggle", Icon::Sidebar)
+                            .tooltip(ui::tip(if self.side.hidden() { "Show the session card" } else { "Hide the session card" }))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_card(cx))),
+                    )
+                    .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
                             .when(!can_interrupt, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
@@ -2060,7 +2079,7 @@ fn code_block(raw: &str) -> impl IntoElement {
         .when(hidden > 0, |d| d.child(div().text_color(c("dim")).child(format!("{hidden} more lines"))))
 }
 
-fn turn_clock(id: &'static str, started_at: u64) -> impl IntoElement {
+fn turn_clock(id: impl Into<ElementId>, started_at: u64) -> impl IntoElement {
     let started_at = i64::try_from(started_at).unwrap_or(i64::MAX);
     div().flex_none().text_color(c("dim")).with_animation(id, Animation::new(std::time::Duration::from_secs(1)).repeat().with_max_fps(1.0), move |d, _| {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |n| i64::try_from(n.as_millis()).unwrap_or(i64::MAX));
@@ -2376,8 +2395,11 @@ impl Render for ConversationView {
             .flex()
             .flex_col()
             .bg(c("surface"))
-            .child(measure)
             .child(self.header(&view, cx))
+            .child(
+                div().flex().flex_1().min_h_0().child(
+                    // The lane centres in this column, so `measure` sits here: the card takes its own width.
+                    div().relative().flex().flex_col().flex_1().min_w_0().child(measure)
             .child(body)
             .child(self.live_line(&view, cx))
             .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
@@ -2406,7 +2428,10 @@ impl Render for ConversationView {
                             .when(!agent.is_empty(), |d| d.child(self.model_chip(&view, can_write, cx)))
                             .children(self.mode_chip(&view, can_write, cx)),
                     ),
+            ))
+                .when(!self.side.hidden(), |d| d.child(self.side_card(cx))),
             )
+            .when(self.side.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.side, cx)))
             .children(self.chip_menu(&view, cx))
             .children(self.completion_popup(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))

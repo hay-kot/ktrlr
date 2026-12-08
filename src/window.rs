@@ -1914,6 +1914,11 @@ impl AppWindow {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         this.run("diff.open", json!({ "session": session }), window, cx)
                     }
+                    crate::conversation_view::ConversationViewEvent::EditCheckout => {
+                        if let Some(session) = this.model.space_of(&at).map(|space| space.id.clone()) {
+                            this.run("file.edit", json!({ "session": session }), window, cx);
+                        }
+                    }
                 });
                 self.conversation_views.insert(pane, (view, subscription));
             }
@@ -2922,7 +2927,7 @@ impl AppWindow {
     /// `editor`). The daemon of the machine that holds it finds the file, so a remote session's or workflow's file opens there.
     fn file_edit(&mut self, args: &Value, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
         let target = match (Self::owned(args, "session"), Self::owned(args, "path"), Self::owned(args, "workflow")) {
-            (Some(session), Some(path), None) => EditTarget::Session { session, path },
+            (Some(session), path, None) => EditTarget::Session { session, path },
             (None, None, Some(workflow)) => match crate::flow_view::normalize_workflow(&workflow) {
                 Ok(workflow) => EditTarget::Workflow(workflow),
                 Err(e) => return done(Err(e)),
@@ -11020,7 +11025,8 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 /// Where `diff.locate` found a file for `file.edit`.
 /// What `file.edit` opens: a file of a session's checkout, or a workflow's file (`<machine>/<id>`).
 enum EditTarget {
-    Session { session: String, path: String },
+    /// A file of the session's checkout, relative to it; None is the checkout folder itself.
+    Session { session: String, path: Option<String> },
     Workflow(String),
 }
 
@@ -11038,10 +11044,17 @@ struct Located {
 
 fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, target: &EditTarget, editor: crate::editor::Editor) -> Result<Located, String> {
     let (owner, machine, path, folder, file) = match target {
-        EditTarget::Session { session, path } => {
+        EditTarget::Session { session, path: Some(path) } => {
             let found = calls.lifecycle("diff.locate", json!({ "session": session, "path": path })).map_err(|e| e.message)?;
             let text = |k: &str| found[k].as_str().unwrap_or_default().to_owned();
-            (EditTarget::Session { session: session.clone(), path: path.clone() }, text("machine"), path.clone(), text("folder"), text("file"))
+            (EditTarget::Session { session: session.clone(), path: Some(path.clone()) }, text("machine"), path.clone(), text("folder"), text("file"))
+        }
+        // diff.locate takes files only, so the checkout itself comes from the session record.
+        EditTarget::Session { session, path: None } => {
+            let found = calls.lifecycle("session.show", json!({ "session": session })).map_err(|e| e.message)?;
+            let folder = found["path"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| format!("session {session} has no folder to open"))?.to_owned();
+            let machine = found["machine"].as_str().unwrap_or_default().to_owned();
+            (EditTarget::Session { session: session.clone(), path: None }, machine, ".".to_owned(), folder.clone(), folder)
         }
         EditTarget::Workflow(workflow) => {
             let found = calls.lifecycle("workflow.get", json!({ "workflow": workflow })).map_err(|e| e.message)?;
@@ -13206,6 +13219,13 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/w/app/src/a%20b.rs:3"));
+
+        // No path: the checkout itself, from the session record (diff.locate takes files only).
+        fake.answer("session.show", json!({ "id": "box/s-2", "machine": "box", "path": "/w/app" }));
+        view.update_in(cx, |this, window, cx| this.run("file.edit", json!({ "session": "box/s-2" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().iter().filter(|(m, _)| m == "session.show").last().map(|(_, p)| p.clone()), Some(json!({ "session": "box/s-2" })));
+        assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/w/app"));
     }
 
     #[test]

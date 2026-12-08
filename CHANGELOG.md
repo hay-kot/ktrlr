@@ -5,6 +5,7 @@
 ### Features
 
 - The Memories page shows a memory's score and feedback under its body, and a person can mark it Accurate or Wrong with an optional note.
+- The conversation view has a side card: the session's machine, Open in editor, the branch, Changes +N -N (opens the diff view) and the conversation's subagents with their status. It resizes from its edge, and the header's card button hides it. `file.edit` with a session and no path opens its checkout. (Experimental.)
 
 ## [0.1.151] - 2026-12-07
 

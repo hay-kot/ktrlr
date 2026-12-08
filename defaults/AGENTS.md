@@ -1779,6 +1779,12 @@ a time.
   first word lists the agent's own commands and skills with their
   descriptions (codex has skills only, run as `$name`, which `$` also lists).
   Up and Down move, Tab or Enter accepts, Esc closes.
+  A card on the conversation pane's right (the header's card button shows or
+  hides it; it resizes from its edge) shows the session's machine, Open in
+  editor (the checkout, as `file.edit` with no path opens it), the branch,
+  Changes +N -N against the branch's base (a click opens the diff view) and
+  the conversation's subagents, newest first, with how many run; a click on
+  one shows its call in the conversation.
   On send, the app uploads each file with `conversation.attach {session, name,
   data}`, which writes it in the `attachments` folder of the data home of the
   session's machine (also for a session on another machine) and answers its

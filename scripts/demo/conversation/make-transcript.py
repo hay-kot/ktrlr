@@ -50,6 +50,8 @@ def conversation():
     tool("msg_2", "toolu_3", "Write", {"file_path": "src/middleware/rate-limit.ts", "content": "export function rateLimit(max: number, windowMs: number) { /* ... */ }\n"}, "File created successfully at: src/middleware/rate-limit.ts")
     tool("msg_2", "toolu_4", "Edit", {"file_path": "src/routes/login.ts", "old_string": "login.post(\"/login\", async", "new_string": "login.post(\"/login\", rateLimit(5, 60_000), async"}, "The file src/routes/login.ts has been updated.")
     tool("msg_2", "toolu_5", "Bash", {"command": "bun test test/login.test.ts", "description": "Run the login tests"}, "bun test v1.2.0\n\ntest/login.test.ts:\n✓ logs in with a valid password [12.00ms]\n✓ rejects a wrong password [3.00ms]\n✓ answers 429 after five attempts [8.00ms]\n\n 3 pass\n 0 fail\nRan 3 tests across 1 file. [41.00ms]")
+    tool("msg_2", "toolu_6", "Task", {"description": "Check the other auth routes", "subagent_type": "Explore", "prompt": "List the routes that take a password and say which have a limit."}, "Only /login takes a password. /signup is behind the captcha check.")
+    tool("msg_2", "toolu_7", "Task", {"description": "Review the limiter", "subagent_type": "code-reviewer", "prompt": "Review src/middleware/rate-limit.ts for races and leaks."}, "No race: Node runs the handler on one thread. The map never shrinks; clear entries past their reset.")
     assistant("msg_3", {"type": "text", "text": """Done. `POST /login` now allows **5 attempts per minute per IP** and answers `429` after that.
 
 ## What changed
