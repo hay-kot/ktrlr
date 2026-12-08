@@ -963,6 +963,9 @@ mod tests {
         assert_eq!(starts, [("c", "chat", 1), ("s", "session", 3)]);
         let NodeKind::Start(Start::Session(session)) = &workflow.nodes[2].kind else { panic!("a session node") };
         assert_eq!((session.tags.as_slice(), session.task.as_deref(), session.machine.as_deref()), (&["a".to_owned()][..], None, None));
+        let plugin = parse("w", "nodes:\n  - {id: src, type: cron, schedule: \"@daily\"}\n  - {id: c, type: chat, workspace: \"orchestration:orchestration\", prompt: go}\nwires: [{from: src, to: c}]\n").unwrap();
+        let NodeKind::Start(Start::Chat(chat)) = &plugin.nodes[1].kind else { panic!("a chat node") };
+        assert_eq!(chat.workspace, "orchestration:orchestration", "a plugin workspace's key names it");
         let out = parse("w", "nodes:\n  - {id: c, type: chat, workspace: home, prompt: go}\n  - {id: d, type: deliver, inbox: in-1}\nwires: [{from: c, to: d}]\n").unwrap_err();
         assert!(out.contains("a chat node has no output"), "{out}");
         for (text, wanted) in [

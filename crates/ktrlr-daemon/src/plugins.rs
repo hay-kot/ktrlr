@@ -44,6 +44,16 @@ struct StateFile {
     /// The switches of jobs that belong to no plugin yet: the schedules of external workspaces.
     #[serde(default)]
     jobs: BTreeMap<String, bool>,
+    /// This machine's changes to a workspace, keyed by its key (`orchestration:orchestration`).
+    #[serde(default)]
+    overrides: BTreeMap<String, Override>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Override {
+    /// The agent command template this machine runs instead of the manifest's.
+    command: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -114,6 +124,16 @@ pub(crate) fn manifest_of(inner: &Inner, plugin: &str) -> Option<Value> {
 /// Reads this machine's registry: the collections, in order (the first is the person's own), and every plugin they list.
 pub(crate) fn with_registry<R>(inner: &Inner, read: impl FnOnce(&Registry) -> R) -> R {
     read(&lock(&inner.plugins.view).registry)
+}
+
+/// Every workspace's command override of this machine, by workspace key.
+pub(crate) fn command_overrides(inner: &Inner) -> BTreeMap<String, String> {
+    lock(&inner.plugins.view).switches.overrides.iter().filter_map(|(key, o)| Some((key.clone(), o.command.clone()?))).collect()
+}
+
+/// Whether `plugins.json` switches the plugin on or off here, rather than leaving it to the default.
+pub(crate) fn has_switch(inner: &Inner, name: &str) -> bool {
+    explicit(&lock(&inner.plugins.view), name).is_some()
 }
 
 /// The plugin's row as `plugin.list` shows it now.
@@ -617,7 +637,9 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
 
 /// Remembers what the view shows now. True when a client that read it before would read something else.
 fn note_view(view: &mut View) -> bool {
-    let shown = json!({ "plugins": plugin_rows(view), "collections": collection_rows(view), "switches_error": view.switches_error }).to_string();
+    // The overrides change workspace rows, which a reload after `plugin.changed` reads again.
+    let overrides: BTreeMap<&String, &Option<String>> = view.switches.overrides.iter().map(|(key, o)| (key, &o.command)).collect();
+    let shown = json!({ "plugins": plugin_rows(view), "collections": collection_rows(view), "switches_error": view.switches_error, "overrides": overrides }).to_string();
     let first = view.published.is_none();
     let changed = view.published.as_deref() != Some(&shown);
     view.published = Some(shown);
@@ -775,6 +797,11 @@ pub(crate) fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Res
     edit_state_file(config_home, |document| document["plugins"][name]["enabled"] = json!(enabled))
 }
 
+/// Writes `overrides.<key>.command` in `plugins.json`, keeping every other entry of the file.
+pub(crate) fn write_command_override(config_home: &Path, key: &str, command: &str) -> Result<(), RpcError> {
+    edit_state_file(config_home, |document| document["overrides"][key]["command"] = json!(command))
+}
+
 /// One change to a job's switch: `Some` sets it, `None` removes it.
 pub(crate) struct JobEdit {
     pub owner: Option<String>,
@@ -813,6 +840,11 @@ pub(crate) fn write_jobs(inner: &Arc<Inner>, edits: &[JobEdit]) -> Result<(), Rp
     edit_state_file(&inner.options.paths.config_home, |document| edits.iter().for_each(|edit| apply_job_edit(document, edit)))?;
     reload(inner);
     Ok(())
+}
+
+/// Every job switch of the file that belongs to no plugin: the top-level `jobs` map.
+pub(crate) fn job_switches(inner: &Inner) -> Vec<(String, bool)> {
+    lock(&inner.plugins.view).switches.jobs.iter().map(|(job, on)| (job.clone(), *on)).collect()
 }
 
 /// Every job id that has a switch, in whatever map holds it.

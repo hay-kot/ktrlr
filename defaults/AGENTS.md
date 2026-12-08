@@ -1934,13 +1934,13 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   `workspace.create`), or with `existing: true` to list a folder by its path on
   that machine as a plugin (`plugin.add`; its workspace is `<plugin>:<plugin>`); both then show the editor on the new
   workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
-  folder to the Trash on <machine> and deletes N chats"; an external workspace is
-  only unregistered, and an outside-path plugin's entry leaves `ktrlr-plugins.yaml`), sends `workspace.delete` with `confirmed`, and closes the
+  folder to the Trash on <machine> and deletes N chats"; for an external workspace
+  only its outside-path plugin's entry leaves `ktrlr-plugins.yaml`), sends `workspace.delete` with `confirmed`, and closes the
   workspace's editor tabs. A click on a workspace row's name in the Chats section
   (or Enter on the row) opens its editor; the rest of the row, and Left and
   Right, fold it. The row has the same Edit and Delete in its ⋮ and right-click menu, and the Chats heading's folder
-  button offers New workspace and Add existing folder. The per-machine overrides
-  of an external workspace live in daemon.json; the editor does not write them.
+  button offers New workspace and Add existing folder. A machine's command
+  override of a workspace lives in its plugins.json; the editor does not write it.
   The editor also lists the workspace's schedules (`schedule.list` on its
   machine): name, cron, next time, last fire and a state when it does not fire.
   A row says whether it runs on the workspace's machine: "Runs here", "New: off
@@ -3238,15 +3238,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   narrows it); give a run's qualified id (`box/r-1a2b`) to `run show`, `logs`,
   `cancel` or `retry`.
 - Agent workspaces are folders with an `agent-workspace.yaml` (Hive's version 6
-  format) under a root, plus external folders listed in the root's
-  `external-workspaces.yml`. `ktrl workspace list` merges every machine: each row has
-  an `id` like `box/workspace/homelab` (an external workspace's key is its folder
-  path, so its id is `box/workspace//srv/gtm`), `name`, `external`, `path`, `command`,
-  `mcps`, `skills`, `schedules`, `problems` (why a manifest is broken) and `chats`.
-  One bad piece never hides the rest: an `external-workspaces.yml` entry that is
-  not an absolute path is a row of its own with that problem (delete it to drop
-  the entry), a registry file that does not read keeps the last good list, and a
-  root that cannot be listed keeps the last copy read; each says so in `problems`.
+  format) under a root, plus the workspaces of enabled plugins (see Plugins).
+  `ktrl workspace list` merges every machine: each row has an `id` like
+  `box/workspace/homelab` (`box/workspace/gtm:gtm` for a plugin's), `name`, `external`,
+  `plugin`, `path`, `command`, `mcps`, `skills`, `schedules`, `problems` (why a manifest
+  is broken) and `chats`. One bad piece never hides the rest: a root that cannot be
+  listed keeps the last copy read, and says so in `problems`.
   `ktrl workspace show <id>` adds `context`, `missing_mcps` and `missing_packages`
   (names the machine cannot resolve; nothing is written). A bare key is refused: the
   id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
@@ -3260,7 +3257,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   other keys; an external workspace is read-only and refused. `ktrl workspace delete <id>`
   fails and says what it would do until you add `--confirmed`: then it deletes the
   workspace's chats and moves its folder to the Trash of the machine that holds
-  it (an external workspace is only unregistered, its folder stays).
+  it (an external workspace only loses its plugin entry, its folder stays).
   To add a workspace folder from elsewhere, list it as a plugin with
   `ktrl plugin add <path>` (see Plugins). `ktrl piece rename workflow|workspace <from> <to> [--machine box]`
   changes a workflow's id or a workspace's folder name and moves everything the
@@ -3268,8 +3265,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the Drive project. It backs up the databases first and answers the backup
   folder. It refuses while the workflow has live sessions, or while the workspace
   has chats that could be resumed (the error names them), and refuses external
-  workspaces. The root, and this
-  machine's overrides for external workspaces, are `agent_workspaces` in
+  workspaces. The root is `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
 - **Plugins** are bundles of workspaces, workflows and the rest, listed in
@@ -3291,7 +3287,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   entry and the `plugin.yaml` as data. `ktrl plugin enable <plugin>` and
   `ktrl plugin disable <plugin>` (each takes `--machine box`) switch a plugin for that
   machine only and write `plugins.json` in the config folder
-  (`{ "plugins": { "homelab": { "enabled": false } } }`; a hand edit applies live, a
+  (`{ "plugins": { "homelab": { "enabled": false } }, "overrides": { "gtm:gtm": { "command": "codex ..." } } }`;
+  `overrides` gives a workspace this machine's agent command; a hand edit applies live, a
   bad one keeps the last good and writes `plugins.error`). A plugin that shows up in
   a collection the machine already knew (a sync, a pull) starts disabled with
   `new: true`; the plugins of a collection added by the person start enabled. A
@@ -3311,7 +3308,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
   Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id, and are the
   person's call like collection changes. Deleting the workspace at the top of an
-  outside path removes its plugin's entry; the folder stays.
+  outside path removes its plugin's entry; the folder stays. The root's old
+  `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
+  an outside-path plugin named after the folder (two folders with one name get the
+  folder above in front, `ktrlr-gtm` and `recipinned-gtm`), moves the chats, schedule
+  state, tags and memories kept under the folder's path to `<plugin>:<plugin>`, moves
+  `agent_workspaces.external.<key>.command` into `overrides`, and deletes the file. It
+  copies everything it changes into `migrations/<time>-plugins-workspaces/` in the
+  data folder first.
   For now `scratch` (the default plugin) holds every workflow and every schedule of a
   workspace in the root (not an external one); a plugin workspace's schedules are
   its plugin's. Disabling a plugin on a machine stops those workflows and
@@ -3550,10 +3554,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   ssh command ktrl builds from core's target; it also skips the ktrl install),
   `link` (`connect_ms`, `read_ms`, `write_ms`, `list_ms`, `change_ms`,
   `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds) and
-  `agent_workspaces` (`{ "root": "~/workspaces", "external": { "gtm": { "command": "claude ..." } } }`:
-  `root` defaults to `workspaces` in this folder and `~` expands, and `external`
-  holds this machine's overrides of an external workspace, keyed by its folder path
-  or folder name; which schedules run here are job switches in `plugins.json`),
+  `agent_workspaces` (`{ "root": "~/workspaces" }`: `root` defaults to `workspaces`
+  in this folder and `~` expands; which schedules run here are job switches in
+  `plugins.json`, and so is a workspace's command override, `overrides`),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
   `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token" }`:

@@ -2383,17 +2383,12 @@ fn agent_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config()
 
     let outside = h.dir.path().join("outside");
     workspace_folder(&outside, "gtm", "GTM");
-    let external = outside.join("gtm");
-    std::fs::write(first.join("external-workspaces.yml"), format!("workspaces:\n  - {}\n", external.display())).unwrap();
-    sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"].to_string().contains("gtm"));
-    let external_id = format!("local/workspace/{}", external.display());
-    assert!(workspace_ids(&mut conn).contains(&external_id));
+    conn.call("plugin.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
+    let external_id = "local/workspace/gtm:gtm";
+    wait_until("the outside workspace to list", || workspace_ids(&mut conn).contains(&external_id.to_owned()));
 
-    let overrides = json!({"agent_workspaces": {"root": first.to_str().unwrap(), "external": {"gtm": {"command": "codex"}}}});
-    std::fs::write(&file, overrides.to_string()).unwrap();
-    sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"].to_string().contains("gtm"));
-    let shown = conn.call("workspace.show", json!({"workspace": external_id})).unwrap();
-    assert_eq!((shown["command"].as_str(), shown["external"].as_bool()), (Some("codex"), Some(true)), "this machine's override applies live");
+    std::fs::write(h.paths.config_home.join("plugins.json"), json!({"plugins": {"gtm": {"enabled": true}}, "overrides": {"gtm:gtm": {"command": "codex"}}}).to_string()).unwrap();
+    wait_until("this machine's command override to apply", || conn.call("workspace.show", json!({"workspace": external_id})).unwrap()["command"] == "codex");
 }
 
 #[test]
@@ -2837,7 +2832,7 @@ fn workspace_problems(conn: &mut Conn, key: &str) -> Option<Vec<String>> {
 
 #[cfg(unix)]
 #[test]
-fn a_bad_external_entry_or_an_unreadable_root_leaves_the_other_workspaces_listed_with_a_problem() {
+fn an_unreadable_root_leaves_the_plugin_workspaces_listed_and_its_rows_with_a_problem() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
@@ -2845,21 +2840,10 @@ fn a_bad_external_entry_or_an_unreadable_root_leaves_the_other_workspaces_listed
     workspace_folder(&root, "alpha", "Alpha");
     let outside = h.dir.path().join("outside");
     workspace_folder(&outside, "gtm", "GTM");
-    let gtm = outside.join("gtm").to_string_lossy().into_owned();
-    std::fs::write(root.join("external-workspaces.yml"), format!("workspaces:\n  - rel/path\n  - {gtm}\n")).unwrap();
     let file = h.paths.config_home.join("daemon.json");
     std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    wait_until("the root and both registered entries to list", || workspace_problems(&mut conn, "rel/path").is_some() && workspace_problems(&mut conn, "alpha").is_some());
-    assert_eq!(workspace_problems(&mut conn, &gtm), Some(Vec::new()), "the good entry loads beside the bad one");
-    let rejected = workspace_problems(&mut conn, "rel/path").unwrap();
-    assert!(rejected.len() == 1 && rejected[0].contains("not an absolute path"), "{rejected:?}");
-    conn.call("workspace.delete", json!({"workspace": "local/workspace/rel/path", "confirmed": true})).unwrap();
-    wait_until("the rejected entry to go", || workspace_problems(&mut conn, "rel/path").is_none());
-    assert!(std::fs::read_to_string(root.join("external-workspaces.yml")).unwrap().contains(&gtm), "the good entry stays registered");
-
-    std::fs::write(root.join("external-workspaces.yml"), "workspaces: [\n").unwrap();
-    wait_until("the registry error to show on the external row", || workspace_problems(&mut conn, &gtm).is_some_and(|p| p.iter().any(|p| p.contains("last good list"))));
-    assert_eq!(workspace_problems(&mut conn, "alpha"), Some(Vec::new()));
+    conn.call("plugin.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
+    wait_until("the root and the plugin workspace to list", || workspace_problems(&mut conn, "alpha").is_some() && workspace_problems(&mut conn, "gtm:gtm").is_some());
 
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read_dir(&root).is_ok() {
@@ -2868,9 +2852,9 @@ fn a_bad_external_entry_or_an_unreadable_root_leaves_the_other_workspaces_listed
         return;
     }
     // Any daemon.json change reads the root again.
-    std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap(), "external": {"gtm": {"command": "codex"}}}}).to_string()).unwrap();
+    std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap(), "schedules": false}}).to_string()).unwrap();
     wait_until("the root error to show on its rows", || workspace_problems(&mut conn, "alpha").is_some_and(|p| p.iter().any(|p| p.contains("cannot read the workspace root") && p.contains("last copy read"))));
-    assert!(workspace_problems(&mut conn, &gtm).is_some(), "the external workspace is still listed");
+    assert!(workspace_problems(&mut conn, "gtm:gtm").is_some(), "the plugin workspace is still listed");
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -3729,8 +3713,8 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
     assert_eq!(on(&mut conn, "daily"), (true, false), "this machine's owner file: on here");
     assert_eq!(on(&mut conn, "theirs"), (false, false), "another machine's: off here");
     assert_eq!(on(&mut conn, "unowned"), (false, true), "no owner file: new, for the person to decide");
-    let gtm_job = job_row(&mut conn, &format!("schedule:{gtm_text}#daily"));
-    assert_eq!(gtm_job["on"], false, "the external override said this machine runs none of its schedules: {gtm_job}");
+    let gtm_job = job_row(&mut conn, "schedule:gtm:gtm#daily");
+    assert_eq!((gtm_job["on"].as_bool(), gtm_job["plugin"].as_str()), (Some(false), Some("gtm")), "the external override said this machine runs none of its schedules: {gtm_job}");
     assert_eq!(job_row(&mut conn, "workflow:sweep")["on"], true, "every workflow in this machine's folder ran here");
 
     let home = h.paths.config_home.join("workspaces/home/.ktrlr");
@@ -3738,6 +3722,7 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
     assert!(!gtm.join(".ktrlr").exists());
     let config: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("daemon.json")).unwrap()).unwrap();
     assert_eq!(config["agent_workspaces"], json!({"external": {"gtm": {}}}), "the schedule keys left daemon.json");
+    assert!(!h.paths.config_home.join("workspaces/external-workspaces.yml").exists(), "the external folder is a plugin now");
 
     // The move runs once: a switch the person changes after it stays.
     conn.call("plugin_job.set", json!({"job": "schedule:home#theirs", "on": true})).unwrap();
@@ -9483,3 +9468,162 @@ fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
     wait_until("a workspace folder made in a plugin to load", || workspace_keys(&mut conn).contains(&"lab:fresh".to_owned()));
 }
 
+
+/// A home shaped like a real one from before plugins: a root with two workspaces and `external-workspaces.yml` listing an
+/// orchestrator folder and two folders both named `gtm`, with chats, a schedule's state, tags and memories kept under their paths.
+struct OldHome {
+    root: PathBuf,
+    orchestrator: String,
+    recipinned_gtm: String,
+    ktrlr_gtm: String,
+}
+
+fn old_home(paths: &Paths, store: &mut sessions::SessionStore) -> OldHome {
+    let base = std::fs::canonicalize(paths.config_home.parent().unwrap()).unwrap().join("home");
+    let root = base.join("Ktrlr/Personal/workspaces");
+    workspace_folder(&root, "3d-printing", "3D Printing");
+    workspace_folder(&root, "ktrlr", "Ktrlr");
+    let orchestrator = base.join("Hive/Shared/ktrlr-orchestrator");
+    workspace_folder(orchestrator.parent().unwrap(), "ktrlr-orchestrator", "Orchestrator");
+    workspace_folder(&base.join("code/repos/ktrlr/workspaces"), "gtm", "Ktrlr GTM");
+    let recipinned = base.join("code/repos/recipinned/workspaces/gtm");
+    std::fs::create_dir_all(&recipinned).unwrap();
+    std::fs::write(recipinned.join("agent-workspace.yaml"), "version: 6\nname: Recipinned GTM\ncommand: claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}\nschedules:\n  - id: product-scout\n    cron: \"0 9 * * 1\"\n    prompt: scout\n    on_missed: skip\n").unwrap();
+    let (orchestrator, ktrlr_gtm, recipinned_gtm) = (orchestrator.to_string_lossy().into_owned(), base.join("code/repos/ktrlr/workspaces/gtm").to_string_lossy().into_owned(), recipinned.to_string_lossy().into_owned());
+    std::fs::write(root.join("external-workspaces.yml"), format!("# Agent workspaces that live outside this root.\nworkspaces:\n  - {ktrlr_gtm}\n  - {orchestrator}\n  - {recipinned_gtm}\n  - rel/path\n")).unwrap();
+    std::fs::create_dir_all(&paths.config_home).unwrap();
+    let external = json!({ orchestrator.clone(): {"command": "codex"}, "gtm": {"command": "pi"} });
+    std::fs::write(paths.config_home.join("daemon.json"), json!({"agent_workspaces": {"root": root, "external": external}}).to_string()).unwrap();
+
+    let chat = |id: &str, workspace: &str, path: &str| {
+        let mut s = sessions::new_session(id.into(), id.into(), path.into(), String::new(), false, Default::default(), sessions::Timestamp(1));
+        s.kind = sessions::Kind::Chat;
+        s.workspace = Some(workspace.into());
+        s
+    };
+    for id in ["s-orch1", "s-orch2", "s-orch3"] {
+        store.save(&chat(id, &orchestrator, &orchestrator)).unwrap();
+    }
+    store.save(&chat("s-ktrlr", "ktrlr", &root.join("ktrlr").to_string_lossy())).unwrap();
+    store.save_schedule_state(&sessions::ScheduleState::new("local", &recipinned_gtm, "product-scout", 1_796_000_000)).unwrap();
+    // The job switch an earlier start gave the schedule, under its path key, which belongs to no plugin.
+    std::fs::write(paths.config_home.join("plugins.json"), json!({"jobs": { format!("schedule:{recipinned_gtm}#product-scout"): true }}).to_string()).unwrap();
+    store.set_item_tags(("local", sessions::ItemKind::Workspace, &orchestrator), &["project/ktrlr".to_owned()]).unwrap();
+    store.set_item_tags(("local", sessions::ItemKind::Schedule, &format!("{recipinned_gtm}#product-scout")), &["growth".to_owned()]).unwrap();
+
+    let mut memories = memories::MemoryStore::open(&paths.data_home.join("memories.db")).unwrap();
+    for (scope, title) in [(format!("workspace/{orchestrator}"), "Orchestrator rule"), ("workspace/ktrlr".to_owned(), "Root rule")] {
+        let new = memories::NewMemory {
+            scope,
+            title: title.into(),
+            body: "Keep it.".into(),
+            kind: "hazard".into(),
+            status: String::new(),
+            paths: Vec::new(),
+            tags: Vec::new(),
+            cites: Vec::new(),
+            links: Vec::new(),
+            author: memories::Author { kind: memories::AuthorKind::Human, agent: String::new(), session: String::new(), user: "me".into() },
+            visibility: memories::Visibility::Shared,
+            props: Default::default(),
+        };
+        memories.add(new, None).unwrap();
+    }
+    OldHome { root, orchestrator, recipinned_gtm, ktrlr_gtm }
+}
+
+#[test]
+fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_and_memories() {
+    let mut home = None;
+    let h = Harness::start_seeded(|paths, store| home = Some(old_home(paths, store)));
+    let OldHome { root, orchestrator, recipinned_gtm, ktrlr_gtm } = home.unwrap();
+    let mut conn = h.conn();
+
+    let mut keys = workspace_keys(&mut conn);
+    keys.sort();
+    assert_eq!(keys, ["3d-printing", "ktrlr", "ktrlr-gtm:ktrlr-gtm", "ktrlr-orchestrator:ktrlr-orchestrator", "recipinned-gtm:recipinned-gtm"]);
+    assert!(!root.join("external-workspaces.yml").exists(), "the file goes once the index lists its folders");
+
+    let listed = conn.call("plugin.list", json!({})).unwrap();
+    let collections = conn.call("plugin_collection.list", json!({})).unwrap();
+    let own = collections["collections"].as_array().unwrap().iter().find(|c| c["own"] == true).unwrap_or_else(|| panic!("{collections}"))["path"].as_str().unwrap().to_owned();
+    let index = std::fs::read_to_string(Path::new(&own).join("ktrlr-plugins.yaml")).unwrap();
+    for (name, path) in [("ktrlr-gtm", &ktrlr_gtm), ("ktrlr-orchestrator", &orchestrator), ("recipinned-gtm", &recipinned_gtm)] {
+        assert!(index.contains(&format!("name: \"{name}\"")) && index.contains(path.as_str()), "{name} is listed with its path in {own}:\n{index}\n{collections}");
+        let row = listed["plugins"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap_or_else(|| panic!("{name} in {listed}"));
+        assert_eq!(row["enabled"], true, "a folder that ran here stays on here: {row}");
+    }
+
+    let orch = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr-orchestrator:ktrlr-orchestrator"})).unwrap();
+    assert_eq!((orch["chats"].as_u64(), orch["command"].as_str(), orch["tags"].clone()), (Some(3), Some("codex"), json!(["project/ktrlr"])), "{orch}");
+    let gtm = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr-gtm:ktrlr-gtm"})).unwrap();
+    assert_eq!(gtm["command"], "pi", "an override keyed by a folder name follows every folder of that name, as before");
+    let ktrlr = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr"})).unwrap();
+    assert_eq!(ktrlr["chats"].as_u64(), Some(1), "a root workspace keeps its key and chats");
+
+    let db = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap();
+    let scout: Vec<(String, String)> = db.prepare("SELECT workspace, schedule_id FROM schedule_state").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(scout, [("recipinned-gtm:recipinned-gtm".to_owned(), "product-scout".to_owned())]);
+    let tags: Vec<String> = db.prepare("SELECT target FROM item_tags WHERE kind IN ('workspace', 'schedule') ORDER BY target").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(tags, ["ktrlr-orchestrator:ktrlr-orchestrator", "recipinned-gtm:recipinned-gtm#product-scout"]);
+    let chats: i64 = db.query_row("SELECT COUNT(*) FROM sessions WHERE workspace = ?1 AND path = ?2", ["ktrlr-orchestrator:ktrlr-orchestrator", orchestrator.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(chats, 3, "the chats keep their folder");
+
+    let scope = |conn: &mut Conn, scope: &str| conn.call("memory.list", json!({"scope": scope})).unwrap()["memories"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(scope(&mut conn, "workspace/ktrlr-orchestrator:ktrlr-orchestrator"), ["Orchestrator rule"]);
+    assert_eq!(scope(&mut conn, "workspace/ktrlr"), ["Root rule"]);
+
+    let daemon_json: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("daemon.json")).unwrap()).unwrap();
+    assert_eq!(daemon_json["agent_workspaces"], json!({"root": root}), "the commands moved out");
+    let switches: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
+    assert_eq!(switches["plugins"]["recipinned-gtm"]["jobs"], json!({"schedule:recipinned-gtm:recipinned-gtm#product-scout": true}), "the schedule keeps running here: {switches}");
+    assert_eq!(switches["jobs"], json!({}), "{switches}");
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/recipinned-gtm:recipinned-gtm"})).unwrap();
+    assert_eq!(shown["problems"], json!([]), "{shown}");
+    wait_until("the scheduler to list product-scout", || !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty());
+    let scout = schedule_row(&mut conn, "product-scout");
+    assert_eq!((scout["workspace"].as_str(), scout["on"].as_bool()), (Some("local/workspace/recipinned-gtm:recipinned-gtm"), Some(true)), "{scout}");
+    assert_eq!(switches["overrides"], json!({"ktrlr-orchestrator:ktrlr-orchestrator": {"command": "codex"}, "ktrlr-gtm:ktrlr-gtm": {"command": "pi"}, "recipinned-gtm:recipinned-gtm": {"command": "pi"}}));
+
+    let backups: Vec<PathBuf> = std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().map(|e| e.unwrap().path()).collect();
+    let [backup] = backups.as_slice() else { panic!("one backup: {backups:?}") };
+    for file in ["external-workspaces.yml", "daemon.json", "plugins.json", "ktrlr-plugins.yaml", "sessions.db", "memories.db", "migration.json"] {
+        assert!(backup.join(file).is_file(), "the backup has {file}");
+    }
+    let old: i64 = rusqlite::Connection::open(backup.join("sessions.db")).unwrap().query_row("SELECT COUNT(*) FROM sessions WHERE workspace = ?1", [orchestrator.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(old, 3, "the copy is from before the move");
+    let marker = std::fs::read_to_string(backup.join("migration.json")).unwrap();
+    assert!(marker.contains("rel/path") && marker.contains("moved_keys"), "{marker}");
+}
+
+#[test]
+fn a_second_start_changes_nothing_and_a_listed_folder_keeps_its_plugin_name() {
+    let mut home = None;
+    let mut h = Harness::start_seeded(|paths, store| {
+        let old = old_home(paths, store);
+        // Another Mac already moved the file: the synced index names the orchestrator `orchestration`, and the file is gone.
+        std::fs::remove_file(old.root.join("external-workspaces.yml")).unwrap();
+        let collection = paths.config_home.join("plugins/personal");
+        std::fs::create_dir_all(collection.join("scratch")).unwrap();
+        std::fs::write(collection.join("ktrlr-plugins.yaml"), format!("schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: d\n  - name: orchestration\n    path: {}\n    description: d\n", json!(old.orchestrator))).unwrap();
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(paths.config_home.join("daemon.json")).unwrap()).unwrap();
+        config["plugins"] = json!({"collections": [collection]});
+        std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+        home = Some(old);
+    });
+    let OldHome { orchestrator, .. } = home.unwrap();
+    let mut conn = h.conn();
+    let orch = conn.call("workspace.show", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap();
+    assert_eq!((orch["chats"].as_u64(), orch["command"].as_str()), (Some(3), Some("codex")), "this Mac's rows follow the synced entry: {orch}");
+    let scope = conn.call("memory.list", json!({"scope": "workspace/orchestration:orchestration"})).unwrap();
+    assert_eq!(scope["memories"].as_array().unwrap().len(), 1);
+    let left: i64 = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap().query_row("SELECT COUNT(*) FROM sessions WHERE workspace = ?1", [orchestrator.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+    let backups = std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().count();
+
+    drop(conn);
+    h.restart();
+    let mut conn = h.conn();
+    assert_eq!(conn.call("workspace.show", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap()["chats"].as_u64(), Some(3));
+    assert_eq!(std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().count(), backups, "a start with nothing left to move copies nothing");
+}

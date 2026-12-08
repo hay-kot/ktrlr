@@ -96,10 +96,12 @@ struct LegacySwitches {
 }
 
 impl LegacySwitches {
-    /// Whether this machine ran the schedules of a workspace: its external override, else the machine switch, else yes.
+    /// Whether this machine ran the schedules of a workspace: its external override, else the machine switch, else yes. An external
+    /// workspace's key is its path, or `<plugin>:<name>` once `plugin_migrate` (which runs first) made it an outside-path plugin.
     fn runs(&self, key: &str, path: &Path) -> bool {
         let name = path.file_name().and_then(|n| n.to_str());
-        let external = Path::new(key).is_absolute().then(|| self.external.iter().find(|(entry, _)| expand_home(entry).to_string_lossy() == key || Some(entry.as_str()) == name)).flatten();
+        let was_external = Path::new(key).is_absolute() || key.contains(':');
+        let external = was_external.then(|| self.external.iter().find(|(entry, _)| expand_home(entry) == path || expand_home(entry).to_string_lossy() == key || Some(entry.as_str()) == name)).flatten();
         external.map(|(_, on)| *on).or(self.machine).unwrap_or(true)
     }
 }

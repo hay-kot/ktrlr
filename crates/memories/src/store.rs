@@ -298,6 +298,11 @@ impl MemoryStore {
         Ok((memory.clone(), Change::Updated(memory)))
     }
 
+    /// Whether any memory, live or retired, has the scope `scope` exactly as stored.
+    pub fn holds_scope(&self, scope: &str) -> Result<bool, MemoryError> {
+        Ok(self.conn.query_row("SELECT EXISTS (SELECT 1 FROM memories WHERE scope = ?1)", [scope], |row| row.get(0))?)
+    }
+
     /// Moves every memory in scope `from` to scope `to`, in one transaction, each with a revision so its history shows the move.
     /// Used when the piece a scope names is renamed (`workspace/<key>`). Memories already in `to` stay: a memory is its own record,
     /// so the two sets join without duplicates.

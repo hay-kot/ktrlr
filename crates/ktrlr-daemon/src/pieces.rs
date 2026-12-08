@@ -102,7 +102,7 @@ fn back_up(inner: &Inner, kind: PieceKind, from: &str) -> Result<PathBuf, RpcErr
 }
 
 /// A consistent copy, through a connection of its own: SQLite reads one snapshot of a WAL database while the store keeps writing.
-fn vacuum_into(source: &Path, target: &Path) -> rusqlite::Result<()> {
+pub(crate) fn vacuum_into(source: &Path, target: &Path) -> rusqlite::Result<()> {
     let conn = rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
     Ok(())

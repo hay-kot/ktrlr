@@ -130,7 +130,7 @@ impl Op for WorkspaceList {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List agent workspaces with their command, MCP servers, skills and schedules",
-        guidance: "Answer with the workspaces under each machine's agent_workspaces root (daemon.json), plus the external folders its external-workspaces.yml registers. \
+        guidance: "Answer with the workspaces under each machine's agent_workspaces root (daemon.json), plus the workspaces of the plugins enabled there (keyed <plugin>:<name>). \
                    A folder with a broken manifest is listed with problems that say why. \
                    The id is <machine>/workspace/<key>; give it to the other workspace ops. \
                    The list merges every linked machine. machines says how each answered: a machine that is offline answers from the hub's last copy with stale true and as_of. machine narrows the list to one machine.",

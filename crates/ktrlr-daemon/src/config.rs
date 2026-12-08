@@ -182,15 +182,14 @@ pub struct DriveConfig {
 pub struct AgentWorkspacesConfig {
     /// The folder that holds `mcps.yaml`, `skills.yml` and one folder per workspace. Default: `workspaces` in the config home. `~` expands.
     pub root: Option<String>,
-    /// This machine's overrides for an external workspace, keyed by its folder path (`~` expands) or its folder name.
-    /// They are this machine's facts: the registered list itself lives in the root's `external-workspaces.yml` and syncs with the root.
+    /// This machine's command overrides from before plugins, keyed by a folder path (`~` expands) or a folder name. Read only to
+    /// move them: at start the daemon writes each into `overrides` in `plugins.json` and takes it out of this file.
     pub external: BTreeMap<String, ExternalOverride>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalOverride {
-    /// The agent command template to use here instead of the manifest's.
     pub command: Option<String>,
 }
 

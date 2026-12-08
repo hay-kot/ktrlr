@@ -47,6 +47,7 @@ mod memories;
 mod pieces;
 mod plugin_db;
 mod plugin_index;
+mod plugin_migrate;
 mod plugins;
 mod plugin_secrets;
 mod user;
@@ -407,6 +408,8 @@ impl Daemon {
         machines::start_manager(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);
+        // Before the loader's first read, so moved workspaces list under their new keys with their chats from the start.
+        plugin_migrate::run(&inner);
         agent_workspaces::start(&inner);
         drive::start_indexer(&inner);
         drive::rewatch(&inner);

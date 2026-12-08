@@ -523,6 +523,18 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Whether `machine` keeps anything under the workspace key `key`: chats, schedule state, or tags of it or its schedules.
+    pub fn holds_workspace(&self, machine: &str, key: &str) -> Result<bool, SessionError> {
+        let held: i64 = self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM sessions WHERE machine = ?1 AND kind = 'chat' AND workspace = ?2)
+                  + (SELECT COUNT(*) FROM schedule_state WHERE machine = ?1 AND workspace = ?2)
+                  + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND ((kind = 'workspace' AND target = ?2) OR (kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#')))",
+            params![machine, key],
+            |row| row.get(0),
+        )?;
+        Ok(held > 0)
+    }
+
     /// Moves everything of `machine` keyed by the agent workspace `from` to `to`, in one transaction: its chats (their workspace,
     /// and their path when it is the folder `from_dir`, which the caller renames to `to_dir`), its schedules' states, the tags on
     /// the workspace and on its schedules (`<key>#<schedule>`), and the tags in its Drive project (`workspaces/<key>/...`), which the

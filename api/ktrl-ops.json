@@ -41927,7 +41927,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the workspaces under each machine's agent_workspaces root (daemon.json), plus the external folders its external-workspaces.yml registers. A folder with a broken manifest is listed with problems that say why. The id is <machine>/workspace/<key>; give it to the other workspace ops. The list merges every linked machine. machines says how each answered: a machine that is offline answers from the hub's last copy with stale true and as_of. machine narrows the list to one machine.",
+      "guidance": "Answer with the workspaces under each machine's agent_workspaces root (daemon.json), plus the workspaces of the plugins enabled there (keyed <plugin>:<name>). A folder with a broken manifest is listed with problems that say why. The id is <machine>/workspace/<key>; give it to the other workspace ops. The list merges every linked machine. machines says how each answered: a machine that is offline answers from the hub's last copy with stale true and as_of. machine narrows the list to one machine.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

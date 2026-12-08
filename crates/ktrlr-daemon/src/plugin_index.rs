@@ -38,12 +38,12 @@ fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// The person's own collection: the first of `plugins.collections`, when its index reads.
-fn own_collection(registry: &Registry) -> Result<PathBuf, RpcError> {
+pub(crate) fn own_collection(registry: &Registry) -> Result<PathBuf, RpcError> {
     let first = registry.collections.first().ok_or_else(|| invalid("this machine lists no plugin collection".into()))?;
     if !first.path.join(INDEX_FILE).is_file() {
         return Err(invalid(format!("the collection {} has no {INDEX_FILE}", first.path.display())));
@@ -66,7 +66,7 @@ fn usable_name(registry: &Registry, name: &str) -> Result<(), RpcError> {
 }
 
 /// Rewrites the index of `collection` with `change`, and keeps the old file when the result does not read.
-fn edit_index(collection: &Path, change: impl FnOnce(&str) -> Result<String, String>) -> Result<(), RpcError> {
+pub(crate) fn edit_index(collection: &Path, change: impl FnOnce(&str) -> Result<String, String>) -> Result<(), RpcError> {
     let _one_edit = lock(&EDITING);
     let _writing = config::writing();
     let path = collection.join(INDEX_FILE);
@@ -78,7 +78,7 @@ fn edit_index(collection: &Path, change: impl FnOnce(&str) -> Result<String, Str
 }
 
 /// A path as the index shows it: under the home folder as `~/...`, so the entry reads the same on another Mac of the person's.
-fn written_path(path: &Path) -> String {
+pub(crate) fn written_path(path: &Path) -> String {
     let home = home();
     match path.strip_prefix(&home) {
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
@@ -87,7 +87,7 @@ fn written_path(path: &Path) -> String {
 }
 
 /// The name of the workspace at the folder's top, for the entry's description.
-fn top_workspace_name(dir: &Path) -> Option<String> {
+pub(crate) fn top_workspace_name(dir: &Path) -> Option<String> {
     let manifest = ::workspaces::manifest::load_workspace(&dir.join(::workspaces::store::MANIFEST_FILE)).ok()?;
     (!manifest.name.trim().is_empty()).then(|| manifest.name.trim().to_owned())
 }
