@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.153] - 2026-12-08
+
 ### Features
 
 - The Memories page has a filter over its list: by scope, kind, status, author (agent or person), tag, machine, approved or private, and words in the title.
@@ -10,7 +12,7 @@
 
 ### Fixes
 
-- `session.read` on a session in the conversation view answers the conversation's last lines and the agent's status, not "no terminal", so an orchestrator can follow what the agent does. (Experimental.)
+- [CLI only] `session.read` on a session in the conversation view answers the conversation's last lines and the agent's status, not "no terminal", so an orchestrator can follow what the agent does. (Experimental.) Try it: `ktrl session read <session>`
 - A claude chat in the conversation view shows when a Stop hook wakes it: the hook's feedback shows as an event and the chat reads working until that turn ends, as it does in the terminal. (Experimental.)
 
 ## [0.1.152] - 2026-12-08
