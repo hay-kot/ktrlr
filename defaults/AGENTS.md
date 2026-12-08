@@ -4462,6 +4462,17 @@ To share a plugin, put its collection in git (a repo with
 `ktrlr-plugins.yaml` at the top) and tag a release `<id>-v<semver>`: others
 install it with `ktrl plugin install <id>@github.com/<owner>/<repo>:<semver>`.
 
+A plugin that lives in a repo you work on (a GTM or docs workspace beside the
+code) is not installed on your other machines: clone the repo there and add
+the clone as a collection, `ktrl plugin collection add ~/code/<repo>
+--machine <machine>`. That machine then runs whatever branch its clone has
+checked out, and `git pull` there is how it gets changes, so it stays a
+working copy you can edit. Keep the plugin in a subfolder of the repo
+(`folder: <subfolder>` in the root `ktrlr-plugins.yaml`), not the repo root,
+so the repo's own top-level `mods/`, `skills/` or `workflows/` never load as
+part of it. Install with `plugin install` only for a plugin that other people
+use as a release.
+
 ### Plugin reference
 
 - **Plugins** are bundles of workspaces, workflows and the rest, listed in
