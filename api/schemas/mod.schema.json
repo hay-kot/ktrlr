@@ -1,167 +1,79 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ktrlr mod",
-  "description": "A mod.json: where a mod first docks, its view kinds, pages, status slot, link handlers and overlay. Keys the app does not know are ignored.",
-  "type": "object",
-  "properties": {
-    "$schema": {
-      "description": "The schema an editor checks this file against.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "place": {
-      "description": "Where the app docks one copy the first time it sees the mod: right (the default), left, top, bottom, or none (only where a layout or another mod puts it).",
-      "type": [
-        "string",
-        "null"
-      ],
-      "enum": [
-        "right",
-        "left",
-        "top",
-        "bottom",
-        "none"
-      ]
-    },
-    "size": {
-      "description": "Its width or height there, in px. Default 320.",
-      "type": [
-        "number",
-        "null"
-      ],
-      "format": "float"
-    },
-    "focusable": {
-      "description": "`pane.go` can give it the keyboard.",
-      "type": "boolean"
-    },
-    "feature": {
-      "description": "The feature it belongs to (features.rs); none: always shown.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "views": {
-      "description": "View kinds it draws as a pane (`viewKinds()`, `tab.new {view}`).",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/SessionView"
-      }
-    },
-    "pages": {
-      "description": "The pages it ships and the group each lists under (`pageKinds()`).",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ModPage"
-      }
-    },
-    "slot": {
-      "description": "The layout slot it fills (`\"status\"`: the page bar's right end, as a pill), wherever a layout has one.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "slot_size": {
-      "description": "Its width in that slot, in px. Default 40.",
-      "type": [
-        "number",
-        "null"
-      ],
-      "format": "float"
-    },
-    "link_handlers": {
-      "description": "The links this mod's `link.js` opens. A rule list without a link.js is a problem.",
-      "type": [
-        "array",
-        "null"
-      ],
-      "items": {
-        "$ref": "#/$defs/RuleSpec"
-      }
-    },
-    "overlay": {
-      "description": "The overlay `mod.open` shows the mod in, as `openOverlay` in ktrlr.d.ts takes it.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Overlay"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    }
-  },
   "$defs": {
-    "SessionView": {
-      "description": "A kind of view a pane can show (the + menu's Views group): from the registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.",
-      "type": "object",
-      "properties": {
-        "kind": {
-          "description": "The kind's name, as `tab.new {\"view\": ...}` and `viewKinds()` name it. A name the app already has stays the app's.",
-          "type": "string"
-        },
-        "title": {
-          "description": "The title the + menu, the split chooser and the pane header show.",
-          "type": "string"
-        },
-        "icon": {
-          "description": "An icon: <icon>.svg in the mod's folder first (icon.svg when left out), then the page bar's icons, then icons/ui/.",
-          "type": "string",
-          "default": ""
-        },
-        "where": {
-          "description": "The spaces it opens in: code (code sessions), chats, sessions (both), terminals (every other space), or commands (no menu lists it; only its own commands open it). Empty: every space.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "own_header": {
-          "description": "The view draws its own header row, so its pane frame draws none: one row above the content, not two.",
-          "type": "boolean"
-        },
-        "new": {
-          "description": "The command a space of this kind runs from its tab bar's + to make a new one, such as workflow.new.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "title"
-      ]
+    "Kind": {
+      "description": "What a link rule matches: `url`, the full URI, or `file`, a decoded `file:` path.",
+      "enum": [
+        "url",
+        "file"
+      ],
+      "type": "string"
     },
     "ModPage": {
+      "additionalProperties": false,
       "description": "A page a mod ships (`\"pages\"` in mod.json): its layout, and the group the page lists show it in (a built-in one or a new name; none: Mods).",
-      "type": "object",
       "properties": {
-        "layout": {
-          "description": "The layout the page opens: a `layouts/<name>.json` with `page`, of the mod's plugin or the config home.",
-          "type": "string"
-        },
         "group": {
           "description": "The group the + menu and the palette list it under: Work, Docs, Activity, or a new name. None: Mods.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "layout": {
+          "description": "The layout the page opens: a `layouts/<name>.json` with `page`, of the mod's plugin or the config home.",
+          "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "layout"
-      ]
+      ],
+      "type": "object"
+    },
+    "Overlay": {
+      "description": "The overlay part of mod.json. The window reads it as loose JSON, so this lists the keys it knows and allows the rest.",
+      "properties": {
+        "height": {
+          "description": "Its height in px.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "dialog (the default), popup (hung from what opened it, or from the mod's status pill), toast or window.",
+          "enum": [
+            "dialog",
+            "popup",
+            "toast",
+            "window"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "props": {
+          "additionalProperties": true,
+          "description": "Props the mod's copy gets.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "Its width in px.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "RuleSpec": {
       "description": "One `link_handlers` rule of a mod.json: the links it offers to the mod's `link.js`.",
-      "type": "object",
       "properties": {
         "kind": {
           "$ref": "#/$defs/Kind"
@@ -174,59 +86,147 @@
       "required": [
         "kind",
         "pattern"
-      ]
+      ],
+      "type": "object"
     },
-    "Kind": {
-      "description": "What a link rule matches: `url`, the full URI, or `file`, a decoded `file:` path.",
-      "type": "string",
-      "enum": [
-        "url",
-        "file"
-      ]
-    },
-    "Overlay": {
-      "description": "The overlay part of mod.json. The window reads it as loose JSON, so this lists the keys it knows and allows the rest.",
-      "type": "object",
+    "SessionView": {
+      "additionalProperties": false,
+      "description": "A kind of view a pane can show (the + menu's Views group): from the registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.",
       "properties": {
+        "icon": {
+          "default": "",
+          "description": "An icon: <icon>.svg in the mod's folder first (icon.svg when left out), then the page bar's icons, then icons/ui/.",
+          "type": "string"
+        },
         "kind": {
-          "description": "dialog (the default), popup (hung from what opened it, or from the mod's status pill), toast or window.",
+          "description": "The kind's name, as `tab.new {\"view\": ...}` and `viewKinds()` name it. A name the app already has stays the app's.",
+          "type": "string"
+        },
+        "new": {
+          "description": "The command a space of this kind runs from its tab bar's + to make a new one, such as workflow.new.",
           "type": [
             "string",
             "null"
-          ],
-          "enum": [
-            "dialog",
-            "popup",
-            "toast",
-            "window"
           ]
         },
-        "width": {
-          "description": "Its width in px.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
+        "own_header": {
+          "description": "The view draws its own header row, so its pane frame draws none: one row above the content, not two.",
+          "type": "boolean"
         },
-        "height": {
-          "description": "Its height in px.",
-          "type": [
-            "number",
-            "null"
-          ],
-          "format": "double"
+        "title": {
+          "description": "The title the + menu, the split chooser and the pane header show.",
+          "type": "string"
         },
-        "props": {
-          "description": "Props the mod's copy gets.",
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": true
+        "where": {
+          "description": "The spaces it opens in: code (code sessions), chats, sessions (both), terminals (every other space), or commands (no menu lists it; only its own commands open it). Empty: every space.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
-      }
+      },
+      "required": [
+        "kind",
+        "title"
+      ],
+      "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/mod.schema.json"
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/mod.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A mod.json: where a mod first docks, its view kinds, pages, status slot, link handlers and overlay. Keys the app does not know are ignored.",
+  "properties": {
+    "$schema": {
+      "description": "The schema an editor checks this file against.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "feature": {
+      "description": "The feature it belongs to (features.rs); none: always shown.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "focusable": {
+      "description": "`pane.go` can give it the keyboard.",
+      "type": "boolean"
+    },
+    "link_handlers": {
+      "description": "The links this mod's `link.js` opens. A rule list without a link.js is a problem.",
+      "items": {
+        "$ref": "#/$defs/RuleSpec"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "overlay": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Overlay"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The overlay `mod.open` shows the mod in, as `openOverlay` in ktrlr.d.ts takes it."
+    },
+    "pages": {
+      "description": "The pages it ships and the group each lists under (`pageKinds()`).",
+      "items": {
+        "$ref": "#/$defs/ModPage"
+      },
+      "type": "array"
+    },
+    "place": {
+      "description": "Where the app docks one copy the first time it sees the mod: right (the default), left, top, bottom, or none (only where a layout or another mod puts it).",
+      "enum": [
+        "right",
+        "left",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "size": {
+      "description": "Its width or height there, in px. Default 320.",
+      "format": "float",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "slot": {
+      "description": "The layout slot it fills (`\"status\"`: the page bar's right end, as a pill), wherever a layout has one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "slot_size": {
+      "description": "Its width in that slot, in px. Default 40.",
+      "format": "float",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "views": {
+      "description": "View kinds it draws as a pane (`viewKinds()`, `tab.new {view}`).",
+      "items": {
+        "$ref": "#/$defs/SessionView"
+      },
+      "type": "array"
+    }
+  },
+  "title": "ktrlr mod",
+  "type": "object"
 }

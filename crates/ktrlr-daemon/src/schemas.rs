@@ -28,8 +28,12 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/schemas")
     }
 
+    /// Sorts keys first: another workspace crate turns on serde_json's `preserve_order`, so key order depends on which crates
+    /// the build links, and the lock must not.
     fn pretty(document: &Value) -> String {
-        let mut text = serde_json::to_string_pretty(document).unwrap();
+        let mut document = document.clone();
+        document.sort_all_objects();
+        let mut text = serde_json::to_string_pretty(&document).unwrap();
         text.push('\n');
         text
     }

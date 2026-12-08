@@ -75,8 +75,11 @@ mod tests {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("api/schemas").join(FILE)
     }
 
+    /// Sorts keys first: serde_json's `preserve_order` is on in some builds and not others, and the lock must not follow it.
     fn current() -> String {
-        let mut text = serde_json::to_string_pretty(&mod_schema()).unwrap();
+        let mut schema = mod_schema();
+        schema.sort_all_objects();
+        let mut text = serde_json::to_string_pretty(&schema).unwrap();
         text.push('\n');
         text
     }
