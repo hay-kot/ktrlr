@@ -221,6 +221,7 @@ const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("workflow_scopes", "which of this daemon's own workflows keys its script items as another (inbox.db): workflow files are this machine's, never read by another; the items it keys name their machine"),
     ("accounts", "Ktrlr Cloud's people who sign in to the web app (cloud.db): server records, not a machine's; what they share names its source machine"),
     ("sign_in_codes", "Ktrlr Cloud's pending sign-in codes, keyed by email: server records, not a machine's"),
+    ("sign_in_attempts", "Ktrlr Cloud's wrong sign-in code tries, keyed by email and client: server records, not a machine's"),
     ("mail_outbox", "Ktrlr Cloud's queued sign-in mail: server records, not a machine's"),
     ("blobs", "Ktrlr Cloud's document content by SHA-256: shared by documents, each of which names its source machine"),
 ];
