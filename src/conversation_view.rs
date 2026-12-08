@@ -1,4 +1,4 @@
-//! A session's agent as a conversation (`{ "view": "conversation", "props": { "session": id } }`), experimental behind
+//! A session's agent as a conversation (`{ "view": "conversation", "props": { "session": id, "terminal"?: name } }`), experimental behind
 //! the `conversation` feature: messages, the agent's answers as Markdown, tool calls as rows that open to their input
 //! and output, and Allow and Decline on a tool that asks. The agent stays its CLI (claude, codex or pi), run by the daemon in its structured
 //! mode (`conversation.*` ops); this view only draws what the daemon holds and sends what the person writes.
@@ -111,6 +111,8 @@ const REPLY_GROUP: &str = "conversation-reply";
 
 pub struct ConversationView {
     session: String,
+    /// The agent terminal whose conversation this is (pane props `terminal`); None for the session's main agent.
+    terminal: Option<String>,
     composer: Entity<TextareaState>,
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
@@ -608,6 +610,7 @@ fn input_rows(input: &Value) -> Vec<Div> {
 impl ConversationView {
     pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = props["session"].as_str().unwrap_or_default().to_owned();
+        let terminal = props["terminal"].as_str().map(str::to_owned);
         // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
         // first, so Enter commits the composition and never sends.
         let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply").auto_grow(1, 10).submit_on_enter(true));
@@ -661,8 +664,8 @@ impl ConversationView {
                     return;
                 }
                 if is_shift_tab(&event.keystroke) {
-                    let session = this.read(cx).session.clone();
-                    if let Some(next) = daemon::with_conversation(&session, |c| c.and_then(|c| next_mode(&c.view)).map(str::to_owned)) {
+                    let (session, terminal) = this.read(cx).key();
+                    if let Some(next) = daemon::with_conversation(&session, terminal.as_deref(), |c| c.and_then(|c| next_mode(&c.view)).map(str::to_owned)) {
                         this.update(cx, |this, cx| this.set_mode(&next, cx));
                         cx.stop_propagation();
                     }
@@ -673,8 +676,8 @@ impl ConversationView {
                     cx.stop_propagation();
                     return;
                 }
-                let session = this.read(cx).session.clone();
-                if daemon::with_conversation(&session, |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view))) {
+                let (session, terminal) = this.read(cx).key();
+                if daemon::with_conversation(&session, terminal.as_deref(), |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view))) {
                     this.update(cx, |this, cx| this.interrupt(cx));
                     cx.stop_propagation();
                 }
@@ -695,7 +698,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, changes: None, changes_seen: 0, changes_reading: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, terminal, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, changes: None, changes_seen: 0, changes_reading: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view.read_changes(cx);
         view
@@ -706,7 +709,7 @@ impl ConversationView {
     fn sync_list(&mut self) -> bool {
         // A run's first row draws the run's line, so a change anywhere in a run, or a new item joining one, remeasures
         // from the run's start. The range is worked out against the held items, so one remeasure covers it.
-        let Some((revision, items, remeasure)) = daemon::with_conversation(&self.session, |c| {
+        let Some((revision, items, remeasure)) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             c.filter(|c| c.revision != self.seen_revision).map(|c| {
                 let revisions = c.item_revisions.clone();
                 let old = self.seen_items.len();
@@ -751,7 +754,7 @@ impl ConversationView {
     /// A run of tool calls and thinking is one line: the run's first row draws it, and the other rows have no height
     /// until the run opens.
     fn render_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some((item, prev, run, run_items, open)) = daemon::with_conversation(&self.session, |c| {
+        let Some((item, prev, run, run_items, open)) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
             let prev = ix.checked_sub(1).and_then(|p| c.items[p]["kind"].as_str().map(str::to_owned));
@@ -819,7 +822,7 @@ impl ConversationView {
         if !self.open.remove(&key) {
             self.open.insert(key);
         }
-        let run = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == first_id).map(|ix| run_bounds(&c.items, ix))));
+        let run = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == first_id).map(|ix| run_bounds(&c.items, ix))));
         if let Some(run) = run {
             self.list.remeasure_items(run);
         }
@@ -847,11 +850,12 @@ impl ConversationView {
             return;
         }
         self.load = ui::Load::Loading;
-        let session = self.session.clone();
+        let (session, terminal) = self.key();
+        let params = self.params(json!({}));
         cx.spawn(async move |this, cx| {
-            let shown = cx.background_executor().spawn({ let session = session.clone(); async move { daemon::call("conversation.show", json!({ "session": session })) } }).await;
+            let shown = cx.background_executor().spawn(async move { daemon::call("conversation.show", params) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.load = ui::Load::from_result(shown.map(|reply| daemon::set_conversation(&session, reply)).map_err(|e| e.message));
+                this.load = ui::Load::from_result(shown.map(|reply| daemon::set_conversation(&session, terminal.as_deref(), reply)).map_err(|e| e.message));
                 this.sync_list();
                 cx.notify();
             });
@@ -859,9 +863,23 @@ impl ConversationView {
         .detach();
     }
 
-    /// Calls a `conversation.*` op off the main thread; it answers the conversation's view.
-    fn call(&mut self, method: &'static str, mut params: Value, cx: &mut Context<Self>) {
+    /// The session and the agent terminal (None for the session's main agent) this pane shows the conversation of.
+    fn key(&self) -> (String, Option<String>) {
+        (self.session.clone(), self.terminal.clone())
+    }
+
+    /// `params` with the session and agent terminal that every `conversation.*` call names.
+    fn params(&self, mut params: Value) -> Value {
         params["session"] = json!(self.session);
+        if let Some(terminal) = &self.terminal {
+            params["terminal"] = json!(terminal);
+        }
+        params
+    }
+
+    /// Calls a `conversation.*` op off the main thread; it answers the conversation's view.
+    fn call(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
+        let params = self.params(params);
         cx.spawn(async move |this, cx| {
             let reply = cx.background_executor().spawn(async move { daemon::call(method, params).map_err(|e| e.message) }).await;
             let _ = this.update(cx, |this, cx| this.take_reply(reply, cx));
@@ -872,7 +890,7 @@ impl ConversationView {
     fn take_reply(&mut self, reply: Result<Value, String>, cx: &mut Context<Self>) {
         match reply {
             Ok(reply) => {
-                daemon::update_conversation_view(&self.session, reply);
+                daemon::update_conversation_view(&self.session, self.terminal.as_deref(), reply);
                 self.sync_list();
                 self.error = None;
             }
@@ -901,6 +919,7 @@ impl ConversationView {
     /// the message and the chips back, so nothing the person wrote or picked is lost.
     fn send_with_files(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
+        let base = self.params(json!({}));
         cx.spawn_in(window, async move |this, cx| {
             let reply = cx
                 .background_executor()
@@ -909,7 +928,10 @@ impl ConversationView {
                     async move {
                         let uploaded = paths.iter().map(|path| attach::upload(&session, path)).collect::<Result<Vec<_>, _>>()?;
                         let mut params = attach::send_params(&message, &uploaded);
-                        params["session"] = json!(session);
+                        params["session"] = base["session"].clone();
+                        if let Some(terminal) = base.get("terminal") {
+                            params["terminal"] = terminal.clone();
+                        }
                         daemon::call("conversation.send", params).map_err(|e| e.message)
                     }
                 })
@@ -982,7 +1004,7 @@ impl ConversationView {
     }
 
     fn writable(&self) -> bool {
-        daemon::with_conversation(&self.session, |c| c.is_some_and(|c| writable(&c.view)))
+        daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.is_some_and(|c| writable(&c.view)))
     }
 
     /// The file picker of the `+` button.
@@ -1026,7 +1048,7 @@ impl ConversationView {
             self.open.insert(key.to_owned());
         }
         // The whole run: a subagent call's records are rows of their own below it.
-        if let Some(run) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| run_bounds(&c.items, ix)))) {
+        if let Some(run) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| run_bounds(&c.items, ix)))) {
             self.list.remeasure_items(run);
         }
         cx.notify();
@@ -1155,7 +1177,7 @@ impl ConversationView {
     /// The one-line description the agent lists for skill `name`, as the command menu shows it.
     fn skill_description(&self, name: &str) -> Option<String> {
         let insert = format!("/{name}");
-        daemon::with_conversation(&self.session, |c| {
+        daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             c.and_then(|c| c.view["commands"].as_array()?.iter().find(|cmd| cmd["kind"] == "skill" && (cmd["name"] == name || cmd["insert"] == insert.as_str()))?["description"].as_str().map(str::to_owned))
         })
         .filter(|d| !d.trim().is_empty())
@@ -1249,9 +1271,9 @@ impl ConversationView {
             return loaded.clone();
         }
         self.images.insert(id.to_owned(), crate::conversation_image::Loaded::Loading);
-        let (session, image) = (self.session.clone(), id.to_owned());
+        let ((session, terminal), image) = (self.key(), id.to_owned());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn({ let image = image.clone(); async move { crate::conversation_image::load(&session, &image) } }).await;
+            let result = cx.background_executor().spawn({ let image = image.clone(); async move { crate::conversation_image::load(&session, terminal.as_deref(), &image) } }).await;
             let _ = this.update(cx, |this, cx| {
                 this.images.insert(image, result.map_or(crate::conversation_image::Loaded::Failed, crate::conversation_image::Loaded::Ready));
                 cx.notify();
@@ -1280,7 +1302,7 @@ impl ConversationView {
                 .child(ui::chip("Image not available", Some(Icon::Image), ui::Tone::Neutral))
                 .into_any_element();
         }
-        let props = crate::conversation_image::props(&self.session, image);
+        let props = crate::conversation_image::props(&self.session, self.terminal.as_deref(), image);
         let loaded = self.image(&text(image, "id"), cx);
         div()
             .id(element_id)
@@ -1490,7 +1512,7 @@ impl ConversationView {
     }
 
     fn remeasure_item(&mut self, id: &str) {
-        if let Some(ix) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id))) {
+        if let Some(ix) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id))) {
             self.list.remeasure_items(ix..ix + 1);
         }
     }
@@ -1758,7 +1780,7 @@ impl ConversationView {
         let kept = self.completion.take().filter(|c| c.trigger.kind == trigger.kind).map(|c| c.rows).unwrap_or_default();
         match trigger.kind {
             completions::Kind::Commands(mark) => {
-                let rows = daemon::with_conversation(&self.session, |c| c.map(|c| completions::command_rows(&c.view["commands"], mark, &trigger.query))).unwrap_or_default();
+                let rows = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| completions::command_rows(&c.view["commands"], mark, &trigger.query))).unwrap_or_default();
                 self.completion = Some(Completion { trigger, rows, at: 0 });
             }
             completions::Kind::Files => {
@@ -1938,7 +1960,7 @@ impl ConversationView {
     /// A key press while a chip's menu is open. Answers whether the menu took it.
     fn menu_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(menu) = self.chip_menu else { return false };
-        let Some(entries) = daemon::with_conversation(&self.session, |c| c.map(|c| menu_entries(menu, &c.view, &c.items))) else { return false };
+        let Some(entries) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| menu_entries(menu, &c.view, &c.items))) else { return false };
         match self.menu_list.handle_key(keystroke, &entries) {
             ui::MenuKey::Pick(id) => {
                 self.chip_menu = None;
@@ -2062,7 +2084,7 @@ impl ConversationView {
 
     fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let menu = self.chip_menu?;
-        let items = daemon::with_conversation(&self.session, |c| c.map(|c| c.items.clone())).unwrap_or_default();
+        let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
         let this = cx.entity().downgrade();
         Some(ui::menu(
             menu.menu_id(),
@@ -2550,7 +2572,7 @@ impl Render for ConversationView {
         )
         .absolute()
         .size_full();
-        let Some(view) = daemon::with_conversation(&self.session, |c| c.map(|c| c.view.clone())) else {
+        let Some(view) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.view.clone())) else {
             let note = ui::load_note("conversation-load", &self.load, |_| false, "", ui::Place::Pane);
             return div().id("conversation-view").size_full().children(note).into_any_element();
         };

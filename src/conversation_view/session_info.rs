@@ -127,7 +127,7 @@ impl ConversationView {
 
     /// Scrolls the feed to a subagent's call and opens its run, so its records show.
     pub(super) fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let found = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone()))));
+        let found = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone()))));
         let Some((ix, run, items)) = found else { return };
         let key = super::run_key(items[run.start]["id"].as_str().unwrap_or_default());
         self.open.insert(key);
@@ -147,7 +147,7 @@ impl ConversationView {
         let shown_folder = folder.as_deref().map(|f| if machine == daemon::LOCAL_MACHINE { home_short(f, std::env::var_os("HOME").as_deref().and_then(|h| h.to_str())) } else { f.to_owned() });
         let changes = self.changes.clone().flatten().filter(|t| t.files > 0);
         let branch = self.changes.clone().flatten().and_then(|t| t.branch).or_else(|| session["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned));
-        let items = daemon::with_conversation(&self.session, |c| c.map(|c| c.items.clone())).unwrap_or_default();
+        let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
         let (subagents, running) = lineage(&items);
         let opens_diff = |d: Stateful<Div>, tip: String| d.cursor_pointer().rounded(z(tokens::radius::SM)).hover(|s| s.text_color(c("foreground"))).tooltip(ui::tip(tip)).on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)));
         let left = div()

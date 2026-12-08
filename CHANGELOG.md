@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- A second agent opened beside a session's or a chat's agent gets its own Conversation View: its pane menu offers the switch, the pane switches on its own, it shows as its own row in the session tree, and closing it ends that agent.
+
 ## [0.1.181] - 2026-12-08
 
 ### Sessions

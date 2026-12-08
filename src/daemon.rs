@@ -789,9 +789,10 @@ struct Shared {
     config_error: Option<String>,
     /// A new daemon.json error that no toast has shown yet.
     config_error_news: Option<String>,
-    /// The conversation view's state by the app's session id, for the sessions a view read with `conversation.show`.
-    /// `conversation.item` and `conversation.changed` events keep them current; other sessions' events are dropped.
-    conversations: HashMap<String, Conversation>,
+    /// The conversation view's state by the app's session id and agent terminal, for the conversations a view read
+    /// with `conversation.show`. `conversation.item` and `conversation.changed` events keep them current; other
+    /// conversations' events are dropped.
+    conversations: HashMap<ConversationKey, Conversation>,
     /// Rises when a held conversation's agent or status changes, so the window publishes the rows and tabs that show them again.
     /// Items do not move it: they stream, and a publish is not cheap.
     conversation_heads: u64,
@@ -914,7 +915,7 @@ impl Shared {
         if kind.starts_with("session.") {
             self.sessions.apply(&machine, seq, data);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
-            let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(session)) else { return false };
+            let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(&conversation_key(session, data["terminal"].as_str()))) else { return false };
             match kind.as_str() {
                 "conversation.item" => conversation.put(data["item"].take()),
                 _ => {
@@ -1373,15 +1374,23 @@ pub fn set_pins_for_test(pins: Vec<Value>) {
     change(|s| s.pins.replace(1, &pins));
 }
 
-/// Reads a session's conversation, by the app's session id, when a view read it.
-pub fn with_conversation<T>(session: &str, f: impl FnOnce(Option<&Conversation>) -> T) -> T {
-    f(shared().conversations.get(session))
+/// One conversation: a session's main agent (`terminal` None) or an agent terminal opened beside it, by its name.
+pub type ConversationKey = (String, Option<String>);
+
+fn conversation_key(session: &str, terminal: Option<&str>) -> ConversationKey {
+    (session.to_owned(), terminal.map(str::to_owned))
 }
 
-/// Holds a session's conversation from a `conversation.show` answer, so its events apply from now on.
-pub fn set_conversation(session: &str, reply: Value) {
+/// Reads a conversation, by the app's session id and the agent terminal's name (None for the main agent), when a view
+/// read it.
+pub fn with_conversation<T>(session: &str, terminal: Option<&str>, f: impl FnOnce(Option<&Conversation>) -> T) -> T {
+    f(shared().conversations.get(&conversation_key(session, terminal)))
+}
+
+/// Holds a conversation from a `conversation.show` answer, so its events apply from now on.
+pub fn set_conversation(session: &str, terminal: Option<&str>, reply: Value) {
     change(|s| {
-        s.conversations.insert(session.to_owned(), Conversation::from_reply(reply));
+        s.conversations.insert(conversation_key(session, terminal), Conversation::from_reply(reply));
         s.conversation_heads += 1;
     });
 }
@@ -1392,9 +1401,9 @@ pub fn conversation_heads() -> u64 {
 }
 
 /// Changes the view part of a held conversation from an answer without items (`conversation.send`, `.answer`, `.switch`).
-pub fn update_conversation_view(session: &str, view: Value) {
+pub fn update_conversation_view(session: &str, terminal: Option<&str>, view: Value) {
     change(|s| {
-        if s.conversations.get_mut(session).is_some_and(|conversation| conversation.set_view(view)) {
+        if s.conversations.get_mut(&conversation_key(session, terminal)).is_some_and(|conversation| conversation.set_view(view)) {
             s.conversation_heads += 1;
         }
     });
@@ -1954,12 +1963,12 @@ mod tests {
         let item = |seq, id: &str, text: &str| Event { seq, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": id, "kind": "assistant", "text": text } }) };
         assert!(!shared.apply_event(item(1, "m:0", "Hel")), "no view read s-1 yet");
         assert!(shared.conversations.is_empty());
-        shared.conversations.insert("s-1".into(), Conversation::from_reply(json!({ "session": "s-1", "view": "conversation", "status": "idle", "items": [{ "id": "u-1", "kind": "user", "text": "hi" }] })));
+        shared.conversations.insert(("s-1".into(), None), Conversation::from_reply(json!({ "session": "s-1", "view": "conversation", "status": "idle", "items": [{ "id": "u-1", "kind": "user", "text": "hi" }] })));
         shared.apply_event(item(2, "m:0", "Hel"));
         shared.apply_event(item(3, "m:0", "Hello"));
         let changed = json!({ "machine": "local", "session": "local/s-1", "view": "conversation", "status": "working" });
         shared.apply_event(Event { seq: 4, machine: "local".into(), kind: "conversation.changed".into(), data: changed });
-        let held = &shared.conversations["s-1"];
+        let held = &shared.conversations[&("s-1".to_owned(), None)];
         assert_eq!(held.items.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), ["hi", "Hello"], "an item with a held id is replaced");
         let [first, streamed] = held.item_revisions[..] else { panic!("one revision per item") };
         assert!(first < streamed && streamed < held.revision, "only the streamed item's revision moved, and the view's change moved the conversation's");
@@ -1967,11 +1976,23 @@ mod tests {
         assert!(held.view.get("items").is_none());
     }
 
+    #[test]
+    fn an_extra_agents_events_reach_only_its_own_conversation() {
+        let mut shared = Shared::new();
+        for terminal in [None, Some("claude-2".to_owned())] {
+            shared.conversations.insert(("s-1".into(), terminal), Conversation::from_reply(json!({ "session": "s-1", "status": "idle", "items": [] })));
+        }
+        let data = json!({ "machine": "local", "session": "local/s-1", "terminal": "claude-2", "item": { "id": "m:0", "kind": "assistant", "text": "mine" } });
+        shared.apply_event(Event { seq: 1, machine: "local".into(), kind: "conversation.item".into(), data });
+        assert!(shared.conversations[&("s-1".to_owned(), None)].items.is_empty(), "the main agent's conversation keeps its items");
+        assert_eq!(shared.conversations[&("s-1".to_owned(), Some("claude-2".to_owned()))].items[0]["text"], "mine");
+    }
+
     /// t-fltmbiog: the sidebar row and the tab show a conversation's agent and status, so a change to either publishes again; a streamed item does not.
     #[test]
     fn conversation_heads_move_with_the_agent_or_status_only() {
         let mut shared = Shared::new();
-        shared.conversations.insert("s-1".into(), Conversation::from_reply(json!({ "session": "s-1", "agent": "claude", "status": "idle", "items": [] })));
+        shared.conversations.insert(("s-1".into(), None), Conversation::from_reply(json!({ "session": "s-1", "agent": "claude", "status": "idle", "items": [] })));
         let changed = |seq, status: &str| Event { seq, machine: "local".into(), kind: "conversation.changed".into(), data: json!({ "machine": "local", "session": "local/s-1", "agent": "claude", "status": status }) };
         let item = Event { seq: 1, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": "m:0", "kind": "assistant", "text": "Hel" } }) };
         shared.apply_event(item);

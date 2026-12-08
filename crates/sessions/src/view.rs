@@ -87,6 +87,10 @@ pub struct SessionTerminal {
     /// An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`.
     #[serde(default)]
     pub input: Option<crate::input::InputBox>,
+    /// An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.
+    /// None on a shell, and on an agent started before the label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -147,7 +151,7 @@ mod tests {
     use crate::{State, Timestamp};
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
-        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None, input: None }
+        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None, input: None, slot: None }
     }
 
     fn session() -> Session {

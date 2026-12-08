@@ -209,11 +209,11 @@ impl AppWindow {
         let panes = self.model.spaces.iter().flat_map(|s| &s.tabs).flat_map(|t| t.root.panes());
         panes
             .filter_map(|n| match n.content() {
-                Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => Some((n.id.clone(), props["session"].as_str()?.to_owned())),
+                Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => Some((n.id.clone(), props["session"].as_str()?.to_owned(), props["terminal"].as_str().map(str::to_owned))),
                 _ => None,
             })
-            .filter_map(|(pane, session)| {
-                let agent = crate::daemon::with_conversation(&session, |c| c.and_then(|c| crate::sessions::PaneAgent::of(c.view["agent"].as_str(), c.view["status"].as_str())))?;
+            .filter_map(|(pane, session, terminal)| {
+                let agent = crate::daemon::with_conversation(&session, terminal.as_deref(), |c| c.and_then(|c| crate::sessions::PaneAgent::of(c.view["agent"].as_str(), c.view["status"].as_str())))?;
                 Some((pane, agent))
             })
             .collect()

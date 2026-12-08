@@ -1795,9 +1795,14 @@ doesn't show.
   asks before it stops the turn and switches.
 - `conversation.switch {pane?, session?, view?, force?}` does the same from a key or
   the palette: `view` conversation (the default) or `terminal`. Without `pane`
-  it takes the session's conversation pane, else its agent pane (default: the
-  shown space's session). A working agent is refused unless `force` is true,
-  which stops its turn.
+  it takes the session's main agent's conversation pane, else its agent pane,
+  else another agent's (default: the shown space's session). A working agent is
+  refused unless `force` is true, which stops its turn.
+- Each agent terminal's pane switches on its own, in sessions and chats: a
+  second agent opened beside the main one (`claude-2`) gets its own conversation pane (props `terminal`),
+  its own row in the session tree and its own status. Closing that pane or its
+  tab ends that agent (`conversation.close`); the main agent ends with its
+  session.
 - The session keeps the agent's permission mode across a switch either way.
   Moving to the conversation reads the mode the agent was last in (claude's
   transcript, codex's last turn), so a Shift+Tab or `/approvals` in the

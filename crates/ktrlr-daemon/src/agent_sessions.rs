@@ -92,6 +92,7 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         turn: t.turn,
         context: None,
         input: None,
+        slot: label(AGENT_SLOT_LABEL).cloned(),
     }
 }
 
