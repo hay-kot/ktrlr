@@ -936,12 +936,13 @@ fn reload(inner: &Arc<Inner>) {
                 continue;
             }
         };
-        if inner.state().inbox.read_text.get(stem) == Some(&text) {
+        let read = read_key(inner, found.file.plugin.as_deref(), &text);
+        if inner.state().inbox.read_text.get(stem) == Some(&read) {
             continue;
         }
-        match check_workflow(stem, &text) {
-            Ok(workflow) => accept(inner, workflow, text),
-            Err(error) => refuse(inner, stem, &format!("{}: {error}", found.file.shown), Some(text)),
+        match check_workflow(stem, &text).and_then(|workflow| crate::plugin_bindings::fill_inputs(inner, found.file.plugin.as_deref(), workflow)) {
+            Ok(workflow) => accept(inner, workflow, read),
+            Err(error) => refuse(inner, stem, &format!("{}: {error}", found.file.shown), Some(read)),
         }
     }
 
@@ -976,6 +977,20 @@ fn reload(inner: &Arc<Inner>) {
         }
     }
     plugins::set_piece_problems(inner, "workflow:", problems);
+}
+
+/// Reads every workflow file again now; one that reads as before is skipped (`read_key`).
+pub(crate) fn reread(inner: &Arc<Inner>) {
+    reload(inner);
+}
+
+/// What `read_text` keeps of a file, so a reload that would read it the same way skips it: its text, and for a workflow that takes a
+/// schedule from its plugin's inputs, those inputs as this machine has them, so a new value reads the file again.
+fn read_key(inner: &Inner, plugin: Option<&str>, text: &str) -> String {
+    if !text.contains(::inbox::cron::INPUT_REF) {
+        return text.to_owned();
+    }
+    format!("{text}\0{}", plugin.map(|plugin| crate::plugin_bindings::input_signature(inner, plugin)).unwrap_or_default())
 }
 
 /// A workflow text in full: it parses, its wires make a graph, and every script compiles. The poller compiles the scripts again for its
@@ -1480,7 +1495,8 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
 fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPutOut, RpcError> {
     let id = own_id(&input.workflow);
     let text = &input.text;
-    check_workflow(id, text).map_err(invalid_workflow)?;
+    let workflow = check_workflow(id, text).map_err(invalid_workflow)?;
+    refuse_bound_ids(inner, &workflow)?;
     let path = writable_file(inner, id)?.path;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
@@ -1505,6 +1521,25 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
         machine: LOCAL.to_owned(),
         created,
     })
+}
+
+/// Refuses a deliver node that names an inbox by id when the workflow's plugin binds that inbox to a key: the file is shared by every
+/// machine that loads the plugin, and only `$inbox.<key>` means the right inbox on each of them (review S3).
+fn refuse_bound_ids(inner: &Inner, workflow: &Workflow) -> Result<(), RpcError> {
+    let Some(plugin) = plugins::owner_of(inner, Piece::Workflow(&workflow.id)) else { return Ok(()) };
+    let state = inner.state();
+    let Some(keys) = state.inbox.bound.get(&plugin) else { return Ok(()) };
+    for node in &workflow.nodes {
+        let NodeKind::Deliver(deliver) = &node.kind else { continue };
+        if deliver.binding().is_some() {
+            continue;
+        }
+        let (None | Some(LOCAL), id) = deliver.target() else { continue };
+        if let Some((key, _)) = keys.iter().find(|(_, bound)| bound.as_str() == id) {
+            return Err(invalid_workflow(format!("node {:?} names inbox {id}, which plugin {plugin} binds as {key}: write inbox: $inbox.{key}, so each machine delivers to its own", node.id)));
+        }
+    }
+    Ok(())
 }
 
 fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPreviewOut, RpcError> {

@@ -439,3 +439,33 @@ pub(crate) fn render_refs(inner: &Inner, plugin: Option<&str>, text: &str, here:
     out.push_str(rest);
     Ok(out)
 }
+
+/// The plugin's declared inputs and this machine's values of them, as text that changes when either does.
+pub(crate) fn input_signature(inner: &Inner, plugin: &str) -> String {
+    let declared = plugins::bindable(inner).into_iter().find(|candidate| candidate.name == plugin).map(|found| found.provides.inputs);
+    format!("{declared:?}{:?}", plugins::input_values(inner, plugin))
+}
+
+/// Fills in each cron node whose schedule is `$inputs.<key>` with this machine's value of that input, or its default. A schedule that
+/// has no value here, or does not parse, refuses the workflow with the reason, like any other error in it.
+pub(crate) fn fill_inputs(inner: &Inner, plugin: Option<&str>, mut workflow: ::inbox::workflow::Workflow) -> Result<::inbox::workflow::Workflow, String> {
+    use ::inbox::workflow::{NodeKind, Source};
+    let wanted = workflow.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Source(Source::Cron(cron)) if cron.input().is_some()));
+    if !wanted {
+        return Ok(workflow);
+    }
+    let Some(name) = plugin else { return Err("$inputs.<key> needs the workflow to belong to a plugin".to_owned()) };
+    let found = plugins::bindable(inner).into_iter().find(|candidate| candidate.name == name).ok_or_else(|| format!("plugin {name} does not load on this machine"))?;
+    let values = plugins::input_values(inner, name);
+    for node in &mut workflow.nodes {
+        let NodeKind::Source(Source::Cron(cron)) = &mut node.kind else { continue };
+        let Some(key) = cron.input().map(str::to_owned) else { continue };
+        let input = found.provides.inputs.get(&key).ok_or_else(|| format!("node {:?}: plugin {name} has no input {key}", node.id))?;
+        if !matches!(input.kind, InputType::Cron | InputType::String) {
+            return Err(format!("node {:?}: input {key} is a {}, not a cron expression", node.id, input.kind.name()));
+        }
+        let value = values.get(&key).filter(|value| value.is_string()).or(input.default.as_ref()).and_then(Value::as_str).ok_or_else(|| format!("node {:?}: input {key} has no value on this machine: ktrl plugin input set {name} {key} \"<cron>\"", node.id))?;
+        cron.cron = Some(ktrlr_kernel::cron::Cron::parse(value.trim()).map_err(|e| format!("node {:?}: input {key} {value:?} is not a cron expression: {e}", node.id))?);
+    }
+    Ok(workflow)
+}

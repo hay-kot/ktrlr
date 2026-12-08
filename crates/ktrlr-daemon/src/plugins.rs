@@ -664,20 +664,26 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         })
     };
     let watched = watch_targets(&sources, &registry);
-    let changed = {
+    let (changed, inputs_changed) = {
         let mut view = lock(&runtime.view);
+        let inputs_changed = view.published.is_some() && (view.switches != switches || view.registry != registry);
         view.last_good = last_good;
         view.registry = registry;
         view.switches = switches;
         view.switches_error = switches_error;
         view.defaults = defaults;
-        note_view(&mut view)
+        (note_view(&mut view), inputs_changed)
     };
     rewatch(inner, watched);
     crate::plugin_bindings::reconcile(inner);
     crate::plugin_mods::check(inner);
     if changed {
         publish_changed(inner);
+    }
+    if inputs_changed {
+        // An input value or a plugin.yaml can change what a workflow reads (a `$inputs.<key>` schedule), and the poller reads the files
+        // again only when its folders change.
+        crate::inbox::reread(inner);
     }
 }
 

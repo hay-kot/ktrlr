@@ -18,11 +18,15 @@ pub const MISSED_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CronSource {
-    /// The expression as written, which the message carries.
+    /// The expression as written, which the message carries: a cron expression, or `$inputs.<key>`.
     pub schedule: String,
-    pub cron: Cron,
+    /// The parsed expression. None while `schedule` is `$inputs.<key>` and the daemon has not filled in the input of this machine.
+    pub cron: Option<Cron>,
     pub missed: Missed,
 }
+
+/// The prefix of a schedule that is a plugin input.
+pub const INPUT_REF: &str = "$inputs.";
 
 /// What a due time the daemon slept through does: emit it at the next poll, or wait for the next due time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,10 +37,15 @@ pub enum Missed {
 
 
 impl CronSource {
+    /// The input key of a `$inputs.<key>` schedule.
+    pub fn input(&self) -> Option<&str> {
+        self.schedule.strip_prefix(INPUT_REF)
+    }
+
     /// The message of the newest due time at or before `now`, or none when there is none in `LOOKBACK`, or when it is missed and
     /// `missed` is skip. `node` names the source node, for the title.
     pub fn message(&self, node: &str, now: &ZonedDateTime) -> Option<Value> {
-        let due = self.cron.latest_due(i64::MIN, now, LOOKBACK)?;
+        let due = self.cron.as_ref()?.latest_due(i64::MIN, now, LOOKBACK)?;
         let late = now.timestamp().as_second() - due.timestamp().as_second();
         if self.missed == Missed::Skip && late > MISSED_AFTER.as_secs() as i64 {
             return None;
@@ -59,7 +68,7 @@ mod tests {
     use super::*;
 
     fn source(expr: &str, missed: Missed) -> CronSource {
-        CronSource { schedule: expr.to_owned(), cron: Cron::parse(expr).unwrap(), missed }
+        CronSource { schedule: expr.to_owned(), cron: Some(Cron::parse(expr).unwrap()), missed }
     }
 
     fn at(stamp: &str) -> ZonedDateTime {

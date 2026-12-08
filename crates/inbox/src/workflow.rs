@@ -668,7 +668,11 @@ fn exec(rest: Value) -> Result<Exec, String> {
 fn cron(rest: Value) -> Result<CronSource, String> {
     let raw: RawCron = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
     let schedule = raw.schedule.trim().to_owned();
-    let cron = Cron::parse(&schedule)?;
+    let cron = match schedule.strip_prefix(crate::cron::INPUT_REF) {
+        Some(key) if valid_binding_key(key) => None,
+        Some(_) => return Err(format!("schedule {schedule:?}: $inputs.<key> names an input of plugin.yaml, a lowercase letter, then lowercase letters, digits and _")),
+        None => Some(Cron::parse(&schedule)?),
+    };
     let missed = match raw.missed.as_deref() {
         None | Some("run") => Missed::Run,
         Some("skip") => Missed::Skip,
@@ -1015,7 +1019,11 @@ mod tests {
         assert_eq!((source.type_name(), source.key_scope("w/c"), source.answers_completely(), source.interval()), ("cron", "w/c".to_owned(), true, Duration::from_secs(60)));
         let NodeKind::Source(Source::Cron(daily)) = &workflow.nodes[1].kind else { panic!("a cron node") };
         assert_eq!(daily.missed, Missed::Run, "run is the default");
+        let from_input = parse("w", "nodes:\n  - {id: c, type: cron, schedule: $inputs.when}\n").unwrap();
+        let NodeKind::Source(Source::Cron(when)) = &from_input.nodes[0].kind else { panic!("a cron node") };
+        assert_eq!((when.input(), when.cron.is_none()), (Some("when"), true), "the daemon fills in an input's schedule");
         for (text, wanted) in [
+            ("{id: c, type: cron, schedule: $inputs.When}", "$inputs.<key>"),
             ("{id: c, type: cron, schedule: \"0 9 * *\"}", "expected exactly 5 fields"),
             ("{id: c, type: cron, schedule: \"0 9 * * *\", missed: later}", "missed \"later\" is run or skip"),
             ("{id: c, type: cron}", "schedule"),

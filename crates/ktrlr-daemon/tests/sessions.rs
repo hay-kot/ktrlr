@@ -7524,6 +7524,10 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
         assert!(!text.contains("in-") && !text.contains(&root), "{} holds an inbox id or an absolute path", file.display());
     }
 
+    let by_id = std::fs::read_to_string(plugin.join("workflows/homelab.yaml")).unwrap().replace("$inbox.alerts", &alerts);
+    let refused = conn.call("workflow.put", json!({"workflow": "homelab:homelab", "text": by_id})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("inbox: $inbox.alerts"), "an editor is told to write the key, not this machine's id: {refused}");
+
     // A value set on this machine wins over the default, live.
     set_input_by_hand(&h.paths.config_home, "homelab", "gitea_repo", json!("hay-kot/other"));
     std::thread::sleep(Duration::from_millis(400));
@@ -7590,6 +7594,35 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     assert!(!scheduled_chats(&mut conn).iter().any(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/leak"), "a prompt that names a secret starts no chat");
     let rows = conn.call("workflow.list", json!({})).unwrap().to_string();
     assert!(rows.contains("a secret never goes into a prompt"), "the node says why: {rows}");
+}
+
+#[test]
+fn a_plugin_cron_takes_its_schedule_from_an_input_and_follows_a_new_value() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
+    let team = team_collection(&h, &mut conn, &["lab"]);
+    let lab = team.join("lab");
+    std::fs::write(lab.join("plugin.yaml"), "schema: 1\ninputs:\n  when: { type: cron, default: \"0 9 * * *\" }\ninboxes:\n  - { key: ticks, title: Ticks }\n").unwrap();
+    std::fs::write(lab.join("workflows/tick.yaml"), "name: Tick\nnodes:\n  - { id: tick, type: cron, schedule: $inputs.when, missed: skip }\n  - { id: to, type: deliver, inbox: $inbox.ticks }\nwires:\n  - { from: tick, to: to }\n").unwrap();
+    wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:tick").is_some());
+    conn.call("plugin_job.set", json!({"job": "workflow:lab:tick", "on": true})).unwrap();
+    let ticks = || {
+        let mut conn = h.conn();
+        let listed = conn.call("plugin_binding.list", json!({"plugin": "lab"})).unwrap();
+        listed["bindings"][0]["target"].as_str().map(str::to_owned)
+    };
+    wait_until("the inbox key to bind", || ticks().is_some());
+    let inbox = ticks().unwrap();
+    wait_until("the default's due time", || item_titles(&mut conn, &inbox) == ["tick 2026-12-07 09:00"]);
+
+    // The clock moves first: the new schedule polls at once, and its due time must be fresh then.
+    *h.clock.lock().unwrap() = at("2026-12-07T10:00:30");
+    conn.call("plugin_input.set", json!({"plugin": "lab", "key": "when", "value": "0 10 * * *"})).unwrap();
+    wait_until("the new value's due time", || item_titles(&mut conn, &inbox).contains(&"tick 2026-12-07 10:00".to_owned()));
+
+    let bad = conn.call("plugin_input.set", json!({"plugin": "lab", "key": "when", "value": "every day"})).unwrap_err();
+    assert_eq!(kind(&bad), "invalid", "a cron input refuses a value that does not parse: {bad}");
 }
 
 fn job_row_maybe(conn: &mut Conn, job: &str) -> Option<Value> {

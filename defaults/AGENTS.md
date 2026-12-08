@@ -3384,7 +3384,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   workspace of its plugin as `workspace: $workspace.<name>`, and its `prompt` may use
   `{{inputs.<key>}}`, and when the chat runs on this machine `{{inbox.<key>}}` (the
   inbox id) and `{{drive.<key>}}` (the folder); a secret in a prompt fails the start
-  with the reason on the node (the chat has it as env). A bound inbox
+  with the reason on the node (the chat has it as env). A `cron` node of the plugin
+  may take its schedule from an input (`schedule: $inputs.when`, an input of type
+  `cron` or `string`): each machine's value applies, and a new value applies live;
+  no value and no default refuses the workflow with the reason. `workflow put` refuses
+  a deliver node that names, by id, an inbox its plugin binds: write
+  `$inbox.<key>`. A bound inbox
   that is deleted is not made again: it shows as a `piece` problem
   `binding:inbox.<key>` on the plugin. `ktrl plugin binding list [--machine box]
   [--plugin p]` shows each key (`inbox.alerts`, `drive.notes`) on every machine with
