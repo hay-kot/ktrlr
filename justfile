@@ -186,6 +186,12 @@ cloud-web-check:
     bun install --frozen-lockfile
     bun run check
 
+# Regenerates licenses/cloud-web.txt from the npm packages that end up in web/cloud/dist.
+[working-directory: 'web/cloud']
+cloud-web-licenses:
+    bun install --frozen-lockfile
+    bun ../../scripts/cloud-web-licenses.ts
+
 [working-directory: 'web/cloud']
 cloud-web-dev:
     bun install --frozen-lockfile

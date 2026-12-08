@@ -45,7 +45,10 @@
     "vendor/ghostty/pkg/wuffs/build.zig.zon",
     "vendor/ghostty/pkg/wuffs/build.zig",
     "vendor/ghostty/pkg/simdutf/vendor/simdutf.h",
-    "vendor/ghostty/pkg/simdutf/vendor/simdutf.cpp"
+    "vendor/ghostty/pkg/simdutf/vendor/simdutf.cpp",
+    "web/cloud/bun.lock",
+    "web/cloud/package.json",
+    "scripts/cloud-web-licenses.ts"
   ],
   "components": [
     {
@@ -239,11 +242,10 @@
       ]
     },
     {
-      "name": "Solid 2.0.4 (solid-js, @solidjs/web and @solidjs/signals, bundled in Ktrlr Cloud's web app)",
-      "source": "https://github.com/solidjs/solid",
+      "name": "Ktrlr Cloud web app bundle (npm packages in web/cloud/dist)",
+      "source": "https://www.npmjs.com (versions pinned in web/cloud/bun.lock)",
       "files": [
-        "licenses/solid-js.txt",
-        "licenses/solidjs-signals.txt"
+        "licenses/cloud-web.txt"
       ]
     }
   ]
