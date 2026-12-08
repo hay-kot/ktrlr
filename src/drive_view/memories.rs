@@ -2,14 +2,15 @@
 //! reader's place, with the memories of the project's scope in a list on the left and the one
 //! selected on the right, its body rendered as Markdown. A person has the controls agents have
 //! through `ktrl memory`: add one where it applies, edit in place, approve as verified (only a person can), say
-//! whether it is accurate or wrong, retire or restore, and delete after the window's confirm. Every write is a daemon op on the memory's own
+//! whether it is accurate or wrong, read its history and restore it to before a change, retire or restore, and
+//! delete after the window's confirm. Every write is a daemon op on the memory's own
 //! machine, and a `memory.*` event from any machine reads the list again.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::data::User;
-use super::memory_data::{FeedbackRow, MemoryDetail, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
+use super::memory_data::{FeedbackRow, MemoryDetail, RevisionRow, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
 use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RetireEvent, RetireForm};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
@@ -41,13 +42,15 @@ pub(super) struct Memories {
     retire: Option<(Entity<RetireForm>, Subscription)>,
     /// Accurate or Wrong with a note, under the selected memory: a fresh one for each memory selected.
     feedback: Option<(Entity<FeedbackForm>, Subscription)>,
+    /// The selected memory's changes while History is open: None while it is closed.
+    history: Option<Load<Vec<RevisionRow>>>,
     /// A write of the selected memory is with the daemon: its actions wait.
     writing: bool,
 }
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, feedback: None, writing: false }
+        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, feedback: None, history: None, writing: false }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -176,6 +179,7 @@ impl DriveView {
         self.memories.selected = Some(id.clone());
         self.memories.detail = Some(Load::Loading);
         self.close_memory_forms();
+        self.memories.history = None;
         self.open_feedback(id.clone(), window, cx);
         self.read_memory(id, window, cx);
         cx.notify();
@@ -410,7 +414,7 @@ fn verb(method: &str) -> &'static str {
         "memory.edit" => "save",
         "memory.approve" => "change the approval of",
         "memory.retire" => "retire",
-        "memory.restore" => "restore",
+        "memory.restore" | "memory.restore_revision" => "restore",
         "memory.delete" => "delete",
         _ => "change",
     }
@@ -439,6 +443,10 @@ impl DriveView {
             let result = result.map_err(|e| e.message);
             done(this, result, window, cx);
             this.load_memories(window, cx);
+            // Every write is a revision, so an open history reads again.
+            if this.memories.history.is_some() {
+                this.load_memory_history(window, cx);
+            }
             cx.notify();
         });
     }
@@ -505,6 +513,38 @@ impl DriveView {
             });
         });
         self.memories.feedback = Some((form, subscription));
+    }
+
+    fn toggle_memory_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.memories.history.take().is_none() {
+            self.memories.history = Some(Load::Loading);
+            self.load_memory_history(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the selected memory's changes. A read again that fails keeps the list that was shown.
+    fn load_memory_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.memories.selected.clone() else { return };
+        let asked = id.clone();
+        self.load(window, cx, move |b| b.memory_revisions(&id), move |this, result, _, cx| {
+            if this.memories.selected.as_deref() != Some(asked.as_str()) || this.memories.history.is_none() {
+                return;
+            }
+            if result.is_ok() || !matches!(this.memories.history, Some(Load::Ready(_))) {
+                this.memories.history = Some(Load::from_result(result.map_err(SharedString::from)));
+            }
+            cx.notify();
+        });
+    }
+
+    /// Undoes `rev` and every change after it, as one new change: so a restore can itself be undone, and needs no confirm.
+    fn restore_revision(&mut self, rev: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown_memory().map(|m| m.id.clone()) else { return };
+        self.write_memory("memory.edit", json!({ "id": id, "revert_to": rev }), window, cx, move |this, result, window, cx| {
+            this.memory_write_failed("memory.restore_revision", &result, cx);
+            this.read_memory(id, window, cx);
+        });
     }
 
     /// The toast a failed write raises when no form is there to hold its error.
@@ -676,7 +716,8 @@ impl DriveView {
                     .children(tags)
                     .children(paths)
                     .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories))))
-                    .child(self.memory_feedback(memory)),
+                    .child(self.memory_feedback(memory))
+                    .child(self.memory_history(memory, cx)),
             )
             .into_any_element()
     }
@@ -707,6 +748,68 @@ impl DriveView {
             )
             .children(self.memories.feedback.as_ref().map(|(form, _)| form.clone()))
             .children(memory.feedback.iter().rev().enumerate().map(|(i, f)| feedback_row(i, f)))
+    }
+}
+
+impl DriveView {
+    /// Under the feedback: how many changes the memory has had, and while open each one, newest first, with a
+    /// Restore that undoes it and everything after it.
+    fn memory_history(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> Div {
+        let count = match memory.revisions {
+            0 => "no changes since it was added".to_owned(),
+            1 => "1 change".to_owned(),
+            n => format!("{n} changes"),
+        };
+        let open = self.memories.history.is_some();
+        let toggle = Button::new("drive-memory-history-toggle", if open { "Hide" } else { "Show" }, ButtonKind::Secondary)
+            .compact()
+            .disabled(memory.revisions == 0)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_memory_history(window, cx)));
+        let body = match &self.memories.history {
+            None => None,
+            Some(Load::Ready(rows)) => Some(div().flex().flex_col().gap(z(10.0)).children(rows.iter().map(|row| self.revision_row(row, cx))).into_any_element()),
+            Some(Load::Failed(e)) => Some(ui::failed_note("drive-memory-history-failed", e.clone(), ui::Place::List, None)),
+            Some(Load::Loading) => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
+        };
+        div()
+            .debug_selector(|| "drive-memory-history".into())
+            .flex()
+            .flex_col()
+            .gap(z(10.0))
+            .pt(z(12.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .child(div().flex().items_center().gap(z(8.0)).child(ui::section_label("History")).child(div().flex_1().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)).child(toggle))
+            .children(body)
+    }
+
+    fn revision_row(&self, row: &RevisionRow, cx: &mut Context<Self>) -> Div {
+        let what = if row.changed.is_empty() { "changed it".to_owned() } else { format!("changed {}", row.changed.join(", ")) };
+        let who = [Some(what), (!row.by.is_empty()).then(|| row.by.clone()), Some(ui::time::ago(&row.at))].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        let rev = row.rev;
+        let selector = format!("drive-memory-revision-{rev}");
+        div()
+            .debug_selector(move || selector.clone())
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(z(2.0))
+                    .child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(format!("Change {rev}")))
+                    .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(who))
+                    .children(row.old_title.clone().map(|t| div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("Title was: {t}")))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("drive-memory-revert-{rev}-tip")))
+                    .child(Button::new(SharedString::from(format!("drive-memory-revert-{rev}")), "Restore before this", ButtonKind::Secondary).compact().disabled(self.memories.writing).on_click(cx.listener(move |this, _, window, cx| this.restore_revision(rev, window, cx))))
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip("Undo this change and every later one, as a new change you can undo too".into())).into()),
+            )
     }
 }
 
@@ -760,6 +863,8 @@ mod tests {
         added: Mutex<Vec<String>>,
         /// `mem-a`'s verdicts, oldest first.
         feedback: Mutex<Vec<Value>>,
+        /// `mem-a`'s changes, oldest first, as `memory.revisions` answers them: edits of the title only.
+        revisions: Mutex<Vec<Value>>,
     }
 
     impl Backend for Store {
@@ -803,7 +908,11 @@ mod tests {
                 memory["status"] = json!("retired");
                 memory["retired"] = json!({ "at": "2026-12-06T12:00:00Z", "reason": reason });
             }
-            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback })).unwrap())
+            let revisions = self.revisions.lock().unwrap().len();
+            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions })).unwrap())
+        }
+        fn memory_revisions(&self, _: &str) -> Result<Vec<super::RevisionRow>, String> {
+            Ok(super::RevisionRow::list_from_json(&json!({ "revisions": *self.revisions.lock().unwrap() })))
         }
         fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
             self.writes.lock().unwrap().push((method.to_owned(), params.clone()));
@@ -822,8 +931,16 @@ mod tests {
                     return Ok(json!({ "id": "local/mem-new", "scope": params["scope"] }));
                 }
                 "memory.edit" => {
-                    if let Some(title) = params["title"].as_str() {
-                        *self.title.lock().unwrap() = title.to_owned();
+                    let mut revisions = self.revisions.lock().unwrap();
+                    let mut title = self.title.lock().unwrap();
+                    let next = match params["revert_to"].as_u64() {
+                        Some(rev) => revisions.iter().find(|r| r["rev"] == rev).and_then(|r| r["before"]["title"].as_str()).map(str::to_owned),
+                        None => params["title"].as_str().map(str::to_owned),
+                    };
+                    if let Some(next) = next {
+                        let rev = revisions.len() + 1;
+                        revisions.push(json!({ "rev": rev, "by": "sam", "before": { "title": *title }, "created_at": "2026-12-07T12:00:00Z" }));
+                        *title = next;
                     }
                 }
                 _ => {}
@@ -1040,5 +1157,31 @@ mod tests {
         assert!(cx.debug_bounds("drive-memory-feedback-form").is_some());
         assert_eq!(form.read_with(cx, |f, cx| f.note_for_test(cx)), "password = hunter2hunter2", "what was typed stays");
         assert_eq!(score_shown(cx, &view), 0);
+    }
+
+    #[gpui::test]
+    fn history_lists_the_changes_and_restore_undoes_one_and_every_later_one(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        assert!(view.read_with(cx, |v, _| v.memories.history.is_none()));
+        for title in ["Second", "Third"] {
+            click(cx, "drive-memory-edit");
+            let form = view.read_with(cx, |v, _| v.memories.edit.as_ref().unwrap().0.clone());
+            form.update_in(cx, |f, window, cx| f.set_for_test(title, "Run cargo through `just`.", window, cx));
+            click(cx, "drive-memory-form-save");
+        }
+        click(cx, "drive-memory-history-toggle");
+        assert!(cx.debug_bounds("drive-memory-revision-2").is_some() && cx.debug_bounds("drive-memory-revision-1").is_some(), "both changes are listed");
+        view.read_with(cx, |v, _| {
+            let Some(super::Load::Ready(rows)) = &v.memories.history else { panic!("the history is read") };
+            assert_eq!(rows.iter().map(|r| (r.rev, r.old_title.as_deref())).collect::<Vec<_>>(), [(2, Some("Second")), (1, Some("Build through just"))], "newest first");
+        });
+
+        click(cx, "drive-memory-revert-1");
+        assert_eq!(writes(&store).last().cloned(), Some(("memory.edit".to_owned(), json!({ "id": "mem-a", "revert_to": 1 }))));
+        view.read_with(cx, |v, _| assert_eq!(v.memory_title("local/mem-a").as_deref(), Some("Build through just"), "the title is back"));
+        assert!(cx.debug_bounds("drive-memory-revision-3").is_some(), "the restore is a change too, and the open history shows it");
+
+        click(cx, "drive-memory-history-toggle");
+        assert!(cx.debug_bounds("drive-memory-revision-3").is_none(), "Hide closes it");
     }
 }

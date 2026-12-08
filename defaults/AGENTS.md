@@ -1076,7 +1076,10 @@ The main ones:
   recall ranks it first; Remove approval takes it back), Retire (asks why) or
   Restore, and Delete. Under its body, Feedback shows the score and every
   verdict, newest first, and Accurate (+1) or Wrong (-2) records a person's
-  verdict with an optional note (`memory.feedback`). `drive.memory_delete {id}` is the page's Delete: a
+  verdict with an optional note (`memory.feedback`). History counts its changes;
+  Show lists them newest first (who, when, which fields, the old title), and
+  Restore before this undoes that change and every later one as a new change
+  (`memory.edit {revert_to}`). `drive.memory_delete {id}` is the page's Delete: a
   person confirms first unless `confirmed` is true, an agent's call deletes at
   once and answers `{id}`. Agents write memories with `ktrl memory`. Opening a
   document leaves it. Drive also opens

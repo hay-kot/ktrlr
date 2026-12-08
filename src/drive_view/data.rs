@@ -491,10 +491,15 @@ pub trait Backend: Send + Sync + 'static {
         let _ = id;
         Err(no_daemon().message)
     }
-    /// A memory write (`memory.edit`, `memory.retire`, `memory.restore`, `memory.approve`, `memory.delete`) and the daemon's answer.
+    /// A memory write (`memory.add`, `memory.edit`, `memory.retire`, `memory.restore`, `memory.approve`, `memory.feedback`, `memory.delete`) and the daemon's answer.
     fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
         let _ = (method, params);
         Err(no_daemon())
+    }
+    /// A memory's changes (`memory.revisions`), newest first.
+    fn memory_revisions(&self, id: &str) -> Result<Vec<super::memory_data::RevisionRow>, String> {
+        let _ = id;
+        Err(no_daemon().message)
     }
     /// The user this app's daemon works for (`user.show`): the owner of the Personal project's memories.
     fn user(&self) -> Result<User, String> {
@@ -606,6 +611,10 @@ impl Backend for DaemonBackend {
 
     fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
         write(method, params)
+    }
+
+    fn memory_revisions(&self, id: &str) -> Result<Vec<super::memory_data::RevisionRow>, String> {
+        call("memory.revisions", json!({ "id": id })).map(|reply| super::memory_data::RevisionRow::list_from_json(&reply))
     }
 
     fn list(&self, project: &str) -> Result<Vec<Entry>, String> {

@@ -225,7 +225,7 @@ Experimental (feature conversation). Switch the pane that shows a claude, codex 
 
 ## `file.edit`
 
-Open a file of a session's checkout (session and path, relative to it, as diff.changes names it), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.
+Open a file of a session's checkout (session and path, relative to it, as diff.changes names it; without path, the checkout folder itself), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.
 
 | Argument | Required |
 |---|---|
@@ -522,7 +522,7 @@ Start an ended run again (a failed session create repeats itself on the same ses
 
 ## `drive.open`
 
-Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, retired ones faded, New memory in its top bar, and Edit, Approve, Retire or Restore, Delete, and Accurate or Wrong with a note on the selected one), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
+Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, retired ones faded, New memory in its top bar, and Edit, Approve, Retire or Restore, Delete, Accurate or Wrong with a note, and its History with Restore before this on the selected one), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
 
 | Argument | Required |
 |---|---|

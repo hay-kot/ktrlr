@@ -119,6 +119,52 @@ pub struct MemoryDetail {
     pub retired_reason: Option<String>,
     /// Oldest first.
     pub feedback: Vec<FeedbackRow>,
+    /// How many revisions `memory.revisions` lists.
+    pub revisions: usize,
+}
+
+/// One change to a memory (`memory.revisions`): who made it, when, and the fields it changed. `memory.edit
+/// {revert_to: rev}` undoes it and every later one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RevisionRow {
+    pub rev: u64,
+    pub by: String,
+    /// RFC 3339, UTC.
+    pub at: String,
+    /// What it changed, in words, sorted: "body", "tags", "title".
+    pub changed: Vec<String>,
+    /// The title before it, when it changed the title.
+    pub old_title: Option<String>,
+}
+
+impl RevisionRow {
+    /// Newest first, the order the page lists them in.
+    pub fn list_from_json(reply: &Value) -> Vec<RevisionRow> {
+        let mut rows: Vec<RevisionRow> = reply["revisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let before = r["before"].as_object()?;
+                let mut changed: Vec<String> = before.keys().map(|k| field_word(k).to_owned()).collect();
+                changed.sort();
+                changed.dedup();
+                Some(RevisionRow { rev: r["rev"].as_u64()?, by: text(r, "by"), at: text(r, "created_at"), changed, old_title: before.get("title").and_then(Value::as_str).map(str::to_owned) })
+            })
+            .collect();
+        rows.sort_by(|a, b| b.rev.cmp(&a.rev));
+        rows
+    }
+}
+
+/// A revision's field, as a person says it.
+fn field_word(key: &str) -> &str {
+    match key {
+        "links_added" | "links_removed" => "links",
+        "retired" => "status",
+        "props" => "properties",
+        other => other,
+    }
 }
 
 /// One verdict on a memory (`memory.feedback`), as `memory.show` lists it.
@@ -180,6 +226,7 @@ impl MemoryDetail {
                 .flatten()
                 .map(|f| FeedbackRow { verdict: text(f, "verdict"), note: text(f, "note"), by: author(f["by_kind"].as_str().unwrap_or_default(), "", f["by"].as_str().unwrap_or_default()), at: text(f, "created_at") })
                 .collect(),
+            revisions: reply["revisions"].as_u64().unwrap_or_default() as usize,
         })
     }
 }
@@ -468,5 +515,18 @@ mod tests {
         let detail = MemoryDetail::from_json(&reply).unwrap();
         assert_eq!(detail.feedback.iter().map(|f| (f.verdict.as_str(), f.note.as_str(), f.by.as_str())).collect::<Vec<_>>(), [("accurate", "", "an agent for sam"), ("wrong", "just moved", "sam")]);
         assert_eq!(detail.feedback.iter().map(|f| verdict_weight(&f.verdict)).sum::<i64>(), detail.score);
+    }
+
+    #[test]
+    fn revisions_list_newest_first_with_what_each_changed() {
+        let reply = json!({ "revisions": [
+            { "rev": 1, "by": "claude", "before": { "title": "Old", "body": "B" }, "created_at": "2026-12-06T10:00:00Z" },
+            { "rev": 2, "by": "sam", "before": { "status": "active", "retired": null, "links_added": ["l1"], "links_removed": [] }, "created_at": "2026-12-07T10:00:00Z" },
+        ] });
+        let rows = RevisionRow::list_from_json(&reply);
+        assert_eq!(rows.iter().map(|r| (r.rev, r.by.as_str(), r.changed.clone(), r.old_title.clone())).collect::<Vec<_>>(), [
+            (2, "sam", vec!["links".to_owned(), "status".to_owned()], None),
+            (1, "claude", vec!["body".to_owned(), "title".to_owned()], Some("Old".to_owned())),
+        ]);
     }
 }
