@@ -10,6 +10,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
+use crate::plugins::Piece;
 use crate::workflow_starts::NODE_PROP;
 use crate::{Inner, Router};
 
@@ -39,7 +40,17 @@ fn rename(inner: &Arc<Inner>, input: &PieceRenameIn) -> Result<PieceRenameOut, R
         PieceKind::Workflow => crate::inbox::rename_workflow_id(inner, from, to)?,
         PieceKind::Workspace => crate::agent_workspaces::rename_key(inner, from, to)?,
     }
+    move_job_switches(inner, input.kind, from, to)?;
     Ok(PieceRenameOut { machine: LOCAL.to_owned(), kind: input.kind, from: from.to_owned(), to: to.to_owned(), backup: backup.to_string_lossy().into_owned() })
+}
+
+/// A job's switch is keyed by its piece's id, so it moves with the rename: the job keeps running where it ran.
+fn move_job_switches(inner: &Arc<Inner>, kind: PieceKind, from: &str, to: &str) -> Result<(), RpcError> {
+    let moved = crate::plugins::rename_jobs(inner, |job| match kind {
+        PieceKind::Workflow => (job == Piece::Workflow(from).job()).then(|| Piece::Workflow(to).job()),
+        PieceKind::Workspace => job.strip_prefix(&format!("schedule:{from}#")).map(|schedule| Piece::Schedule { workspace: to, id: schedule }.job()),
+    });
+    moved.map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("the {} is renamed, but its job switches did not move: {}", kind.as_str(), e.message)).hint("its jobs show as new: switch them on again with ktrl plugin job set"))
 }
 
 /// The live count of a start node reads its sessions' node prop, and a machine keeps that prop in its own store, which a rename here

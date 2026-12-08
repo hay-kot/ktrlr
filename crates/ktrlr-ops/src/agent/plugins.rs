@@ -426,3 +426,120 @@ impl Op for PluginCollectionRemove {
     type In = CollectionRemoveIn;
     type Out = CollectionRemoveOut;
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// A whole workflow: its sources, notifies and chat starts go together.
+    Workflow,
+    /// One schedule of an agent workspace.
+    Schedule,
+}
+
+/// One job on one machine: a workflow or a workspace schedule, with that machine's switch for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JobRow {
+    pub machine: String,
+    /// The plugin that owns the job. None for a job that belongs to no plugin yet (a schedule of an external workspace).
+    #[serde(default)]
+    pub plugin: Option<String>,
+    /// The job's id on its machine: `workflow:<id>` or `schedule:<workspace key>#<schedule id>`. The same job on two machines that share
+    /// its folder has the same id on both.
+    pub job: String,
+    pub kind: JobKind,
+    /// The workflow's or the schedule's name.
+    pub title: String,
+    /// The machine's switch for the job: whether it runs there.
+    pub on: bool,
+    /// The job appeared on the machine by a sync or a hand edit, not through an op of that machine, and nobody has switched it yet. It
+    /// starts off.
+    pub new: bool,
+    /// Why the job starts nothing on the machine although it is switched on: its plugin is disabled there. Absent when it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JobListIn {
+    /// Only this machine's jobs: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only this plugin's jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub plugin: Option<String>,
+}
+
+impl Validate for JobListIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobListOut {
+    /// Local jobs first, then each linked machine's, each sorted by plugin and job.
+    pub jobs: Vec<JobRow>,
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct PluginJobList;
+
+impl Op for PluginJobList {
+    const SPEC: Spec = Spec {
+        name: "plugin_job.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the jobs (workflows and workspace schedules) of every machine with each machine's switch",
+        guidance: "A job is one whole workflow or one workspace schedule. Each machine has its own switch per job (plugins.json), so a job in a folder that \
+                   two machines share runs only where it is on. on is the switch; new marks a job that appeared by a sync or a hand edit and was never \
+                   switched there, which starts off; stopped says why a job that is on starts nothing (its plugin is disabled there). \
+                   The list merges every linked machine: the rows of one job id on several machines say where it runs, and a job that is off on every \
+                   machine runs nowhere. Machines that are not linked cannot see each other, so that covers linked machines only. machine and plugin narrow the list.",
+    };
+    type In = JobListIn;
+    type Out = JobListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct JobSetIn {
+    /// The machine whose switch changes. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The job's id, as plugin_job.list shows it: `workflow:<id>` or `schedule:<workspace key>#<schedule id>`.
+    #[arg(index = 1)]
+    pub job: String,
+    /// true runs the job on the machine, false stops it there.
+    #[arg(long, action = clap::ArgAction::Set)]
+    pub on: bool,
+}
+
+impl Validate for JobSetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        let job = self.job.trim();
+        let well_formed = job.strip_prefix("workflow:").is_some_and(|id| !id.is_empty())
+            || job.strip_prefix("schedule:").and_then(|rest| rest.rsplit_once('#')).is_some_and(|(workspace, id)| !workspace.is_empty() && !id.is_empty());
+        if !well_formed {
+            return Err(invalid(format!("{job:?} is not a job id: use workflow:<id> or schedule:<workspace key>#<schedule id>")).hint("plugin_job.list shows the ids"));
+        }
+        Ok(())
+    }
+}
+
+pub struct PluginJobSet;
+
+impl Op for PluginJobSet {
+    const SPEC: Spec = Spec {
+        name: "plugin_job.set",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Switch a job on or off for a machine",
+        guidance: "Writes the job's switch in the machine's plugins.json and answers the job's row. The switch is per machine: another machine that \
+                   shares the job's folder keeps its own, so switching a schedule on here does not stop it elsewhere. Switching off stops new runs; a \
+                   chat already running finishes. Fails with kind not_found for a job the machine does not have.",
+    };
+    type In = JobSetIn;
+    type Out = JobRow;
+}

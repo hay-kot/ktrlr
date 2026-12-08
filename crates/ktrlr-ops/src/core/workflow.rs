@@ -61,7 +61,16 @@ pub struct WorkflowRow {
     pub title: String,
     /// Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.
     pub error: Option<String>,
-    /// Why the workflow starts nothing on its machine although its file is fine: its plugin is disabled there. Absent when it runs.
+    /// The workflow's job id, `workflow:<id>`, as plugin_job.list and plugin_job.set name it.
+    #[serde(default)]
+    pub job: String,
+    /// This machine's switch for the workflow (plugin_job.set). A workflow polls and starts things only where it is on.
+    #[serde(default)]
+    pub on: bool,
+    /// The workflow appeared by a sync or a hand edit and was never switched on this machine, so it is off.
+    #[serde(default)]
+    pub new: bool,
+    /// Why the workflow starts nothing on its machine although its file is fine: it is switched off there, or its plugin is disabled there. Absent when it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
     /// Its tags, in the order they were added.

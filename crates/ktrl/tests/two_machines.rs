@@ -2870,20 +2870,6 @@ fn two_machines_schedule_resume() {
 }
 
 #[test]
-fn two_machines_schedule_own() {
-    let f = Scheduled::new();
-    let (local, remote) = (&f.machines.local, &f.machines.remote);
-    let there = local.json(&["schedule", "own", "--workspace", "box/workspace/same", "--schedule", "daily"]);
-    assert_eq!((there["workspace"].as_str(), there["owned_here"].as_bool(), there["owner"].is_string()), (Some("box/workspace/same"), Some(true), true), "{there}");
-    let owned = |scratch: &Scratch| scratch.json(&["schedule", "list", "--machine", "local"])["schedules"][0]["owned_here"].clone();
-    assert_eq!(owned(remote), json!(true), "box owns it");
-    assert_ne!(owned(local), json!(null));
-    let missing = local.run(&["schedule", "own", "--workspace", "box/workspace/same", "--schedule", "nope"]);
-    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
-    assert!(stderr(&missing).contains("box/workspace/same"), "the error names the machine: {}", stderr(&missing));
-}
-
-#[test]
 fn two_machines_schedule_run() {
     let f = Scheduled::new();
     // A manual run claims its minute, so the conflict below needs both runs in one minute.
@@ -3401,7 +3387,7 @@ fn two_machines_workflow_list() {
     let all = machines.local.json(&["workflow", "list"]);
     assert_eq!(
         all["workflows"],
-        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "tags": []}, {"id": "box/work", "machine": REMOTE, "title": "Work", "error": null, "tags": []}]),
+        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "job": "workflow:work", "on": true, "new": false, "tags": []}, {"id": "box/work", "machine": REMOTE, "title": "Work", "error": null, "job": "workflow:work", "on": true, "new": false, "tags": []}]),
         "{all}"
     );
     let sources: Vec<(&str, &str, &str)> = all["sources"]
@@ -5377,6 +5363,52 @@ fn disabling_scratch_through_the_hub_stops_that_machines_workflows_and_not_the_o
 
     local.json(&["plugin", "enable", "scratch", "--machine", REMOTE]);
     wait_for("the remote workflow to poll again", || remote.gh_calls() > there);
+}
+
+/// Both machines have a workflow `work`, each with its own switch. The merged job list says where it runs, and a switch made through the
+/// hub changes only its target's `plugins.json`.
+#[test]
+fn two_machines_plugin_job_list() {
+    let machines = inbox_machines();
+    let local = &machines.local;
+    let listed = local.json(&["plugin", "job", "list", "--plugin", "scratch"]);
+    let rows: Vec<(&str, &str, bool)> = listed["jobs"].as_array().unwrap().iter().map(|job| (job["machine"].as_str().unwrap(), job["job"].as_str().unwrap(), job["on"].as_bool().unwrap())).collect();
+    assert_eq!(rows, [("local", "workflow:work", true), (REMOTE, "workflow:work", true)], "the same job on each machine, each with its own switch: {listed}");
+    assert_eq!(local.json(&["plugin", "job", "list", "--plugin", "nothing"])["jobs"], json!([]));
+}
+
+#[test]
+fn two_machines_plugin_job_set() {
+    let machines = inbox_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    let runs_on = |listed: &Value| -> Vec<(String, bool)> {
+        listed["jobs"].as_array().unwrap().iter().filter(|job| job["job"] == "workflow:work").map(|job| (job["machine"].as_str().unwrap().to_owned(), job["on"].as_bool().unwrap())).collect()
+    };
+    let listed = local.json(&["plugin", "job", "list"]);
+    assert_eq!(runs_on(&listed), [("local".to_owned(), true), (REMOTE.to_owned(), true)], "{listed}");
+    assert_eq!(runs_on(&local.json(&["plugin", "job", "list", "--machine", REMOTE])), [(REMOTE.to_owned(), true)]);
+
+    let off = local.json(&["plugin", "job", "set", "workflow:work", "--on", "false", "--machine", REMOTE]);
+    assert_eq!((off["machine"].as_str(), off["job"].as_str(), off["on"].as_bool(), off["plugin"].as_str()), (Some(REMOTE), Some("workflow:work"), Some(false), Some("scratch")), "{off}");
+    assert_eq!(runs_on(&local.json(&["plugin", "job", "list"])), [("local".to_owned(), true), (REMOTE.to_owned(), false)]);
+    assert!(remote.path("config/plugins.json").is_file());
+    let here: Value = serde_json::from_str(&std::fs::read_to_string(local.path("config/plugins.json")).unwrap()).unwrap();
+    assert_eq!(here["plugins"]["scratch"]["jobs"]["workflow:work"], true, "the local switch stays: {here}");
+
+    let listed = local.json(&["workflow", "list"]);
+    let there = listed["workflows"].as_array().unwrap().iter().find(|w| w["id"] == "box/work").unwrap().clone();
+    assert_eq!((there["on"].as_bool(), there["stopped"].as_str()), (Some(false), Some("it is switched off on this machine")), "{there}");
+    let (here_calls, there_calls) = (local.gh_calls(), remote.gh_calls());
+    local.json(&["workflow", "refresh", "--workflow", "box/work"]);
+    local.json(&["workflow", "refresh", "--workflow", "local/work"]);
+    wait_for("the local workflow to poll on the refresh", || local.gh_calls() > here_calls);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(remote.gh_calls(), there_calls, "the remote's workflow is switched off");
+
+    let unknown = local.run(&["plugin", "job", "set", "workflow:nope", "--on", "true", "--machine", REMOTE]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+    assert_eq!(local.run(&["plugin", "job", "set", "workflow:work", "--on", "true", "--machine", "nowhere"]).status.code(), Some(3));
+    assert_eq!(local.run(&["plugin", "job", "list", "--machine", "nowhere"]).status.code(), Some(3));
 }
 
 #[test]

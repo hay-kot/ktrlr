@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
+use crate::plugins::Piece;
 use crate::Inner;
 use crate::errors::session_error;
 use crate::inbox::{DIR, now_ms};
@@ -416,6 +417,8 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
             .map_err(session_error)?;
     }
     put_files_in_place(inner, &plan)?;
+    let made: Vec<Piece> = plan.sheets.iter().map(|sheet| Piece::Workflow(&sheet.workflow)).collect();
+    crate::plugins::made_here(inner, &made);
     for sheet in &plan.sheets {
         let old = old_dir(inner).join(format!("{}.{OLD_EXTENSION}", sheet.sheet));
         if old.exists() {

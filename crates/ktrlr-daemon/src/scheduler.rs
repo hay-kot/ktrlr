@@ -6,30 +6,20 @@
 //! first (a fire is at most once, never retried), then fires only when nothing
 //! suppresses it. Run now (`schedule.run`) is the retry.
 //!
-//! Two daemons can serve one workspace folder (an iCloud root on two Macs), and a
-//! schedule must run on exactly one of them. Each schedule has an owner file,
-//! `<workspace>/.ktrlr/owners/<schedule>`, with the owner's machine id and host name.
-//! The first daemon that sees a schedule creates it with `create_new` (long before the
-//! first due time, so the folder has time to sync), and a fire happens only on the
-//! daemon the file names. `schedule.own` moves the schedule to the daemon that serves it.
-//! A schedule from before owner files gets one at the next tick, and does not fire in
-//! that tick, so the other daemon's file has time to arrive.
-//!
-//! Before a fire starts, the owner also creates `<workspace>/.ktrlr/claims/<schedule>@<due>`
-//! with `create_new`. If the file exists, a daemon fired that due time already. This is
-//! the second guard, for an owner change that had not synced to the old owner yet.
+//! Two daemons can serve one workspace folder (an iCloud root on two Macs). Each
+//! machine has its own switch per schedule (a job switch in `plugins.json`), and a
+//! schedule fires only where it is on: the person picks the machine, nothing in the
+//! shared folder decides it.
 
-use std::io::{ErrorKind as IoKind, Write};
-use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ::workspaces::manifest::{OnMissed, Schedule};
 use jiff::tz::TimeZone;
 use jiff::ZonedDateTime;
-use ktrlr_ops::agent::schedules::{NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, ScheduleOwn, SchedulePause, ScheduleRef, ScheduleResume, ScheduleRun, ScheduleRunOut};
+use ktrlr_ops::agent::schedules::{NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, SchedulePause, ScheduleRef, ScheduleResume, ScheduleRun, ScheduleRunOut};
 use ktrlr_ops::agent::sessions::SessionSpec;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -55,11 +45,6 @@ pub(crate) const SCHEDULE_PROP: &str = "ktrlr.schedule";
 const MISSED_AFTER_S: i64 = 120;
 /// How far back a tick looks for due times. A longer downtime fires once at the newest due time anyway; the limit bounds the work of a frequent cron.
 const LOOKBACK: Duration = Duration::from_secs(31 * 24 * 3600);
-const CLAIM_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
-const CLAIMS_DIR: &str = ".ktrlr/claims";
-const OWNERS_DIR: &str = ".ktrlr/owners";
-const MACHINE_ID_FILE: &str = "machine_id";
-
 /// The time the scheduler runs by: now, in the zone cron expressions are read in.
 pub type Clock = Arc<dyn Fn() -> ZonedDateTime + Send + Sync>;
 
@@ -71,160 +56,11 @@ pub(crate) struct Scheduler {
     /// A tick, a pause, a resume and a run now take turns, so a state is never read and written by two of them at once.
     turn: Mutex<()>,
     wake: Mutex<Option<Sender<()>>>,
-    /// Names this daemon in the claim files it writes. It lives in the data home, so it stays the same across restarts and differs between daemons.
-    machine_id: String,
-    /// Shown as the owner of the schedules this daemon owns. Another machine reads it from the owner file.
-    host: String,
 }
 
 impl Scheduler {
-    pub(crate) fn new(data_home: &Path) -> Scheduler {
-        Scheduler { turn: Mutex::new(()), wake: Mutex::new(None), machine_id: machine_id(data_home), host: host_name() }
-    }
-}
-
-fn machine_id(data_home: &Path) -> String {
-    let file = data_home.join(MACHINE_ID_FILE);
-    if let Ok(text) = std::fs::read_to_string(&file) {
-        let id = text.trim();
-        if !id.is_empty() {
-            return id.to_owned();
-        }
-    }
-    let id = sessions::new_uuid();
-    if let Err(e) = std::fs::write(&file, format!("{id}\n")) {
-        tracing::warn!(file = %file.display(), error = %e, "cannot save the machine id; claim files name this run of the daemon only");
-    }
-    id
-}
-
-/// The name of this computer, for people to read. It is display only: ownership goes by the machine id.
-/// `KTRLR_HOST_NAME` replaces it, so screenshots and recordings never show the real computer's name.
-pub(crate) fn host_name() -> String {
-    if let Some(name) = std::env::var("KTRLR_HOST_NAME").ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
-        return name;
-    }
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: the buffer is valid for its length, and gethostname writes at most that many bytes.
-        let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-        if ok {
-            let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-            let name = String::from_utf8_lossy(&buf[..end]).trim().to_owned();
-            if !name.is_empty() {
-                return name;
-            }
-        }
-    }
-    // Windows has no gethostname in std; COMPUTERNAME is the NetBIOS name Windows sets for the computer.
-    std::env::var("COMPUTERNAME").ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "unknown".to_owned())
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Owner {
-    pub machine_id: String,
-    pub host: String,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum OwnerFile {
-    Missing,
-    /// The file exists but does not hold a machine id (empty, half synced, or edited by hand).
-    Unreadable,
-    Taken(Owner),
-}
-
-fn owner_path(workspace: &Path, schedule: &str) -> std::path::PathBuf {
-    workspace.join(OWNERS_DIR).join(schedule)
-}
-
-fn owner_text(owner: &Owner) -> String {
-    format!("{}\n{}\n", owner.machine_id, owner.host)
-}
-
-pub(crate) fn read_owner(workspace: &Path, schedule: &str) -> OwnerFile {
-    match std::fs::read_to_string(owner_path(workspace, schedule)) {
-        Ok(text) => {
-            let mut lines = text.lines().map(str::trim);
-            match lines.next().filter(|id| !id.is_empty()) {
-                Some(id) => OwnerFile::Taken(Owner { machine_id: id.to_owned(), host: lines.next().unwrap_or_default().to_owned() }),
-                None => OwnerFile::Unreadable,
-            }
-        }
-        Err(e) if e.kind() == IoKind::NotFound => OwnerFile::Missing,
-        Err(_) => OwnerFile::Unreadable,
-    }
-}
-
-/// Creates the owner file. False when one exists: someone owns the schedule, and theirs stays.
-pub(crate) fn create_owner(workspace: &Path, schedule: &str, owner: &Owner) -> std::io::Result<bool> {
-    let path = owner_path(workspace, schedule);
-    std::fs::create_dir_all(path.parent().unwrap_or(workspace))?;
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        // One write, so a reader on a synced folder sees all of it or an empty file.
-        Ok(mut file) => file.write_all(owner_text(owner).as_bytes()).map(|()| true),
-        Err(e) if e.kind() == IoKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// Replaces the owner file. The rename keeps a reader from seeing half a file.
-pub(crate) fn write_owner(workspace: &Path, schedule: &str, owner: &Owner) -> std::io::Result<()> {
-    let path = owner_path(workspace, schedule);
-    let dir = path.parent().unwrap_or(workspace);
-    std::fs::create_dir_all(dir)?;
-    let temp = dir.join(format!(".{schedule}.{}.tmp", owner.machine_id));
-    std::fs::write(&temp, owner_text(owner))?;
-    std::fs::rename(&temp, &path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
-    })
-}
-
-/// Makes this daemon the owner of the schedules a workspace write named, when they have no owner yet: the
-/// machine that adds a schedule runs it. A machine that does not run schedules leaves them for one that does.
-pub(crate) fn own_written(inner: &Arc<Inner>, workspace: &Path, schedules: &[String]) {
-    if !lock(&inner.config).agent_workspaces.schedules {
-        return;
-    }
-    let me = this_owner(inner);
-    for schedule in schedules {
-        if let Err(e) = create_owner(workspace, schedule, &me) {
-            tracing::warn!(workspace = %workspace.display(), schedule, error = %e, "cannot write an owner file; the first daemon to see the schedule takes it");
-        }
-    }
-}
-
-enum Ownership {
-    Here,
-    Elsewhere,
-    /// This tick wrote the owner file, so it does not fire.
-    JustTaken,
-    Unknown,
-}
-
-fn this_owner(inner: &Arc<Inner>) -> Owner {
-    Owner { machine_id: inner.scheduler.machine_id.clone(), host: inner.scheduler.host.clone() }
-}
-
-/// Reads the owner file fresh. A missing or unreadable file is taken for this daemon.
-fn settle_ownership(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule) -> Ownership {
-    let me = this_owner(inner);
-    let taken = match read_owner(&source.path, &schedule.id) {
-        OwnerFile::Taken(owner) if owner.machine_id == me.machine_id => return Ownership::Here,
-        OwnerFile::Taken(_) => return Ownership::Elsewhere,
-        OwnerFile::Missing => create_owner(&source.path, &schedule.id, &me),
-        // A rewrite, not create_new: the file exists, and nothing in it is worth keeping.
-        OwnerFile::Unreadable => write_owner(&source.path, &schedule.id, &me).map(|()| true),
-    };
-    match taken {
-        Ok(true) => Ownership::JustTaken,
-        // Lost the race to a daemon that created it between our read and our create.
-        Ok(false) => Ownership::Elsewhere,
-        Err(e) => {
-            tracing::warn!(workspace = %source.key, schedule = %schedule.id, error = %e, "cannot write an owner file, so the schedule does not fire");
-            Ownership::Unknown
-        }
+    pub(crate) fn new() -> Scheduler {
+        Scheduler { turn: Mutex::new(()), wake: Mutex::new(None) }
     }
 }
 
@@ -368,28 +204,15 @@ fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, n
     let Some(state) = load_state(inner, &source.key, &schedule.id) else {
         // A schedule the scheduler has not seen starts from now. Without this, a new schedule (or a first start of the daemon) would fire for a time that passed before it existed.
         update_state(inner, &source.key, &schedule.id, now_s, |_| {});
-        // The owner is fixed now, long before the first due time, so a shared folder has time to sync it. A daemon that does not run schedules takes none.
-        if source.enabled {
-            settle_ownership(inner, source, schedule);
-        }
         return false;
     };
-    let ownership = if source.enabled { Some(settle_ownership(inner, source, schedule)) } else { None };
     let Some(due) = cron.latest_due(state.last_due, now, LOOKBACK) else { return false };
     let due_s = due.timestamp().as_second();
     update_state(inner, &source.key, &schedule.id, now_s, |s| s.last_due = due_s);
 
-    let plugin_stopped = plugins::stopped(inner, piece(source, schedule));
-    let why_not = if !source.enabled {
-        Some("this machine does not run schedules")
-    } else if let Some(why) = &plugin_stopped {
+    let stopped = plugins::stopped(inner, piece(source, schedule));
+    let why_not = if let Some(why) = &stopped {
         Some(why.as_str())
-    } else if matches!(ownership, Some(Ownership::Elsewhere)) {
-        Some("another machine owns it")
-    } else if matches!(ownership, Some(Ownership::JustTaken)) {
-        Some("it had no owner until this tick, so the other machines get time to see the new owner file")
-    } else if matches!(ownership, Some(Ownership::Unknown)) {
-        Some("its owner file cannot be written")
     } else if schedule.disabled {
         Some("the schedule is disabled")
     } else if state.paused {
@@ -405,49 +228,12 @@ fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, n
         tracing::debug!(workspace = %source.key, schedule = %schedule.id, due = due_s, why, "schedule not fired");
         return false;
     }
-    match claim(inner, source, schedule, &due_s.to_string()) {
-        Ok(true) => {}
-        Ok(false) => {
-            tracing::info!(workspace = %source.key, schedule = %schedule.id, due = due_s, "another daemon claimed this fire");
-            return false;
-        }
-        Err(e) => {
-            tracing::warn!(workspace = %source.key, schedule = %schedule.id, error = %e, "cannot claim a fire, so it does not start");
-            return false;
-        }
-    }
     launch(inner, source, schedule, &due, now).is_ok()
 }
 
 fn has_live_chat(inner: &Arc<Inner>, key: &str, schedule: &str) -> bool {
     let all = inner.state().sessions.list().unwrap_or_default();
     all.iter().any(|s| s.kind == Kind::Chat && s.workspace.as_deref() == Some(key) && matches!(s.state, SessionState::Active | SessionState::Creating) && s.props.get(SCHEDULE_PROP).and_then(Value::as_str) == Some(schedule))
-}
-
-/// Creates the claim file of a fire. False when it exists: another daemon (or an earlier run of this one) took the fire.
-fn claim(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, key: &str) -> std::io::Result<bool> {
-    let dir = source.path.join(CLAIMS_DIR);
-    std::fs::create_dir_all(&dir)?;
-    prune_claims(&dir);
-    let file = dir.join(format!("{}@{key}", schedule.id));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
-        Ok(mut file) => {
-            writeln!(file, "{}", inner.scheduler.machine_id)?;
-            Ok(true)
-        }
-        Err(e) if e.kind() == IoKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-fn prune_claims(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age > CLAIM_MAX_AGE));
-        if old {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 fn clock_text(at: &ZonedDateTime) -> String {
@@ -481,7 +267,7 @@ pub(crate) fn unattended_prompt(started_as: &str, workspace: &str, task: &str, l
     )
 }
 
-/// Starts the chat of a fire and records it: a `chat.schedule` run linked to the chat, and the schedule's last fire. A claim is held already.
+/// Starts the chat of a fire and records it: a `chat.schedule` run linked to the chat, and the schedule's last fire.
 fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stamp: &ZonedDateTime, now: &ZonedDateTime) -> Result<ScheduleRunOut, RpcError> {
     let mut props = Map::new();
     props.insert(SCHEDULE_PROP.to_owned(), Value::String(schedule.id.clone()));
@@ -577,13 +363,7 @@ fn row(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, state: 
         };
         Some(ScheduleLast { at, status: status.to_owned(), session: state.last_session.clone(), run_id: state.last_run.clone().filter(|id| !id.is_empty()), error: state.last_error.clone() })
     });
-    let (owner, owned_here) = match read_owner(&source.path, &schedule.id) {
-        OwnerFile::Taken(owner) => {
-            let here = owner.machine_id == inner.scheduler.machine_id;
-            (Some(owner.host).filter(|h| !h.is_empty()), here)
-        }
-        _ => (None, false),
-    };
+    let job = plugins::job_state(inner, piece(source, schedule));
     ScheduleListRow {
         workspace: WorkspaceId::new(LOCAL, &source.key).to_string(),
         machine: LOCAL.to_owned(),
@@ -593,10 +373,10 @@ fn row(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, state: 
         paused: state.is_some_and(|s| s.paused),
         disabled: schedule.disabled,
         on_missed: (if schedule.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned(),
-        enabled_here: source.enabled,
-        owner,
-        owned_here,
-        stopped: plugins::stopped(inner, piece(source, schedule)),
+        job: piece(source, schedule).job(),
+        on: job.on,
+        new: job.new,
+        stopped: job.stopped(),
         next: next_times(schedule, now),
         last,
         tags: Vec::new(),
@@ -648,27 +428,15 @@ fn set_paused(inner: &Arc<Inner>, input: &ScheduleRef, paused: bool) -> Result<S
     Ok(row(inner, &source, &schedule, state.as_ref(), &now))
 }
 
-/// Makes this daemon the owner. The other owner's daemon stops firing when the new file reaches it.
-fn take_ownership(inner: &Arc<Inner>, input: &ScheduleRef) -> Result<ScheduleListRow, RpcError> {
-    let _turn = lock(&inner.scheduler.turn);
-    let (source, schedule) = find(inner, input)?;
-    write_owner(&source.path, &schedule.id, &this_owner(inner)).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the owner file in {}: {e}", source.path.display())))?;
-    publish_changed(inner, &source.key, &schedule.id);
-    let now = (inner.options.clock)();
-    let state = load_state(inner, &source.key, &schedule.id);
-    Ok(row(inner, &source, &schedule, state.as_ref(), &now))
-}
-
-/// Run now. The claim key is the minute (`manual-<unix minute>`), apart from the keys of due times, so a click never takes the place of a cron fire and a second click in the same minute is refused.
+/// Run now. A second run in the same minute as the last fire is refused, so a double click starts one chat.
 fn run_now(inner: &Arc<Inner>, input: &ScheduleRef) -> Result<ScheduleRunOut, RpcError> {
     let _turn = lock(&inner.scheduler.turn);
     let (source, schedule) = find(inner, input)?;
     let now = (inner.options.clock)();
-    let minute = now.timestamp().as_second().div_euclid(60) * 60;
-    match claim(inner, &source, &schedule, &format!("manual-{minute}")) {
-        Ok(true) => {}
-        Ok(false) => return Err(RpcError::new(ErrorKind::Conflict, format!("schedule {:?} already ran now this minute", schedule.id)).hint("wait a minute to run it again")),
-        Err(e) => return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot claim the run in {}: {e}", source.path.display()))),
+    let minute_of = |seconds: i64| seconds.div_euclid(60);
+    let last_at = load_state(inner, &source.key, &schedule.id).and_then(|state| state.last_at);
+    if last_at.is_some_and(|at| minute_of(at.0.div_euclid(1_000_000_000)) == minute_of(now.timestamp().as_second())) {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("schedule {:?} already ran this minute", schedule.id)).hint("wait a minute to run it again"));
     }
     launch(inner, &source, &schedule, &now, &now)
 }
@@ -677,64 +445,5 @@ pub fn schedule_handlers(router: &mut Router) {
     router.bind_free::<ScheduleList>(|inner, _, input| list(inner, &input));
     router.bind_free::<SchedulePause>(|inner, _, input| set_paused(inner, &input, true));
     router.bind_free::<ScheduleResume>(|inner, _, input| set_paused(inner, &input, false));
-    router.bind_free::<ScheduleOwn>(|inner, _, input| take_ownership(inner, &input));
     router.bind_free::<ScheduleRun>(|inner, _, input| run_now(inner, &input));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn owner(id: &str, host: &str) -> Owner {
-        Owner { machine_id: id.to_owned(), host: host.to_owned() }
-    }
-
-    #[test]
-    fn a_missing_owner_file_reads_as_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Missing);
-    }
-
-    #[test]
-    fn create_owner_keeps_an_existing_file() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(create_owner(dir.path(), "daily", &owner("a", "mac-a")).unwrap());
-        assert!(!create_owner(dir.path(), "daily", &owner("b", "mac-b")).unwrap());
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Taken(owner("a", "mac-a")));
-    }
-
-    #[test]
-    fn garbage_and_empty_owner_files_are_unreadable_and_a_write_replaces_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = owner_path(dir.path(), "daily");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "").unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Unreadable);
-        std::fs::write(&path, "\n\n").unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Unreadable);
-        std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Unreadable);
-        assert!(!create_owner(dir.path(), "daily", &owner("a", "mac-a")).unwrap(), "create_new never replaces a file");
-        write_owner(dir.path(), "daily", &owner("a", "mac-a")).unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Taken(owner("a", "mac-a")));
-        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(leftovers.len(), 1, "{leftovers:?}");
-    }
-
-    #[test]
-    fn write_owner_replaces_a_file_with_an_owner() {
-        let dir = tempfile::tempdir().unwrap();
-        create_owner(dir.path(), "daily", &owner("a", "mac-a")).unwrap();
-        write_owner(dir.path(), "daily", &owner("b", "mac-b")).unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Taken(owner("b", "mac-b")));
-    }
-
-    #[test]
-    fn an_owner_file_without_a_host_line_still_names_its_owner() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = owner_path(dir.path(), "daily");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "a\n").unwrap();
-        assert_eq!(read_owner(dir.path(), "daily"), OwnerFile::Taken(owner("a", "")));
-    }
 }

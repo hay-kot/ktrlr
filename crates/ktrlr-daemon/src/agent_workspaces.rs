@@ -31,6 +31,7 @@ use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::config::{AgentWorkspacesConfig, ExternalOverride};
 use crate::paths::expand_home;
+use crate::plugins::Piece;
 use crate::{Inner, Router, State, lock};
 
 /// A save is several writes; one reload after the burst is enough.
@@ -503,29 +504,25 @@ pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, generate: bool) -> R
     Ok(ChatWorkspace { dir, command })
 }
 
-/// A workspace the scheduler reads: its schedules and whether this machine fires them.
+/// A workspace the scheduler reads, with its schedules.
 pub(crate) struct ScheduleSource {
     pub key: String,
     /// The workspace's display name, for the prompt that frames a scheduled chat.
     pub name: String,
     pub path: PathBuf,
     pub schedules: Vec<Schedule>,
-    /// `agent_workspaces.schedules`, or the external workspace's own override of it.
-    pub enabled: bool,
 }
 
 /// Every workspace with a readable manifest, with its schedules. A workspace with a broken manifest is left out: the scheduler cannot tell which schedules it has.
 pub(crate) fn schedule_sources(inner: &Arc<Inner>) -> Vec<ScheduleSource> {
-    let machine_switch = lock(&inner.config).agent_workspaces.schedules;
     let service = lock(&inner.workspaces.service);
-    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Vec::new() };
+    let Some(store) = &service.store else { return Vec::new() };
     store
         .statuses()
         .filter_map(|status| {
             let workspace = status.workspace.as_ref()?;
-            let enabled = settings.override_for(status).and_then(|o| o.schedules).unwrap_or(machine_switch);
             let name = if workspace.name.is_empty() { status.dir.clone() } else { workspace.name.clone() };
-            Some(ScheduleSource { key: status.dir.clone(), name, path: status.path.clone(), schedules: workspace.schedules.clone(), enabled })
+            Some(ScheduleSource { key: status.dir.clone(), name, path: status.path.clone(), schedules: workspace.schedules.clone() })
         })
         .collect()
 }
@@ -714,9 +711,10 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
         schedules: input.schedules.iter().map(schedule_from).collect(),
         ..Workspace::default()
     };
-    let path = create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
-    crate::scheduler::own_written(inner, &path, &schedule_ids(&workspace));
-    written(inner, &input.dir)
+    create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
+    let row = written(inner, &input.dir)?;
+    schedules_written(inner, &input.dir, &[], &workspace);
+    Ok(row)
 }
 
 fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow, RpcError> {
@@ -749,19 +747,27 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
     if let Some(context) = &input.context {
         workspace.context.clone_from(context);
     }
+    let before: Vec<String> = workspace.schedules.iter().map(|schedule| schedule.id.clone()).collect();
     if let Some(schedules) = &input.schedules {
         workspace.schedules = schedules.iter().map(schedule_from).collect();
     }
     workspace.validate().map_err(write_error)?;
     write_workspace(&path.join(MANIFEST_FILE), &workspace).map_err(write_error)?;
+    let row = written(inner, &id.key)?;
     if input.schedules.is_some() {
-        crate::scheduler::own_written(inner, &path, &schedule_ids(&workspace));
+        schedules_written(inner, &id.key, &before, &workspace);
     }
-    written(inner, &id.key)
+    Ok(row)
 }
 
-fn schedule_ids(workspace: &Workspace) -> Vec<String> {
-    workspace.schedules.iter().map(|s| s.id.clone()).collect()
+/// An op of this machine wrote the workspace's schedules: the ones it added run here, and the switches of the ones it removed go. The
+/// ones it kept keep their switches, or their lack of one.
+fn schedules_written(inner: &Arc<Inner>, key: &str, before: &[String], workspace: &Workspace) {
+    let kept: Vec<String> = workspace.schedules.iter().map(|schedule| Piece::Schedule { workspace: key, id: &schedule.id }.job()).collect();
+    let made: Vec<Piece> = workspace.schedules.iter().filter(|schedule| !before.contains(&schedule.id)).map(|schedule| Piece::Schedule { workspace: key, id: &schedule.id }).collect();
+    let prefix = format!("schedule:{key}#");
+    crate::plugins::forget_jobs(inner, |job| job.starts_with(&prefix) && !kept.iter().any(|k| k == job));
+    crate::plugins::made_here(inner, &made);
 }
 
 fn workspace_chats(inner: &Arc<Inner>, key: &str) -> Vec<sessions::Session> {
@@ -803,6 +809,8 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
         false
     };
     crate::scheduler::forget_workspace(inner, &id.key);
+    let prefix = format!("schedule:{}#", id.key);
+    crate::plugins::forget_jobs(inner, |job| job.starts_with(&prefix));
     forget_tags(inner, &id.key)?;
     reload(inner);
     Ok(WorkspaceDeleteOut { id: id.to_string(), machine: LOCAL.to_owned(), chats_deleted: u32::try_from(chats.len()).unwrap_or(u32::MAX), trashed })
@@ -943,7 +951,7 @@ mod tests {
         write_workspace(outside.path(), "gtm", "");
         let gtm = outside.path().join("gtm");
         let store = Store::load(root.path(), &External { paths: vec![gtm.clone()], rejected: Vec::new() });
-        let config = AgentWorkspacesConfig { external: BTreeMap::from([("gtm".to_owned(), ExternalOverride { command: Some("codex".into()), schedules: None })]), ..Default::default() };
+        let config = AgentWorkspacesConfig { external: BTreeMap::from([("gtm".to_owned(), ExternalOverride { command: Some("codex".into()) })]), ..Default::default() };
         let settings = Settings::from_config(&AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..config }, Path::new("/unused"), Vec::new());
 
         let all = rows(&store, &settings, None);

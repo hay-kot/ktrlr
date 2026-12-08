@@ -32,6 +32,7 @@ mod herdr_labels;
 mod inbox;
 mod inbox_migrate;
 mod item_tags;
+mod jobs;
 mod kv;
 mod logging;
 mod machines;
@@ -119,6 +120,7 @@ pub fn all_handlers(router: &mut Router) {
     pieces::piece_handlers(router);
     plugins::plugin_handlers(router);
     plugin_index::plugin_index_handlers(router);
+    jobs::job_handlers(router);
     plugin_secrets::handlers(router);
     cloud::handlers(router);
     rules_handlers(router);
@@ -331,6 +333,7 @@ impl Daemon {
         let mut runs = RunStore::open(&options.paths.data_home.join("runs.db"))?;
         run_service::fail_leftovers(&mut runs);
         agent_sessions::fail_leftovers(&mut sessions);
+        jobs::lift_legacy_switches(&options.paths.config_home, &options.paths.data_home);
         let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
         let initial = plugins::pin_default_collection(&options.paths.config_home, initial);
         if let Some(on_config) = &options.on_config {
@@ -361,7 +364,7 @@ impl Daemon {
             file_watch: file_watch::FileWatch::default(),
             drive_index: drive::Indexer::open(&options.paths.data_home.join("drive-index.db"))?,
             cloud_uploads: cloud_uploads::Uploads::open(&options.paths.data_home.join("cloud.db"))?,
-            scheduler: scheduler::Scheduler::new(&options.paths.data_home),
+            scheduler: scheduler::Scheduler::new(),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
@@ -407,6 +410,10 @@ impl Daemon {
         agent_workspaces::start(&inner);
         drive::start_indexer(&inner);
         drive::rewatch(&inner);
+        if inner.options.migrate_workflows {
+            inbox_migrate::run_at_start(&inner);
+        }
+        jobs::migrate_once(&inner);
         scheduler::start(&inner);
         inbox::start(&inner);
         actions::start(&inner);

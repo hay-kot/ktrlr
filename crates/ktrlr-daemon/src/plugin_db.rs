@@ -17,6 +17,10 @@ CREATE TABLE plugins (
   machine TEXT NOT NULL, collection_path TEXT NOT NULL, name TEXT NOT NULL, first_seen INTEGER NOT NULL,
   default_enabled INTEGER NOT NULL,
   PRIMARY KEY (machine, collection_path, name));
+", "
+CREATE TABLE plugin_meta (
+  machine TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+  PRIMARY KEY (machine, key));
 "];
 
 /// What one collection's index lists, as it read.
@@ -85,6 +89,24 @@ impl PluginDb {
         }
         tx.commit()?;
         Ok(defaults)
+    }
+
+    /// A value this machine keeps for itself, such as the mark of a migration that ran.
+    pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        match self.conn.query_row("SELECT value FROM plugin_meta WHERE machine = ? AND key = ?", params![LOCAL, key], |row| row.get(0)) {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Sets a meta value, or with `None` removes it.
+    pub fn set_meta(&self, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
+        match value {
+            Some(value) => self.conn.execute("INSERT INTO plugin_meta (machine, key, value) VALUES (?, ?, ?) ON CONFLICT (machine, key) DO UPDATE SET value = excluded.value", params![LOCAL, key, value]),
+            None => self.conn.execute("DELETE FROM plugin_meta WHERE machine = ? AND key = ?", params![LOCAL, key]),
+        }
+        .map(drop)
     }
 }
 

@@ -3381,8 +3381,24 @@ fn cancelling_the_run_during_setup_ends_the_setup_terminal() {
 // ---- schedules -------------------------------------------------------------------
 
 /// The `home` workspace with the given `schedules:` block.
+/// A daemon whose root workspace `home` has `schedules`, each switched on here (a hand-written workspace's schedules start off).
 fn schedule_harness(schedules: &str) -> Harness {
-    Harness::start_seeded(|paths, _| write_home(&paths.config_home.join("workspaces"), schedules))
+    Harness::start_seeded(|paths, _| {
+        write_home(&paths.config_home.join("workspaces"), schedules);
+        let ids: Vec<String> = schedules.lines().filter_map(|line| line.trim().strip_prefix("- id: ")).map(|id| format!("schedule:home#{id}")).collect();
+        switch_jobs(&paths.config_home, &ids.iter().map(|id| (id.as_str(), true)).collect::<Vec<_>>());
+    })
+}
+
+/// Sets job switches in `plugins.json` by hand, keeping the rest of the file.
+fn switch_jobs(config_home: &Path, jobs: &[(&str, bool)]) {
+    let path = config_home.join("plugins.json");
+    let mut file: Value = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| json!({}));
+    for (job, on) in jobs {
+        file["jobs"][*job] = json!(on);
+    }
+    std::fs::create_dir_all(config_home).unwrap();
+    std::fs::write(path, file.to_string()).unwrap();
 }
 
 fn write_home(root: &Path, schedules: &str) {
@@ -3469,10 +3485,11 @@ fn a_schedule_the_scheduler_first_sees_does_not_fire_for_times_before_it() {
     let h = schedule_harness("");
     let mut conn = h.conn();
     *h.clock.lock().unwrap() = at("2026-12-05T14:30:00");
+    switch_jobs(&h.paths.config_home, &[("schedule:home#hourly", true)]);
     write_home(&h.paths.config_home.join("workspaces"), "schedules:\n  - id: hourly\n    cron: \"0 * * * *\"\n    prompt: tick\n");
     let deadline = Instant::now() + TIMEOUT;
-    while conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the watcher never saw the schedule");
+    while !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().iter().any(|row| row["on"] == true) {
+        assert!(Instant::now() < deadline, "the watchers never saw the schedule and its switch");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(tick(&h, "2026-12-05T14:30:30"), 0, "14:00 passed before the schedule existed");
@@ -3531,24 +3548,20 @@ fn a_paused_or_disabled_schedule_does_not_fire_and_a_resume_makes_up_nothing() {
 }
 
 #[test]
-fn schedules_false_in_daemon_json_stops_firing_live_and_true_starts_it_again() {
+fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     settle(&h);
-    assert_eq!(schedule_row(&mut conn, "daily")["enabled_here"], true);
+    let row = schedule_row(&mut conn, "daily");
+    assert_eq!((row["job"].as_str(), row["on"].as_bool(), row["new"].as_bool(), row["stopped"].is_null()), (Some("schedule:home#daily"), Some(true), Some(false), true), "{row}");
 
-    let file = h.paths.config_home.join("daemon.json");
-    std::fs::write(&file, json!({"agent_workspaces": {"schedules": false}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
-    assert_eq!(schedule_row(&mut conn, "daily")["enabled_here"], false);
-    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "this machine does not run schedules");
+    let off = conn.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": false})).unwrap();
+    assert_eq!((off["machine"].as_str(), off["kind"].as_str(), off["on"].as_bool(), off["plugin"].as_str(), off["title"].as_str()), (Some("local"), Some("schedule"), Some(false), Some("scratch"), Some("Daily check in Home")), "{off}");
+    assert_eq!(schedule_row(&mut conn, "daily")["stopped"], "it is switched off on this machine");
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a schedule switched off does not fire");
     assert!(scheduled_chats(&mut conn).is_empty());
 
-    std::fs::write(&file, json!({"agent_workspaces": {"schedules": true}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
-    assert_eq!(schedule_row(&mut conn, "daily")["enabled_here"], true);
+    conn.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": true})).unwrap();
     assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the time that passed while it was off is not made up");
     assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1);
 
@@ -3556,155 +3569,185 @@ fn schedules_false_in_daemon_json_stops_firing_live_and_true_starts_it_again() {
     std::fs::create_dir_all(outside.join("gtm")).unwrap();
     std::fs::write(outside.join("gtm/agent-workspace.yaml"), format!("version: 6\nname: GTM\ncommand: {}\n{DAILY}", json!(CHAT_COMMAND))).unwrap();
     conn.call("plugin.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
-    std::fs::write(&file, json!({"agent_workspaces": {"external": {"gtm": {"schedules": false}}}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
-    let rows = conn.call("schedule.list", json!({})).unwrap();
-    let enabled: Vec<(bool, bool)> = rows["schedules"].as_array().unwrap().iter().map(|r| (r["workspace"].as_str().unwrap().ends_with("gtm"), r["enabled_here"].as_bool().unwrap())).collect();
-    assert!(enabled.contains(&(true, false)) && enabled.contains(&(false, true)), "an external override wins for its workspace only: {rows}");
+    let listed = conn.call("plugin_job.list", json!({})).unwrap();
+    let gtm = listed["jobs"].as_array().unwrap().iter().find(|j| j["job"].as_str().is_some_and(|id| id.contains("gtm#daily"))).unwrap_or_else(|| panic!("{listed}")).clone();
+    assert_eq!((gtm["plugin"].clone(), gtm["on"].as_bool(), gtm["new"].as_bool()), (json!("gtm"), Some(false), Some(true)), "an added folder's schedule belongs to its plugin and starts off: {gtm}");
+    conn.call("plugin_job.set", json!({"job": gtm["job"], "on": true})).unwrap();
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
+    assert_eq!(file["plugins"]["gtm"]["jobs"][gtm["job"].as_str().unwrap()], true, "{file}");
+    assert_eq!(schedule_row(&mut conn, "daily")["on"], true, "the root workspace's switch is its own");
+
+    assert_eq!(kind(&conn.call("plugin_job.set", json!({"job": "schedule:home#nope", "on": true})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("plugin_job.set", json!({"job": "daily", "on": true})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("plugin_job.list", json!({"machine": "box"})).unwrap_err()), "not_found", "box is no linked machine");
+}
+
+#[test]
+fn plugins_json_job_edits_apply_live() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    switch_jobs(&h.paths.config_home, &[("schedule:home#daily", false)]);
+    let deadline = Instant::now() + TIMEOUT;
+    while schedule_row(&mut conn, "daily")["on"] != false {
+        assert!(Instant::now() < deadline, "the hand edit never applied");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0);
 }
 
 fn shared_root_harness(first: &Harness) -> Harness {
     let root = first.paths.config_home.join("workspaces");
+    let workflows = first.paths.config_home.join("workflows");
     Harness::start_seeded(move |paths, _| {
         std::fs::create_dir_all(&paths.config_home).unwrap();
         std::fs::write(paths.config_home.join("daemon.json"), json!({"agent_workspaces": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+        // Like an iCloud folder that both machines use: one set of workflow files, each machine with its own switches.
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::os::unix::fs::symlink(&workflows, paths.config_home.join("workflows")).unwrap();
     })
 }
 
-#[test]
-fn two_daemons_on_one_root_never_both_fire_the_same_due_time() {
-    let first = schedule_harness(DAILY);
-    let second = shared_root_harness(&first);
-    let mut on_second = second.conn();
+fn wait_for_schedules(conn: &mut Conn, count: usize, what: &str) {
     let deadline = Instant::now() + TIMEOUT;
-    while on_second.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the second daemon never read the shared root");
+    while conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().len() < count {
+        assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
-    settle(&first);
-    settle(&second);
-
-    let claims = first.paths.config_home.join("workspaces/home/.ktrlr/claims");
-    std::fs::create_dir_all(&claims).unwrap();
-    let old = claims.join("daily@1");
-    std::fs::write(&old, "ancient\n").unwrap();
-    std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(40 * 24 * 3600)).unwrap();
-
-    assert_eq!(tick(&first, "2026-12-05T09:00:10"), 1);
-    assert_eq!(tick(&second, "2026-12-05T09:00:20"), 0, "the first daemon claimed 09:00");
-    assert!(scheduled_chats(&mut on_second).is_empty());
-    let claim = std::fs::read_to_string(claims.join("daily@1796461200")).unwrap();
-    let first_id = std::fs::read_to_string(first.paths.data_home.join("machine_id")).unwrap();
-    let second_id = std::fs::read_to_string(second.paths.data_home.join("machine_id")).unwrap();
-    assert_eq!(claim, first_id, "the claim names the daemon that fired");
-    assert_ne!(first_id, second_id);
-    assert!(!old.exists(), "a claim older than 30 days is pruned");
-
-    assert_eq!(tick(&second, "2026-12-06T09:00:10"), 0, "the first daemon owns the schedule");
-    assert_eq!(scheduled_chats(&mut first.conn()).len(), 1);
-    assert!(scheduled_chats(&mut on_second).is_empty());
 }
 
-fn owners(conn: &mut Conn) -> (Value, bool) {
-    let row = schedule_row(conn, "daily");
-    (row["owner"].clone(), row["owned_here"].as_bool().unwrap())
+fn job_row(conn: &mut Conn, job: &str) -> Value {
+    let listed = conn.call("plugin_job.list", json!({})).unwrap();
+    listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).unwrap_or_else(|| panic!("no job {job} in {listed}")).clone()
 }
 
+/// Two daemons on one shared root and one shared workflow folder: a schedule and a workflow run only where they are switched on, and
+/// one that reaches a machine by the shared folder is new and off there.
 #[test]
-fn a_schedule_fires_only_on_its_owner_and_schedule_own_moves_it() {
+fn on_a_shared_root_a_schedule_and_a_workflow_run_only_where_they_are_switched_on() {
     let first = schedule_harness(DAILY);
     let second = shared_root_harness(&first);
     let (mut on_first, mut on_second) = (first.conn(), second.conn());
-    let deadline = Instant::now() + TIMEOUT;
-    while on_second.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the second daemon never read the shared root");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_schedules(&mut on_second, 1, "the second daemon never read the shared root");
     settle(&first);
     settle(&second);
-    let host = owners(&mut on_first).0;
-    assert!(host.as_str().is_some_and(|h| !h.is_empty()), "the owner is shown by host name: {host}");
-    assert_eq!((owners(&mut on_first), owners(&mut on_second)), ((host.clone(), true), (host.clone(), false)), "the first daemon that saw the schedule owns it");
-    let owner_file = std::fs::read_to_string(first.paths.config_home.join("workspaces/home/.ktrlr/owners/daily")).unwrap();
-    assert_eq!(owner_file.lines().next(), Some(std::fs::read_to_string(first.paths.data_home.join("machine_id")).unwrap().trim()));
+    let synced = schedule_row(&mut on_second, "daily");
+    assert_eq!((synced["on"].as_bool(), synced["new"].as_bool(), synced["stopped"].as_str()), (Some(false), Some(true), Some("it is new on this machine and not switched on here")), "{synced}");
 
-    assert_eq!(tick(&second, "2026-12-05T09:00:10"), 0, "not the owner, though it ticks first");
+    assert_eq!(tick(&second, "2026-12-05T09:00:10"), 0, "off on the second machine, though it ticks first");
     assert_eq!(tick(&first, "2026-12-05T09:00:20"), 1);
     assert!(scheduled_chats(&mut on_second).is_empty());
-
-    let moved = on_second.call("schedule.own", schedule_ref("daily")).unwrap();
-    assert_eq!((moved["owned_here"].as_bool(), moved["owner"].is_string()), (Some(true), true), "{moved}");
-    assert_eq!((owners(&mut on_first).1, owners(&mut on_second).1), (false, true));
     let chat = scheduled_chats(&mut on_first)[0]["id"].clone();
     on_first.call("session.stop", json!({"session": chat})).unwrap();
 
-    assert_eq!(tick(&first, "2026-12-06T09:00:10"), 0, "the old owner stops");
+    on_second.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": true})).unwrap();
+    on_first.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": false})).unwrap();
+    assert_eq!(tick(&first, "2026-12-06T09:00:10"), 0, "switched off on the first machine");
     assert_eq!(tick(&second, "2026-12-06T09:00:20"), 1);
-    assert_eq!(scheduled_chats(&mut on_second).len(), 1);
-    assert_eq!(scheduled_chats(&mut on_first).len(), 1);
-    assert_eq!(kind(&on_second.call("schedule.own", schedule_ref("nope")).unwrap_err()), "not_found");
+    assert_eq!((scheduled_chats(&mut on_first).len(), scheduled_chats(&mut on_second).len()), (1, 1));
+    assert!(!first.paths.config_home.join("workspaces/home/.ktrlr").exists(), "nothing is written into the shared folder");
+
+    // A workflow made on the first machine runs there; in the second machine's view it arrived by the shared folder.
+    let made = on_first.call("workflow.create", json!({"title": "Sweep"})).unwrap();
+    let job = format!("workflow:{}", made["id"].as_str().unwrap().trim_start_matches("local/"));
+    assert_eq!(job_row(&mut on_first, &job)["on"], true, "made by an op of this machine");
+    let deadline = Instant::now() + TIMEOUT;
+    while on_second.call("plugin_job.list", json!({})).unwrap()["jobs"].as_array().unwrap().iter().all(|row| row["job"] != job.as_str()) {
+        assert!(Instant::now() < deadline, "the second daemon never read the shared workflow");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let there = job_row(&mut on_second, &job);
+    assert_eq!((there["on"].as_bool(), there["new"].as_bool(), there["kind"].as_str(), there["title"].as_str()), (Some(false), Some(true), Some("workflow"), Some("Sweep")), "{there}");
+    let listed = on_second.call("workflow.list", json!({})).unwrap();
+    let row = listed["workflows"].as_array().unwrap().iter().find(|w| w["job"] == job.as_str()).unwrap().clone();
+    assert_eq!(row["stopped"], "it is new on this machine and not switched on here", "{row}");
 }
 
 #[test]
-fn the_machine_that_adds_a_schedule_owns_it_and_show_sends_its_prompt() {
+fn the_machine_that_adds_a_schedule_runs_it_and_show_sends_its_prompt() {
     let first = schedule_harness(DAILY);
     let second = shared_root_harness(&first);
     let (mut on_first, mut on_second) = (first.conn(), second.conn());
-    let deadline = Instant::now() + TIMEOUT;
-    while on_second.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the second daemon never read the shared root");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_schedules(&mut on_second, 1, "the second daemon never read the shared root");
     settle(&first);
     let weekly = json!({"id": "weekly", "name": "Weekly", "cron": "0 16 * * 5", "prompt": "write the rollup"});
     // Disabled, so the tick below can only start the new schedule.
     let daily = json!({"id": "daily", "name": "Daily check", "cron": "0 9 * * *", "prompt": "do the thing", "disabled": true});
     on_second.call("workspace.update", json!({"workspace": HOME, "schedules": [daily, weekly]})).unwrap();
-    let owner = std::fs::read_to_string(first.paths.config_home.join("workspaces/home/.ktrlr/owners/weekly")).expect("the update wrote an owner file");
-    assert_eq!(owner.lines().next(), Some(std::fs::read_to_string(second.paths.data_home.join("machine_id")).unwrap().trim()), "the machine that added it owns it");
-    let daily_owner = std::fs::read_to_string(first.paths.config_home.join("workspaces/home/.ktrlr/owners/daily")).unwrap();
-    assert_eq!(daily_owner.lines().next(), Some(std::fs::read_to_string(first.paths.data_home.join("machine_id")).unwrap().trim()), "a schedule that had an owner keeps it");
+    assert_eq!(schedule_row(&mut on_second, "weekly")["on"], true, "the machine that added it runs it");
+    assert_eq!(schedule_row(&mut on_second, "daily")["new"], true, "an update leaves the switch of a schedule it did not add alone");
 
-    // The first daemon ticks first at the new schedule's first sight and at its due time, and still does not take it.
-    while on_first.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().len() < 2 {
-        assert!(Instant::now() < deadline, "the first daemon never read the update");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_schedules(&mut on_first, 2, "the first daemon never read the update");
     settle(&first);
-    assert_eq!(tick(&first, "2026-12-11T16:00:10"), 0);
-    assert!(!schedule_row(&mut on_first, "weekly")["owned_here"].as_bool().unwrap());
+    assert_eq!(tick(&first, "2026-12-11T16:00:10"), 0, "new on the first machine, so off there");
+    assert_eq!(schedule_row(&mut on_first, "weekly")["new"], true);
+    assert_eq!(schedule_row(&mut on_first, "daily")["on"], true, "a schedule switched on keeps its switch");
 
     let shown = on_first.call("workspace.show", json!({"workspace": HOME})).unwrap();
     let prompts: Vec<_> = shown["schedules"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_owned(), s["prompt"].as_str().unwrap().to_owned())).collect();
     assert_eq!(prompts, [("daily".to_owned(), "do the thing".to_owned()), ("weekly".to_owned(), "write the rollup".to_owned())]);
+
+    on_second.call("workspace.update", json!({"workspace": HOME, "schedules": [daily]})).unwrap();
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(second.paths.config_home.join("plugins.json")).unwrap()).unwrap();
+    assert!(!file.to_string().contains("weekly"), "an op that removes a schedule drops its switch: {file}");
 }
 
+/// A machine from before job switches: its owner files, its claim files and its `agent_workspaces.schedules` keys become switches at
+/// the first start, once. Owner files of other machines stay for those machines' own first start.
 #[test]
-fn a_schedule_without_an_owner_file_takes_one_and_does_not_fire_in_that_tick() {
-    let h = schedule_harness(DAILY);
+fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
+    let mine = "m-this-machine";
+    let schedules = format!("{DAILY}  - id: theirs\n    cron: \"0 9 * * *\"\n    prompt: hi\n  - id: unowned\n    cron: \"0 9 * * *\"\n    prompt: hi\n");
+    let outside = tempfile::tempdir().unwrap();
+    let gtm = outside.path().join("gtm");
+    let gtm_text = gtm.to_str().unwrap().to_owned();
+    let mut h = Harness::start_seeded(|paths, _| {
+        let root = paths.config_home.join("workspaces");
+        write_home(&root, &schedules);
+        let owners = root.join("home/.ktrlr/owners");
+        std::fs::create_dir_all(&owners).unwrap();
+        std::fs::create_dir_all(root.join("home/.ktrlr/claims")).unwrap();
+        std::fs::write(owners.join("daily"), format!("{mine}\nmac-a\n")).unwrap();
+        std::fs::write(owners.join("theirs"), "m-other\nmac-b\n").unwrap();
+        std::fs::write(root.join("home/.ktrlr/claims/daily@1"), format!("{mine}\n")).unwrap();
+        std::fs::create_dir_all(&gtm).unwrap();
+        std::fs::write(gtm.join("agent-workspace.yaml"), format!("version: 6\nname: GTM\ncommand: {}\n{DAILY}", json!(CHAT_COMMAND))).unwrap();
+        std::fs::create_dir_all(gtm.join(".ktrlr/owners")).unwrap();
+        std::fs::write(gtm.join(".ktrlr/owners/daily"), format!("{mine}\n")).unwrap();
+        std::fs::write(root.join("external-workspaces.yml"), format!("workspaces:\n  - {gtm_text}\n")).unwrap();
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        std::fs::write(paths.data_home.join("machine_id"), format!("{mine}\n")).unwrap();
+        std::fs::create_dir_all(paths.config_home.join("workflows")).unwrap();
+        std::fs::write(paths.config_home.join("workflows/sweep.yaml"), "name: Sweep\nnodes: []\n").unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agent_workspaces": {"external": {"gtm": {"schedules": false}}}}).to_string()).unwrap();
+    });
     let mut conn = h.conn();
-    settle(&h);
-    let file = h.paths.config_home.join("workspaces/home/.ktrlr/owners/daily");
-    // The daemon's own thread ticks by this clock when the folder changes; at the due time it must not fire either.
-    let resting = std::mem::replace(&mut *h.clock.lock().unwrap(), at("2026-12-05T09:00:10"));
-    // A thread tick that read the resting clock before the change can still be running. If it ran after the
-    // remove below, it would take the owner file at the resting time and leave 09:00 due for the test's tick.
-    // A tick of our own waits for it on the scheduler's turn lock.
-    assert_eq!(h.daemon.tick_schedules(&resting), 0);
-    std::fs::remove_file(&file).unwrap();
+    let on = |conn: &mut Conn, id: &str| {
+        let row = job_row(conn, &format!("schedule:home#{id}"));
+        (row["on"].as_bool().unwrap(), row["new"].as_bool().unwrap())
+    };
+    assert_eq!(on(&mut conn, "daily"), (true, false), "this machine's owner file: on here");
+    assert_eq!(on(&mut conn, "theirs"), (false, false), "another machine's: off here");
+    assert_eq!(on(&mut conn, "unowned"), (false, true), "no owner file: new, for the person to decide");
+    let gtm_job = job_row(&mut conn, &format!("schedule:{gtm_text}#daily"));
+    assert_eq!(gtm_job["on"], false, "the external override said this machine runs none of its schedules: {gtm_job}");
+    assert_eq!(job_row(&mut conn, "workflow:sweep")["on"], true, "every workflow in this machine's folder ran here");
 
-    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "the tick that writes the file does not fire");
-    assert!(scheduled_chats(&mut conn).is_empty());
-    assert!(owners(&mut conn).1, "the file is written");
-    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1, "it fires from the next due time");
+    let home = h.paths.config_home.join("workspaces/home/.ktrlr");
+    assert!(!home.join("owners/daily").exists() && home.join("owners/theirs").exists() && !home.join("claims").exists(), "only this machine's owner files and the claims go");
+    assert!(!gtm.join(".ktrlr").exists());
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("daemon.json")).unwrap()).unwrap();
+    assert_eq!(config["agent_workspaces"], json!({"external": {"gtm": {}}}), "the schedule keys left daemon.json");
 
-    std::fs::write(&file, "").unwrap();
-    assert_eq!(tick(&h, "2026-12-07T09:00:10"), 0, "an unreadable file is rewritten, and that tick does not fire");
-    assert!(owners(&mut conn).1);
+    // The move runs once: a switch the person changes after it stays.
+    conn.call("plugin_job.set", json!({"job": "schedule:home#theirs", "on": true})).unwrap();
+    drop(conn);
+    h.restart();
+    assert_eq!(job_row(&mut h.conn(), "schedule:home#theirs")["on"], true);
 }
 
 #[test]
-fn run_now_starts_the_chat_at_once_claims_the_minute_and_ignores_pause_and_an_active_chat() {
+fn run_now_starts_the_chat_at_once_once_a_minute_and_ignores_pause_and_an_active_chat() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
     settle(&h);
@@ -3716,7 +3759,6 @@ fn run_now_starts_the_chat_at_once_claims_the_minute_and_ignores_pause_and_an_ac
     assert_eq!((chat["kind"].as_str(), chat["state"].as_str(), chat["props"]["ktrlr.schedule"].as_str()), (Some("chat"), Some("active"), Some("daily")), "{chat}");
     let run = conn.call("run.show", json!({"run": started["run_id"]})).unwrap();
     assert_eq!((run["run"]["kind"].as_str(), run["run"]["links"]["session_id"].as_str()), (Some("chat.schedule"), Some(session.as_str())), "{run}");
-    assert!(std::fs::read_dir(h.paths.config_home.join("workspaces/home/.ktrlr/claims")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("daily@manual-")));
 
     let again = conn.call("schedule.run", schedule_ref("daily")).unwrap_err();
     assert_eq!(kind(&again), "conflict", "a double click starts one chat: {again}");
@@ -5303,7 +5345,9 @@ fn workflow_into(name: &str, query: &str, inbox: &str) -> String {
     )
 }
 
+/// Writes a workflow file by hand, switched on here first: a workflow that arrives without an op of this machine starts off.
 fn write_workflow(h: &Harness, id: &str, text: &str) {
+    switch_jobs(&h.paths.config_home, &[(&format!("workflow:{id}"), true)]);
     let folder = h.paths.config_home.join("workflows");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(format!("{id}.yaml")), text).unwrap();
@@ -5377,7 +5421,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let workflows = conn.call("workflow.list", json!({})).unwrap();
     assert_eq!(
         workflows["workflows"],
-        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "tags": []}])
+        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "job": "workflow:work", "on": true, "new": false, "tags": []}])
     );
     let source = &workflows["sources"][0];
     assert_eq!(
@@ -6486,7 +6530,7 @@ fn workflow_create_makes_an_empty_workflow_with_a_generated_id() {
     );
     wait_until("the workflow to list", || {
         conn.call("workflow.list", json!({})).unwrap()["workflows"]
-            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null, "tags": []}])
+            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null, "job": format!("workflow:{bare}"), "on": true, "new": false, "tags": []}])
     });
     assert_eq!(
         kind(

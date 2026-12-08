@@ -201,7 +201,7 @@ pub(crate) fn plugin_row(machine: &str, row: &mut Value) {
 /// What a plugin op answered: a row, a list of rows, or a removal, each naming its machine.
 fn plugin_reply(machine: &str, reply: &mut Value) {
     plugin_row(machine, reply);
-    for key in ["plugins", "collections"] {
+    for key in ["plugins", "collections", "jobs"] {
         if let Some(Value::Array(rows)) = reply.get_mut(key) {
             rows.iter_mut().for_each(|row| plugin_row(machine, row));
         }
@@ -250,7 +250,7 @@ pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
 /// What a schedule op answered: a row, a list of rows, or the chat and run a run now started.
 fn schedule_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "schedule.pause" | "schedule.resume" | "schedule.own" => schedule_row(machine, reply),
+        "schedule.pause" | "schedule.resume" => schedule_row(machine, reply),
         "schedule.list" => {
             if let Some(Value::Array(rows)) = reply.get_mut("schedules") {
                 rows.iter_mut().for_each(|row| schedule_row(machine, row));
@@ -568,7 +568,6 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "run.retry",
     "run.show",
     "schedule.list",
-    "schedule.own",
     "schedule.pause",
     "schedule.resume",
     "schedule.run",
@@ -613,7 +612,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if method.starts_with("plugin.") || method.starts_with("plugin_collection.") || method.starts_with("plugin_secret.") {
+    } else if method.starts_with("plugin.") || method.starts_with("plugin_collection.") || method.starts_with("plugin_job.") || method.starts_with("plugin_secret.") {
         plugin_reply(machine, reply);
     } else if matches!(method, "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.list" | "file.watch" | "piece.rename") {
         if let Some(slot) = reply.get_mut("machine") {

@@ -58,7 +58,7 @@ use crate::plugins::{self, Piece};
 use crate::{Ctx, Inner, Router, State, lock};
 
 pub(crate) const DIR: &str = "workflows";
-const WORKFLOW_EXTENSION: &str = "yaml";
+pub(crate) const WORKFLOW_EXTENSION: &str = "yaml";
 /// Editors save in several steps; one reload after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 /// The poller looks again at least this often, so it notices a stop, and the workflow folder appearing, without a wake.
@@ -224,6 +224,11 @@ pub(crate) struct Runtime {
     watch: Mutex<Option<Watch>>,
     /// One reload at a time: the watcher and the poller both reload, and two that read the same edit would apply it twice.
     reloading: Mutex<()>,
+}
+
+/// Every workflow in force, as `(id, title)`.
+pub(crate) fn workflow_titles(state: &State) -> Vec<(String, String)> {
+    state.inbox.workflows.values().map(|workflow| (workflow.id.clone(), workflow.name.clone())).collect()
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -986,13 +991,20 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
     let mut workflows: Vec<WorkflowRow> = inbox
         .workflows
         .values()
-        .map(|workflow| WorkflowRow {
-            id: workflow.id.clone(),
-            machine: LOCAL.to_owned(),
-            title: workflow.name.clone(),
-            error: inbox.errors.get(&workflow.id).cloned(),
-            stopped: plugins::stopped(inner, Piece::Workflow(&workflow.id)),
-            tags: tags_of(&workflow.id),
+        .map(|workflow| {
+            let piece = Piece::Workflow(&workflow.id);
+            let job = plugins::job_state(inner, piece);
+            WorkflowRow {
+                id: workflow.id.clone(),
+                machine: LOCAL.to_owned(),
+                title: workflow.name.clone(),
+                error: inbox.errors.get(&workflow.id).cloned(),
+                job: piece.job(),
+                on: job.on,
+                new: job.new,
+                stopped: job.stopped(),
+                tags: tags_of(&workflow.id),
+            }
         })
         .collect();
     // A file that never read has no workflow; it still shows with its error.
@@ -1006,6 +1018,9 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
                 machine: LOCAL.to_owned(),
                 title: id.clone(),
                 error: Some(error.clone()),
+                job: Piece::Workflow(id).job(),
+                on: false,
+                new: false,
                 stopped: None,
                 tags: tags_of(id),
             }),
@@ -1097,6 +1112,7 @@ fn workflow_create(
     })?;
     drop(file);
     reload(inner);
+    plugins::made_here(inner, &[Piece::Workflow(&id)]);
     Ok(WorkflowCreateOut {
         id,
         machine: LOCAL.to_owned(),
@@ -1123,6 +1139,8 @@ fn workflow_delete(
         }
     }
     reload(inner);
+    let job = Piece::Workflow(id).job();
+    plugins::forget_jobs(inner, |switched| switched == job);
     {
         let mut state = inner.state();
         state
@@ -1325,6 +1343,9 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
             )
         })?;
     reload(inner);
+    if created {
+        plugins::made_here(inner, &[Piece::Workflow(id)]);
+    }
     Ok(WorkflowPutOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
@@ -1627,9 +1648,6 @@ fn due(state: &mut State, runs: &dyn Fn(&str) -> bool) -> (Vec<Job>, Duration) {
 
 /// Starts the poller. It ends with the daemon.
 pub(crate) fn start(inner: &Arc<Inner>) {
-    if inner.options.migrate_workflows {
-        crate::inbox_migrate::run_at_start(inner);
-    }
     // The workflows are in force before the first call, so a client that connects at once lists them.
     follow_folder(inner);
 

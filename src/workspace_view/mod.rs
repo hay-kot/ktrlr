@@ -21,6 +21,13 @@ use serde_json::{Value, json};
 
 /// The params key of an idempotent write (the daemon's `op_ids::KEY`).
 const KEY_PARAM: &str = "op_id";
+/// The op behind Run here and Stop here.
+const SWITCH_OP: &str = "plugin_job.set";
+
+/// The machine of a workspace id (`<machine>/workspace/<key>`).
+fn machine_of(workspace: &str) -> &str {
+    workspace.split('/').next().unwrap_or(workspace)
+}
 
 pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule, ScheduleSpec};
 
@@ -351,21 +358,26 @@ impl WorkspaceView {
         !schedule.disabled && !self.schedules_acting.contains(&schedule.id)
     }
 
-    /// Run here moves a schedule to the machine that serves this workspace. The manifest's disabled flag does not matter: the owner is who would fire it once enabled.
-    fn schedule_ownable(&self, schedule: &Schedule) -> bool {
-        !schedule.owned_here && !self.schedules_acting.contains(&schedule.id)
+    /// Run here and Stop here flip the schedule's switch on the workspace's machine. The manifest's disabled flag does not matter: the
+    /// switch says where it would fire once enabled.
+    fn schedule_switchable(&self, schedule: &Schedule) -> bool {
+        !schedule.job.is_empty() && !self.schedules_acting.contains(&schedule.id)
     }
 
     fn schedule_action(&mut self, op: &'static str, schedule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Some(schedule)) = (self.id.clone(), self.schedules.iter().find(|s| s.id == schedule_id).cloned()) else { return };
-        let allowed = if op == "schedule.own" { self.schedule_ownable(&schedule) } else { self.schedule_actionable(&schedule) };
+        let allowed = if op == SWITCH_OP { self.schedule_switchable(&schedule) } else { self.schedule_actionable(&schedule) };
         if !allowed {
             return;
         }
         self.schedules_acting.insert(schedule.id.clone());
         self.failure = None;
         cx.notify();
-        let input = json!({ "workspace": workspace, "schedule": schedule.id });
+        let input = if op == SWITCH_OP {
+            json!({ "machine": machine_of(&workspace), "job": schedule.job, "on": !schedule.on })
+        } else {
+            json!({ "workspace": workspace, "schedule": schedule.id })
+        };
         let mut sent = input.clone();
         if let Some((_, _, key)) = self.schedule_unanswered.as_ref().filter(|(same_op, same, _)| same_op == op && *same == input) {
             sent[KEY_PARAM] = json!(key);
@@ -385,7 +397,9 @@ impl WorkspaceView {
         let actionable = self.schedule_actionable(schedule);
         let state = if schedule.disabled {
             Some(strings::STATE_DISABLED)
-        } else if !schedule.enabled_here {
+        } else if !schedule.on && schedule.new {
+            Some(strings::STATE_NEW_OFF)
+        } else if !schedule.on {
             Some(strings::STATE_OFF_HERE)
         } else if schedule.paused {
             Some(strings::STATE_PAUSED)
@@ -401,9 +415,10 @@ impl WorkspaceView {
             },
         };
         let (pause_op, pause_label) = if schedule.paused { ("schedule.resume", strings::RESUME) } else { ("schedule.pause", strings::PAUSE) };
-        let (pause_id, run_id, own_id) = (schedule.id.clone(), schedule.id.clone(), schedule.id.clone());
-        let owner = strings::runs_on(schedule.owner.as_deref(), schedule.owned_here);
-        let ownable = self.schedule_ownable(schedule);
+        let (pause_id, run_id, switch_id) = (schedule.id.clone(), schedule.id.clone(), schedule.id.clone());
+        let owner = strings::runs_on(machine_of(&schedule.workspace), schedule.stopped.as_deref());
+        let switchable = self.schedule_switchable(schedule);
+        let switch_label = if schedule.on { strings::STOP_HERE } else { strings::RUN_HERE };
         let dim = |text: String| div().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text);
         div()
             .flex()
@@ -435,7 +450,8 @@ impl WorkspaceView {
             )
             // Pause and Resume differ in width: a fixed slot keeps Run now in place when the label flips.
             .child(div().flex().flex_none().w(z(104.0)).child(Button::new(("ws-schedule-pause", index), pause_label, ButtonKind::Secondary).grow().disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action(pause_op, &pause_id, window, cx)))))
-            .child(Button::new(("ws-schedule-own", index), strings::RUN_HERE, ButtonKind::Secondary).disabled(!ownable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.own", &own_id, window, cx))))
+            // Run here and Stop here differ in width: a fixed slot keeps Run now in place when the label flips.
+            .child(div().flex().flex_none().w(z(96.0)).child(Button::new(("ws-schedule-switch", index), switch_label, ButtonKind::Secondary).grow().disabled(!switchable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action(SWITCH_OP, &switch_id, window, cx)))))
             .child(Button::new(("ws-schedule-run", index), strings::RUN_NOW, ButtonKind::Secondary).disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.run", &run_id, window, cx))))
     }
 
@@ -1202,7 +1218,8 @@ mod tests {
     }
 
     fn schedule(workspace: &str, id: &str, name: &str) -> Schedule {
-        Schedule { workspace: workspace.into(), id: id.into(), name: name.into(), cron: "0 3 * * *".into(), paused: false, disabled: false, enabled_here: true, owner: Some("studio".into()), owned_here: true, next: None, last: None }
+        let key = workspace.rsplit('/').next().unwrap_or_default();
+        Schedule { workspace: workspace.into(), id: id.into(), name: name.into(), cron: "0 3 * * *".into(), paused: false, disabled: false, job: format!("schedule:{key}#{id}"), on: true, new: false, stopped: None, next: None, last: None }
     }
 
     impl Backend for Fake {
@@ -1243,7 +1260,8 @@ mod tests {
         }
         fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure> {
             let field = |name: &str| input[name].as_str().unwrap_or_default().to_owned();
-            self.actions.lock().unwrap().push((op.into(), field("workspace"), field("schedule")));
+            let target = if op == "plugin_job.set" { (field("machine"), format!("{}={}", field("job"), input["on"])) } else { (field("workspace"), field("schedule")) };
+            self.actions.lock().unwrap().push((op.into(), target.0, target.1));
             self.action_keys.lock().unwrap().push(input[super::KEY_PARAM].as_str().map(str::to_owned));
             let mut lost = self.unanswered_actions.lock().unwrap();
             if *lost > 0 {
@@ -1493,27 +1511,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn run_here_owns_a_schedule_another_machine_runs_and_is_off_for_one_this_machine_runs(cx: &mut TestAppContext) {
-        let mut theirs = schedule("box/workspace/ops", "theirs", "Theirs");
-        (theirs.owner, theirs.owned_here) = (Some("laptop".into()), false);
-        let mut unowned = schedule("box/workspace/ops", "free", "Free");
-        (unowned.owner, unowned.owned_here) = (None, false);
-        let backend = Fake { schedules: vec![schedule("box/workspace/ops", "mine", "Mine"), theirs, unowned], ..Fake::default() };
+    fn run_here_and_stop_here_flip_the_schedules_switch_on_the_workspaces_machine(cx: &mut TestAppContext) {
+        let mut fresh = schedule("box/workspace/ops", "fresh", "Fresh");
+        (fresh.on, fresh.new, fresh.stopped) = (false, true, Some("it is new on this machine and not switched on here".into()));
+        let backend = Fake { schedules: vec![fresh, schedule("box/workspace/ops", "mine", "Mine")], ..Fake::default() };
         let (actions, listed) = (backend.actions.clone(), backend.listed.clone());
         let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
-        let rows = cx.read(|cx| view.read(cx).schedules.iter().map(|s| (s.id.clone(), super::strings::runs_on(s.owner.as_deref(), s.owned_here), view.read(cx).schedule_ownable(s))).collect::<Vec<_>>());
+        let rows = cx.read(|cx| view.read(cx).schedules.iter().map(|s| (s.id.clone(), super::strings::runs_on(super::machine_of(&s.workspace), s.stopped.as_deref()))).collect::<Vec<_>>());
         assert_eq!(rows, [
-            ("free".to_owned(), "No owner yet".to_owned(), true),
-            ("mine".to_owned(), "Runs on studio (this machine)".to_owned(), false),
-            ("theirs".to_owned(), "Runs on laptop".to_owned(), true),
+            ("fresh".to_owned(), "Not on box: it is new on this machine and not switched on here".to_owned()),
+            ("mine".to_owned(), "Runs on box".to_owned()),
         ]);
-        view.update_in(cx, |v, window, cx| {
-            v.schedule_action("schedule.own", "mine", window, cx);
-            v.schedule_action("schedule.own", "theirs", window, cx);
-        });
+        assert_eq!(super::strings::runs_on("local", None), "Runs on this computer");
+        view.update_in(cx, |v, window, cx| v.schedule_action(super::SWITCH_OP, "fresh", window, cx));
         cx.run_until_parked();
-        assert_eq!(*actions.lock().unwrap(), [("schedule.own".to_owned(), "box/workspace/ops".to_owned(), "theirs".to_owned())]);
-        assert_eq!(listed.lock().unwrap().len(), 2, "the list reloads after the op");
+        view.update_in(cx, |v, window, cx| v.schedule_action(super::SWITCH_OP, "mine", window, cx));
+        cx.run_until_parked();
+        assert_eq!(*actions.lock().unwrap(), [
+            ("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#fresh=true".to_owned()),
+            ("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#mine=false".to_owned()),
+        ]);
+        assert_eq!(listed.lock().unwrap().len(), 3, "the list reloads after each switch");
     }
 
     #[gpui::test]

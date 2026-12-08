@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ktrlr_ops::agent::plugins::{CollectionListIn, PluginListIn};
+use ktrlr_ops::agent::plugins::{CollectionListIn, JobListIn, PluginListIn};
 use ktrlr_ops::core::machines::LOCAL;
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "plugin.list" => list(inner, caller, params),
         "plugin_collection.list" => collection_list(inner, caller, params),
+        "plugin_job.list" => job_list(inner, caller, params),
         // A forwarded call carries no caller on the other machine, so the refusal for an agent is made here, whichever machine it names.
         "plugin_collection.add" | "plugin_collection.remove" | "plugin.add" | "plugin.new" => match crate::plugins::refuse_agent(caller) {
             Ok(()) => by_machine(inner, method, params),
@@ -40,4 +41,13 @@ fn collection_list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -
     let keep = |_: &Value| true;
     let how = Merge { method: "plugin_collection.list", key: "collections", qualify_row: qualify::plugin_row, cached: |_, _| None, keep: &keep };
     Routed::Done(merged(inner, caller, input.machine.as_deref(), &local_params, &local_params, &how).map(|(collections, machines)| json!({ "collections": collections, "machines": machines })))
+}
+
+fn job_list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<JobListIn>(params.clone()) else { return Routed::Here(params) };
+    let mut local_params = params;
+    local_params["machine"] = json!(LOCAL);
+    let keep = |_: &Value| true;
+    let how = Merge { method: "plugin_job.list", key: "jobs", qualify_row: qualify::plugin_row, cached: |_, _| None, keep: &keep };
+    Routed::Done(merged(inner, caller, input.machine.as_deref(), &local_params, &local_params, &how).map(|(jobs, machines)| json!({ "jobs": jobs, "machines": machines })))
 }

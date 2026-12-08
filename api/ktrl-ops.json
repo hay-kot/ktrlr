@@ -20461,6 +20461,315 @@
     },
     {
       "effect": "read",
+      "guidance": "A job is one whole workflow or one workspace schedule. Each machine has its own switch per job (plugins.json), so a job in a folder that two machines share runs only where it is on. on is the switch; new marks a job that appeared by a sync or a hand edit and was never switched there, which starts off; stopped says why a job that is on starts nothing (its plugin is disabled there). The list merges every linked machine: the rows of one job id on several machines say where it runs, and a job that is off on every machine runs nowhere. Machines that are not linked cannot see each other, so that covers linked machines only. machine and plugin narrow the list.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's jobs: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plugin": {
+            "description": "Only this plugin's jobs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "JobListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_job.list",
+      "output_schema": {
+        "$defs": {
+          "JobKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A whole workflow: its sources, notifies and chat starts go together.",
+                "type": "string"
+              },
+              {
+                "const": "schedule",
+                "description": "One schedule of an agent workspace.",
+                "type": "string"
+              }
+            ]
+          },
+          "JobRow": {
+            "description": "One job on one machine: a workflow or a workspace schedule, with that machine's switch for it.",
+            "properties": {
+              "job": {
+                "description": "The job's id on its machine: `workflow:<id>` or `schedule:<workspace key>#<schedule id>`. The same job on two machines that share\nits folder has the same id on both.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/JobKind"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "new": {
+                "description": "The job appeared on the machine by a sync or a hand edit, not through an op of that machine, and nobody has switched it yet. It\nstarts off.",
+                "type": "boolean"
+              },
+              "on": {
+                "description": "The machine's switch for the job: whether it runs there.",
+                "type": "boolean"
+              },
+              "plugin": {
+                "default": null,
+                "description": "The plugin that owns the job. None for a job that belongs to no plugin yet (a schedule of an external workspace).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stopped": {
+                "description": "Why the job starts nothing on the machine although it is switched on: its plugin is disabled there. Absent when it runs.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "The workflow's or the schedule's name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "job",
+              "kind",
+              "title",
+              "on",
+              "new"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "jobs": {
+            "description": "Local jobs first, then each linked machine's, each sorted by plugin and job.",
+            "items": {
+              "$ref": "#/$defs/JobRow"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "title": "JobListOut",
+        "type": "object"
+      },
+      "summary": "List the jobs (workflows and workspace schedules) of every machine with each machine's switch",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes the job's switch in the machine's plugins.json and answers the job's row. The switch is per machine: another machine that shares the job's folder keeps its own, so switching a schedule on here does not stop it elsewhere. Switching off stops new runs; a chat already running finishes. Fails with kind not_found for a job the machine does not have.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "job": {
+            "description": "The job's id, as plugin_job.list shows it: `workflow:<id>` or `schedule:<workspace key>#<schedule id>`.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose switch changes. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "on": {
+            "description": "true runs the job on the machine, false stops it there.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job",
+          "on"
+        ],
+        "title": "JobSetIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin_job.set",
+      "output_schema": {
+        "$defs": {
+          "JobKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A whole workflow: its sources, notifies and chat starts go together.",
+                "type": "string"
+              },
+              {
+                "const": "schedule",
+                "description": "One schedule of an agent workspace.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One job on one machine: a workflow or a workspace schedule, with that machine's switch for it.",
+        "properties": {
+          "job": {
+            "description": "The job's id on its machine: `workflow:<id>` or `schedule:<workspace key>#<schedule id>`. The same job on two machines that share\nits folder has the same id on both.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/JobKind"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "new": {
+            "description": "The job appeared on the machine by a sync or a hand edit, not through an op of that machine, and nobody has switched it yet. It\nstarts off.",
+            "type": "boolean"
+          },
+          "on": {
+            "description": "The machine's switch for the job: whether it runs there.",
+            "type": "boolean"
+          },
+          "plugin": {
+            "default": null,
+            "description": "The plugin that owns the job. None for a job that belongs to no plugin yet (a schedule of an external workspace).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stopped": {
+            "description": "Why the job starts nothing on the machine although it is switched on: its plugin is disabled there. Absent when it runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "The workflow's or the schedule's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "job",
+          "kind",
+          "title",
+          "on",
+          "new"
+        ],
+        "title": "JobRow",
+        "type": "object"
+      },
+      "summary": "Switch a job on or off for a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
       "guidance": "Answers the keys that have a value, per plugin and machine, never the values. The list merges every linked machine; machine narrows it to one.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -30307,7 +30616,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with every schedule of the workspaces of each machine, merged across the linked machines. next holds the next three times the schedule comes due on that machine, last the newest fire its scheduler tried. enabled_here is false when the machine's agent_workspaces.schedules switch (or the workspace's override) is off: the schedule then never fires there. A schedule fires on one machine only, its owner, even when several machines share the workspace folder. owner is the owner's host name (absent until a machine has taken the schedule), owned_here says whether the answering machine is the owner.",
+      "guidance": "Answer with every schedule of the workspaces of each machine, merged across the linked machines. next holds the next three times the schedule comes due on that machine, last the newest fire its scheduler tried. Each machine has its own switch per schedule (on, set with plugin_job.set), so a workspace folder that several machines share fires each schedule only where it is on. new marks a schedule that appeared by a sync or a hand edit and is off until someone switches it on; stopped says why it does not fire.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -30456,11 +30765,11 @@
               "disabled": {
                 "type": "boolean"
               },
-              "enabled_here": {
-                "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
-                "type": "boolean"
-              },
               "id": {
+                "type": "string"
+              },
+              "job": {
+                "description": "The schedule's job id: `schedule:<workspace key>#<schedule id>`, as plugin_job.list and plugin_job.set name it.",
                 "type": "string"
               },
               "last": {
@@ -30479,6 +30788,11 @@
               "name": {
                 "type": "string"
               },
+              "new": {
+                "default": false,
+                "description": "The schedule appeared on this machine by a sync or a hand edit and was never switched here, so it is off.",
+                "type": "boolean"
+              },
               "next": {
                 "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
                 "items": {
@@ -30486,28 +30800,20 @@
                 },
                 "type": "array"
               },
+              "on": {
+                "description": "This machine's switch for the schedule (plugin_job.set). A schedule fires only on the machines where it is on.",
+                "type": "boolean"
+              },
               "on_missed": {
                 "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
                 "type": "string"
-              },
-              "owned_here": {
-                "default": false,
-                "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
-                "type": "boolean"
-              },
-              "owner": {
-                "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
-                "type": [
-                  "string",
-                  "null"
-                ]
               },
               "paused": {
                 "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
                 "type": "boolean"
               },
               "stopped": {
-                "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+                "description": "Why it does not fire on this machine although it is not paused or disabled: it is switched off here, or its plugin is disabled here. Absent when it can fire.",
                 "type": [
                   "string",
                   "null"
@@ -30535,7 +30841,8 @@
               "paused",
               "disabled",
               "on_missed",
-              "enabled_here",
+              "job",
+              "on",
               "next"
             ],
             "type": "object"
@@ -30569,171 +30876,6 @@
         "type": "object"
       },
       "summary": "List the schedules of agent workspaces with their next times and last fire",
-      "toolset": "workspaces"
-    },
-    {
-      "effect": "write",
-      "guidance": "A schedule fires only on its owner. The first machine that sees a schedule takes it; this op moves the schedule to the machine that serves the workspace id, and the old owner stops firing it. Machines that share a workspace folder learn the new owner when the folder syncs, so the change can take a short while to reach them. Owning a schedule that this machine already owns changes nothing. The owner does not fire while the machine's agent_workspaces.schedules switch is off. Answer with the schedule as schedule.list shows it. Fails with kind not_found for a schedule the manifest does not have.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "schedule": {
-            "description": "The schedule's id in the workspace's manifest.",
-            "type": "string"
-          },
-          "workspace": {
-            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "workspace",
-          "schedule"
-        ],
-        "title": "ScheduleRef",
-        "type": "object"
-      },
-      "layer": "agent",
-      "name": "schedule.own",
-      "output_schema": {
-        "$defs": {
-          "ScheduleLast": {
-            "properties": {
-              "at": {
-                "$ref": "#/$defs/Timestamp",
-                "description": "When the newest fire was tried."
-              },
-              "error": {
-                "description": "Why a fire failed.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "run_id": {
-                "description": "The `chat.schedule` run of the fire.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "session": {
-                "description": "The chat the fire started, as the machine names it.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "status": {
-                "description": "`running` while the chat it started is active, `ended` after, `failed` when the fire could not start a chat.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "at",
-              "status"
-            ],
-            "type": "object"
-          },
-          "Timestamp": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "cron": {
-            "type": "string"
-          },
-          "disabled": {
-            "type": "boolean"
-          },
-          "enabled_here": {
-            "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
-            "type": "boolean"
-          },
-          "id": {
-            "type": "string"
-          },
-          "last": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ScheduleLast"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "machine": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "next": {
-            "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
-            "items": {
-              "$ref": "#/$defs/Timestamp"
-            },
-            "type": "array"
-          },
-          "on_missed": {
-            "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
-            "type": "string"
-          },
-          "owned_here": {
-            "default": false,
-            "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
-            "type": "boolean"
-          },
-          "owner": {
-            "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "paused": {
-            "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
-            "type": "boolean"
-          },
-          "stopped": {
-            "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tags": {
-            "default": [],
-            "description": "Its own tags (tag.edit kind schedule). On a Code page its workspace's tags apply to it too.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "workspace": {
-            "description": "The workspace's id: `<machine>/workspace/<key>`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "workspace",
-          "machine",
-          "id",
-          "name",
-          "cron",
-          "paused",
-          "disabled",
-          "on_missed",
-          "enabled_here",
-          "next"
-        ],
-        "title": "ScheduleListRow",
-        "type": "object"
-      },
-      "summary": "Make the machine that holds the workspace the owner of a schedule",
       "toolset": "workspaces"
     },
     {
@@ -30813,11 +30955,11 @@
           "disabled": {
             "type": "boolean"
           },
-          "enabled_here": {
-            "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
-            "type": "boolean"
-          },
           "id": {
+            "type": "string"
+          },
+          "job": {
+            "description": "The schedule's job id: `schedule:<workspace key>#<schedule id>`, as plugin_job.list and plugin_job.set name it.",
             "type": "string"
           },
           "last": {
@@ -30836,6 +30978,11 @@
           "name": {
             "type": "string"
           },
+          "new": {
+            "default": false,
+            "description": "The schedule appeared on this machine by a sync or a hand edit and was never switched here, so it is off.",
+            "type": "boolean"
+          },
           "next": {
             "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
             "items": {
@@ -30843,28 +30990,20 @@
             },
             "type": "array"
           },
+          "on": {
+            "description": "This machine's switch for the schedule (plugin_job.set). A schedule fires only on the machines where it is on.",
+            "type": "boolean"
+          },
           "on_missed": {
             "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
             "type": "string"
-          },
-          "owned_here": {
-            "default": false,
-            "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
-            "type": "boolean"
-          },
-          "owner": {
-            "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "paused": {
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
             "type": "boolean"
           },
           "stopped": {
-            "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+            "description": "Why it does not fire on this machine although it is not paused or disabled: it is switched off here, or its plugin is disabled here. Absent when it can fire.",
             "type": [
               "string",
               "null"
@@ -30892,7 +31031,8 @@
           "paused",
           "disabled",
           "on_missed",
-          "enabled_here",
+          "job",
+          "on",
           "next"
         ],
         "title": "ScheduleListRow",
@@ -30978,11 +31118,11 @@
           "disabled": {
             "type": "boolean"
           },
-          "enabled_here": {
-            "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
-            "type": "boolean"
-          },
           "id": {
+            "type": "string"
+          },
+          "job": {
+            "description": "The schedule's job id: `schedule:<workspace key>#<schedule id>`, as plugin_job.list and plugin_job.set name it.",
             "type": "string"
           },
           "last": {
@@ -31001,6 +31141,11 @@
           "name": {
             "type": "string"
           },
+          "new": {
+            "default": false,
+            "description": "The schedule appeared on this machine by a sync or a hand edit and was never switched here, so it is off.",
+            "type": "boolean"
+          },
           "next": {
             "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
             "items": {
@@ -31008,28 +31153,20 @@
             },
             "type": "array"
           },
+          "on": {
+            "description": "This machine's switch for the schedule (plugin_job.set). A schedule fires only on the machines where it is on.",
+            "type": "boolean"
+          },
           "on_missed": {
             "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
             "type": "string"
-          },
-          "owned_here": {
-            "default": false,
-            "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
-            "type": "boolean"
-          },
-          "owner": {
-            "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "paused": {
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
             "type": "boolean"
           },
           "stopped": {
-            "description": "Why it does not fire on this machine although it is not paused or disabled: its plugin is disabled here. Absent when it can fire.",
+            "description": "Why it does not fire on this machine although it is not paused or disabled: it is switched off here, or its plugin is disabled here. Absent when it can fire.",
             "type": [
               "string",
               "null"
@@ -31057,7 +31194,8 @@
           "paused",
           "disabled",
           "on_missed",
-          "enabled_here",
+          "job",
+          "on",
           "next"
         ],
         "title": "ScheduleListRow",
@@ -40583,11 +40721,26 @@
                 "description": "`<machine>/<id>`: `local/wf-3k9x0abq`, `box/wf-3k9x0abq`.",
                 "type": "string"
               },
+              "job": {
+                "default": "",
+                "description": "The workflow's job id, `workflow:<id>`, as plugin_job.list and plugin_job.set name it.",
+                "type": "string"
+              },
               "machine": {
                 "type": "string"
               },
+              "new": {
+                "default": false,
+                "description": "The workflow appeared by a sync or a hand edit and was never switched on this machine, so it is off.",
+                "type": "boolean"
+              },
+              "on": {
+                "default": false,
+                "description": "This machine's switch for the workflow (plugin_job.set). A workflow polls and starts things only where it is on.",
+                "type": "boolean"
+              },
               "stopped": {
-                "description": "Why the workflow starts nothing on its machine although its file is fine: its plugin is disabled there. Absent when it runs.",
+                "description": "Why the workflow starts nothing on its machine although its file is fine: it is switched off there, or its plugin is disabled there. Absent when it runs.",
                 "type": [
                   "string",
                   "null"

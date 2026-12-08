@@ -333,8 +333,7 @@ fn plugins_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_switches() {
     wait_for("the hand edit to apply", || row(&mut conn, "lab", "a")["enabled"] == false);
 
     std::fs::write(h.config_file("plugins.json"), r#"{"plugins": {"a": {"enabled": "maybe"}}}"#).unwrap();
-    wait_for("plugins.error", || h.config_file("plugins.error").is_file());
-    assert!(std::fs::read_to_string(h.config_file("plugins.error")).unwrap().contains("plugins.json"));
+    wait_for("plugins.error to name the file", || std::fs::read_to_string(h.config_file("plugins.error")).is_ok_and(|text| text.contains("plugins.json")));
     assert_eq!(row(&mut conn, "lab", "a")["enabled"], false, "the last good switches stay");
     let refused = conn.call("plugin.enable", json!({"plugin": "a"})).unwrap_err();
     assert!(refused["message"].as_str().unwrap().contains("nothing changed"), "{refused}");

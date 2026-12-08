@@ -1941,12 +1941,11 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   of an external workspace live in daemon.json; the editor does not write them.
   The editor also lists the workspace's schedules (`schedule.list` on its
   machine): name, cron, next time, last fire and a state when it does not fire.
-  A row says where it fires: "Runs on <host>" (with "(this machine)" when the
-  answering machine owns it) or "No owner yet". Each row has Pause or Resume
-  (`schedule.pause`, `schedule.resume`), Run here (`schedule.own`: this
-  workspace's machine takes the schedule; faded when it already owns it) and
-  Run now (`schedule.run`); a schedule disabled in the manifest keeps Pause and
-  Run now faded. The
+  A row says whether it runs on the workspace's machine: "Runs here", "New: off
+  here" or "Off here", or why it is stopped. Each row has Pause or Resume
+  (`schedule.pause`, `schedule.resume`), Run here or Stop here (`plugin_job.set`:
+  the schedule's switch on that machine) and Run now (`schedule.run`); a schedule
+  disabled in the manifest keeps Pause and Run now faded. The
   list refetches on `schedule.changed`. Under each row's state are its fields:
   ID (fixed once saved), Name (optional), Cron (five fields), Prompt, On missed
   (Run or Skip) and Disabled. Add schedule appends a row and Remove drops one;
@@ -3317,6 +3316,23 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   schedules there: nothing new starts, chats that already run finish, and
   `workflow list` and `schedule list` show `stopped` with the reason. A workflow or
   schedule that fails shows as a `job` problem on its plugin in `plugin list`.
+  **Jobs**: a job is one whole workflow (`workflow:<id>`) or one workspace schedule
+  (`schedule:<workspace key>#<schedule id>`), and each machine has its own switch per
+  job, so a folder two machines share (an iCloud root) runs a job only where it is
+  on. A job made through an op of the machine (`workflow create`, `workflow put` of a
+  new file, `workspace create` or `update` adding a schedule) starts on there; one
+  that arrives any other way (a sync, a pull, a file written by hand) starts off with
+  `new: true` until someone switches it. `ktrl plugin job list [--machine box]
+  [--plugin p]` lists every machine's jobs with `plugin` (null for a schedule of an
+  external workspace), `kind`, `title`, `on`, `new` and `stopped` (its plugin is
+  disabled there); the rows of one job id across machines say where it runs, and one
+  that is off everywhere runs nowhere (linked machines only). `ktrl plugin job set
+  <job> --on true|false [--machine box]` switches it on that machine. The switches
+  live in `plugins.json` (`{ "plugins": { "scratch": { "jobs": { "workflow:wf-1a2b":
+  true } } }, "jobs": { "schedule:/Users/me/code/gtm#weekly": false } }`, the top
+  level for jobs of no plugin); a hand edit applies live. Deleting a workflow or a
+  schedule through an op drops its switch, and `piece rename` moves it. `workflow
+  list` and `schedule list` rows carry `job`, `on` and `new` too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a
@@ -3372,27 +3388,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl session end`, and records a `chat.schedule` run linked to the chat (it
   has no retry; run now is the retry). A due time is skipped while the schedule
   is paused or `disabled`, while the chat of its previous fire is still active,
-  and while `agent_workspaces.schedules` is false on the machine (an external
-  workspace's override wins). After any downtime it fires once for the newest
+  and while its job switch is off on the machine (see Jobs under Plugins). After any downtime it fires once for the newest
   missed time (`on_missed: run`) or waits for the next one (`skip`). A schedule
   the daemon sees for the first time starts from that moment and fires for no
   earlier time; times that pass while it is paused are dropped, not made up.
   Two machines that share one workspace folder (an iCloud root) both serve it,
-  and a schedule runs on exactly one of them, its owner. The owner file
-  `<workspace>/.ktrlr/owners/<schedule>` holds the owner's machine id and host
-  name. The first daemon that sees a schedule creates it, long before the first
-  due time so the folder can sync; a schedule from before owner files gets one at
-  the next tick and does not fire in that tick. A fire happens only on the owner.
-  `ktrl schedule own --workspace <id> --schedule <id>` makes the machine that
-  holds the workspace the owner (the old owner stops when the file reaches it).
-  Before a fire the owner also creates the claim file
-  `<workspace>/.ktrlr/claims/<schedule>@<due unix time>` with its machine id; if
-  it exists, a daemon already fired that time and this one skips. Claims older
-  than 30 days are deleted. `agent_workspaces.schedules` false on a machine keeps
-  it from taking or firing any schedule.
+  and each fires a schedule only when the schedule's job switch is on there;
+  nothing in the shared folder decides it. A machine that had owner files
+  (`.ktrlr/owners`) or `agent_workspaces.schedules` keys from an older ktrlr turns
+  them into switches once at its first start (on where it owned the schedule, new
+  where nobody did) and deletes its own owner files and the claim files.
   `ktrl schedule list [--machine box]` lists every machine's schedules with
-  `workspace`, `id`, `paused`, `owner` (host name, absent until a machine took it),
-  `owned_here`, `next` (three times) and `last` (`at`, `status`
+  `workspace`, `id`, `paused`, `job`, `on`, `new`, `stopped`, `next` (three times) and `last` (`at`, `status`
   running, ended or failed, `session`, `run_id`, `error`); a machine that is
   offline has no rows (schedules are not cached; `machines` says it did not
   answer). `ktrl schedule pause --workspace <machine>/workspace/<key> --schedule <id>`
@@ -3400,8 +3407,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   workspace; the pause is that machine's own and is not in the manifest.
   `ktrl schedule run --workspace <id> --schedule <id>` starts the chat now even
   when the schedule is paused, disabled or has an active chat, and answers
-  `{session, run_id}`; it claims `<schedule>@manual-<unix minute>`, so a second
-  call in the same minute fails with `conflict`. Set a schedule through
+  `{session, run_id}`; a second call in the minute of the schedule's last fire fails
+  with `conflict`. Set a schedule through
   `workspace update` (`schedules`). `schedule.changed` is sent on the
   `workspaces` topic when a schedule is paused, resumed or fires.
 - `ktrl drive projects [--machine box]` lists the Drive projects of every
@@ -3533,10 +3540,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   ssh command ktrl builds from core's target; it also skips the ktrl install),
   `link` (`connect_ms`, `read_ms`, `write_ms`, `list_ms`, `change_ms`,
   `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds) and
-  `agent_workspaces` (`{ "root": "~/workspaces", "schedules": true, "external": { "gtm": { "command": "claude ...", "schedules": false } } }`:
-  `root` defaults to `workspaces` in this folder and `~` expands, `schedules`
-  is whether this machine runs schedules, and `external` holds this machine's
-  overrides of an external workspace, keyed by its folder path or folder name),
+  `agent_workspaces` (`{ "root": "~/workspaces", "external": { "gtm": { "command": "claude ..." } } }`:
+  `root` defaults to `workspaces` in this folder and `~` expands, and `external`
+  holds this machine's overrides of an external workspace, keyed by its folder path
+  or folder name; which schedules run here are job switches in `plugins.json`),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
   `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token" }`:

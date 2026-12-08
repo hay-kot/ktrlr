@@ -124,7 +124,6 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("schedule.pause", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.resume", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.run", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("schedule.own", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("workspace.delete", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("workspace.show", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("workspace.update", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),

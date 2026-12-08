@@ -220,7 +220,7 @@ mod tests {
         assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec") && takes_key("repo.commit") && takes_key("review.put") && takes_key("drive.upload") && takes_key("drive.mkdir") && takes_key("drive.move") && takes_key("drive.delete"));
         assert!(["workspace.create", "workspace.update", "workspace.delete"].into_iter().all(takes_key));
         assert!(!takes_key("workspace.show") && !takes_key("workspace.list"));
-        assert!(["schedule.pause", "schedule.resume", "schedule.own", "schedule.run"].into_iter().all(takes_key) && !takes_key("schedule.list"));
+        assert!(["schedule.pause", "schedule.resume", "schedule.run"].into_iter().all(takes_key) && !takes_key("schedule.list"));
         assert!(!takes_key("review.list") && !takes_key("task.list") && !takes_key("session.show") && !takes_key("machine.add") && !takes_key("terminal.send") && !takes_key("drive.read") && !takes_key("drive.show"));
     }
 }
