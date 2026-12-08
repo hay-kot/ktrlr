@@ -148,6 +148,9 @@ pub enum EventKind {
     Command,
     /// The person interrupted the turn.
     Interrupted,
+    /// A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the
+    /// agent got, empty while the daemon has not read it.
+    Skill,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -210,7 +213,8 @@ pub struct ToolCall {
 pub struct Item {
     pub id: String,
     pub kind: ItemKind,
-    /// The text of a user, assistant, thinking or notice entry; empty for a tool.
+    /// The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown
+    /// is its `tool.output`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

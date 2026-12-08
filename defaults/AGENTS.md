@@ -1863,6 +1863,12 @@ doesn't show.
 - A claude subagent (Task or Agent tool) is one card in its run; its own
   records carry `parent` (the call's id) and show under that card when it is
   open. While subagents work, the run line reads "Waiting on N subagents".
+- A skill's loaded Markdown (SKILL.md) is never a message. A Skill tool call
+  is one card ("Skill  review") that opens to it. A skill the person ran with
+  its command (`/review 12`, pi's `/skill:wrap`) is an `event` item of kind
+  `skill`: `summary` is what they typed and `text` the Markdown, shown as one
+  row with the skill's description that opens to it. A live claude chat sends
+  no Markdown for a typed skill, so that row opens once the chat is read back.
 - Messages the agent's harness wrote (a background task's end, hook feedback,
   a compaction summary, a message from another session, a `!` command) are
   `event` items: one dim line that opens to the raw message, never the

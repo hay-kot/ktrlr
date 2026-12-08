@@ -17,6 +17,7 @@ pub(crate) mod files;
 pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;
+pub(crate) mod skills;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -967,9 +968,14 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let now = now_ms();
         // The bubble shows the person's words and a thumbnail per image; the files that are not images show as the
         // paths the agent got.
-        let images = attachments.images.iter().map(|path| conversation.transcript.images.file(path)).collect();
+        let images: Vec<_> = attachments.images.iter().map(|path| conversation.transcript.images.file(path)).collect();
         let shown = attachments.files_in_text(&input.text);
-        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: shown, tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images, parent: None }).clone();
+        // A typed skill shows as the skill's row, as the transcript file has it; its Markdown comes only from the file.
+        let item = if images.is_empty() && skills::runs_skill(&conversation.commands, &shown) {
+            conversation.transcript.entry(&id, || Item { started_at: Some(now), ended_at: Some(now), ..skills::item(&id, &shown, "") }).clone()
+        } else {
+            conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: shown, tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images, parent: None }).clone()
+        };
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
             conversation.turn_started_at = Some(now);

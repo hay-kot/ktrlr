@@ -8,7 +8,7 @@ use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, Ima
 use serde_json::{Value, json};
 
 use super::attachments::Attachments;
-use super::{ModelNews, Signal, Transcript};
+use super::{ModelNews, Signal, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -221,6 +221,8 @@ pub(crate) struct Fold {
     /// after the turn ends, so the conversation reads idle while it waits: claude 2.1.339 sends its `hook_started`
     /// before the turn's `result` and its `hook_response` when the hook exits.
     stop_hooks_running: usize,
+    /// What the person typed for each slash command record, by its uuid, until the skill body that answers it comes.
+    commands: std::collections::HashMap<String, String>,
 }
 
 impl Fold {
@@ -269,7 +271,7 @@ impl Fold {
             }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
             "assistant" => (self.assistant(items, record), Signal::None),
-            "user" => (user(items, record), Signal::None),
+            "user" => (self.skill(items, record).unwrap_or_else(|| user(items, record)), Signal::None),
             "attachment" => (queued(items, record), Signal::None),
             "result" => {
                 self.turn_open = false;
@@ -401,6 +403,47 @@ impl Fold {
             }
         }
         changed
+    }
+}
+
+impl Fold {
+    /// A loaded skill's Markdown goes into the row that loaded it: the `Skill` call, or the person's slash command.
+    /// claude marks it `isMeta` in its file and `isSynthetic` in the stream. `None` leaves the record to [`user`].
+    fn skill(&mut self, items: &mut Transcript, record: &Value) -> Option<Vec<String>> {
+        let text = result_text(&record["message"]["content"]);
+        if record["isMeta"] != true {
+            if let Some(typed) = skills::claude_command(&text)
+                && let Some(id) = record["uuid"].as_str()
+            {
+                self.commands.insert(id.to_owned(), typed);
+            }
+        }
+        if record["isMeta"] != true && record["isSynthetic"] != true {
+            return None;
+        }
+        let body = skills::claude_body(&text)?;
+        if let Some(call) = record["sourceToolUseID"].as_str()
+            && let Some(tool) = items.get_mut(call).and_then(|i| i.tool.as_mut())
+        {
+            tool.output = skills::clip(body);
+            return Some(vec![call.to_owned()]);
+        }
+        if let Some(command) = record["parentUuid"].as_str()
+            && let Some(typed) = self.commands.remove(command)
+        {
+            items.entry(command, || skills::item(command, &typed, body));
+            return Some(vec![command.to_owned()]);
+        }
+        // The stream names neither, but the body follows its call's result at once.
+        if let Some(call) = items.items.iter_mut().rev().find(|i| i.tool.as_ref().is_some_and(|t| t.name == "Skill" && t.output.starts_with("Launching skill"))) {
+            if let Some(tool) = call.tool.as_mut() {
+                tool.output = skills::clip(body);
+            }
+            return Some(vec![call.id.clone()]);
+        }
+        let id = record["uuid"].as_str()?;
+        items.entry(id, || skills::item(id, &format!("/{}", skills::claude_body_name(body)), body));
+        Some(vec![id.to_owned()])
     }
 }
 
@@ -768,6 +811,42 @@ mod tests {
 
     /// Records shaped like a real claude 2.1 transcript (paths and names made up): harness messages, mid-turn
     /// deliveries, pasted images with their source record, and an image a tool answered.
+    fn skill_body(name: &str) -> String {
+        format!("Base directory for this skill: /home/me/.claude/skills/{name}\n\n# {name}\n\nDo the thing.")
+    }
+
+    /// Each shape is as claude 2.1 writes it: the stream sends the body `isSynthetic` with no ids, the file `isMeta` with
+    /// the call's id (`sourceToolUseID`) or the slash command's record as its parent.
+    #[test]
+    fn a_loaded_skill_folds_into_its_call_or_command_and_is_never_the_persons_message() {
+        let call = json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "toolu_s", "name": "Skill", "input": {"skill": "review", "args": "PR 12"}}]}});
+        let launched = json!({"type": "user", "uuid": "r1", "parentUuid": "a1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_s", "content": "Launching skill: review"}]}});
+        let after = json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "Reviewed."}]}});
+        let only = |items: &Transcript| items.items.iter().map(|i| (i.id.clone(), i.kind)).collect::<Vec<_>>();
+
+        let live = json!({"type": "user", "uuid": "b1", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": skill_body("review")}]}});
+        let (items, _) = fold(&[call.clone(), launched.clone(), live, after.clone()]);
+        assert_eq!(only(&items), [("toolu_s".to_owned(), ItemKind::Tool), ("m2:0".to_owned(), ItemKind::Assistant)], "the stream's body is no message");
+        assert_eq!(items.get("toolu_s").unwrap().tool.as_ref().unwrap().output, skill_body("review"), "the call's row holds the Markdown");
+
+        let file = json!({"type": "user", "uuid": "b1", "parentUuid": "r1", "isMeta": true, "sourceToolUseID": "toolu_s", "message": {"role": "user", "content": [{"type": "text", "text": skill_body("review")}]}});
+        let (items, _) = fold(&[call, launched, file, after.clone()]);
+        assert_eq!(items.items.len(), 2);
+        assert_eq!(items.get("toolu_s").unwrap().tool.as_ref().unwrap().output, skill_body("review"));
+
+        let typed = json!({"type": "user", "uuid": "c1", "origin": {"kind": "human"}, "message": {"role": "user", "content": "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>PR 12</command-args>"}});
+        let loaded = json!({"type": "user", "uuid": "b2", "parentUuid": "c1", "isMeta": true, "message": {"role": "user", "content": [{"type": "text", "text": skill_body("review")}]}});
+        let (items, _) = fold(&[typed, loaded, after.clone()]);
+        let row = items.get("c1").expect("the command's row");
+        let event = row.event.as_ref().unwrap();
+        assert_eq!((row.kind, event.kind, event.summary.as_str(), row.text.clone()), (ItemKind::Event, EventKind::Skill, "/review PR 12", skill_body("review")));
+        assert_eq!(items.items.len(), 2, "one skill row and the answer");
+
+        let built_in = json!({"type": "user", "uuid": "c2", "message": {"role": "user", "content": "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}});
+        let (items, _) = fold(&[built_in, after]);
+        assert_eq!(items.items.len(), 1, "a command with no skill body still shows nothing");
+    }
+
     fn harness_fixture() -> Transcript {
         let records: Vec<Value> = include_str!("fixtures/claude-harness.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         fold(&records).0

@@ -10,7 +10,7 @@ use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, Mo
 use serde_json::{Value, json};
 
 use super::attachments::Attachments;
-use super::{ModelNews, Signal, Transcript};
+use super::{ModelNews, Signal, Transcript, skills};
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
@@ -223,6 +223,10 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<
             let text = text_of(&message["content"]);
             let images = images_of(items, &message["content"]);
             let Some(id) = user_id(message).filter(|_| !text.trim().is_empty() || !images.is_empty()) else { return Vec::new() };
+            if let Some((typed, body)) = skills::pi_message(&text).filter(|_| images.is_empty()) {
+                items.entry(&id, || skills::item(&id, &typed, &body));
+                return vec![id];
+            }
             let item = items.entry(&id, || new_item(&id, ItemKind::User));
             item.text = text;
             item.images = images;
@@ -499,6 +503,7 @@ fn clip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ktrlr_ops::agent::conversation::EventKind;
 
     #[test]
     fn an_image_goes_as_image_data_on_the_prompt_and_another_file_as_a_path_in_the_message() {
@@ -602,6 +607,18 @@ mod tests {
         assert_eq!(signals.last(), Some(&Signal::TurnDone { error: None }));
         assert!(signals[..signals.len() - 1].iter().all(|s| *s == Signal::None), "only the settle ends the turn: {signals:?}");
         assert!(replies.is_empty(), "a status line needs no answer");
+    }
+
+    #[test]
+    fn a_skill_the_person_ran_reads_back_as_its_row_with_the_markdown_inside() {
+        let mut items = Transcript::default();
+        let skill = "<skill name=\"wrap\" location=\"/home/me/.pi/agent/skills/wrap/SKILL.md\">\n# Wrap\n\nCommit and push.\n</skill>\n\nship it";
+        message_end(&mut items, &json!({"role": "user", "timestamp": 5, "content": [{"type": "text", "text": skill}]}), true);
+        message_end(&mut items, &json!({"role": "user", "timestamp": 6, "content": [{"type": "text", "text": "and then?"}]}), true);
+        let (row, plain) = (&items.items[0], &items.items[1]);
+        let event = row.event.as_ref().unwrap();
+        assert_eq!((row.kind, event.kind, event.summary.as_str(), row.text.as_str()), (ItemKind::Event, EventKind::Skill, "/skill:wrap ship it", "# Wrap\n\nCommit and push."));
+        assert_eq!((plain.kind, plain.text.as_str()), (ItemKind::User, "and then?"), "other messages stay the person's");
     }
 
     #[test]

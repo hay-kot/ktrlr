@@ -1709,6 +1709,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -1823,7 +1828,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {
@@ -2410,6 +2415,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -2524,7 +2534,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {
@@ -2907,6 +2917,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -3021,7 +3036,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {
@@ -3413,6 +3428,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -3527,7 +3547,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {
@@ -3917,6 +3937,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -4031,7 +4056,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {
@@ -4409,6 +4434,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -4523,7 +4553,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {
@@ -4920,6 +4950,11 @@
                 "const": "interrupted",
                 "description": "The person interrupted the turn.",
                 "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
               }
             ]
           },
@@ -5034,7 +5069,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
                 "type": "string"
               },
               "tool": {

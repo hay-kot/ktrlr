@@ -5,6 +5,7 @@
 ### Improvements
 
 - The Ktrlr Cloud API lists the account's projects with `GET /api/v1/projects`: each machine and project with its document count, newest push and live links, in pages. `GET /api/v1/documents` and `GET /api/v1/search` take `machine` and `project` to keep to one source, and each listed document carries its live link (`link`, null without one).
+- In chat views a skill's SKILL.md no longer prints as a message. A Skill tool call or a typed `/skill` is one row with the skill's name, arguments and description, folded, and it opens to the skill's Markdown. This covers claude and pi chats, and older chats read back the same way.
 
 ## [0.1.171] - 2026-12-08
 

@@ -196,6 +196,8 @@ enum ToolKind {
     Todo,
     /// A subagent: claude's Task or Agent tool.
     Agent,
+    /// claude's Skill tool: its output is the skill's Markdown once loaded.
+    Skill,
     Other,
 }
 
@@ -209,6 +211,7 @@ impl ToolKind {
             ToolKind::Web => Icon::ExternalLink,
             ToolKind::Todo => Icon::List,
             ToolKind::Agent => Icon::User,
+            ToolKind::Skill => Icon::Lightbulb,
             ToolKind::Other => Icon::Code,
         }
     }
@@ -225,6 +228,7 @@ fn tool_kind(name: &str) -> ToolKind {
         "webfetch" | "websearch" => ToolKind::Web,
         "todowrite" => ToolKind::Todo,
         "task" | "agent" => ToolKind::Agent,
+        "skill" => ToolKind::Skill,
         _ => ToolKind::Other,
     }
 }
@@ -271,6 +275,7 @@ fn tool_header(name: &str, input: &Value) -> (ToolKind, String, String) {
         ToolKind::Web => (format!("{name}  {}", Some(s("url")).filter(|u| !u.is_empty()).unwrap_or(s("query"))), String::new()),
         ToolKind::Todo => ("Todos".to_owned(), String::new()),
         ToolKind::Agent => (format!("Subagent  {}", first_line(s("description"))), s("subagent_type").to_owned()),
+        ToolKind::Skill => (format!("Skill  {}", s("skill")), first_line(s("args")).to_owned()),
         ToolKind::Other => (name.to_owned(), tool_summary(input)),
     };
     (kind, title, hint)
@@ -548,6 +553,25 @@ fn link_at(chars: &[char], at: usize) -> Option<(String, usize)> {
 }
 
 /// The bordered block an opened tool card draws its sections in.
+/// The tool output claude answers a Skill call with before it hands over the skill's Markdown.
+fn skill_loaded(output: &str) -> bool {
+    !output.trim().is_empty() && !output.starts_with("Launching skill")
+}
+
+/// A skill's Markdown without claude's "Base directory for this skill:" line, which is for the model.
+fn skill_text(markdown: &str) -> &str {
+    match markdown.split_once('\n') {
+        Some((first, rest)) if first.starts_with("Base directory for this skill:") => rest.trim_start(),
+        _ => markdown,
+    }
+}
+
+/// A skill's Markdown, read as a document in a quiet frame: what the agent got when it loaded the skill.
+fn skill_markdown(id: &str, markdown: &str) -> AnyElement {
+    let body = crate::markdown::Body::new(format!("conversation-skill-{id}"), skill_text(markdown).to_owned()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+    div().pt(z(space::TIGHT)).pb(z(space::STACK)).child(div().px(z(space::BLOCK)).py(z(space::ROW)).rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).child(body)).into_any_element()
+}
+
 fn tool_frame() -> Div {
     div().flex().flex_col().overflow_hidden().rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).bg(c("code")).text_color(c("code_foreground")).font_family(mono()).text_size(z(tokens::text::DETAIL))
 }
@@ -1128,8 +1152,55 @@ impl ConversationView {
 
     /// A message the agent's harness wrote (a background task's end, hook feedback, a compaction): one dim line
     /// that opens to the raw message, never a bubble of the person's.
+    /// The one-line description the agent lists for skill `name`, as the command menu shows it.
+    fn skill_description(&self, name: &str) -> Option<String> {
+        let insert = format!("/{name}");
+        daemon::with_conversation(&self.session, |c| {
+            c.and_then(|c| c.view["commands"].as_array()?.iter().find(|cmd| cmd["kind"] == "skill" && (cmd["name"] == name || cmd["insert"] == insert.as_str()))?["description"].as_str().map(str::to_owned))
+        })
+        .filter(|d| !d.trim().is_empty())
+    }
+
+    /// A skill the person ran: its name, what they gave it and its description on one line that opens to the
+    /// Markdown the agent got. Without the Markdown (a live claude stream never sends it) the row does not open.
+    fn render_skill_event(&mut self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let typed = item["event"]["summary"].as_str().unwrap_or_default();
+        let (command, args) = typed.split_once(char::is_whitespace).map_or((typed, ""), |(c, a)| (c, a.trim()));
+        let name = command.trim_start_matches('/');
+        let description = self.skill_description(name).unwrap_or_default();
+        let markdown = text(item, "text");
+        let opens = !markdown.trim().is_empty();
+        let open = opens && self.open.contains(id);
+        let toggle_id = id.to_owned();
+        let chevron = if opens { ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")).into_any_element() } else { div().flex_none().w(z(sidebar_icons::CHEVRON)).into_any_element() };
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(space::TIGHT))
+            .child(
+                div()
+                    .id(SharedString::from(format!("conversation-event-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(z(space::ROW))
+                    .min_h(z(DIM_ROW))
+                    .text_size(z(tokens::text::DETAIL))
+                    .when(opens, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx))))
+                    .child(chevron)
+                    .child(ui::icon(Icon::Lightbulb, sidebar_icons::ROW_ICON, c("dim")))
+                    .child(div().flex_none().max_w(relative(0.5)).truncate().text_color(c("muted")).child(format!("Skill  {name}")))
+                    .when(!args.is_empty(), |d| d.child(div().flex_none().max_w(relative(0.3)).truncate().font_family(mono()).text_color(c("dim")).child(args.to_owned())))
+                    .child(div().flex_1().min_w_0().truncate().text_color(c("dim")).child(description)),
+            )
+            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(skill_markdown(id, &markdown))))
+            .into_any_element()
+    }
+
     fn render_event(&mut self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
         let event = &item["event"];
+        if event["kind"] == "skill" {
+            return self.render_skill_event(id, item, cx);
+        }
         if event["kind"] == "interrupted" {
             let rule = || div().flex_1().h(px(1.0)).bg(c("border"));
             return div().flex().items_center().gap(z(space::BLOCK)).min_h(z(DIM_ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(rule()).child("Interrupted").child(rule()).into_any_element();
@@ -1434,7 +1505,10 @@ impl ConversationView {
             "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
             _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
         };
-        let (kind, mut title, hint) = tool_header(tool["name"].as_str().unwrap_or_default(), &tool["input"]);
+        let (kind, mut title, mut hint) = tool_header(tool["name"].as_str().unwrap_or_default(), &tool["input"]);
+        if kind == ToolKind::Skill && hint.is_empty() {
+            hint = self.skill_description(tool["input"]["skill"].as_str().unwrap_or_default()).unwrap_or_default();
+        }
         // A file tool's path reads relative to the session's checkout; the full path shows on hover.
         let path = path_of(&tool["input"]);
         let full_path = (matches!(kind, ToolKind::Read | ToolKind::Write | ToolKind::Edit) && !path.is_empty()).then(|| {
@@ -1494,6 +1568,9 @@ impl ConversationView {
     fn tool_body(&self, id: &str, kind: ToolKind, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = &tool["input"];
         let output = tool["output"].as_str().unwrap_or_default();
+        if kind == ToolKind::Skill && skill_loaded(output) {
+            return skill_markdown(id, output);
+        }
         let mut frame = tool_frame();
         match kind {
             ToolKind::Shell => {
@@ -1516,7 +1593,7 @@ impl ConversationView {
                     frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
                 }
             }
-            ToolKind::Read | ToolKind::Grep | ToolKind::Glob | ToolKind::Web | ToolKind::Agent => {
+            ToolKind::Read | ToolKind::Grep | ToolKind::Glob | ToolKind::Web | ToolKind::Agent | ToolKind::Skill => {
                 if !output.is_empty() {
                     frame = frame.child(self.output_section(id, output, window, cx));
                 }
@@ -2522,7 +2599,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, words_width, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, words_width, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2745,6 +2822,16 @@ mod tests {
         assert_eq!(header("WebFetch", json!({"url": "https://x.dev"})).1, "WebFetch  https://x.dev");
         assert_eq!(header("TodoWrite", json!({})).1, "Todos");
         assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "mcp__db__query".into(), "select 1".into()));
+        assert_eq!(header("Skill", json!({"skill": "review", "args": "PR 12\nmore"})), (ToolKind::Skill, "Skill  review".into(), "PR 12".into()));
+    }
+
+    #[test]
+    fn a_skill_call_opens_to_its_markdown_only_once_the_agent_loaded_it() {
+        assert!(!skill_loaded("Launching skill: review"), "claude's first answer is not the skill");
+        assert!(!skill_loaded(""));
+        assert!(skill_loaded("Base directory for this skill: /s/review\n\n# Review"));
+        assert_eq!(skill_text("Base directory for this skill: /s/review\n\n# Review"), "# Review", "the folder line is for the model");
+        assert_eq!(skill_text("# Wrap\n\nShip it."), "# Wrap\n\nShip it.");
     }
 
     #[test]

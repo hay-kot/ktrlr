@@ -7,6 +7,10 @@ word. Nothing in it is real, and it never calls a model.
 
     stream-claude.py [claude's flags]     (reads JSONL on stdin, writes JSONL on stdout)
 
+A message that names a skill ("use the release-notes skill") gets a Skill call: its result, then
+the skill's Markdown as claude streams it (a `user` record with `isSynthetic`). A typed
+`/release-notes` gets only the answer, as claude streams nothing for the skill it loads.
+
 A message that contains "ask" gets a question instead: an AskUserQuestion call that waits on the
 person's answer (a can_use_tool control request), then a short reply that names the answer.
 
@@ -84,6 +88,40 @@ def turn(session_id):
     out({"type": "result", "subtype": "success", "is_error": False, "result": " ".join(ANSWER), "session_id": session_id})
 
 
+SKILL_BODY = """Base directory for this skill: /home/demo/code/api/.claude/skills/release-notes
+
+# Release notes
+
+Draft the notes for the next release from the commits since the last tag.
+
+1. List the commits: `git log --oneline $(git describe --tags --abbrev=0)..HEAD`.
+2. Group them under **Features**, **Fixes** and **Improvements**.
+3. Write one plain sentence per change, for people who use the app.
+
+Leave out chores and merge commits."""
+NOTES = "Here are the notes for **v0.4.0**:\n\n### Fixes\n\n- Logins answer `429` after five failed attempts in a minute.".split(" ")
+
+
+def answer_with(session_id, words):
+    answer = f"msg_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": answer}})
+    wait(0.5)
+    stream_block(0, "text", [w + " " for w in words], 0.07, "text", "text_delta")
+    out({"type": "assistant", "session_id": session_id, "message": {"id": answer, "content": [{"type": "text", "text": " ".join(words)}]}})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": " ".join(words), "session_id": session_id})
+
+
+def skill_turn(session_id):
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    tool = f"toolu_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": tool, "name": "Skill", "input": {"skill": "release-notes", "args": "v0.4.0"}}]}})
+    wait(0.4)
+    out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": "Launching skill: release-notes"}]}})
+    out({"type": "user", "session_id": session_id, "uuid": str(uuid.uuid4()), "isSynthetic": True, "message": {"role": "user", "content": [{"type": "text", "text": SKILL_BODY}]}})
+    answer_with(session_id, NOTES)
+
+
 QUESTIONS = [{"question": "Which store should the limiter use?", "header": "Store", "multiSelect": False, "options": [
     {"label": "In memory", "description": "Simplest; resets on restart and is per process."},
     {"label": "Redis", "description": "Shared across instances; needs the Redis client."},
@@ -144,7 +182,13 @@ def main():
             continue
         if record.get("type") == "user":
             content = record.get("message", {}).get("content", "")
-            if isinstance(content, str) and "ask" in content.lower():
+            if not isinstance(content, str):
+                content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+            if content.lstrip().startswith("/release-notes"):
+                answer_with(session_id, NOTES)
+            elif "skill" in content.lower():
+                skill_turn(session_id)
+            elif "ask" in content.lower():
                 asking = ask(session_id)
             else:
                 turn(session_id)
