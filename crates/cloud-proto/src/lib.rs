@@ -62,3 +62,41 @@ pub struct ApiToken {
     pub last_used_at: Option<String>,
     pub created_at: String,
 }
+
+/// `POST /api/v1/auth/code`: mail a sign-in code. Answers 202 whether or not the address may sign in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInStart {
+    pub email: String,
+}
+
+/// `POST /api/v1/auth/verify`: trade the mailed code for a session cookie. Answers with the [`Account`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInVerify {
+    pub email: String,
+    pub code: String,
+}
+
+/// `PATCH /api/v1/me`. An empty or absent `display_name` clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountUpdate {
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// `POST /api/v1/tokens`, from a signed-in browser only: a token cannot make tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenCreate {
+    pub name: String,
+    /// `read` or `push`.
+    pub scope: String,
+    /// `""` (never), `1d`, `7d`, `30d`, `90d` or `365d`.
+    #[serde(default)]
+    pub expires_in: String,
+}
+
+/// The answer to [`TokenCreate`]: the only time the secret is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenCreated {
+    pub secret: String,
+    pub token: ApiToken,
+}

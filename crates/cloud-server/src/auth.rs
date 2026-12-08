@@ -39,15 +39,17 @@ pub enum AuthError {
     /// Signed in, but not allowed to do this.
     Forbidden(String),
     Invalid(String),
+    NotFound(String),
     Internal(anyhow::Error),
 }
 
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthError::Unauthenticated(m) | AuthError::Forbidden(m) | AuthError::Invalid(m) => {
-                f.write_str(m)
-            }
+            AuthError::Unauthenticated(m)
+            | AuthError::Forbidden(m)
+            | AuthError::Invalid(m)
+            | AuthError::NotFound(m) => f.write_str(m),
             AuthError::Internal(e) => write!(f, "{e:#}"),
         }
     }
@@ -459,7 +461,7 @@ impl Auth {
             )
         })?;
         if gone == 0 {
-            return Err(AuthError::Invalid("no such token".into()));
+            return Err(AuthError::NotFound("no such token".into()));
         }
         Ok(())
     }

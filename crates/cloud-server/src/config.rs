@@ -30,6 +30,10 @@ pub struct Config {
     /// Who may sign in, first match wins. No policies admits nobody. Checked on every request, so removing a
     /// policy locks its accounts out at once.
     pub policies: Vec<Policy>,
+    /// The reverse proxies in front of the server, as addresses or CIDRs. A request from one of them is counted
+    /// against the address its `X-Forwarded-For` names; from anywhere else the header is ignored, so a client cannot
+    /// pick its own rate-limit bucket.
+    pub trusted_proxies: Vec<String>,
 }
 
 /// A group of email addresses and what they may do.
@@ -87,6 +91,7 @@ impl Default for Config {
             log: "info".into(),
             public_url: None,
             policies: Vec::new(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -101,6 +106,17 @@ impl Config {
         })
     }
 
+    pub fn proxies(&self) -> Result<Vec<crate::guard::Prefix>, String> {
+        self.trusted_proxies
+            .iter()
+            .map(|p| {
+                crate::guard::Prefix::parse(p).ok_or_else(|| {
+                    format!("trusted_proxies: {p:?} is not an address or a CIDR such as 10.0.0.0/8")
+                })
+            })
+            .collect()
+    }
+
     fn validate(&self) -> Result<(), String> {
         self.listen_addr()?;
         EnvFilter::try_new(&self.log).map_err(|e| format!("log {:?}: {e}", self.log))?;
@@ -111,6 +127,7 @@ impl Config {
                 "public_url {url:?} starts with https:// or http://"
             ));
         }
+        self.proxies()?;
         for (at, policy) in self.policies.iter().enumerate() {
             if policy.name.trim().is_empty() {
                 return Err(format!("policies[{at}] needs a name"));
@@ -284,6 +301,8 @@ mod tests {
             (r#"{"log": "info,=["}"#, "log"),
             (r#"{"public_url": "cloud.example.com"}"#, "public_url"),
             ("{", "EOF"),
+            (r#"{"trusted_proxies": ["10.0.0.0/33"]}"#, "trusted_proxies"),
+            (r#"{"trusted_proxies": ["proxy.local"]}"#, "trusted_proxies"),
             (
                 r#"{"policies": [{"name": "", "matches": ["*"]}]}"#,
                 "needs a name",

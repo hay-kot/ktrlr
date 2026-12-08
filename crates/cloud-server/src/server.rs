@@ -8,8 +8,9 @@ use anyhow::Context;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::auth::{Auth, system_clock};
 use crate::config::{self, Applied, Config, Reloader};
-use crate::http::{AppState, router};
+use crate::http::{AppState, Limits, router};
 use crate::store::Store;
 
 /// Applies a new log filter. The binary swaps its global subscriber's filter; tests pass none, because a
@@ -20,6 +21,7 @@ pub struct Server {
     addr: watch::Receiver<SocketAddr>,
     config: watch::Receiver<Arc<Config>>,
     store: Store,
+    auth: Auth,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
     _watcher: notify::RecommendedWatcher,
@@ -44,9 +46,14 @@ impl Server {
 
         let (addr_tx, addr_rx) = watch::channel(listener.local_addr()?);
         let (stop_tx, stop_rx) = oneshot::channel();
+        let clock = system_clock();
+        let auth = Auth::new(store.clone(), config_rx.clone(), clock.clone());
         let app = router(AppState {
             store: store.clone(),
             config: config_rx.clone(),
+            auth: auth.clone(),
+            limits: Arc::new(Limits::default()),
+            clock,
         });
         let task = tokio::spawn(supervise(
             app, listener, addr_tx, applied_rx, stop_rx, on_log,
@@ -56,6 +63,7 @@ impl Server {
             addr: addr_rx,
             config: config_rx,
             store,
+            auth,
             stop: Some(stop_tx),
             task,
             _watcher: watcher,
@@ -77,6 +85,10 @@ impl Server {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    pub fn auth(&self) -> &Auth {
+        &self.auth
     }
 
     /// Stops taking connections and waits for the open requests to finish.
@@ -113,11 +125,15 @@ async fn supervise(
         }
         let (drain_tx, drain_rx) = oneshot::channel::<()>();
         let serving = tokio::spawn(
-            axum::serve(listener, app.clone())
-                .with_graceful_shutdown(async move {
-                    let _ = drain_rx.await;
-                })
-                .into_future(),
+            axum::serve(
+                listener,
+                app.clone()
+                    .into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = drain_rx.await;
+            })
+            .into_future(),
         );
         loop {
             tokio::select! {

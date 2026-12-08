@@ -161,6 +161,26 @@ impl Store {
             c.query_row(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ?1"), [&email], account_row)
         })
     }
+
+    /// Sets or, with None, clears the name people see on the account's comments.
+    pub fn set_display_name(
+        &self,
+        id: &str,
+        name: Option<&str>,
+    ) -> anyhow::Result<Option<Account>> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE accounts SET display_name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+            c.query_row(
+                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
+                [id],
+                account_row,
+            )
+            .optional()
+        })
+    }
 }
 
 const ACCOUNT_COLUMNS: &str = "id, email, display_name, created_at, disabled_at, last_sign_in_at";

@@ -1,0 +1,694 @@
+//! Sign-in, sessions, tokens and the request guards over real sockets.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ktrlr_cloud_proto::{Account, ApiToken, TokenCreated};
+use ktrlr_cloud_server::Server;
+use ktrlr_cloud_server::config::FILE;
+
+/// FSEvents can take seconds to deliver when the machine is busy.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+const TEAM: &str = r#"[{"name": "team", "matches": ["*@example.com"]}]"#;
+
+fn write_config(dir: &Path, json: &str) {
+    let tmp = dir.join("cloud.json.tmp");
+    std::fs::write(&tmp, json).unwrap();
+    std::fs::rename(tmp, dir.join(FILE)).unwrap();
+}
+
+async fn start(dir: &Path, extra: &str) -> Server {
+    write_config(
+        dir,
+        &format!(r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}{extra}}}"#),
+    );
+    Server::start(dir, None).await.unwrap()
+}
+
+struct Resp {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("{e}: {}", self.body))
+    }
+
+    /// The `name=value` part of the Set-Cookie header.
+    fn cookie(&self) -> String {
+        let set = self.header("set-cookie").expect("a Set-Cookie header");
+        set.split(';').next().unwrap().to_owned()
+    }
+}
+
+fn send(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        req.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !body.is_empty() {
+        req.push_str("Content-Type: application/json\r\n");
+    }
+    req.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    Resp {
+        status,
+        headers,
+        body: body.to_owned(),
+    }
+}
+
+/// A client of one server. Writes say they come from the same origin, as the web app's do.
+struct Client {
+    addr: SocketAddr,
+}
+
+impl Client {
+    async fn call(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+        let addr = self.addr;
+        let (method, path, body) = (method.to_owned(), path.to_owned(), body.to_owned());
+        let headers: Vec<(String, String)> = headers
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            let headers: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            send(addr, &method, &path, &headers, &body)
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn post(&self, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+        let mut all = vec![("Sec-Fetch-Site", "same-origin")];
+        all.extend_from_slice(headers);
+        self.call("POST", path, &all, body).await
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> Resp {
+        self.call("GET", path, headers, "").await
+    }
+}
+
+/// Signs `email` in through the API and returns the session's `name=value` cookie.
+async fn sign_in(server: &Server, client: &Client, email: &str) -> String {
+    let asked = client
+        .post(
+            "/api/v1/auth/code",
+            &[],
+            &format!(r#"{{"email": "{email}"}}"#),
+        )
+        .await;
+    assert_eq!(asked.status, 202, "{}", asked.body);
+    let code = mailed_code(server, email);
+    let verified = client
+        .post(
+            "/api/v1/auth/verify",
+            &[],
+            &format!(r#"{{"email": "{email}", "code": "{code}"}}"#),
+        )
+        .await;
+    assert_eq!(verified.status, 200, "{}", verified.body);
+    verified.cookie()
+}
+
+fn mailed_code(server: &Server, email: &str) -> String {
+    let mail = server
+        .auth()
+        .pending_mail()
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find(|m| m.to == email)
+        .expect("a sign-in mail");
+    mail.body
+        .split_whitespace()
+        .find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
+        .unwrap()
+        .to_owned()
+}
+
+async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let start = Instant::now();
+    while !check().await {
+        assert!(start.elapsed() < PATIENCE, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn make_token(client: &Client, cookie: &str, scope: &str) -> TokenCreated {
+    let made = client
+        .post(
+            "/api/v1/tokens",
+            &[("Cookie", cookie)],
+            &format!(r#"{{"name": "laptop", "scope": "{scope}", "expires_in": "30d"}}"#),
+        )
+        .await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    made.json()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_signs_in_and_the_session_cookie_reaches_the_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+
+    // An address no policy admits gets the same answer and no mail.
+    let outsider = client
+        .post(
+            "/api/v1/auth/code",
+            &[],
+            r#"{"email": "eve@elsewhere.org"}"#,
+        )
+        .await;
+    assert_eq!(outsider.status, 202);
+    assert!(server.auth().pending_mail().unwrap().is_empty());
+    let bad = client
+        .post("/api/v1/auth/code", &[], r#"{"email": "nobody"}"#)
+        .await;
+    assert_eq!(bad.status, 400, "{}", bad.body);
+
+    assert_eq!(
+        client
+            .post("/api/v1/auth/code", &[], r#"{"email": "Ada@Example.com"}"#)
+            .await
+            .status,
+        202
+    );
+    let wrong = client
+        .post(
+            "/api/v1/auth/verify",
+            &[],
+            r#"{"email": "ada@example.com", "code": "00000000"}"#,
+        )
+        .await;
+    assert_eq!(wrong.status, 401);
+    assert!(wrong.header("set-cookie").is_none());
+
+    let code = mailed_code(&server, "ada@example.com");
+    let verified = client
+        .post(
+            "/api/v1/auth/verify",
+            &[],
+            &format!(r#"{{"email": "ada@example.com", "code": "{code}"}}"#),
+        )
+        .await;
+    assert_eq!(verified.status, 200, "{}", verified.body);
+    assert_eq!(verified.json::<Account>().email, "ada@example.com");
+    // Plain-http loopback: no Secure, so no __Host- prefix either.
+    let set = verified.header("set-cookie").unwrap();
+    assert!(set.starts_with("ktrlr_cloud_session="), "{set}");
+    for attr in ["HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=2592000"] {
+        assert!(set.contains(attr), "{set} lacks {attr}");
+    }
+    assert!(!set.contains("Secure"), "{set}");
+    let cookie = verified.cookie();
+
+    let me = client.get("/api/v1/me", &[("Cookie", &cookie)]).await;
+    assert_eq!(me.status, 200);
+    assert_eq!(me.json::<Account>().email, "ada@example.com");
+    assert_eq!(me.cookie(), cookie, "a session in use renews its cookie");
+    assert_eq!(client.get("/api/v1/me", &[]).await.status, 401);
+
+    let named = client
+        .call(
+            "PATCH",
+            "/api/v1/me",
+            &[("Cookie", &cookie), ("Sec-Fetch-Site", "same-origin")],
+            r#"{"display_name": "  Ada L.  "}"#,
+        )
+        .await;
+    assert_eq!(named.status, 200, "{}", named.body);
+    assert_eq!(
+        named.json::<Account>().display_name.as_deref(),
+        Some("Ada L.")
+    );
+    for bad in ["x".repeat(65), "two\nlines".to_string()] {
+        let refused = client
+            .call(
+                "PATCH",
+                "/api/v1/me",
+                &[("Cookie", &cookie), ("Sec-Fetch-Site", "same-origin")],
+                &serde_json::json!({ "display_name": bad }).to_string(),
+            )
+            .await;
+        assert_eq!(refused.status, 400, "{bad:?}: {}", refused.body);
+    }
+    let cleared = client
+        .call(
+            "PATCH",
+            "/api/v1/me",
+            &[("Cookie", &cookie), ("Sec-Fetch-Site", "same-origin")],
+            r#"{"display_name": ""}"#,
+        )
+        .await;
+    assert_eq!(cleared.json::<Account>().display_name, None);
+
+    let out = client
+        .post("/api/v1/auth/sign-out", &[("Cookie", &cookie)], "")
+        .await;
+    assert_eq!(out.status, 204);
+    assert!(out.header("set-cookie").unwrap().contains("Max-Age=0"));
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Cookie", &cookie)])
+            .await
+            .status,
+        401
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_https_the_cookie_is_host_only_and_secure() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), r#", "public_url": "https://cloud.example.com""#).await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let cookie = sign_in(&server, &client, "ada@example.com").await;
+    let (name, value) = cookie.split_once('=').unwrap();
+    assert_eq!(name, "__Host-ktrlr_cloud_session");
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Cookie", &cookie)])
+            .await
+            .status,
+        200
+    );
+    // The plain name could come from a sibling subdomain, so it does not count here.
+    let planted = format!("ktrlr_cloud_session={value}");
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Cookie", &planted)])
+            .await
+            .status,
+        401
+    );
+    let me = client.get("/api/v1/me", &[("Cookie", &cookie)]).await;
+    assert!(me.header("set-cookie").unwrap().contains("; Secure"));
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_are_made_only_from_a_session_and_a_bearer_beats_the_cookie() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let ada = sign_in(&server, &client, "ada@example.com").await;
+    let bob = sign_in(&server, &client, "bob@example.com").await;
+
+    let made = make_token(&client, &ada, "read").await;
+    assert!(made.secret.starts_with("kc_"));
+    let bearer = format!("Bearer {}", made.secret);
+    let me = client
+        .get("/api/v1/me", &[("Authorization", &bearer)])
+        .await;
+    assert_eq!(me.json::<Account>().email, "ada@example.com");
+    assert!(me.header("set-cookie").is_none());
+
+    // Bob's browser holding Ada's token acts as the token says.
+    let both = client
+        .get(
+            "/api/v1/me",
+            &[("Authorization", &bearer), ("Cookie", &bob)],
+        )
+        .await;
+    assert_eq!(both.json::<Account>().email, "ada@example.com");
+    // A bad bearer fails even beside a good cookie: it is never quietly ignored.
+    for wrong in ["Bearer kc_nope", "Basic abc"] {
+        let r = client
+            .get("/api/v1/me", &[("Authorization", wrong), ("Cookie", &bob)])
+            .await;
+        assert_eq!(r.status, 401, "{wrong}");
+    }
+
+    // A token, even a push token, manages neither tokens nor the account.
+    let push = make_token(&client, &ada, "push").await;
+    let push_bearer = format!("Bearer {}", push.secret);
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/v1/tokens",
+            r#"{"name": "more", "scope": "push"}"#,
+        ),
+        ("GET", "/api/v1/tokens", ""),
+        ("PATCH", "/api/v1/me", r#"{"display_name": "Mallory"}"#),
+        ("DELETE", &format!("/api/v1/tokens/{}", made.token.id), ""),
+    ] {
+        let r = client
+            .call(method, path, &[("Authorization", &push_bearer)], body)
+            .await;
+        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
+    }
+
+    let bad_scope = client
+        .post(
+            "/api/v1/tokens",
+            &[("Cookie", &ada)],
+            r#"{"name": "x", "scope": "admin"}"#,
+        )
+        .await;
+    assert_eq!(bad_scope.status, 400);
+
+    // Each account sees and revokes only its own tokens; another's id is "not found", like an unknown one.
+    let listed: Vec<ApiToken> = client
+        .get("/api/v1/tokens", &[("Cookie", &ada)])
+        .await
+        .json();
+    assert_eq!(listed.len(), 2);
+    assert!(
+        !client
+            .get("/api/v1/tokens", &[("Cookie", &ada)])
+            .await
+            .body
+            .contains("kc_")
+    );
+    let bobs: Vec<ApiToken> = client
+        .get("/api/v1/tokens", &[("Cookie", &bob)])
+        .await
+        .json();
+    assert!(bobs.is_empty());
+    let path = format!("/api/v1/tokens/{}", made.token.id);
+    let foreign = client
+        .call(
+            "DELETE",
+            &path,
+            &[("Cookie", &bob), ("Sec-Fetch-Site", "same-origin")],
+            "",
+        )
+        .await;
+    assert_eq!(foreign.status, 404);
+    let unknown = client
+        .call(
+            "DELETE",
+            "/api/v1/tokens/tk-unknown",
+            &[("Cookie", &bob), ("Sec-Fetch-Site", "same-origin")],
+            "",
+        )
+        .await;
+    assert_eq!((unknown.status, unknown.body), (404, foreign.body));
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Authorization", &bearer)])
+            .await
+            .status,
+        200
+    );
+
+    let gone = client
+        .call(
+            "DELETE",
+            &path,
+            &[("Cookie", &ada), ("Sec-Fetch-Site", "same-origin")],
+            "",
+        )
+        .await;
+    assert_eq!(gone.status, 204);
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Authorization", &bearer)])
+            .await
+            .status,
+        401
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cross_site_cookie_writes_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let cookie = sign_in(&server, &client, "ada@example.com").await;
+    let host = server.local_addr().to_string();
+    let same_origin = format!("http://{host}");
+    let body = r#"{"name": "x", "scope": "push"}"#;
+
+    for headers in [
+        vec![("Sec-Fetch-Site", "cross-site")],
+        vec![("Sec-Fetch-Site", "same-site")],
+        vec![("Origin", "https://evil.example")],
+        vec![("Origin", "null")],
+    ] {
+        let mut all = vec![("Cookie", cookie.as_str())];
+        all.extend(headers.iter().copied());
+        let r = client.call("POST", "/api/v1/tokens", &all, body).await;
+        assert_eq!(r.status, 403, "{headers:?}: {}", r.body);
+        assert!(r.body.contains("cross-origin"), "{}", r.body);
+        // The sign-in routes too: a forged sign-in would put the victim in the attacker's account.
+        let r = client
+            .call(
+                "POST",
+                "/api/v1/auth/code",
+                &headers,
+                r#"{"email": "ada@example.com"}"#,
+            )
+            .await;
+        assert_eq!(r.status, 403, "{headers:?}");
+    }
+    for headers in [
+        vec![("Sec-Fetch-Site", "same-origin")],
+        vec![("Sec-Fetch-Site", "none")],
+        vec![("Origin", same_origin.as_str())],
+        vec![],
+    ] {
+        let mut all = vec![("Cookie", cookie.as_str())];
+        all.extend(headers.iter().copied());
+        let r = client.call("POST", "/api/v1/tokens", &all, body).await;
+        assert_eq!(r.status, 201, "{headers:?}: {}", r.body);
+    }
+    // A bearer carries its own proof: a cross-site page cannot set Authorization.
+    let token = make_token(&client, &cookie, "read").await;
+    let bearer = format!("Bearer {}", token.secret);
+    let r = client
+        .call(
+            "POST",
+            "/api/v1/auth/sign-out",
+            &[("Authorization", &bearer), ("Sec-Fetch-Site", "cross-site")],
+            "",
+        )
+        .await;
+    assert_eq!(r.status, 204);
+    // Reads are never refused for where they come from.
+    let r = client
+        .get(
+            "/api/v1/me",
+            &[("Cookie", &cookie), ("Sec-Fetch-Site", "cross-site")],
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_answer_carries_the_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    for path in [
+        "/",
+        "/d/deep/link",
+        "/api/v1/me",
+        "/api/nothing",
+        "/healthz",
+    ] {
+        let r = client.get(path, &[]).await;
+        let csp = r.header("content-security-policy").unwrap_or_default();
+        assert!(
+            csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"),
+            "{path}: {csp}"
+        );
+        assert_eq!(
+            r.header("x-content-type-options"),
+            Some("nosniff"),
+            "{path}"
+        );
+        assert_eq!(r.header("referrer-policy"), Some("no-referrer"), "{path}");
+        if path.starts_with("/api") {
+            assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
+        }
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_is_rate_limited_by_email_and_client_and_trusted_proxies_reload_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let ask = async |email: &str, xff: Option<&str>| {
+        let mut headers = vec![];
+        if let Some(xff) = xff {
+            headers.push(("X-Forwarded-For", xff));
+        }
+        client
+            .post(
+                "/api/v1/auth/code",
+                &headers,
+                &format!(r#"{{"email": "{email}"}}"#),
+            )
+            .await
+    };
+
+    // Three codes an hour per address, however its case is written.
+    for email in ["ada@example.com", "ADA@example.com", " ada@example.com"] {
+        assert_eq!(ask(email, None).await.status, 202);
+    }
+    let limited = ask("ada@example.com", None).await;
+    assert_eq!(limited.status, 429);
+    let wait: u64 = limited.header("retry-after").unwrap().parse().unwrap();
+    assert!((1..=3600).contains(&wait), "{wait}");
+
+    // Ten an hour per client, the refused try included. With no trusted proxies a client cannot dodge that by
+    // naming another address.
+    for n in 0..6 {
+        assert_eq!(
+            ask(&format!("p{n}@example.com"), Some(&format!("1.2.3.{n}")))
+                .await
+                .status,
+            202
+        );
+    }
+    let limited = ask("q@example.com", Some("5.6.7.8")).await;
+    assert_eq!(limited.status, 429, "{}", limited.body);
+
+    // Behind a trusted proxy, X-Forwarded-For names the client: a new address gets its own budget.
+    write_config(
+        dir.path(),
+        &format!(
+            r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}, "trusted_proxies": ["127.0.0.1"]}}"#
+        ),
+    );
+    eventually("trusted_proxies to apply", async || {
+        ask("r@example.com", Some("5.6.7.8")).await.status == 202
+    })
+    .await;
+    assert_eq!(
+        server.config().trusted_proxies,
+        vec!["127.0.0.1".to_string()]
+    );
+    assert_eq!(
+        ask("s@example.com", None).await.status,
+        429,
+        "the proxy's own address keeps its spent budget"
+    );
+
+    // Codes are checked ten times per address per ten minutes, right or wrong.
+    for _ in 0..10 {
+        let r = client
+            .post(
+                "/api/v1/auth/verify",
+                &[],
+                r#"{"email": "bob@example.com", "code": "12345678"}"#,
+            )
+            .await;
+        assert_eq!(r.status, 401);
+    }
+    let r = client
+        .post(
+            "/api/v1/auth/verify",
+            &[],
+            r#"{"email": "bob@example.com", "code": "12345678"}"#,
+        )
+        .await;
+    assert_eq!(r.status, 429);
+    assert!(r.header("retry-after").is_some());
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_policy_locks_out_its_sessions_and_tokens_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let cookie = sign_in(&server, &client, "ada@example.com").await;
+    let token = make_token(&client, &cookie, "push").await;
+    let bearer = format!("Bearer {}", token.secret);
+
+    write_config(
+        dir.path(),
+        r#"{"listen": "127.0.0.1:0", "policies": [{"name": "other", "matches": ["*@other.org"]}]}"#,
+    );
+    eventually("the lock-out", async || {
+        client
+            .get("/api/v1/me", &[("Cookie", &cookie)])
+            .await
+            .status
+            == 401
+    })
+    .await;
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Authorization", &bearer)])
+            .await
+            .status,
+        401
+    );
+
+    write_config(
+        dir.path(),
+        &format!(r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}}}"#),
+    );
+    eventually("the policy to come back", async || {
+        client
+            .get("/api/v1/me", &[("Cookie", &cookie)])
+            .await
+            .status
+            == 200
+    })
+    .await;
+    assert_eq!(
+        client
+            .get("/api/v1/me", &[("Authorization", &bearer)])
+            .await
+            .status,
+        200
+    );
+    server.stop().await;
+}

@@ -1,35 +1,87 @@
 //! The HTTP surface: health and version probes, the `/api` namespace, and the web app for every other path.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
-use ktrlr_cloud_proto::{ApiError, Health, Version};
+use ktrlr_cloud_proto::{
+    Account, AccountUpdate, ApiError, ApiToken, Health, SignInStart, SignInVerify, TokenCreate,
+    TokenCreated, Version,
+};
 use memory_serve::CacheControl;
 use tokio::sync::watch;
 use tower_http::trace::TraceLayer;
 
-use crate::config::Config;
+use crate::auth::{Auth, AuthError, Clock, Principal, SESSION_TTL_MS, Scope, Via};
+use crate::config::{Config, normalize_email};
+use crate::guard::{Limiter, client_ip, limit_key};
 use crate::store::{self, Store};
+
+/// The session cookie on https. `__Host-` makes the browser refuse it unless it is Secure, for this host only and
+/// for path `/`, so a sibling subdomain cannot plant one.
+pub const SESSION_COOKIE: &str = "__Host-ktrlr_cloud_session";
+/// The session cookie on plain-http loopback, where a Secure cookie would not stick in every browser.
+pub const LOOPBACK_SESSION_COOKIE: &str = "ktrlr_cloud_session";
+
+const PAGE_CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
+    frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+const MAX_DISPLAY_NAME: usize = 64;
+
+/// Per-key budgets, after Hive's `core/limits.go`.
+pub struct Limits {
+    code_per_email: Limiter,
+    code_per_ip: Limiter,
+    verify_per_email: Limiter,
+    verify_per_ip: Limiter,
+    writes_per_account: Limiter,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            code_per_email: Limiter::new(3, HOUR_MS),
+            code_per_ip: Limiter::new(10, HOUR_MS),
+            verify_per_email: Limiter::new(10, 10 * 60 * 1000),
+            verify_per_ip: Limiter::new(30, 10 * 60 * 1000),
+            writes_per_account: Limiter::new(60, HOUR_MS),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
     pub config: watch::Receiver<Arc<Config>>,
+    pub auth: Auth,
+    pub limits: Arc<Limits>,
+    pub clock: Clock,
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let api = Router::new()
         .route("/healthz", get(healthz))
         .route("/version", get(version))
+        .route("/api/v1/auth/code", post(start_code))
+        .route("/api/v1/auth/verify", post(verify_code))
+        .route("/api/v1/auth/sign-out", post(sign_out))
+        .route("/api/v1/me", get(me).patch(update_me))
+        .route("/api/v1/tokens", get(list_tokens).post(create_token))
+        .route("/api/v1/tokens/{id}", delete(revoke_token))
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
-        .with_state(state)
-        .merge(web_app())
+        .with_state(state);
+    api.merge(web_app())
+        .layer(middleware::from_fn(cross_origin_guard))
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
 }
 
@@ -47,6 +99,384 @@ fn web_app() -> Router {
             .into_router()
     })
     .clone()
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let api = request.uri().path().starts_with("/api");
+    let mut response = next.run(request).await;
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PAGE_CSP),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if api {
+        // Answers carry secrets and account data; no cache along the way may keep them.
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+/// Refuses a cross-site write made with the browser's cookies, as Go's `http.CrossOriginProtection` does:
+/// `Sec-Fetch-Site` decides when the browser sends it, else `Origin` must name this host. A request with neither
+/// comes from no browser, and one with an `Authorization` header carries its own proof: a cross-site page cannot
+/// set that header without a CORS preflight, which this server never grants.
+async fn cross_origin_guard(request: Request, next: Next) -> Response {
+    if matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) || request.headers().contains_key(header::AUTHORIZATION)
+    {
+        return next.run(request).await;
+    }
+    let headers = request.headers();
+    let allowed = match headers
+        .get("sec-fetch-site")
+        .map(|v| v.to_str().unwrap_or(""))
+    {
+        Some(site) => matches!(site, "same-origin" | "none"),
+        None => match headers.get(header::ORIGIN) {
+            None => true,
+            Some(origin) => {
+                let origin = origin.to_str().unwrap_or("");
+                let host = origin.split_once("://").map(|(_, host)| host);
+                host.is_some() && host == headers.get(header::HOST).and_then(|h| h.to_str().ok())
+            }
+        },
+    };
+    if allowed {
+        next.run(request).await
+    } else {
+        fail(StatusCode::FORBIDDEN, "cross-origin request refused".into())
+    }
+}
+
+/// An `/api` error: its status and the words for `ApiError`.
+pub struct ApiFail {
+    status: StatusCode,
+    message: String,
+    retry_after: Option<u64>,
+}
+
+impl ApiFail {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        ApiFail {
+            status,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    fn limited(retry_after: u64) -> Self {
+        ApiFail {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: "too many requests: try again later".into(),
+            retry_after: Some(retry_after),
+        }
+    }
+}
+
+impl From<AuthError> for ApiFail {
+    fn from(e: AuthError) -> Self {
+        let status = match &e {
+            AuthError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
+            AuthError::Forbidden(_) => StatusCode::FORBIDDEN,
+            AuthError::Invalid(_) => StatusCode::BAD_REQUEST,
+            AuthError::NotFound(_) => StatusCode::NOT_FOUND,
+            AuthError::Internal(e) => {
+                tracing::error!(error = %format!("{e:#}"), "request failed");
+                return ApiFail::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            }
+        };
+        ApiFail::new(status, e.to_string())
+    }
+}
+
+impl From<JsonRejection> for ApiFail {
+    fn from(e: JsonRejection) -> Self {
+        ApiFail::new(StatusCode::BAD_REQUEST, e.body_text())
+    }
+}
+
+impl IntoResponse for ApiFail {
+    fn into_response(self) -> Response {
+        let mut response = fail(self.status, self.message);
+        if let Some(secs) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        response
+    }
+}
+
+fn fail(status: StatusCode, error: String) -> Response {
+    (status, Json(ApiError { error })).into_response()
+}
+
+type ApiResult<T> = Result<T, ApiFail>;
+
+/// Runs a database call off the async workers.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
+) -> ApiResult<T> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(result) => result.map_err(ApiFail::from),
+        Err(e) => Err(AuthError::Internal(e.into()).into()),
+    }
+}
+
+impl AppState {
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    fn limit(&self, limiter: &Limiter, key: &str) -> ApiResult<()> {
+        limiter.allow(key, self.now()).map_err(ApiFail::limited)
+    }
+
+    fn client(&self, peer: SocketAddr, headers: &HeaderMap) -> String {
+        // trusted_proxies was checked when the config loaded; a bad value never gets here.
+        let proxies = self.config.borrow().proxies().unwrap_or_default();
+        let forwarded = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok());
+        limit_key(client_ip(peer.ip(), forwarded, &proxies))
+    }
+
+    /// Whether the session cookie must be Secure: always, unless the server is reached over plain http, which
+    /// `public_url` says, or the loopback `Host` says when there is none.
+    fn secure_cookie(&self, headers: &HeaderMap) -> bool {
+        match &self.config.borrow().public_url {
+            Some(url) => url.starts_with("https://"),
+            None => !headers
+                .get(header::HOST)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(is_loopback_host),
+        }
+    }
+
+    fn cookie_name(&self, headers: &HeaderMap) -> &'static str {
+        if self.secure_cookie(headers) {
+            SESSION_COOKIE
+        } else {
+            LOOPBACK_SESSION_COOKIE
+        }
+    }
+
+    fn session_cookie(&self, headers: &HeaderMap, value: &str, max_age_secs: i64) -> HeaderValue {
+        let secure = if self.secure_cookie(headers) {
+            "; Secure"
+        } else {
+            ""
+        };
+        let cookie = format!(
+            "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}",
+            self.cookie_name(headers)
+        );
+        HeaderValue::from_str(&cookie).expect("session values are URL-safe base64")
+    }
+
+    fn session_value(&self, headers: &HeaderMap) -> Option<String> {
+        let name = self.cookie_name(headers);
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| value.to_owned())
+    }
+
+    /// Who is asking. A bearer token beats a cookie, so an agent's call is never taken for the person's browser.
+    async fn principal(&self, headers: &HeaderMap) -> ApiResult<Principal> {
+        let auth = self.auth.clone();
+        if let Some(value) = headers.get(header::AUTHORIZATION) {
+            let secret = value
+                .to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .map(|v| v.trim().to_owned())
+                .ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "invalid token"))?;
+            return blocking(move || auth.resolve_token(&secret)).await;
+        }
+        let value = self
+            .session_value(headers)
+            .ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
+        blocking(move || auth.resolve_session(&value)).await
+    }
+
+    /// The caller, when it signed in through the browser. Tokens and the account itself are managed only there,
+    /// so a leaked token cannot mint more or rename its owner.
+    async fn session_principal(&self, headers: &HeaderMap) -> ApiResult<Principal> {
+        let principal = self.principal(headers).await?;
+        if principal.via != Via::Session {
+            return Err(ApiFail::new(
+                StatusCode::FORBIDDEN,
+                "sign in on the web to do this: a token cannot",
+            ));
+        }
+        self.limit(&self.limits.writes_per_account, &principal.account.id)?;
+        Ok(principal)
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Always 202 for a well-formed address, so the answer never tells who can sign in.
+async fn start_code(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<SignInStart>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let Json(body) = body?;
+    state.limit(&state.limits.code_per_ip, &state.client(peer, &headers))?;
+    state.limit(&state.limits.code_per_email, &normalize_email(&body.email))?;
+    let auth = state.auth.clone();
+    blocking(move || auth.start_sign_in(&body.email)).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn verify_code(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<SignInVerify>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(body) = body?;
+    state.limit(&state.limits.verify_per_ip, &state.client(peer, &headers))?;
+    state.limit(
+        &state.limits.verify_per_email,
+        &normalize_email(&body.email),
+    )?;
+    let auth = state.auth.clone();
+    let (value, principal) = blocking(move || {
+        let value = auth.verify(&body.email, &body.code)?;
+        let principal = auth.resolve_session(&value)?;
+        Ok((value, principal))
+    })
+    .await?;
+    let cookie = state.session_cookie(&headers, &value, SESSION_TTL_MS / 1000);
+    Ok(([(header::SET_COOKIE, cookie)], Json(principal.account)).into_response())
+}
+
+/// Ends the browser's session, if it has one, and clears the cookie either way.
+async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+    if let Some(value) = state.session_value(&headers) {
+        let auth = state.auth.clone();
+        blocking(move || auth.sign_out(&value)).await?;
+    }
+    let cookie = state.session_cookie(&headers, "", 0);
+    Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
+}
+
+/// The caller's account. For a browser it also renews the cookie, so a session in use keeps living past the
+/// 30 days its first cookie had.
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+    let principal = state.principal(&headers).await?;
+    let mut response = Json(principal.account).into_response();
+    if principal.via == Via::Session
+        && let Some(value) = state.session_value(&headers)
+    {
+        let cookie = state.session_cookie(&headers, &value, SESSION_TTL_MS / 1000);
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    Ok(response)
+}
+
+async fn update_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<AccountUpdate>, JsonRejection>,
+) -> ApiResult<Json<Account>> {
+    let Json(body) = body?;
+    let principal = state.session_principal(&headers).await?;
+    let name = body
+        .display_name
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty());
+    if let Some(name) = &name {
+        if name.chars().count() > MAX_DISPLAY_NAME {
+            return Err(ApiFail::new(
+                StatusCode::BAD_REQUEST,
+                format!("a display name is at most {MAX_DISPLAY_NAME} characters"),
+            ));
+        }
+        if name.chars().any(char::is_control) {
+            return Err(ApiFail::new(
+                StatusCode::BAD_REQUEST,
+                "a display name is one line of text",
+            ));
+        }
+    }
+    let store = state.store.clone();
+    let id = principal.account.id;
+    let account = blocking(move || Ok(store.set_display_name(&id, name.as_deref())?))
+        .await?
+        .ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
+    Ok(Json(account))
+}
+
+async fn list_tokens(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<ApiToken>>> {
+    let principal = state.principal(&headers).await?;
+    if principal.via != Via::Session {
+        return Err(ApiFail::new(
+            StatusCode::FORBIDDEN,
+            "sign in on the web to do this: a token cannot",
+        ));
+    }
+    let auth = state.auth.clone();
+    Ok(Json(
+        blocking(move || auth.tokens(&principal.account.id)).await?,
+    ))
+}
+
+async fn create_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<TokenCreate>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<TokenCreated>)> {
+    let Json(body) = body?;
+    let principal = state.session_principal(&headers).await?;
+    let scope = Scope::parse(&body.scope)
+        .ok_or_else(|| ApiFail::new(StatusCode::BAD_REQUEST, "scope is read or push"))?;
+    let auth = state.auth.clone();
+    let (secret, token) = blocking(move || {
+        auth.mint_token(&principal.account.id, &body.name, scope, &body.expires_in)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(TokenCreated { secret, token })))
+}
+
+async fn revoke_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let principal = state.session_principal(&headers).await?;
+    let auth = state.auth.clone();
+    blocking(move || auth.revoke_token(&principal.account.id, &id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {
@@ -86,11 +516,31 @@ async fn version() -> Json<Version> {
 }
 
 async fn api_not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(ApiError {
-            error: "no such API route".into(),
-        }),
-    )
-        .into_response()
+    fail(StatusCode::NOT_FOUND, "no such API route".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn loopback_hosts() {
+        for host in [
+            "localhost",
+            "localhost:8080",
+            "127.0.0.1:9",
+            "[::1]:80",
+            "[::1]",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "cloud.example.com",
+            "10.0.0.1:80",
+            "localhost.evil.com",
+            "[fd00::1]:80",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
 }
