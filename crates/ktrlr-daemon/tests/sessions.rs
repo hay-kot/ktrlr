@@ -9774,3 +9774,29 @@ fn a_chat_that_runs_through_the_move_keeps_its_terminal_and_follows_the_new_key(
     assert!(titles.contains(&"Orchestrator rule") && titles.contains(&"Noted while it moved"), "{titles:?}");
     agent.call("session.update", json!({"id": id, "props": {"step": "2"}})).unwrap();
 }
+
+#[test]
+fn an_old_path_id_still_names_the_moved_workspace() {
+    let mut home = None;
+    let h = Harness::start_seeded(|paths, store| home = Some(old_home(paths, store)));
+    let OldHome { orchestrator, recipinned_gtm, .. } = home.unwrap();
+    let new_key = "ktrlr-orchestrator:ktrlr-orchestrator";
+    let (old_id, scout_id) = (format!("local/workspace/{orchestrator}"), format!("local/workspace/{recipinned_gtm}"));
+    let mut conn = h.conn();
+
+    let shown = conn.call("workspace.show", json!({"workspace": old_id})).unwrap();
+    assert_eq!((shown["key"].as_str(), shown["chats"].as_u64()), (Some(new_key), Some(3)), "{shown}");
+    let chat = conn.call("session.create", json!({"name": "From orc", "workspace": old_id})).unwrap();
+    assert_eq!(chat["workspace"], format!("local/workspace/{new_key}"), "a chat made by the old id is stored under the new key: {chat}");
+
+    conn.call("schedule.pause", json!({"workspace": scout_id, "schedule": "product-scout"})).unwrap();
+    assert_eq!(schedule_row(&mut conn, "product-scout")["paused"], true);
+    let tagged = conn.call("tag.edit", json!({"kind": "workspace", "id": old_id, "add": ["lanes"]})).unwrap();
+    assert_eq!(tagged["tags"], json!(["project/ktrlr", "lanes"]), "{tagged}");
+    let shown = conn.call("workspace.show", json!({"workspace": format!("local/workspace/{new_key}")})).unwrap();
+    assert_eq!(shown["tags"], json!(["project/ktrlr", "lanes"]), "the tag landed on the moved workspace");
+
+    let other = h.dir.path().join("not-a-plugin");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": format!("local/workspace/{}", other.display())})).unwrap_err()), "not_found", "only a moved folder has an alias");
+}

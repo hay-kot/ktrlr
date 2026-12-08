@@ -562,9 +562,26 @@ pub(crate) fn canonical(inner: &Inner, mut id: WorkspaceId) -> WorkspaceId {
     id
 }
 
+/// The key as stored. `<default plugin>:<name>` is the bare `<name>`. A folder path is the key that `external-workspaces.yml` gave
+/// the workspace at the top of that folder, before `plugin_migrate` made it an outside-path plugin: scripts and agents keep that id
+/// (the orchestrator's `bin/orc` among them), so it stays an alias of `<plugin>:<plugin>` for good.
 pub(crate) fn canonical_key(inner: &Inner, key: &str) -> String {
+    if let Some(moved) = outside_path_key(inner, key) {
+        return moved;
+    }
     let bare = crate::plugins::default_plugin(inner).and_then(|default| key.strip_prefix(&format!("{default}:")).map(str::to_owned));
     bare.unwrap_or_else(|| key.to_owned())
+}
+
+fn outside_path_key(inner: &Inner, key: &str) -> Option<String> {
+    let path = expand_home(key);
+    if !path.is_absolute() {
+        return None;
+    }
+    let wanted = crate::plugin_index::canonical(&path);
+    let service = lock(&inner.workspaces.service);
+    let store = service.store.as_ref()?;
+    store.statuses().find(|status| status.external && status.plugin.is_some() && crate::plugin_index::canonical(&status.path) == wanted).map(|status| status.dir.clone())
 }
 
 /// A workspace that lives in a plugin's folder is that plugin's: the root's create, rename and the like do not apply to it.

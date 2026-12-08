@@ -117,7 +117,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
                 }
                 _ => (full, None),
             };
-            let workspace = crate::agent_workspaces::local_id(&workspace)?;
+            let workspace = crate::agent_workspaces::canonical(inner, crate::agent_workspaces::local_id(&workspace)?);
             let mut state = inner.state();
             if !crate::agent_workspaces::has(&state, &workspace.key, schedule.as_deref()) {
                 let what = schedule.as_ref().map_or_else(|| format!("no workspace {workspace}"), |s| format!("workspace {workspace} has no schedule {s:?}"));

@@ -3315,7 +3315,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   state, tags and memories kept under the folder's path to `<plugin>:<plugin>`, moves
   `agent_workspaces.external.<key>.command` into `overrides`, and deletes the file. It
   copies everything it changes into `migrations/<time>-plugins-workspaces/` in the
-  data folder first.
+  data folder first. The old id `<machine>/workspace/<folder path>` stays an alias
+  of `<plugin>:<plugin>` in every op that takes a workspace or schedule id; lists
+  show the new id.
   For now `scratch` (the default plugin) holds every workflow and every schedule of a
   workspace in the root (not an external one); a plugin workspace's schedules are
   its plugin's. Disabling a plugin on a machine stops those workflows and
