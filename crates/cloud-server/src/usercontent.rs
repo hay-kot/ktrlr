@@ -22,6 +22,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ktrlr_cloud_proto::DocumentKind;
 use sha2::{Digest, Sha256};
 
+use crate::auth::Credential;
 use crate::config::{Config, origin_host};
 use crate::http::AppState;
 
@@ -43,8 +44,9 @@ fn bridge_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| encode_hex(&Sha256::digest(BRIDGE)[..6]))
 }
-/// How long a frame URL works. Each one names a single version, and a share's revocation is checked on every load,
-/// so this only bounds how long an open page can reload its frame without asking the app again.
+/// How long a frame URL works. Each one names a single version, and every load checks again what let it out: the
+/// share for a link's frame, the owner's session or token for an owner's (audit M3). So this only bounds how long an
+/// open page can reload its frame without asking the app again.
 pub const FRAME_TTL_MS: i64 = 12 * 60 * 60 * 1000;
 
 /// Signs frame tokens. Cloning shares the key.
@@ -106,10 +108,12 @@ pub struct Frame {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameFor {
-    /// The owner's own document, by its id.
+    /// The owner's own document, by its id. It works while the session or token that asked for it does, so a
+    /// copied URL stops when its owner signs out or revokes the token.
     Owner {
         account_id: String,
         document_id: String,
+        credential: Credential,
     },
     /// A share link's document, by its slug: checked again on every load, so a revoked link stops at once.
     Link { slug: String },
@@ -117,28 +121,41 @@ pub enum FrameFor {
 
 impl Frame {
     fn encode(&self) -> Vec<u8> {
-        let (kind, a, b) = match &self.via {
+        let (kind, a, b, c) = match &self.via {
             FrameFor::Owner {
                 account_id,
                 document_id,
-            } => ("o", account_id.as_str(), document_id.as_str()),
-            FrameFor::Link { slug } => ("l", slug.as_str(), ""),
+                credential: Credential::Session(id),
+            } => ("os", account_id.as_str(), document_id.as_str(), id.as_str()),
+            FrameFor::Owner {
+                account_id,
+                document_id,
+                credential: Credential::Token(id),
+            } => ("ot", account_id.as_str(), document_id.as_str(), id.as_str()),
+            FrameFor::Link { slug } => ("l", slug.as_str(), "", ""),
         };
-        format!("{kind}\n{a}\n{b}\n{}\n{}", self.sha256, self.expires_at).into_bytes()
+        format!(
+            "{kind}\n{a}\n{b}\n{c}\n{}\n{}",
+            self.sha256, self.expires_at
+        )
+        .into_bytes()
     }
 
     fn decode(bytes: &[u8]) -> Option<Frame> {
         let text = std::str::from_utf8(bytes).ok()?;
         let fields: Vec<&str> = text.split('\n').collect();
-        let [kind, a, b, sha256, expires_at] = fields[..] else {
+        let [kind, a, b, c, sha256, expires_at] = fields[..] else {
             return None;
         };
+        let owner = |credential| FrameFor::Owner {
+            account_id: a.into(),
+            document_id: b.into(),
+            credential,
+        };
         let via = match kind {
-            "o" => FrameFor::Owner {
-                account_id: a.into(),
-                document_id: b.into(),
-            },
-            "l" if b.is_empty() => FrameFor::Link { slug: a.into() },
+            "os" => owner(Credential::Session(c.into())),
+            "ot" => owner(Credential::Token(c.into())),
+            "l" if b.is_empty() && c.is_empty() => FrameFor::Link { slug: a.into() },
             _ => return None,
         };
         Some(Frame {
@@ -248,7 +265,14 @@ pub async fn serve(state: AppState, request: Request) -> Response {
             FrameFor::Owner {
                 account_id,
                 document_id,
+                credential,
             } => {
+                if !auth
+                    .credential_live(account_id, credential)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                {
+                    return Ok(None);
+                }
                 let Some(body) = store.document(account_id, document_id)? else {
                     return Ok(None);
                 };
@@ -476,6 +500,12 @@ mod tests {
             FrameFor::Owner {
                 account_id: "a-1".into(),
                 document_id: "d-1".into(),
+                credential: Credential::Session("ws-1".into()),
+            },
+            FrameFor::Owner {
+                account_id: "a-1".into(),
+                document_id: "d-1".into(),
+                credential: Credential::Token("tk-1".into()),
             },
             FrameFor::Link {
                 slug: "s1ug".into(),

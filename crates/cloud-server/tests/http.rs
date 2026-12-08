@@ -1573,11 +1573,10 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
         addr: server.local_addr(),
     };
     let account = server.store().create_account("ada@example.com").unwrap();
-    let secret = server
+    let (secret, hub_token) = server
         .auth()
         .mint_token(&account.id, "hub", Scope::Push, "")
-        .unwrap()
-        .0;
+        .unwrap();
     let ada = format!("Bearer {secret}");
     let push = |path: &str, kind: DocumentKind, content: &str| {
         serde_json::to_string(&DocumentPush {
@@ -1812,6 +1811,56 @@ async fn html_documents_run_only_in_frames_on_the_usercontent_origin() {
             .body
             .ends_with("<p>v2</p>")
     );
+
+    // An owner's frame works only while the session or token that asked for it does (audit M3); a link's frame
+    // does not depend on either.
+    let frame_path = |url: Option<String>| {
+        url.unwrap()
+            .strip_prefix(&format!("http://{CONTENT}"))
+            .unwrap()
+            .to_owned()
+    };
+    let cookie = sign_in(&server, &client, "ada@example.com").await;
+    let body: DocumentBody = client.get(&doc_path, &[("Cookie", &cookie)]).await.json();
+    let session_raw = frame_path(body.frame_url);
+    assert_eq!(client.get(&session_raw, &from_frame).await.status, 200);
+    let share: Share = client
+        .call(
+            "PUT",
+            &format!("{doc_path}/share"),
+            &[("Authorization", &ada)],
+            "{}",
+        )
+        .await
+        .json();
+    let shared: SharedDocument = client
+        .get(&format!("/api/v1/public/{}", share.slug), &[])
+        .await
+        .json();
+    let link_raw = frame_path(shared.frame_url);
+
+    let signed_out = client
+        .post("/api/v1/auth/sign-out", &[("Cookie", &cookie)], "")
+        .await;
+    assert!(signed_out.status < 300, "{}", signed_out.body);
+    assert_eq!(
+        client.get(&session_raw, &from_frame).await.status,
+        404,
+        "signing out stops the session's frames at once"
+    );
+    assert_eq!(client.get(&raw2, &from_frame).await.status, 200);
+    assert_eq!(client.get(&link_raw, &from_frame).await.status, 200);
+
+    server
+        .auth()
+        .revoke_token(&account.id, &hub_token.id)
+        .unwrap();
+    assert_eq!(
+        client.get(&raw2, &from_frame).await.status,
+        404,
+        "revoking the token stops its frames at once"
+    );
+    assert_eq!(client.get(&link_raw, &from_frame).await.status, 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]

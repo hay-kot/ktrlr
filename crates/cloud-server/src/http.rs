@@ -187,7 +187,25 @@ pub fn router(state: AppState) -> Router {
         ))
         // Outside the app's own layers: the usercontent host gets none of the app's routes or headers.
         .layer(middleware::from_fn_with_state(state, split_origins))
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &Request| {
+                tracing::debug_span!(
+                    "request",
+                    method = %request.method(),
+                    path = %logged_path(request.uri().path()),
+                )
+            }),
+        )
+}
+
+/// The path as the trace log shows it: without a frame URL's token, which opens a document to whoever holds it, and
+/// without the query.
+fn logged_path(path: &str) -> &str {
+    if path.starts_with(usercontent::RAW_PREFIX) {
+        "/raw/<token>"
+    } else {
+        path
+    }
 }
 
 /// Sends a request for the usercontent host to [`usercontent::serve`], and every other request to the app.
@@ -698,6 +716,7 @@ async fn get_document(
             FrameFor::Owner {
                 account_id: principal.account.id.clone(),
                 document_id: body.document.id.clone(),
+                credential: principal.credential.clone(),
             },
             &body.document.sha256,
         );
@@ -1106,6 +1125,12 @@ async fn api_not_found() -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_trace_log_never_holds_a_frame_token() {
+        assert_eq!(super::logged_path("/raw/eyJhIjoxfQ.bWFj"), "/raw/<token>");
+        assert_eq!(super::logged_path("/api/v1/me"), "/api/v1/me");
+    }
+
     use super::is_loopback_host;
 
     #[test]

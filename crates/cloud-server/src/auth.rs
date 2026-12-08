@@ -126,6 +126,13 @@ pub enum Via {
     Token(String),
 }
 
+/// The session or API token a caller signed in with, by its row id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credential {
+    Session(String),
+    Token(String),
+}
+
 /// A signed-in caller, resolved per request.
 #[derive(Debug, Clone)]
 pub struct Principal {
@@ -133,6 +140,7 @@ pub struct Principal {
     pub scope: Scope,
     pub via: Via,
     pub policy: String,
+    pub credential: Credential,
 }
 
 impl Principal {
@@ -371,6 +379,7 @@ impl Auth {
             scope: Scope::Push,
             via: Via::Session,
             policy: policy.name,
+            credential: Credential::Session(id),
         })
     }
 
@@ -400,6 +409,25 @@ impl Auth {
     /// lives no longer than its owner's access.
     pub fn admits_owner(&self, account_id: &str) -> Result<Option<Account>> {
         Ok(self.admitted(account_id)?.map(|(account, _)| account))
+    }
+
+    /// Whether `credential` is still the account's and still signed in: not signed out, revoked or expired.
+    pub fn credential_live(&self, account_id: &str, credential: &Credential) -> Result<bool> {
+        let now = self.now();
+        let live = self.store.with(|c| match credential {
+            Credential::Session(id) => c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM web_sessions WHERE id = ?1 AND account_id = ?2 AND expires_at > ?3)",
+                params![id, account_id, now],
+                |r| r.get(0),
+            ),
+            Credential::Token(id) => c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM api_tokens WHERE id = ?1 AND account_id = ?2
+                                AND (expires_at IS NULL OR expires_at > ?3))",
+                params![id, account_id, now],
+                |r| r.get(0),
+            ),
+        })?;
+        Ok(live)
     }
 
     /// Makes a token for the account and returns its secret, shown once: only its SHA-256 is kept.
@@ -474,6 +502,7 @@ impl Auth {
             scope,
             via: Via::Token(name),
             policy: policy.name,
+            credential: Credential::Token(id),
         })
     }
 
