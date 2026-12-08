@@ -5281,6 +5281,12 @@ struct Plugins {
 
 impl Plugins {
     fn new() -> Plugins {
+        Plugins::with_link(json!({}))
+    }
+
+    /// The same fixture with `link` in daemon.json before the machines connect, so the link settings are in force from the
+    /// first call and no test waits on a live reload.
+    fn with_link(link: Value) -> Plugins {
         let machines = Machines::new();
         for (scratch, extra, description) in [(&machines.local, "", "Here"), (&machines.remote, "  - {name: only-box, folder: only-box, description: Only on the box}\n", "There")] {
             let collection = scratch.path("config/plugins/personal");
@@ -5295,7 +5301,7 @@ impl Plugins {
             #[cfg(unix)]
             std::fs::set_permissions(scratch.path(&bin), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         }
-        machines.link(json!({}));
+        machines.link(link);
         Plugins { machines }
     }
 
@@ -6021,7 +6027,11 @@ struct Graveyard {
 
 impl Graveyard {
     fn new() -> Graveyard {
-        let f = Plugins::new();
+        Graveyard::with_link(json!({}))
+    }
+
+    fn with_link(link: Value) -> Graveyard {
+        let f = Plugins::with_link(link);
         for scratch in [&f.machines.local, &f.machines.remote] {
             scratch.write_file("allow-run", "");
         }
@@ -6107,17 +6117,19 @@ fn two_machines_plugin_install() {
 /// lost reply. Writes that do not fetch keep the short deadline.
 #[test]
 fn two_machines_plugin_install_outlives_the_change_deadline() {
-    let g = Graveyard::new();
+    let g = Graveyard::with_link(json!({"change_ms": 1}));
     let local = &g.f.machines.local;
-    g.f.machines.link(json!({"change_ms": 1}));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // A plain write gets the 1 ms deadline. It fails as unanswered, or as busy when a background call of the hub holds the
+    // link, and both come from the short deadline. A reply can still beat 1 ms on an idle machine, so a success only tries again.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let quick = local.run(&["plugin", "disable", "same", "--machine", REMOTE]);
-        if stderr(&quick).contains("did not answer") {
+        let said = stderr(&quick);
+        if !quick.status.success() {
+            assert!(said.contains("did not answer in 0.001 s") || said.contains("is busy with an earlier call"), "a plain write failed for another reason than the 1 ms deadline: {said}");
             break;
         }
-        assert!(Instant::now() < deadline, "the 1 ms change deadline never applied: {}", stderr(&quick));
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(Instant::now() < deadline, "every plain write beat the 1 ms change deadline for 30 s");
     }
     let asked = local.json(&["plugin", "install", &format!("graveyard@{}:0.1.0", g.url), "--machine", REMOTE]);
     assert_eq!(asked["needs_trust"]["collection"], "hay-kot", "{asked}");
