@@ -9236,3 +9236,77 @@ fn piece_rename_moves_a_workspaces_folder_schedule_state_memories_drive_and_tags
     assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "lab", "to": ".hidden"})).unwrap_err()), "invalid");
     assert!(root_of(&h).join("lab").is_dir());
 }
+
+fn plugin_manifest(dir: &Path, name: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
+}
+
+/// A collection with `scratch` (default), `lab` (a folder plugin with a workspace) and `orchestration` (an outside path with one
+/// workspace at its top). Answers the lab workspace's folder and the outside folder.
+fn plugin_harness() -> (Harness, PathBuf, PathBuf) {
+    let mut folders = None;
+    let h = Harness::start_seeded(|paths, _| {
+        let collection = paths.config_home.join("plugins/personal");
+        let outside = paths.config_home.join("elsewhere/ktrlr-orchestrator");
+        plugin_manifest(&collection.join("lab/workspaces/ops"), "Lab ops");
+        plugin_manifest(&collection.join("scratch/workspaces/loose"), "Loose");
+        plugin_manifest(&outside, "Orchestrator");
+        std::fs::write(
+            collection.join("ktrlr-plugins.yaml"),
+            format!("schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - {{name: scratch, folder: scratch, description: d}}\n  - {{name: lab, folder: lab, description: d}}\n  - {{name: orchestration, path: {}, description: d}}\n", json!(outside)),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"plugins": {"collections": [collection]}}).to_string()).unwrap();
+        folders = Some((collection.join("lab/workspaces/ops"), outside));
+    });
+    let (lab, outside) = folders.unwrap();
+    (h, lab, outside)
+}
+
+fn workspace_keys(conn: &mut Conn) -> Vec<String> {
+    let listed = conn.call("workspace.list", json!({"machine": "local"})).unwrap();
+    listed["workspaces"].as_array().unwrap().iter().map(|w| w["key"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
+    let (h, lab, outside) = plugin_harness();
+    let mut conn = h.conn();
+    assert_eq!(workspace_keys(&mut conn), ["lab:ops", "loose", "orchestration:orchestration"]);
+    let listed = conn.call("workspace.list", json!({"machine": "local"})).unwrap();
+    let row = |key: &str| listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == key).unwrap().clone();
+    assert_eq!((row("lab:ops")["plugin"].as_str(), row("lab:ops")["external"].as_bool()), (Some("lab"), Some(false)));
+    assert_eq!((row("loose")["plugin"].as_str(), row("loose")["id"].as_str()), (Some("scratch"), Some("local/workspace/loose")));
+    let orchestration = row("orchestration:orchestration");
+    assert_eq!((orchestration["external"].as_bool(), orchestration["path"].as_str(), orchestration["name"].as_str()), (Some(true), outside.to_str(), Some("Orchestrator")));
+
+    let view = conn.call("session.create", json!({"name": "Run it", "workspace": "local/workspace/orchestration:orchestration"})).unwrap();
+    assert_eq!((view["workspace"].as_str(), view["path"].as_str()), (Some("local/workspace/orchestration:orchestration"), outside.to_str()));
+    assert!(outside.join(".mcp.json").is_file(), "the agent files are written in the outside folder, as for an external workspace");
+    let alias = conn.call("session.create", json!({"name": "Loose one", "workspace": "local/workspace/scratch:loose"})).unwrap();
+    assert_eq!(alias["workspace"], "local/workspace/loose", "the default plugin's pieces are stored bare");
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap();
+    assert_eq!(shown["chats"], 1);
+
+    let updated = conn.call("workspace.update", json!({"workspace": "local/workspace/lab:ops", "name": "Lab operations"})).unwrap();
+    assert_eq!(updated["name"], "Lab operations");
+    assert!(std::fs::read_to_string(lab.join("agent-workspace.yaml")).unwrap().contains("Lab operations"), "a folder plugin's workspace is edited in place");
+    let refused = conn.call("workspace.update", json!({"workspace": "local/workspace/orchestration:orchestration", "name": "x"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("never writes"), "{refused}");
+    let refused = conn.call("workspace.delete", json!({"workspace": "local/workspace/orchestration:orchestration", "confirmed": true})).unwrap_err();
+    assert!(refused["data"]["hint"].as_str().unwrap_or_default().contains("ktrlr-plugins.yaml") || refused.to_string().contains("ktrlr-plugins.yaml"), "{refused}");
+    assert!(outside.is_dir());
+
+    let drive = h.paths.data_home.join("drive/workspaces");
+    wait_until("the plugin workspace's Drive project", || drive.join("lab--ops").is_dir() && drive.join("orchestration--orchestration").is_dir() && drive.join("loose").is_dir());
+
+    conn.call("plugin.disable", json!({"plugin": "lab"})).unwrap();
+    wait_until("the disabled plugin's workspace to go", || !workspace_keys(&mut conn).contains(&"lab:ops".to_owned()));
+    conn.call("plugin.enable", json!({"plugin": "lab"})).unwrap();
+    wait_until("the enabled plugin's workspace to come back", || workspace_keys(&mut conn).contains(&"lab:ops".to_owned()));
+    plugin_manifest(&lab.parent().unwrap().join("fresh"), "Fresh");
+    wait_until("a workspace folder made in a plugin to load", || workspace_keys(&mut conn).contains(&"lab:fresh".to_owned()));
+}
+

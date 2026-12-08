@@ -107,8 +107,14 @@ pub(crate) fn ensure_projects(inner: &Inner) {
     if !root.path().exists() && !root.path().parent().is_some_and(Path::exists) {
         return;
     }
-    let keys: Vec<String> = inner.state().workspace_rows.iter().filter(|row| row.get("external").and_then(serde_json::Value::as_bool) != Some(true)).filter_map(|row| row.get("key")?.as_str().map(str::to_owned)).filter(|key| !key.starts_with('/')).collect();
-    let wanted = ["shared", ktrlr_drive::PERSONAL].map(str::to_owned).into_iter().chain(keys.into_iter().map(|key| format!("workspaces/{key}")));
+    let projects: Vec<String> = inner
+        .state()
+        .workspace_rows
+        .iter()
+        .filter(|row| row.get("external").and_then(serde_json::Value::as_bool) != Some(true) || row.get("plugin").is_some_and(|plugin| !plugin.is_null()))
+        .filter_map(|row| ::workspaces::store::drive_project(row.get("key")?.as_str()?))
+        .collect();
+    let wanted = ["shared", ktrlr_drive::PERSONAL].map(str::to_owned).into_iter().chain(projects);
     let mut made = false;
     for project in wanted {
         match root.ensure_projects(std::slice::from_ref(&project)) {
@@ -371,8 +377,7 @@ fn checkout_project(inner: &Inner, caller: Option<&Caller>, session: Option<&str
 /// The Drive project of a session: `<owner>/<repo>`, or `workspaces/<name>` for a chat.
 fn default_project(session: &sessions::Session) -> Result<String, RpcError> {
     let folder = match (&session.workspace, session.repo.as_str()) {
-        (Some(key), _) if !key.starts_with('/') && !key.is_empty() => Some(format!("workspaces/{key}")),
-        (Some(_), _) => None,
+        (Some(key), _) => ::workspaces::store::drive_project(key),
         (None, repo) if !repo.is_empty() => Some(repo.to_owned()),
         (None, _) => None,
     };

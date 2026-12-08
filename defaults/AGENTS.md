@@ -3295,9 +3295,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   bad one keeps the last good and writes `plugins.error`). A plugin that shows up in
   a collection the machine already knew (a sync, a pull) starts disabled with
   `new: true`; the plugins of a collection added by the person start enabled. A
-  plugin with a blocking problem cannot be switched. For now `scratch` (the default
-  plugin) holds every workflow and every schedule of a workspace in the root
-  (not an external one). Disabling it on a machine stops those workflows and
+  plugin with a blocking problem cannot be switched. A plugin's workspaces are its
+  folders `workspaces/<name>/` with an `agent-workspace.yaml`, keyed `<plugin>:<name>`
+  (`local/workspace/lab:ops`); the default plugin's keep bare keys (`scratch:loose`
+  and `loose` name one workspace, stored as `loose`). A plugin listed by `path` whose
+  folder has an `agent-workspace.yaml` at its top is one workspace `<plugin>:<plugin>`,
+  read-only like an external one. Only an enabled plugin's workspaces load. A root
+  folder with the same bare key wins, and the plugin's shows as a problem on it.
+  Rows carry `plugin`, each gets the Drive project `workspaces/<plugin>--<name>`, and
+  a workflow's chat node names one by key (`workspace: orchestration:orchestration`).
+  For now `scratch` (the default plugin) holds every workflow and every schedule of a
+  workspace in the root (not an external one); a plugin workspace's schedules are
+  its plugin's. Disabling a plugin on a machine stops those workflows and
   schedules there: nothing new starts, chats that already run finish, and
   `workflow list` and `schedule list` show `stopped` with the reason. A workflow or
   schedule that fails shows as a `job` problem on its plugin in `plugin list`.

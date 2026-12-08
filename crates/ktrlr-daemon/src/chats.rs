@@ -29,12 +29,12 @@ use crate::agent_workspaces::{self, ChatWorkspace};
 pub(crate) const NOTE_PROP: &str = "ktrlr.note";
 
 /// The key of a workspace on this machine. The hub rewrites every id to `local/workspace/<key>` before it forwards, so any other machine here is a misroute.
-fn local_key(workspace: &str) -> Result<String, RpcError> {
+fn local_key(inner: &Inner, workspace: &str) -> Result<String, RpcError> {
     let id = WorkspaceId::parse(workspace)?;
     if !id.is_local() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon runs chats of {LOCAL}/workspace/<key>, not {workspace:?}")).hint("the hub rewrites an id of another machine before it forwards it"));
     }
-    Ok(id.key)
+    Ok(agent_workspaces::canonical_key(inner, &id.key))
 }
 
 fn parse_command(command: &str, key: &str) -> Result<Template, RpcError> {
@@ -64,7 +64,7 @@ pub(crate) fn agent_line(inner: &Arc<Inner>, session: &Session, id: &str, resume
 
 /// Checks what a create can check without writing anything: the workspace exists and has a usable command, and the name is free.
 pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcError> {
-    let key = local_key(spec.workspace.as_deref().unwrap_or_default())?;
+    let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
     let target = agent_workspaces::chat_workspace(inner, &key, false)?;
     parse_command(&target.command, &key)?;
     inner.state().sessions.claim_name(&spec.name, None).map_err(session_error)?;
@@ -73,7 +73,7 @@ pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcErr
 
 /// Starts a chat and answers it active, with its terminal. Nothing is saved when the workspace or the terminal fails.
 pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionView, RpcError> {
-    let key = local_key(spec.workspace.as_deref().unwrap_or_default())?;
+    let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;
     let agent_session_id = sessions::new_uuid();

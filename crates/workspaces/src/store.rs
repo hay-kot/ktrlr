@@ -47,8 +47,10 @@ pub struct WorkspaceStatus {
     /// workspace its absolute path. A path cannot collide with a folder name
     /// or with another external that ends in the same segment.
     pub dir: String,
-    /// Registered in `external-workspaces.yml`, outside the root.
+    /// Read-only to ktrlr: registered in `external-workspaces.yml`, or the workspace at the top of a plugin's outside path.
     pub external: bool,
+    /// The plugin whose folder holds it; `None` for the root's own workspaces and `external-workspaces.yml` entries.
+    pub plugin: Option<String>,
     pub path: PathBuf,
     pub workspace: Option<Workspace>,
     pub error: Option<String>,
@@ -66,7 +68,35 @@ pub struct Store {
     library: Result<McpLibrary, String>,
     skills: Result<SkillLibrary, String>,
     statuses: BTreeMap<String, WorkspaceStatus>,
+    /// Plugin workspaces that lost their key to the one listed under it, as problems of that one.
+    hidden: BTreeMap<String, Vec<String>>,
     ktrl: Option<PathBuf>,
+}
+
+/// A plugin whose workspaces the store reads: `workspaces/<name>/` in its folder, and for an outside path a workspace at the folder's
+/// top. Its workspaces are keyed `<plugin>:<name>`, the default plugin's bare (`<name>`), like every bare id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginFolder {
+    pub plugin: String,
+    pub folder: PathBuf,
+    /// The default plugin: its pieces keep bare ids.
+    pub default: bool,
+    /// Listed by `path:` in the index. Only such a folder can be one workspace at its top.
+    pub outside: bool,
+}
+
+/// The folder of a plugin's convention workspaces.
+pub const PLUGIN_WORKSPACES: &str = "workspaces";
+
+/// The key of workspace `name` of `plugin`.
+pub fn plugin_key(plugin: &str, name: &str, default: bool) -> String {
+    if default { name.to_owned() } else { format!("{plugin}:{name}") }
+}
+
+/// The Drive project of a workspace key: `workspaces/<key>`, with `:` written `--` so the folder name works on every system.
+/// A path key (an `external-workspaces.yml` entry) has none.
+pub fn drive_project(key: &str) -> Option<String> {
+    (!key.is_empty() && !Path::new(key).is_absolute() && !key.starts_with('/')).then(|| format!("workspaces/{}", key.replace(':', "--")))
 }
 
 impl Store {
@@ -99,10 +129,54 @@ impl Store {
             library: load_or_default(load_library(&root.join(LIBRARY_FILE))),
             skills: load_or_default(load_skill_library(&skill_library_path(root))),
             statuses,
+            hidden: BTreeMap::new(),
             ktrl: None,
         };
         store.add_external(external);
         store
+    }
+
+    /// Adds the workspaces of `plugins`. A key the root or an earlier plugin already holds stays theirs, and the one that lost is
+    /// a problem of the holder ([`hidden`](Store::hidden)). A folder whose name holds `:` cannot be a key and is skipped. A plugin
+    /// folder that cannot be listed adds nothing: the plugin's own problem row says why.
+    pub fn with_plugins(mut self, plugins: &[PluginFolder]) -> Store {
+        for plugin in plugins {
+            if plugin.outside && plugin.folder.join(MANIFEST_FILE).is_file() {
+                let key = plugin_key(&plugin.plugin, &plugin.plugin, plugin.default);
+                self.add_plugin_status(plugin, key, plugin.folder.clone(), true);
+            }
+            let Ok(entries) = fs::read_dir(plugin.folder.join(PLUGIN_WORKSPACES)) else { continue };
+            let mut names: Vec<String> = entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).filter_map(|entry| entry.file_name().into_string().ok()).collect();
+            names.sort();
+            for name in names {
+                let path = plugin.folder.join(PLUGIN_WORKSPACES).join(&name);
+                if !path.join(MANIFEST_FILE).exists() {
+                    continue;
+                }
+                if !valid_dir_name(&name) || name.contains(':') {
+                    continue;
+                }
+                self.add_plugin_status(plugin, plugin_key(&plugin.plugin, &name, plugin.default), path, false);
+            }
+        }
+        self
+    }
+
+    fn add_plugin_status(&mut self, plugin: &PluginFolder, key: String, path: PathBuf, external: bool) {
+        if self.statuses.contains_key(&key) {
+            self.hidden.entry(key).or_default().push(format!("plugin {} has a workspace of this key at {}, which does not load", plugin.plugin, path.display()));
+            return;
+        }
+        if let Some(mut status) = load_status(key.clone(), path, true) {
+            status.external = external;
+            status.plugin = Some(plugin.plugin.clone());
+            self.statuses.insert(key, status);
+        }
+    }
+
+    /// Why plugin workspaces that `key` hides do not load.
+    pub fn hidden(&self, key: &str) -> &[String] {
+        self.hidden.get(key).map_or(&[], Vec::as_slice)
     }
 
     fn add_external(&mut self, external: &External) {
@@ -116,6 +190,7 @@ impl Store {
             self.statuses.entry(rejected.entry.clone()).or_insert_with(|| WorkspaceStatus {
                 dir: rejected.entry.clone(),
                 external: true,
+                plugin: None,
                 path: PathBuf::from(&rejected.entry),
                 workspace: None,
                 error: Some(rejected.error.clone()),
@@ -136,7 +211,7 @@ impl Store {
         if self.root_error.is_none() || previous.root != self.root {
             return;
         }
-        for status in previous.statuses.values().filter(|status| !status.external) {
+        for status in previous.statuses.values().filter(|status| !status.external && status.plugin.is_none()) {
             self.statuses.entry(status.dir.clone()).or_insert_with(|| status.clone());
         }
     }
@@ -377,7 +452,7 @@ fn load_entry(root: &Path, entry: &fs::DirEntry, statuses: &mut BTreeMap<String,
         Ok(_) => {}
         Err(e) => {
             let error = format!("cannot read {}: {e}", path.display());
-            statuses.insert(name.clone(), WorkspaceStatus { dir: name, external: false, path, workspace: None, error: Some(error) });
+            statuses.insert(name.clone(), WorkspaceStatus { dir: name, external: false, plugin: None, path, workspace: None, error: Some(error) });
         }
     }
 }
@@ -397,6 +472,7 @@ fn load_status(key: String, path: PathBuf, external: bool) -> Option<WorkspaceSt
     Some(WorkspaceStatus {
         dir: key,
         external,
+        plugin: None,
         path,
         workspace,
         error,
@@ -775,6 +851,56 @@ mod tests {
             store.open(if cfg!(windows) { "C:/nowhere/at/all" } else { "/nowhere/at/all" }, &[]),
             Err(Error::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn plugin_workspaces_are_keyed_by_plugin_and_the_default_plugins_stay_bare() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = tempfile::tempdir().unwrap();
+        write_workspace(root.path(), "notes", "Root notes");
+        let lab = plugins.path().join("lab");
+        write_workspace(&lab.join(PLUGIN_WORKSPACES), "ops", "Lab ops");
+        write_workspace(&lab.join(PLUGIN_WORKSPACES), "notes", "Lab notes");
+        fs::create_dir_all(lab.join("workspaces/empty")).unwrap();
+        let scratch = plugins.path().join("scratch");
+        write_workspace(&scratch.join(PLUGIN_WORKSPACES), "notes", "Scratch notes");
+        write_workspace(&scratch.join(PLUGIN_WORKSPACES), "loose", "Loose");
+        let orc = plugins.path().join("orc");
+        write_workspace(plugins.path(), "orc", "Orchestrator");
+        let folder_plugin_with_top = plugins.path().join("top");
+        write_workspace(plugins.path(), "top", "Not a workspace");
+        let folders = [
+            PluginFolder { plugin: "lab".into(), folder: lab.clone(), default: false, outside: false },
+            PluginFolder { plugin: "scratch".into(), folder: scratch.clone(), default: true, outside: false },
+            PluginFolder { plugin: "orchestration".into(), folder: orc.clone(), default: false, outside: true },
+            PluginFolder { plugin: "top".into(), folder: folder_plugin_with_top, default: false, outside: false },
+            PluginFolder { plugin: "gone".into(), folder: plugins.path().join("gone"), default: false, outside: true },
+        ];
+        let store = Store::load(root.path(), &External::default()).with_plugins(&folders);
+
+        let keys: Vec<&str> = store.statuses().map(|s| s.dir.as_str()).collect();
+        assert_eq!(keys, ["lab:notes", "lab:ops", "loose", "notes", "orchestration:orchestration"]);
+        let ops = store.status("lab:ops").unwrap();
+        assert_eq!((ops.plugin.as_deref(), ops.external, ops.workspace.as_ref().unwrap().name.as_str()), (Some("lab"), false, "Lab ops"));
+        assert_eq!(ops.workspace.as_ref().unwrap().dir, "lab:ops");
+        let orchestration = store.status("orchestration:orchestration").unwrap();
+        assert_eq!((orchestration.external, orchestration.path.as_path()), (true, orc.as_path()));
+        assert_eq!(store.status("notes").unwrap().workspace.as_ref().unwrap().name, "Root notes", "the root keeps a bare key");
+        assert_eq!(store.hidden("notes").len(), 1);
+        assert!(store.hidden("notes")[0].contains("plugin scratch"), "{:?}", store.hidden("notes"));
+
+        store.open("lab:ops", &[]).unwrap();
+        assert!(lab.join("workspaces/ops/AGENTS.gen.md").exists());
+        store.open("orchestration:orchestration", &[]).unwrap();
+        assert!(orc.join("AGENTS.gen.md").exists());
+    }
+
+    #[test]
+    fn a_drive_project_writes_the_plugin_separator_as_two_dashes() {
+        assert_eq!(drive_project("notes").as_deref(), Some("workspaces/notes"));
+        assert_eq!(drive_project("orchestration:orchestration").as_deref(), Some("workspaces/orchestration--orchestration"));
+        assert_eq!(drive_project("/Users/me/gtm"), None);
+        assert_eq!(drive_project(""), None);
     }
 
     #[test]

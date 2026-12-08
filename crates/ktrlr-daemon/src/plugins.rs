@@ -103,6 +103,24 @@ pub(crate) fn manifest_of(inner: &Inner, plugin: &str) -> Option<Value> {
     view.registry.plugin(plugin).map(|found| found.manifest.clone().unwrap_or(Value::Null))
 }
 
+/// The folders of this machine's enabled plugins, for the workspace loader. A plugin that is switched off, or has a blocking
+/// problem, offers no workspaces here.
+pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::PluginFolder> {
+    let view = lock(&inner.plugins.view);
+    let default = view.registry.collections.first().and_then(|collection| collection.default.clone());
+    view.registry
+        .plugins
+        .iter()
+        .filter(|plugin| is_enabled(&view, plugin))
+        .map(|plugin| ::workspaces::store::PluginFolder {
+            plugin: plugin.name.clone(),
+            folder: plugin.folder.clone(),
+            default: plugin.origin == ::plugins::Origin::Mine && default.as_deref() == Some(plugin.name.as_str()),
+            outside: plugin.entry.get("path").is_some(),
+        })
+        .collect()
+}
+
 /// A job the daemon runs on a timer, as the plugin that owns it sees it.
 #[derive(Clone, Copy)]
 pub(crate) enum Piece<'a> {
@@ -121,11 +139,12 @@ impl Piece<'_> {
     }
 }
 
-/// The plugin a piece belongs to. Pieces keep their bare ids until plugins own them, so the workflows and the schedules of the agent
-/// workspace root belong to the default plugin. An external workspace, whose key is a path, belongs to no plugin yet.
+/// The plugin a piece belongs to: `<plugin>` of a `<plugin>:<name>` key, else the default plugin, which bare ids point at. An
+/// external workspace, whose key is a path, belongs to no plugin.
 pub(crate) fn owner_of(inner: &Inner, piece: Piece) -> Option<String> {
     match piece {
         Piece::Schedule { workspace, .. } if Path::new(workspace).is_absolute() => None,
+        Piece::Schedule { workspace, .. } if workspace.contains(':') => workspace.split_once(':').map(|(plugin, _)| plugin.to_owned()),
         Piece::Workflow(_) | Piece::Schedule { .. } => default_plugin(inner),
     }
 }
@@ -481,8 +500,9 @@ fn note_view(view: &mut View) -> bool {
 }
 
 /// A switch changes which pieces run, so the poller and the scheduler look now instead of at their next turn.
-fn publish_changed(inner: &Inner) {
+fn publish_changed(inner: &Arc<Inner>) {
     inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
+    crate::agent_workspaces::reload(inner);
     crate::inbox::wake(inner);
     crate::scheduler::wake(inner);
 }

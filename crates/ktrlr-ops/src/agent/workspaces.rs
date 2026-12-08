@@ -76,11 +76,15 @@ pub struct WorkspaceRow {
     /// `<machine>/workspace/<key>`.
     pub id: String,
     pub machine: String,
-    /// The folder name under the root, or the absolute path of an external workspace.
+    /// The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path
+    /// of an external workspace.
     pub key: String,
     pub name: String,
-    /// Registered from outside the root: its manifest is read-only here.
+    /// Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.
     pub external: bool,
+    /// The plugin whose folder holds it. Absent for the root's own workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
     /// The workspace folder, on its machine.
     pub path: String,
     /// The agent command template. An external workspace shows this machine's override when daemon.json sets one.

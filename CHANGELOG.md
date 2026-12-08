@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Plugins can hold workspaces. A folder `workspaces/<name>/` with an `agent-workspace.yaml` in a plugin shows up as the workspace `<plugin>:<name>`, and a plugin listed by `path` whose folder has an `agent-workspace.yaml` at its top is one workspace `<plugin>:<plugin>`. Switching the plugin off on a machine hides its workspaces there. Workflows can start chats in them (`workspace: orchestration:orchestration`), and each gets its own Drive folder.
+
 ## [0.1.162] - 2026-12-08
 
 ### Features

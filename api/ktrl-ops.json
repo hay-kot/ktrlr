@@ -40522,7 +40522,7 @@
             "type": "string"
           },
           "external": {
-            "description": "Registered from outside the root: its manifest is read-only here.",
+            "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
             "type": "boolean"
           },
           "id": {
@@ -40530,7 +40530,7 @@
             "type": "string"
           },
           "key": {
-            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "description": "The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path\nof an external workspace.",
             "type": "string"
           },
           "machine": {
@@ -40548,6 +40548,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "problems": {
             "description": "Why the workspace is broken or only partly usable.",
@@ -40762,7 +40769,7 @@
             "type": "string"
           },
           "external": {
-            "description": "Registered from outside the root: its manifest is read-only here.",
+            "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
             "type": "boolean"
           },
           "id": {
@@ -40770,7 +40777,7 @@
             "type": "string"
           },
           "key": {
-            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "description": "The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path\nof an external workspace.",
             "type": "string"
           },
           "machine": {
@@ -40788,6 +40795,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "problems": {
             "description": "Why the workspace is broken or only partly usable.",
@@ -41173,7 +41187,7 @@
                 "type": "string"
               },
               "external": {
-                "description": "Registered from outside the root: its manifest is read-only here.",
+                "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
                 "type": "boolean"
               },
               "id": {
@@ -41181,7 +41195,7 @@
                 "type": "string"
               },
               "key": {
-                "description": "The folder name under the root, or the absolute path of an external workspace.",
+                "description": "The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path\nof an external workspace.",
                 "type": "string"
               },
               "machine": {
@@ -41199,6 +41213,13 @@
               "path": {
                 "description": "The workspace folder, on its machine.",
                 "type": "string"
+              },
+              "plugin": {
+                "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "problems": {
                 "description": "Why the workspace is broken or only partly usable.",
@@ -41353,7 +41374,7 @@
             "type": "string"
           },
           "external": {
-            "description": "Registered from outside the root: its manifest is read-only here.",
+            "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
             "type": "boolean"
           },
           "id": {
@@ -41361,7 +41382,7 @@
             "type": "string"
           },
           "key": {
-            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "description": "The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path\nof an external workspace.",
             "type": "string"
           },
           "machine": {
@@ -41393,6 +41414,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "problems": {
             "description": "Why the workspace is broken or only partly usable.",
@@ -41613,7 +41641,7 @@
             "type": "string"
           },
           "external": {
-            "description": "Registered from outside the root: its manifest is read-only here.",
+            "description": "Outside the root and read-only here: an external workspace, or the workspace at the top of a plugin's outside path.",
             "type": "boolean"
           },
           "id": {
@@ -41621,7 +41649,7 @@
             "type": "string"
           },
           "key": {
-            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "description": "The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path\nof an external workspace.",
             "type": "string"
           },
           "machine": {
@@ -41639,6 +41667,13 @@
           "path": {
             "description": "The workspace folder, on its machine.",
             "type": "string"
+          },
+          "plugin": {
+            "description": "The plugin whose folder holds it. Absent for the root's own workspaces.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "problems": {
             "description": "Why the workspace is broken or only partly usable.",

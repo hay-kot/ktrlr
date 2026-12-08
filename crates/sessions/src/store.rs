@@ -538,7 +538,7 @@ impl SessionStore {
                   + (SELECT COUNT(*) FROM schedule_state WHERE machine = ?1 AND workspace = ?2)
                   + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND ((kind = 'workspace' AND target = ?2) OR (kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#')))
                   + (SELECT COUNT(*) FROM item_tags WHERE machine = ?1 AND kind = 'drive' AND (target = ?3 OR substr(target, 1, length(?3) + 1) = ?3 || '/'))",
-            params![machine, to, format!("workspaces/{to}")],
+            params![machine, to, workspace_project(to)],
             |row| row.get(0),
         )?;
         if held > 0 {
@@ -554,7 +554,7 @@ impl SessionStore {
             "UPDATE item_tags SET target = ?3 || substr(target, length(?2) + 1) WHERE machine = ?1 AND kind = 'schedule' AND substr(target, 1, length(?2) + 1) = ?2 || '#'",
             params![machine, from, to],
         )?;
-        let (from_project, to_project) = (format!("workspaces/{from}"), format!("workspaces/{to}"));
+        let (from_project, to_project) = (workspace_project(from), workspace_project(to));
         moved += tx.execute(
             "UPDATE item_tags SET target = ?3 || substr(target, length(?2) + 1)
              WHERE machine = ?1 AND kind = 'drive' AND (target = ?2 OR substr(target, 1, length(?2) + 1) = ?2 || '/')",
@@ -640,6 +640,11 @@ impl SessionStore {
 }
 
 /// A new session id: `s-` and eight base-36 characters.
+/// The Drive project of a workspace key, as `workspaces::store::drive_project` names it: `:` of a plugin key is `--` on disk.
+fn workspace_project(key: &str) -> String {
+    format!("workspaces/{}", key.replace(':', "--"))
+}
+
 pub fn new_id() -> String {
     ktrlr_kernel::random_id(ID_PREFIX)
 }

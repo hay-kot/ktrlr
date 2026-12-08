@@ -393,8 +393,9 @@ impl Daemon {
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
-        agent_workspaces::start(&inner);
+        // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);
+        agent_workspaces::start(&inner);
         drive::start_indexer(&inner);
         drive::rewatch(&inner);
         scheduler::start(&inner);

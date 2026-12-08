@@ -18,7 +18,7 @@ use ::workspaces::external::{self, EXTERNAL_FILE, External};
 use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace, load_workspace};
 use ::workspaces::seed;
 use ::workspaces::skills::{RenderedSkill, SkillPackage};
-use ::workspaces::store::{MANIFEST_FILE, Store, WorkspaceStatus, is_watched_file};
+use ::workspaces::store::{MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
 use ::workspaces::write::{create_workspace, write_workspace};
 use ktrlr_ops::Catalog;
@@ -47,13 +47,16 @@ struct Settings {
     root: PathBuf,
     /// Keyed by an absolute folder path or a folder name.
     external: BTreeMap<String, ExternalOverride>,
+    /// The enabled plugins, whose workspaces load with the root's.
+    plugins: Vec<PluginFolder>,
 }
 
 impl Settings {
-    fn from_config(config: &AgentWorkspacesConfig, config_home: &Path) -> Settings {
+    fn from_config(config: &AgentWorkspacesConfig, config_home: &Path, plugins: Vec<PluginFolder>) -> Settings {
         Settings {
             root: workspaces_root(config, config_home),
             external: config.external.iter().map(|(key, entry)| (expand_home(key).to_string_lossy().into_owned(), entry.clone())).collect(),
+            plugins,
         }
     }
 
@@ -62,7 +65,8 @@ impl Settings {
             return None;
         }
         let name = status.path.file_name().and_then(|n| n.to_str());
-        self.external.get(&status.dir).or_else(|| name.and_then(|n| self.external.get(n)))
+        let path = status.path.to_string_lossy();
+        self.external.get(&status.dir).or_else(|| self.external.get(path.as_ref())).or_else(|| name.and_then(|n| self.external.get(n)))
     }
 }
 
@@ -155,10 +159,15 @@ struct Registered {
 
 fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, registered_error: Option<&str>) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
-    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
+    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, plugin: status.plugin.clone(), path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
     row.problems.extend(status.error.clone());
-    let list_error = if status.external { registered_error.map(|e| format!("{e}; this is the last good list")) } else { store.root_error().map(|e| format!("{e}; this is the last copy read")) };
+    let list_error = match (&status.plugin, status.external) {
+        (Some(_), _) => None,
+        (None, true) => registered_error.map(|e| format!("{e}; this is the last good list")),
+        (None, false) => store.root_error().map(|e| format!("{e}; this is the last copy read")),
+    };
     row.problems.extend(list_error);
+    row.problems.extend(store.hidden(&status.dir).iter().cloned());
     if let Some(workspace) = &status.workspace {
         if !workspace.name.is_empty() {
             row.name.clone_from(&workspace.name);
@@ -220,14 +229,26 @@ fn prepare_root(inner: &Inner, settings: &Settings) -> Registered {
 /// watch on the root replaces a call per workspace folder, so a new folder needs no new watch.
 const WATCH_ROOT_RECURSIVELY: bool = cfg!(target_os = "macos");
 
-/// The root, every folder in it (a folder with no manifest yet becomes a workspace when one is written there) and each external folder.
-fn watch_set(settings: &Settings, external: &[PathBuf]) -> Vec<PathBuf> {
+/// The root, every folder in it (a folder with no manifest yet becomes a workspace when one is written there), each external folder,
+/// and of each plugin its folder, its `workspaces/` and every folder in that.
+fn watch_set(settings: &Settings, external: &[PathBuf], plugins: &[PluginFolder]) -> Vec<PathBuf> {
+    let subfolders = |dir: &Path| -> Vec<PathBuf> {
+        let children = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        children.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()).collect()
+    };
     let mut paths = vec![settings.root.clone()];
     if !WATCH_ROOT_RECURSIVELY {
-        let children = std::fs::read_dir(&settings.root).into_iter().flatten().flatten();
-        paths.extend(children.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+        paths.extend(subfolders(&settings.root));
     }
     paths.extend(external.iter().cloned());
+    for plugin in plugins {
+        let workspaces = plugin.folder.join(PLUGIN_WORKSPACES);
+        paths.push(plugin.folder.clone());
+        if workspaces.is_dir() {
+            paths.extend(subfolders(&workspaces));
+            paths.push(workspaces);
+        }
+    }
     paths.sort();
     paths.dedup();
     paths
@@ -258,9 +279,10 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
 }
 
 fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Registered, Vec<PathBuf>) {
-    let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home);
+    let plugins = crate::plugins::workspace_folders(inner);
+    let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home, plugins);
     let registered = prepare_root(inner, &settings);
-    let wanted = watch_set(&settings, &registered.external.paths);
+    let wanted = watch_set(&settings, &registered.external.paths, &settings.plugins);
     (settings, registered, wanted)
 }
 
@@ -316,7 +338,7 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, registered: &Registered, p
     let ws = &inner.workspaces;
     let (all, changed) = {
         let mut service = lock(&ws.service);
-        let mut store = Store::load(&settings.root, &registered.external).with_ktrl(ws.ktrl.clone());
+        let mut store = Store::load(&settings.root, &registered.external).with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
         if let Some(error) = store.root_error() {
             tracing::warn!(root = %settings.root.display(), %error, "cannot read the agent workspace root; keeping the last good copy");
             // `keep_root_entries` takes only a copy of the same root.
@@ -512,7 +534,9 @@ fn relevant(roots: &[PathBuf], event: &notify::Event) -> bool {
     let structural = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_)));
     event.paths.iter().any(|path| {
         let name = path.file_name().and_then(|n| n.to_str());
-        is_watched_file(path) || name == Some(EXTERNAL_FILE) || (structural && path.parent().is_some_and(|dir| roots.iter().any(|root| root == dir)))
+        // A plugin's `workspaces/` folder, or a folder made in it. Other entries of a plugin folder, which can be a whole repository, do not matter.
+        let in_plugin = name == Some(PLUGIN_WORKSPACES) || path.parent().and_then(Path::file_name).is_some_and(|parent| parent == PLUGIN_WORKSPACES);
+        is_watched_file(path) || name == Some(EXTERNAL_FILE) || (structural && (in_plugin || path.parent().is_some_and(|dir| roots.iter().any(|root| root == dir))))
     })
 }
 
@@ -568,12 +592,28 @@ pub(crate) fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {
     Ok(id)
 }
 
+/// The id with its key as stored: `<default plugin>:<name>` is the bare `<name>`, which is what the default plugin's pieces are keyed by.
+pub(crate) fn canonical(inner: &Inner, mut id: WorkspaceId) -> WorkspaceId {
+    id.key = canonical_key(inner, &id.key);
+    id
+}
+
+pub(crate) fn canonical_key(inner: &Inner, key: &str) -> String {
+    let bare = crate::plugins::default_plugin(inner).and_then(|default| key.strip_prefix(&format!("{default}:")).map(str::to_owned));
+    bare.unwrap_or_else(|| key.to_owned())
+}
+
+/// A workspace that lives in a plugin's folder is that plugin's: the root's create, rename and the like do not apply to it.
+fn plugin_of(inner: &Inner, key: &str) -> Option<String> {
+    lock(&inner.workspaces.service).store.as_ref().and_then(|store| store.status(key)).and_then(|status| status.plugin.clone())
+}
+
 pub(crate) fn not_found(id: &WorkspaceId) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no workspace {id}")).hint("ktrl workspace list shows them")
 }
 
 fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, RpcError> {
-    let id = local_id(&input.workspace)?;
+    let id = canonical(inner, local_id(&input.workspace)?);
     let chats = chat_counts(&inner.state()).get(&id.key).copied().unwrap_or(0);
     let service = lock(&inner.workspaces.service);
     let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
@@ -680,7 +720,7 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
 }
 
 fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow, RpcError> {
-    let id = local_id(&input.workspace)?;
+    let id = canonical(inner, local_id(&input.workspace)?);
     let _write = lock(&inner.workspaces.write_guard);
     let (external, path, current) = {
         let service = lock(&inner.workspaces.service);
@@ -730,13 +770,16 @@ fn workspace_chats(inner: &Arc<Inner>, key: &str) -> Vec<sessions::Session> {
 }
 
 fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDeleteOut, RpcError> {
-    let id = local_id(&input.workspace)?;
+    let id = canonical(inner, local_id(&input.workspace)?);
     let _write = lock(&inner.workspaces.write_guard);
-    let (external, path) = {
+    let (external, path, plugin) = {
         let service = lock(&inner.workspaces.service);
         let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
-        (status.external, status.path.clone())
+        (status.external, status.path.clone(), status.plugin.clone())
     };
+    if let (true, Some(plugin)) = (external, &plugin) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is plugin {plugin}'s outside path: ktrlr does not delete that folder")).hint(format!("remove the entry {plugin} from ktrlr-plugins.yaml, or switch the plugin off: ktrl plugin disable {plugin}")));
+    }
     let root = writable_root(inner)?;
     let chats = workspace_chats(inner, &id.key);
     if !input.confirmed {
@@ -782,6 +825,9 @@ pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(),
         if external {
             return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external: it is keyed by its folder's path, which ktrlr does not rename")));
         }
+        if let Some(plugin) = plugin_of(inner, from) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is plugin {plugin}'s: rename its folder under workspaces/ in the plugin")));
+        }
         let to_dir = writable_root(inner)?.join(to);
         if to_dir.exists() {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{} already exists", to_dir.display())).hint("pick another name"));
@@ -802,7 +848,8 @@ pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(),
 
 fn move_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_dir): (&str, &Path)) -> Result<(), RpcError> {
     let drive = crate::drive::root(inner);
-    let (from_project, to_project) = (format!("workspaces/{from}"), format!("workspaces/{to}"));
+    let project = |key: &str| ::workspaces::store::drive_project(key).unwrap_or_else(|| format!("workspaces/{key}"));
+    let (from_project, to_project) = (project(from), project(to));
     let (from_scope, to_scope) = (format!("workspace/{from}"), format!("workspace/{to}"));
     let unavailable = |what: &str, e: &dyn std::fmt::Display| RpcError::new(ErrorKind::Unavailable, format!("cannot {what}: {e}")).hint("nothing changed");
     let mut state = inner.state();
@@ -915,7 +962,7 @@ mod tests {
         let gtm = outside.path().join("gtm");
         let store = Store::load(root.path(), &External { paths: vec![gtm.clone()], rejected: Vec::new() });
         let config = AgentWorkspacesConfig { external: BTreeMap::from([("gtm".to_owned(), ExternalOverride { command: Some("codex".into()), schedules: None })]), ..Default::default() };
-        let settings = Settings::from_config(&AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..config }, Path::new("/unused"));
+        let settings = Settings::from_config(&AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..config }, Path::new("/unused"), Vec::new());
 
         let all = rows(&store, &settings, None);
         let home = all.iter().find(|r| r.key == "home").unwrap();
@@ -933,7 +980,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("bad")).unwrap();
         std::fs::write(root.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
         let store = Store::load(root.path(), &External::default());
-        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path());
+        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path(), Vec::new());
         let all = rows(&store, &settings, None);
         assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("bad", "", 1));
     }
@@ -943,7 +990,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "a", "");
         write_workspace(root.path(), "b", "");
-        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path());
+        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path(), Vec::new());
         let before = rows(&Store::load(root.path(), &External::default()), &settings, None);
         std::fs::remove_dir_all(root.path().join("a")).unwrap();
         write_workspace(root.path(), "b", "mcps: [x]\n");
