@@ -1,0 +1,37 @@
+/* The docs site's palette, type and scales (site/docs/assets/stylesheets/home.css).
+   Keep the two in step: Ktrlr Cloud is meant to look like the site. */
+
+@font-face {
+  font-family: "Geist";
+  src: url("../../../../site/docs/assets/fonts/Geist-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../../../../site/docs/assets/fonts/GeistMono-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --page: #0c0e12;
+  --app: #101318;
+  --chrome: #151922;
+  --raised: #1b2029;
+  --line: #232936;
+  --line-strong: #303948;
+  --text: #e9edf4;
+  --muted: #a6b0c0;
+  --dim: #7a8698;
+  --faint: #55606f;
+  --amber: #f5b23f;
+  --amber-deep: #a8741f;
+  --amber-ink: #101318;
+  --amber-tint: #f5b23f21;
+  --sans: "Geist", system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --col: 1180px;
+  --pad: clamp(20px, 3vw, 32px);
+  --list-width: 280px;
+}

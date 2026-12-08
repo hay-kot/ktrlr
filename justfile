@@ -174,6 +174,23 @@ install:
 install:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1
 
+# Ktrlr Cloud's web app (web/cloud): Solid on Vite, installed with bun from its own lockfile.
+[working-directory: 'web/cloud']
+cloud-web:
+    bun install --frozen-lockfile
+    bun run build
+
+# Lint, format check and type check for the Ktrlr Cloud web app.
+[working-directory: 'web/cloud']
+cloud-web-check:
+    bun install --frozen-lockfile
+    bun run check
+
+[working-directory: 'web/cloud']
+cloud-web-dev:
+    bun install --frozen-lockfile
+    bun run dev
+
 # The website and docs (site/). Copies the repo's docs in, then builds or serves with Zensical.
 site-build:
     bun site/sync.mts

@@ -1,0 +1,191 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  /* The site's dot grid outside the column. */
+  background:
+    radial-gradient(circle at 1px 1px, #ffffff0f 1px, transparent 1.5px) 0 0 / 24px 24px,
+    var(--page);
+  color: var(--text);
+  font: 16px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+}
+
+a {
+  color: inherit;
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  font-variant-ligatures: none;
+  background: var(--raised);
+  padding: 0.1em 0.35em;
+}
+
+h1 {
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  margin: 0;
+  font-size: clamp(28px, 3vw, 36px);
+  line-height: 1.1;
+}
+p {
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+
+.label {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+  margin: 0 0 16px;
+  text-transform: lowercase;
+}
+.label::before {
+  content: "// ";
+  color: var(--faint);
+}
+
+.fine {
+  font-size: 13px;
+  color: var(--dim);
+}
+.lede {
+  font-size: 17px;
+  max-width: 46ch;
+  margin-top: 16px;
+}
+
+#app {
+  min-height: 100%;
+}
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Bands run edge to edge; the column keeps its side lines, so the page reads
+   as one ruled sheet, like the site. */
+.band {
+  border-bottom: 1px solid var(--line);
+  overflow-x: clip;
+}
+.wrap {
+  max-width: var(--col);
+  margin: 0 auto;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  background: var(--app);
+  position: relative;
+}
+/* Small crosses where the column lines meet a band rule. */
+.body-band > .wrap::before,
+.body-band > .wrap::after {
+  content: "";
+  position: absolute;
+  top: -6px;
+  width: 11px;
+  height: 11px;
+  background:
+    linear-gradient(var(--dim), var(--dim)) center / 1px 100% no-repeat,
+    linear-gradient(var(--dim), var(--dim)) center / 100% 1px no-repeat;
+  z-index: 2;
+  pointer-events: none;
+}
+.body-band > .wrap::before {
+  left: -6px;
+}
+.body-band > .wrap::after {
+  right: -6px;
+}
+
+.bar-band {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--app) 90%, transparent);
+  backdrop-filter: blur(8px);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px var(--pad);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-size: 18px;
+}
+.brand-sub {
+  font-family: var(--mono);
+  font-weight: 400;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+.body-band {
+  flex: 1;
+  display: flex;
+}
+.panes {
+  flex: 1;
+  width: 100%;
+  display: grid;
+  grid-template-columns: var(--list-width) minmax(0, 1fr);
+}
+.pane {
+  padding: 24px var(--pad);
+}
+.list-pane {
+  border-right: 1px solid var(--line);
+  background: var(--chrome);
+}
+.empty {
+  border: 1px dashed var(--line-strong);
+  padding: 16px;
+}
+.empty p:last-child {
+  margin-bottom: 0;
+}
+
+.reader-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.reader-empty {
+  max-width: 46ch;
+  text-align: center;
+}
+.reader-empty .lede {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+@media (max-width: 720px) {
+  .panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .list-pane {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
