@@ -186,8 +186,9 @@ fn input_text(value: &Value) -> String {
 }
 
 /// What a process of a plugin gets on this machine: `KTRLR_PLUGIN_PATH`, `KTRLR_PLUGIN_STATE`, `KTRLR_INBOX_<KEY>` (the bound inbox's
-/// id), `KTRLR_DRIVE_<KEY>` (the bound folder), and `KTRLR_INPUT_<KEY>` for each non-secret input that has a value here or a default.
-/// Answers the plugin's folder beside, None for a plugin that does not load.
+/// id), `KTRLR_DRIVE_<KEY>` (the bound folder), `KTRLR_INPUT_<KEY>` for each non-secret input that has a value here or a default, and
+/// `KTRLR_INPUT_<KEY>` for each declared secret stored on this machine. Answers the plugin's folder beside, None for a plugin that does
+/// not load. The result holds secret values: it goes to a process's env and nowhere else.
 pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, String)>, PathBuf)> {
     let found = plugins::bindable(inner).into_iter().find(|candidate| candidate.name == plugin)?;
     let state = state_folder(inner, plugin);
@@ -210,7 +211,23 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
             env.push((::plugins::secrets::env_name(&input.key), input_text(value)));
         }
     }
+    env.extend(secret_env(inner, &found));
     Some((env, found.folder))
+}
+
+/// The stored secrets of the plugin's declared secret inputs. A value stored under a key the plugin no longer declares stays out.
+fn secret_env(inner: &Inner, plugin: &Bindable) -> Vec<(String, String)> {
+    let declared: Vec<String> = plugin.provides.inputs.values().filter(|input| input.kind == InputType::Secret).map(|input| ::plugins::secrets::env_name(&input.key)).collect();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    match ::plugins::secrets::Secrets::new(&inner.options.paths.data_home).env(&plugin.name) {
+        Ok(env) => env.into_iter().filter(|(name, _)| declared.contains(name)).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, plugin = %plugin.name, "cannot read the plugin's secrets; its processes start without them");
+            Vec::new()
+        }
+    }
 }
 
 // ---- Ops ----------------------------------------------------------------------------------------------------------------------

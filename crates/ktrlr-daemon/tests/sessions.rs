@@ -7560,11 +7560,12 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
         let listed = conn.call("plugin_binding.list", json!({"plugin": "lab"})).unwrap();
         listed["bindings"].as_array().unwrap().iter().all(|row| !row["target"].is_null()) && listed["bindings"].as_array().unwrap().len() == 2
     });
+    conn.call("plugin_secret.set", json!({"machine": "local", "plugin": "lab", "key": "token", "value": "lab-token-0123456789"})).unwrap();
     let bound = conn.call("plugin_binding.list", json!({"plugin": "lab"})).unwrap();
     let log = bound["bindings"].as_array().unwrap().iter().find(|row| row["binding"] == "inbox.log").unwrap()["target"].as_str().unwrap().to_owned();
 
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}]"#);
-    let chat = "  - id: triage\n    type: chat\n    workspace: $workspace.ops\n    prompt: \"Check {{inputs.repo}}, post to {{inbox.log}}: {{title}}\"\n  - id: leak\n    type: chat\n    workspace: $workspace.ops\n    prompt: \"use {{inputs.token}}\"\n";
+    let chat = "  - id: triage\n    type: chat\n    max_live: 3\n    workspace: $workspace.ops\n    prompt: \"Check {{inputs.repo}}, post to {{inbox.log}}: {{title}}\"\n  - id: leak\n    type: chat\n    workspace: $workspace.ops\n    prompt: \"use {{inputs.token}}\"\n";
     let text = exec_workflow(&h, EXEC_LISTING, "5s", "$inbox.builds").replace("wires:\n", &format!("{chat}wires:\n  - {{ from: builds, to: triage }}\n  - {{ from: builds, to: leak }}\n"));
     std::fs::write(lab.join("workflows/triage.yaml"), text).unwrap();
     wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:triage").is_some());
@@ -7584,6 +7585,8 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
     assert_eq!(env.get("KTRLR_INBOX_LOG"), Some(&log));
     assert_eq!(env.get("KTRLR_INPUT_REPO").map(String::as_str), Some("me/infra"));
+    assert_eq!(env.get("KTRLR_INPUT_TOKEN").map(String::as_str), Some("lab-token-0123456789"), "a stored secret reaches the chat as env");
+    assert!(!line.contains("lab-token-0123456789"), "and never its command line");
     assert_eq!(std::fs::canonicalize(&env["KTRLR_PLUGIN_PATH"]).unwrap(), std::fs::canonicalize(&lab).unwrap());
     assert_eq!(std::fs::canonicalize(&env["KTRLR_WORKSPACE_PATH"]).unwrap(), std::fs::canonicalize(lab.join("workspaces/ops")).unwrap());
 
@@ -7594,6 +7597,60 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     assert!(!scheduled_chats(&mut conn).iter().any(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/leak"), "a prompt that names a secret starts no chat");
     let rows = conn.call("workflow.list", json!({})).unwrap().to_string();
     assert!(rows.contains("a secret never goes into a prompt"), "the node says why: {rows}");
+
+    // A fetched item that echoes the token: the prompt it renders into starts nothing.
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}, {"id": "b3", "title": "lab-token-0123456789"}]"#);
+    refresh_exec(&h, &mut conn, &builds);
+    wait_until("the leaking prompt to fail its start", || conn.call("workflow.list", json!({})).unwrap().to_string().contains("the prompt holds the value of secret token of plugin lab"));
+    assert!(chat_terminals(&h).iter().all(|t| !t.argv.iter().any(|arg| arg.contains("lab-token-0123456789"))), "no agent got the token in its prompt");
+}
+
+const LAB_TOKEN: &str = "lab-token-0123456789";
+
+#[test]
+fn a_plugins_secret_reaches_its_exec_as_env_and_is_refused_in_files_generated_files_and_prompts() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["lab"]);
+    let lab = team.join("lab");
+    std::fs::write(lab.join("plugin.yaml"), "schema: 1\ninputs:\n  token: { type: secret }\ninboxes:\n  - { key: log, title: Lab log }\n").unwrap();
+    wait_until("the plugin to load", || conn.call("plugin_input.list", json!({"plugin": "lab"})).unwrap()["inputs"].as_array().is_some_and(|rows| !rows.is_empty()));
+    conn.call("plugin_secret.set", json!({"machine": "local", "plugin": "lab", "key": "token", "value": LAB_TOKEN})).unwrap();
+
+    std::fs::write(
+        lab.join("workflows/probe.yaml"),
+        "name: Probe\nnodes:\n  - id: probe\n    type: exec\n    command: 'printf %s \"$KTRLR_INPUT_TOKEN\" > \"$KTRLR_PLUGIN_STATE/token\"; echo []'\n    timeout: 5s\n  - { id: log, type: deliver, inbox: $inbox.log }\nwires:\n  - { from: probe, to: log }\n",
+    )
+    .unwrap();
+    wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:probe").is_some());
+    conn.call("plugin_job.set", json!({"job": "workflow:lab:probe", "on": true})).unwrap();
+    let token_file = h.paths.data_home.join("plugin-state/lab/token");
+    wait_until("the exec node to run", || token_file.is_file());
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap(), LAB_TOKEN, "an exec node of the plugin gets the secret as env");
+
+    let names_not_value = |error: &Value| {
+        let text = error.to_string();
+        assert!(text.contains("secret token of plugin lab") && !text.contains(LAB_TOKEN), "the refusal names the secret, never its value: {text}");
+        assert_eq!(kind(error), "invalid", "{error}");
+    };
+
+    let leaky = format!("name: Leaky\nnodes:\n  - id: probe\n    type: exec\n    command: 'curl -H \"Authorization: {LAB_TOKEN}\" x'\n    timeout: 5s\n  - {{ id: log, type: deliver, inbox: in-nope }}\nwires:\n  - {{ from: probe, to: log }}\n");
+    names_not_value(&conn.call("workflow.put", json!({"workflow": "leaky", "text": leaky})).unwrap_err());
+    assert!(conn.call("workflow.get", json!({"workflow": "leaky"})).is_err(), "a refused workflow writes no file");
+
+    names_not_value(&conn.call("workspace.create", json!({"machine": "local", "dir": "leaky", "name": "Leaky", "command": CHAT_COMMAND, "context": format!("Use {LAB_TOKEN}.")})).unwrap_err());
+    assert!(!h.paths.config_home.join("workspaces/leaky").exists(), "a refused workspace makes no folder");
+
+    // A manifest written by hand into a root: its agent files are not generated, so the chat does not start.
+    std::fs::create_dir_all(lab.join("workspaces/ops")).unwrap();
+    std::fs::write(lab.join("workspaces/ops/agent-workspace.yaml"), format!("version: 6\nname: Ops\ncommand: {}\ncontext: Use {LAB_TOKEN}.\n", json!(CHAT_COMMAND))).unwrap();
+    wait_until("the plugin's workspace to load", || conn.call("workspace.list", json!({})).unwrap().to_string().contains("lab:ops"));
+    let refused = conn.call("session.create", json!({"name": "Ops", "workspace": "local/workspace/lab:ops"})).unwrap_err();
+    names_not_value(&refused);
+    assert!(refused["message"].as_str().unwrap().contains("the agent files are not written"), "{refused}");
+    for file in files_under(&lab.join("workspaces/ops")).into_iter().filter(|file| !file.ends_with("agent-workspace.yaml")) {
+        assert!(!std::fs::read_to_string(&file).unwrap_or_default().contains(LAB_TOKEN), "{} holds the secret", file.display());
+    }
 }
 
 #[test]

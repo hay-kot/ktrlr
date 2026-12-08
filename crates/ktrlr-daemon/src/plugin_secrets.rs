@@ -18,6 +18,22 @@ fn store(inner: &Inner) -> Secrets {
     Secrets::new(&inner.options.paths.data_home)
 }
 
+/// Why `text`, which `what` is about to put into a file or a prompt, must not go there: it holds a stored secret's value. The reason
+/// names the secret, never its value. A file in a root syncs and a prompt lands in a transcript, so a token reaches neither (review B2).
+pub(crate) fn leak(inner: &Inner, what: &str, text: &str) -> Option<String> {
+    let (plugin, key) = store(inner).leak(text)?;
+    Some(format!("{what} holds the value of secret {key} of plugin {plugin}, and a secret never goes into a file or a prompt: refer to ${} instead", env_name(&key)))
+}
+
+/// Builds the check a workspace store runs on what it is about to generate.
+pub(crate) fn leak_guard(inner: &Inner) -> ::workspaces::store::LeakGuard {
+    let secrets = store(inner);
+    Arc::new(move |what: &str, text: &str| {
+        let (plugin, key) = secrets.leak(text)?;
+        Some(format!("{what} holds the value of secret {key} of plugin {plugin}, and a secret never goes into a generated file: refer to ${} instead", env_name(&key)))
+    })
+}
+
 fn this_machine(machine: &str) -> Result<(), RpcError> {
     if machine != LOCAL {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"));

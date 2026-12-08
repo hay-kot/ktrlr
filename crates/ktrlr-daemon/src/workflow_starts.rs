@@ -161,6 +161,12 @@ fn assign_task(inner: &Arc<Inner>, task: &str, session: &str) -> Result<(), Stri
         .map_err(|e| format!("started session {session}, but cannot assign task {task}: {}", e.message))
 }
 
+/// A prompt goes to an agent and into its transcript, so one that holds a stored secret's value starts nothing. The value can come
+/// from the node's own text or from the message it renders, such as a fetched item that echoes a token.
+fn refuse_leak(inner: &Inner, prompt: &str) -> Result<(), String> {
+    crate::plugin_secrets::leak(inner, "the prompt", prompt).map_or(Ok(()), Err)
+}
+
 fn session_params(inner: &Inner, plugin: Option<&str>, job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<Map<String, Value>, String> {
     let mut params = Map::new();
     params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
@@ -171,7 +177,9 @@ fn session_params(inner: &Inner, plugin: Option<&str>, job: &Pending, start: &Se
     }
     if let Some(prompt) = &start.prompt {
         let prompt = crate::plugin_bindings::render_refs(inner, plugin, prompt, machine == LOCAL)?;
-        params.insert("prompt".into(), json!(template::render(&prompt, message)));
+        let prompt = template::render(&prompt, message);
+        refuse_leak(inner, &prompt)?;
+        params.insert("prompt".into(), json!(prompt));
     }
     if !start.tags.is_empty() {
         params.insert("tags".into(), json!(start.tags));
@@ -185,6 +193,7 @@ fn chat_params(inner: &Inner, plugin: Option<&str>, job: &Pending, chat: &Chat, 
     let workspace = crate::plugin_bindings::workspace_key(inner, plugin, &chat.workspace)?;
     let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
     let prompt = crate::scheduler::unattended_prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
+    refuse_leak(inner, &prompt)?;
     let mut params = Map::new();
     params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
     params.insert("workspace".into(), json!(format!("{machine}/workspace/{workspace}")));

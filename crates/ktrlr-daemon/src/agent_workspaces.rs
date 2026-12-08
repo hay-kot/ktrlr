@@ -307,7 +307,7 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     let ws = &inner.workspaces;
     let (all, changed) = {
         let mut service = lock(&ws.service);
-        let mut store = Store::load(&settings.root).with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
+        let mut store = Store::load(&settings.root).with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone()).with_leak_guard(crate::plugin_secrets::leak_guard(inner));
         if let Some(error) = store.root_error() {
             tracing::warn!(root = %settings.root.display(), %error, "cannot read the agent workspace root; keeping the last good copy");
             // `keep_root_entries` takes only a copy of the same root.
@@ -681,6 +681,18 @@ fn written(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
     Ok(row)
 }
 
+/// Refuses a manifest that would write a stored secret's value into a root.
+fn refuse_leak(inner: &Inner, key: &str, workspace: &Workspace) -> Result<(), RpcError> {
+    let schedules = workspace.schedules.iter().flat_map(|schedule| [schedule.name.as_str(), schedule.prompt.as_str()]);
+    let fields = [workspace.name.as_str(), workspace.command.as_str(), workspace.context.as_str()].into_iter().chain(schedules);
+    for text in fields {
+        if let Some(why) = crate::plugin_secrets::leak(inner, &format!("the manifest of workspace {key}"), text) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{why}; nothing changed")));
+        }
+    }
+    Ok(())
+}
+
 fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow, RpcError> {
     this_machine(&input.machine)?;
     let _write = lock(&inner.workspaces.write_guard);
@@ -695,6 +707,7 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
         schedules: input.schedules.iter().map(schedule_from).collect(),
         ..Workspace::default()
     };
+    refuse_leak(inner, &input.dir, &workspace)?;
     create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
     let row = written(inner, &input.dir)?;
     schedules_written(inner, &input.dir, &[], &workspace);
@@ -736,6 +749,7 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
         workspace.schedules = schedules.iter().map(schedule_from).collect();
     }
     workspace.validate().map_err(write_error)?;
+    refuse_leak(inner, &id.key, &workspace)?;
     write_workspace(&path.join(MANIFEST_FILE), &workspace).map_err(write_error)?;
     let row = written(inner, &id.key)?;
     if input.schedules.is_some() {

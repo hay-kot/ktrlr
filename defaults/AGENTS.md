@@ -3428,10 +3428,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
   (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
   keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS
-  and Linux). They are meant for the plugin's processes as env
-  (`KTRLR_INPUT_GRAFANA_TOKEN`), but nothing passes them to a process yet: that
-  comes with plugin inputs. Never write a secret into a plugin's files, a workspace
-  file or a prompt. `ktrl plugin secret set <plugin> <key>` reads the
+  and Linux). The plugin's exec nodes and the chats in its workspaces get them as
+  env (`KTRLR_INPUT_GRAFANA_TOKEN`); refer to that, as `${KTRLR_INPUT_GRAFANA_TOKEN}`
+  in an MCP server's env. A stored value is refused wherever it would be written:
+  `workflow put` and `workspace create`/`update` refuse text that holds it, a
+  workspace whose manifest, MCP servers or skills hold it generates no agent files
+  and starts no chat, and a workflow or schedule prompt that holds it (from the file
+  or a fetched item) starts nothing. The refusal names the secret, never its value.
+  `ktrl plugin secret set <plugin> <key>` reads the
   value from stdin (pipe it, or type it with echo off); never pass a value as an MCP
   tool argument, which keeps it in the transcript. `ktrl plugin secret unset
   <plugin> <key>` removes it (both take `--machine box`), and `ktrl plugin secret

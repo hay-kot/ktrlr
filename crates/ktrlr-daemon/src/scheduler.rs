@@ -288,7 +288,11 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
         source_item: None,
     };
     let title = format!("Schedule {} in {}", schedule.display_name(), source.name);
-    let created = spec.validate().and_then(|()| crate::chats::create(inner, &spec));
+    let leaked = spec.prompt.as_deref().and_then(|prompt| crate::plugin_secrets::leak(inner, "the schedule's prompt", prompt));
+    let created = match leaked {
+        Some(why) => Err(RpcError::new(ErrorKind::Invalid, why)),
+        None => spec.validate().and_then(|()| crate::chats::create(inner, &spec)),
+    };
     let at = Timestamp(now.timestamp().as_second().saturating_mul(1_000_000_000));
     let key = source.key.as_str();
     let outcome = match created {

@@ -68,7 +68,12 @@ pub struct Store {
     /// Plugin workspaces that lost their key to the one listed under it, as problems of that one.
     hidden: BTreeMap<String, Vec<String>>,
     ktrl: Option<PathBuf>,
+    leak_guard: Option<LeakGuard>,
 }
+
+/// A check on text the store is about to generate into a workspace: `(what, text)` gives the reason to refuse `text`, or None. The
+/// daemon uses it to keep secret values out of generated files, which this crate knows nothing about.
+pub type LeakGuard = std::sync::Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
 /// A plugin whose workspaces the store reads: `workspaces/<name>/` in its folder, and for an outside path a workspace at the folder's
 /// top. Its workspaces are keyed `<plugin>:<name>`, the default plugin's bare (`<name>`), like every bare id.
@@ -122,6 +127,7 @@ impl Store {
             statuses,
             hidden: BTreeMap::new(),
             ktrl: None,
+            leak_guard: None,
         }
     }
 
@@ -193,6 +199,12 @@ impl Store {
         self
     }
 
+    /// Sets the check [`Store::open`] runs on everything it would generate. A refusal writes nothing.
+    pub fn with_leak_guard(mut self, guard: LeakGuard) -> Store {
+        self.leak_guard = Some(guard);
+        self
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -250,6 +262,7 @@ impl Store {
 
         let (rendered, missing_packages) = self.resolve_skills(workspace, shipped)?;
         let servers = self.resolve_servers(workspace);
+        self.refuse_leaks(dir, workspace, &servers, &rendered)?;
         let mut outcome = generate(&GenerateInput {
             dir: &status.path,
             workspace,
@@ -328,6 +341,42 @@ impl Store {
     /// Resolves a workspace's declared MCP ids through the catalogue. An id
     /// with no catalogue entry is omitted here; [`generate`] reports it in
     /// `missing_mcps` by comparing the declared ids with this map.
+    /// Runs the leak guard over every input [`generate`] writes from. The generator reads nothing else, so a value that is in none of
+    /// its inputs cannot be in its output, and checking the inputs refuses before any file is touched.
+    fn refuse_leaks(
+        &self,
+        dir: &str,
+        workspace: &Workspace,
+        servers: &BTreeMap<String, Server>,
+        skills: &[RenderedSkill],
+    ) -> Result<(), Error> {
+        let Some(guard) = &self.leak_guard else { return Ok(()) };
+        let mut texts: Vec<(String, std::borrow::Cow<'_, str>)> = vec![
+            ("the workspace name".to_owned(), workspace.name.as_str().into()),
+            ("the workspace context".to_owned(), workspace.context.as_str().into()),
+        ];
+        for (id, server) in servers {
+            let fields = [server.command.as_str(), server.url.as_str()]
+                .into_iter()
+                .chain(server.args.iter().map(String::as_str))
+                .chain(server.env.values().map(String::as_str))
+                .chain(server.headers.values().map(String::as_str));
+            texts.extend(fields.map(|text| (format!("MCP server {id}"), text.into())));
+        }
+        for skill in skills {
+            texts.push((format!("skill {}", skill.slug), String::from_utf8_lossy(&skill.body)));
+        }
+        for (what, text) in &texts {
+            if let Some(why) = guard(what, text) {
+                return Err(Error::invalid(format!(
+                    "workspace {}: the agent files are not written: {why}",
+                    go_quote(dir)
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_servers(&self, workspace: &Workspace) -> BTreeMap<String, Server> {
         let library = self.library.as_ref().ok().cloned().unwrap_or_default();
         let by_id: BTreeMap<String, Server> = catalogue(&library, self.ktrl.as_deref())
