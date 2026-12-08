@@ -30,6 +30,14 @@ const LEAK_MIN: usize = 8;
 
 const SCHEMA: u64 = 1;
 
+/// Serializes every read-modify-write of the store. The daemon serves ops on many threads, and two sets for one plugin would
+/// otherwise race on the temp file and could drop each other's key. One lock for the process is enough: only the daemon writes.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Why a set, unset or read was refused. Its text never holds a value.
 #[derive(Debug)]
 pub enum Error {
@@ -161,6 +169,7 @@ impl Secrets {
         if value.len() > MAX_VALUE {
             return Err(Error::Value("the value is larger than 64 KiB"));
         }
+        let _writing = writing();
         let mut file = self.read(plugin)?;
         file.schema = SCHEMA;
         let replaced = file.secrets.insert(key.to_owned(), value.to_owned()).is_some();
@@ -173,6 +182,7 @@ impl Secrets {
         if !valid_key(key) {
             return Err(Error::Key(key.to_owned()));
         }
+        let _writing = writing();
         let mut file = self.read(plugin)?;
         if file.secrets.remove(key).is_none() {
             return Ok(false);
@@ -184,6 +194,7 @@ impl Secrets {
     /// Removes every secret of a plugin, for an uninstall. Returns whether there were any.
     pub fn remove_plugin(&self, plugin: &str) -> Result<bool, Error> {
         let path = self.file(plugin)?;
+        let _writing = writing();
         match fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -331,6 +342,23 @@ mod tests {
         let error = secrets.names("homelab").unwrap_err().to_string();
         assert!(!error.contains(TOKEN), "{error}");
         assert!(format!("{secrets:?}").contains("secrets"));
+    }
+
+    #[test]
+    fn parallel_sets_of_one_plugin_all_land() {
+        let (home, _secrets) = store();
+        for round in 0..20 {
+            let threads: Vec<_> = (0..4)
+                .map(|i| {
+                    let home = home.path().to_owned();
+                    std::thread::spawn(move || Secrets::new(&home).set("homelab", &format!("k{i}"), &format!("value-{round}-{i}-0123")))
+                })
+                .collect();
+            for thread in threads {
+                thread.join().unwrap().unwrap();
+            }
+        }
+        assert_eq!(Secrets::new(home.path()).names("homelab").unwrap(), ["k0", "k1", "k2", "k3"]);
     }
 
     #[test]

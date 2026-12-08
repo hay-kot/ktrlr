@@ -19939,7 +19939,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Keeps the value in the machine's secret store (`secrets/<plugin>.json` in its data home, readable only by its user). The plugin's processes on that machine get it as `KTRLR_INPUT_<KEY>` env; no op, file in a plugin folder or prompt ever holds it. The key must be an input the plugin's plugin.yaml declares with `type: secret`. `ktrl plugin secret set <plugin> <key>` reads the value from stdin. The person's call: a caller that is an agent's session is refused.",
+      "guidance": "Keeps the value in the machine's secret store (`secrets/<plugin>.json` in its data home, mode 0600 on macOS and Linux). It is meant for the plugin's processes on that machine as `KTRLR_INPUT_<KEY>` env; nothing passes it to a process yet, that comes with plugin inputs. No reply, file in a plugin folder or prompt holds it. The key must be an input the plugin's plugin.yaml declares with `type: secret`. Give the value with `ktrl plugin secret set <plugin> <key>`, which reads stdin: a value passed as a tool argument stays in the caller's transcript. The person's call: a caller that is an agent's session is refused.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -19975,7 +19975,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "env": {
-            "description": "The env name the plugin's processes get it under.",
+            "description": "The env name the plugin's processes will get it under, once plugin inputs reach processes.",
             "type": "string"
           },
           "key": {

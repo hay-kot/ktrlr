@@ -383,6 +383,9 @@ Agent ops, toolset `plugins`. A plugin is a folder that a collection's `ktrlr-pl
 | `plugin.enable`, `plugin.disable` | Write `plugins.<id>.enabled` in the machine's `plugins.json` and answer the row. Refused for `ktrlr`, an unknown id and a plugin with a blocking problem |
 | `plugin_collection.list` | `{ collections, machines }`: rows `{ machine, name, path, own, problems, plugins }` in the order of `plugins.collections` |
 | `plugin_collection.add`, `plugin_collection.remove` | Change `plugins.collections` on that machine. `add` needs a folder with a `ktrlr-plugins.yaml`. Both are refused for a caller that proved an agent session's token: the person decides what code a machine loads |
+| `plugin_secret.set` | Store `value` for `plugin` and `key` in the machine's `secrets/<plugin>.json` (data home, mode 0600 on macOS and Linux) and answer `{ machine, plugin, key, env, replaced }`, never the value. The key must be an input the plugin's `plugin.yaml` declares with `type: secret`. `env` is the name the plugin's processes will get it under (`KTRLR_INPUT_<KEY>`); nothing passes it to a process yet. `ktrl plugin secret set` reads the value from stdin. Refused for an agent session's caller, at the hub before it forwards |
+| `plugin_secret.unset` | Remove one secret: `{ machine, plugin, key, removed }`. Refused for an agent session's caller |
+| `plugin_secret.list` | `{ secrets, machines }`: rows `{ machine, plugin, keys }`, the keys with a value and never the values |
 
 `plugin.changed {machine}` on the `plugins` topic says a list changed after a collection, an index, a `plugin.yaml`, `plugins.json` or `daemon.json` edit, a switch or a job problem. It carries no rows: read `plugin.list` again. A hub relays a linked machine's event with `machine` set to that machine, from a ktrl whose `hello` lists the `plugins` feature.
 

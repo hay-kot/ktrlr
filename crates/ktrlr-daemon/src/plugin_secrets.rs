@@ -116,11 +116,43 @@ mod tests {
         assert!(declared_secrets(&json!({"inputs": []})).is_empty());
     }
 
+    /// A daemon whose only collection holds `lab`, which declares the secret input `token`.
+    fn daemon() -> (tempfile::TempDir, crate::Daemon) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ktrlr_proto::Paths::under(dir.path());
+        let collection = dir.path().join("plugins");
+        std::fs::create_dir_all(collection.join("lab")).unwrap();
+        std::fs::write(collection.join("ktrlr-plugins.yaml"), "schema: 1\nname: mine\nplugins:\n  - {name: lab, folder: lab, description: Lab}\n").unwrap();
+        std::fs::write(collection.join("lab/plugin.yaml"), "schema: 1\ninputs:\n  token: { type: secret }\n").unwrap();
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"plugins": {"collections": [collection]}}).to_string()).unwrap();
+        let mut options = crate::DaemonOptions::new(paths);
+        options.seed_builtins = false;
+        (dir, crate::Daemon::open(options).unwrap())
+    }
+
     #[test]
-    fn an_agent_cannot_set_or_unset_a_secret() {
+    fn an_agent_is_refused_at_the_hub_and_on_the_machine_and_nothing_is_stored() {
+        let (dir, daemon) = daemon();
+        let inner = &daemon.inner;
         let agent = Caller { id: "s-1".into(), verified: true, foreign_machine: None };
-        assert_eq!(refuse_agent(Some(&agent)).unwrap_err().message, PERSON_ONLY);
-        assert!(refuse_agent(Some(&Caller::free("s-1"))).is_ok(), "an unproved claim is a free name");
-        assert!(refuse_agent(None).is_ok());
+        let set = |machine: &str| json!({"machine": machine, "plugin": "lab", "key": "token", "value": "agent-token-0123"});
+        let unset = json!({"machine": "local", "plugin": "lab", "key": "token"});
+        for machine in ["local", "box"] {
+            let refused = crate::call(inner, Some(&agent), "plugin_secret.set", set(machine)).unwrap_err();
+            assert_eq!(refused.message, PERSON_ONLY, "{machine}: the hub refuses before it forwards");
+        }
+        // A forwarded call has no caller, so the machine's own check is what stops an agent that reaches the handler directly.
+        assert_eq!(crate::call_here(inner, Some(&agent), "plugin_secret.set", set("local")).unwrap_err().message, PERSON_ONLY);
+        assert!(!dir.path().join("data/secrets").exists(), "a refused set stores nothing");
+
+        let person = crate::call(inner, None, "plugin_secret.set", set("local")).unwrap();
+        assert_eq!(person["replaced"], false, "{person}");
+        assert_eq!(crate::call(inner, Some(&Caller::free("s-1")), "plugin_secret.list", json!({})).unwrap()["secrets"][0]["keys"], json!(["token"]));
+        assert_eq!(crate::call(inner, Some(&agent), "plugin_secret.unset", unset.clone()).unwrap_err().message, PERSON_ONLY);
+        assert_eq!(crate::call_here(inner, Some(&agent), "plugin_secret.unset", unset.clone()).unwrap_err().message, PERSON_ONLY);
+        assert!(dir.path().join("data/secrets/lab.json").is_file(), "a refused unset keeps the secret");
+        assert_eq!(crate::call(inner, None, "plugin_secret.unset", unset).unwrap()["removed"], true);
+        daemon.stop();
     }
 }

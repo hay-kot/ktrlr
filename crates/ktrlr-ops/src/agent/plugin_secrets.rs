@@ -1,5 +1,5 @@
-//! Secret inputs of plugins: tokens a plugin's processes get as `KTRLR_INPUT_<KEY>` env. Each machine keeps its own in its data
-//! home. The ops set, unset and list names. No op answers a value.
+//! Secret inputs of plugins: tokens meant for a plugin's processes as `KTRLR_INPUT_<KEY>` env. Each machine keeps its own in its
+//! data home. The ops set, unset and list names. No op answers a value.
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -74,7 +74,7 @@ pub struct SecretSetOut {
     pub machine: String,
     pub plugin: String,
     pub key: String,
-    /// The env name the plugin's processes get it under.
+    /// The env name the plugin's processes will get it under, once plugin inputs reach processes.
     pub env: String,
     /// Whether it replaced an earlier value.
     pub replaced: bool,
@@ -89,9 +89,10 @@ impl Op for PluginSecretSet {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Store a plugin's secret input on a machine",
-        guidance: "Keeps the value in the machine's secret store (`secrets/<plugin>.json` in its data home, readable only by its user). \
-                   The plugin's processes on that machine get it as `KTRLR_INPUT_<KEY>` env; no op, file in a plugin folder or prompt ever holds it. \
-                   The key must be an input the plugin's plugin.yaml declares with `type: secret`. `ktrl plugin secret set <plugin> <key>` reads the value from stdin. \
+        guidance: "Keeps the value in the machine's secret store (`secrets/<plugin>.json` in its data home, mode 0600 on macOS and Linux). \
+                   It is meant for the plugin's processes on that machine as `KTRLR_INPUT_<KEY>` env; nothing passes it to a process yet, that comes with plugin inputs. \
+                   No reply, file in a plugin folder or prompt holds it. The key must be an input the plugin's plugin.yaml declares with `type: secret`. \
+                   Give the value with `ktrl plugin secret set <plugin> <key>`, which reads stdin: a value passed as a tool argument stays in the caller's transcript. \
                    The person's call: a caller that is an agent's session is refused.",
     };
     type In = SecretSetIn;
