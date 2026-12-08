@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.156] - 2026-12-08
+
 ### Features
 
 - A workflow can start from a schedule: a `cron` node emits one message per due time of a five-field cron expression, with `missed: skip` to drop a time the daemon slept through. Wired to a deliver node, the inbox holds the newest due time.
