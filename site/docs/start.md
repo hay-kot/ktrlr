@@ -27,7 +27,8 @@ You do not need to learn the config files first. Every machine ships a **Ktrlr**
 
 1. Open the **Chats** page.
 2. Start a chat in the **Ktrlr** workspace with the **+** on its row.
-3. Ask for what you want, for example:
+3. Type `/setup`. The agent checks what already works, then goes through what is left one step at a time: the health checks, your agent CLIs, the folders that hold your repos, other machines, the features you want, keys and theme, and a first workspace or plugin. It skips what is done, and you can stop at any step and run `/setup` again later.
+4. After that, ask for what you want, for example:
     - "Add `~/code` as a folder of repos."
     - "Add my server `box` as a machine."
     - "Use Codex for sessions in `acme/api`."

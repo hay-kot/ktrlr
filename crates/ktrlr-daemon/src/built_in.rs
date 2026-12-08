@@ -39,8 +39,8 @@ const SKILLS_YML: &str = r#"version: 1
 packages:
   ktrlr:
     title: Ktrlr
-    description: "Configure ktrlr itself: settings, layouts, keys, themes, mods, plugins, machines, the daemon and its MCP server."
-    include: ["ktrlr-*"]
+    description: "Set up and configure ktrlr itself: /setup for a guided first run, then settings, layouts, keys, themes, mods, plugins, machines, the daemon and its MCP server."
+    include: ["ktrlr-*", "setup"]
   ktrlr-mcp-only:
     title: Ktrlr MCP
     description: Drive ktrlr through its ktrl MCP server, without the config skills.

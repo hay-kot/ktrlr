@@ -46,6 +46,7 @@ pub(crate) fn shipped_skills(catalog: &Catalog, config_home: &Path) -> Vec<Rende
     let mut skills = toolset_skills(catalog);
     skills.push(mcp_skill(catalog));
     skills.extend(config_skills(GUIDE, config_home));
+    skills.push(setup_skill(config_home));
     skills.sort_by(|a, b| a.slug.cmp(&b.slug));
     skills
 }
@@ -74,6 +75,12 @@ fn mcp_skill(catalog: &Catalog) -> RenderedSkill {
         }
     }
     RenderedSkill::new("ktrlr-mcp", body)
+}
+
+/// `/setup`, the guided first run of the Ktrlr workspace. It is the front door: it checks each step with ops and sends the reader to
+/// the config skills for reference, so it names no rule they do not.
+fn setup_skill(config_home: &Path) -> RenderedSkill {
+    RenderedSkill::new("setup", include_str!("setup_skill.md").replace("{config_home}", &config_home.display().to_string()))
 }
 
 /// The app's guide, which it writes into the config home as `AGENTS.md`.
@@ -239,6 +246,17 @@ mod tests {
         let plugins = text(skills.iter().find(|s| s.slug == "ktrlr-plugins").unwrap());
         assert!(plugins.contains("### Writing a plugin") && plugins.contains("- **Plugins** are bundles"), "{plugins}");
         assert!(!daemon.contains("- **Plugins** are bundles"), "plugins have their own skill");
+    }
+
+    #[test]
+    fn setup_is_a_skill_a_person_types_and_names_the_config_home() {
+        let skills = shipped_skills(&Catalog::all(), Path::new("/home/a/.config/ktrlr"));
+        let setup = text(skills.iter().find(|s| s.slug == "setup").expect("setup ships"));
+        assert!(setup.starts_with("---\nname: setup\ndescription: "), "{setup}");
+        assert!(setup.contains("`/home/a/.config/ktrlr`") && !setup.contains("{config_home}"), "{setup}");
+        for skill in ["ktrlr-setup", "ktrlr-daemon", "ktrlr-plugins", "ktrlr-remote-access", "ktrlr-layouts", "ktrlr-keys"] {
+            assert!(skills.iter().any(|s| s.slug == skill), "/setup sends the reader to {skill}, which must ship");
+        }
     }
 
     #[test]

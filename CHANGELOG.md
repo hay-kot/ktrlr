@@ -4,6 +4,7 @@
 
 ### Features
 
+- Type `/setup` in a Ktrlr workspace chat for a guided first run. The agent checks what already works, then goes through what is left one step at a time: health checks, agent CLIs and their wiring, repo folders, other machines, where things live, features, keys and theme, and a first workspace or plugin. It skips what is done and tells you the commands only you may run.
 - Every file a plugin author writes has a JSON Schema with a description on each key: `ktrlr-plugins.yaml`, `plugin.yaml`, `agent-workspace.yaml`, workflows, `skills.yml`, `actions.yml` and `mod.json`. They are generated from the types ktrlr reads the files with, kept in `api/schemas/`, and written into the built-in plugin's `schemas/` folder, so an editor with the YAML language server completes and checks a file as you type. The `ktrlr-plugins` skill says how to point a file at its schema and validate a draft.
 
 ### Improvements

@@ -4782,7 +4782,9 @@ install it with `ktrl plugin install <id>@github.com/<owner>/<repo>:<semver>`.
   ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
   also has two packages: `ktrlr` (every `ktrlr-*` skill: setup, layouts, keys,
   mods, plugins, daemon, remote-access, mcp; the first seven are this guide's
-  sections) and
+  sections; and `setup`, the guided first run a person starts by typing
+  `/setup` in a Ktrlr chat: it checks each step with ktrl ops, skips what is
+  done, and leaves to the person what only they may run) and
   `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). Any workspace
   enables them as `ktrlr:ktrlr` or `ktrlr:ktrlr-mcp-only`; a bare `ktrlr` works
   too when its own plugin and the root's `skills.yml` have no package of that
