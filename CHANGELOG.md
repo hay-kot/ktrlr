@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.163] - 2026-12-08
+
 ### Features
 
 - Roll an installed plugin back or forward from Settings > Plugins. Version on its row lists the source's tagged versions, newest first, with a check on the installed one. Picking another moves the plugin to it and pins it there, and asks first when that would stop its live chats.
