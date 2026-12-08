@@ -27,6 +27,57 @@ pub struct Config {
     /// The origin people open the web app on (`https://cloud.example.com`), for the links the server writes.
     /// None until a slice needs links.
     pub public_url: Option<String>,
+    /// Who may sign in, first match wins. No policies admits nobody. Checked on every request, so removing a
+    /// policy locks its accounts out at once.
+    pub policies: Vec<Policy>,
+}
+
+/// A group of email addresses and what they may do.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub name: String,
+    /// Email globs: `*` is any run of characters, `?` one character. Case is ignored.
+    pub matches: Vec<String>,
+    /// Whether a matching address that has no account gets one by signing in. False admits only accounts that
+    /// exist already (made by the operator, or before the policy changed).
+    #[serde(default = "yes")]
+    pub sign_up: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Policy {
+    pub fn admits(&self, email: &str) -> bool {
+        let email = normalize_email(email);
+        self.matches
+            .iter()
+            .any(|glob| glob_match(glob.trim().to_lowercase().as_bytes(), email.as_bytes()))
+    }
+}
+
+/// The first policy that admits `email`.
+pub fn policy_for<'a>(policies: &'a [Policy], email: &str) -> Option<&'a Policy> {
+    policies.iter().find(|p| p.admits(email))
+}
+
+/// Email addresses compare trimmed and lowercased everywhere: in policies, codes and accounts.
+pub fn normalize_email(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+fn glob_match(glob: &[u8], text: &[u8]) -> bool {
+    match (glob.first(), text.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => {
+            glob_match(&glob[1..], text) || (!text.is_empty() && glob_match(glob, &text[1..]))
+        }
+        (Some(b'?'), Some(_)) => glob_match(&glob[1..], &text[1..]),
+        (Some(g), Some(t)) if g == t => glob_match(&glob[1..], &text[1..]),
+        _ => false,
+    }
 }
 
 impl Default for Config {
@@ -35,6 +86,7 @@ impl Default for Config {
             listen: "127.0.0.1:8080".into(),
             log: "info".into(),
             public_url: None,
+            policies: Vec::new(),
         }
     }
 }
@@ -58,6 +110,17 @@ impl Config {
             return Err(format!(
                 "public_url {url:?} starts with https:// or http://"
             ));
+        }
+        for (at, policy) in self.policies.iter().enumerate() {
+            if policy.name.trim().is_empty() {
+                return Err(format!("policies[{at}] needs a name"));
+            }
+            if policy.matches.iter().all(|m| m.trim().is_empty()) {
+                return Err(format!(
+                    "policies[{at}] ({}) needs at least one email glob in matches",
+                    policy.name
+                ));
+            }
         }
         Ok(())
     }
@@ -221,10 +284,43 @@ mod tests {
             (r#"{"log": "info,=["}"#, "log"),
             (r#"{"public_url": "cloud.example.com"}"#, "public_url"),
             ("{", "EOF"),
+            (
+                r#"{"policies": [{"name": "", "matches": ["*"]}]}"#,
+                "needs a name",
+            ),
+            (
+                r#"{"policies": [{"name": "team", "matches": []}]}"#,
+                "needs at least one",
+            ),
         ] {
             std::fs::write(dir.path().join(FILE), text).unwrap();
             let error = load(dir.path()).unwrap_err();
             assert!(error.contains(says), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn policies_match_email_globs_without_case_first_match_wins() {
+        let policies: Vec<Policy> = serde_json::from_str(
+            r#"[{"name": "team", "matches": ["*@Example.com", "guest-??@other.org"], "sign_up": false},
+                {"name": "all", "matches": ["*"]}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            policy_for(&policies, " Ada@EXAMPLE.com ").unwrap().name,
+            "team"
+        );
+        assert!(
+            !policies[0].sign_up && policies[1].sign_up,
+            "sign_up defaults to true"
+        );
+        assert!(policies[0].admits("guest-01@other.org"));
+        assert!(!policies[0].admits("guest-001@other.org"));
+        assert!(!policies[0].admits("ada@example.com.evil.org"));
+        assert_eq!(policy_for(&policies, "x@y.z").unwrap().name, "all");
+        assert!(
+            policy_for(&[], "ada@example.com").is_none(),
+            "no policies admits nobody"
+        );
     }
 }

@@ -182,6 +182,8 @@ fn every_op_takes_a_machine_or_a_machine_qualified_target() {
 
 /// Tables whose rows belong to a parent row and so to its machine.
 const CHILD_TABLES: &[(&str, &str)] = &[
+    ("api_tokens", "Ktrlr Cloud API tokens of an account"),
+    ("web_sessions", "Ktrlr Cloud browser sessions of an account"),
     ("item_events", "what happened to an inbox item"),
     ("log_lines", "lines of a run"),
     ("memberships", "the inboxes an inbox item is in"),
@@ -205,6 +207,8 @@ const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
     ("meta", "the schema and root of that same index file"),
     ("accounts", "Ktrlr Cloud's people who sign in to the web app (cloud.db): server records, not a machine's; what they share names its source machine"),
+    ("sign_in_codes", "Ktrlr Cloud's pending sign-in codes, keyed by email: server records, not a machine's"),
+    ("mail_outbox", "Ktrlr Cloud's queued sign-in mail: server records, not a machine's"),
 ];
 
 /// The newest definition of every table in the store crates. A migration's

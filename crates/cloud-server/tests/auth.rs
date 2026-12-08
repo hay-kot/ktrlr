@@ -1,0 +1,445 @@
+//! Sign-in codes, sessions, tokens and policies, on a real database with a clock the tests move.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use ktrlr_cloud_server::auth::Auth;
+use ktrlr_cloud_server::auth::{
+    AuthError, CODE_MAX_ATTEMPTS, CODE_TTL_MS, SESSION_TTL_MS, Scope, Via,
+};
+use ktrlr_cloud_server::config::{Config, Policy};
+use ktrlr_cloud_server::store::Store;
+use tokio::sync::watch;
+
+const T0: i64 = 1_800_000_000_000;
+
+struct Env {
+    auth: Auth,
+    store: Store,
+    clock: Arc<AtomicI64>,
+    config: watch::Sender<Arc<Config>>,
+    _dir: tempfile::TempDir,
+}
+
+fn policy(name: &str, matches: &[&str], sign_up: bool) -> Policy {
+    Policy {
+        name: name.into(),
+        matches: matches.iter().map(|m| m.to_string()).collect(),
+        sign_up,
+    }
+}
+
+fn env(policies: Vec<Policy>) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let config = Config {
+        policies,
+        public_url: Some("https://cloud.example.com".into()),
+        ..Config::default()
+    };
+    let (tx, rx) = watch::channel(Arc::new(config));
+    let now = clock.clone();
+    let auth = Auth::new(
+        store.clone(),
+        rx,
+        Arc::new(move || now.load(Ordering::SeqCst)),
+    );
+    Env {
+        auth,
+        store,
+        clock,
+        config: tx,
+        _dir: dir,
+    }
+}
+
+impl Env {
+    fn advance(&self, ms: i64) {
+        self.clock.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn set_policies(&self, policies: Vec<Policy>) {
+        self.config
+            .send_modify(|c| Arc::make_mut(c).policies = policies);
+    }
+
+    /// Asks for a code and reads it from the newest mail to `email`.
+    fn code(&self, email: &str) -> String {
+        // Mail sorts by when it was queued: a tick apart keeps "the newest" well defined.
+        self.advance(1);
+        self.auth.start_sign_in(email).unwrap();
+        let to = email.trim().to_lowercase();
+        let mail = self
+            .auth
+            .pending_mail()
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|m| m.to == to)
+            .expect("a sign-in mail");
+        assert!(
+            mail.body
+                .contains("https://cloud.example.com/sign-in?email="),
+            "{}",
+            mail.body
+        );
+        mail.body
+            .split_whitespace()
+            .find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
+            .expect("an 8-digit code")
+            .to_owned()
+    }
+
+    fn sign_in(&self, email: &str) -> String {
+        let code = self.code(email);
+        self.auth.verify(email, &code).unwrap()
+    }
+}
+
+fn unauthenticated<T: std::fmt::Debug>(result: Result<T, AuthError>) -> String {
+    match result {
+        Err(AuthError::Unauthenticated(m)) => m,
+        other => panic!("expected unauthenticated, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_code_signs_in_once_and_makes_the_account() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("Ada@Example.com");
+    assert!(
+        env.store
+            .account_by_email("ada@example.com")
+            .unwrap()
+            .is_none(),
+        "no account before the code is used"
+    );
+
+    let session = env
+        .auth
+        .verify(
+            " ADA@example.com ",
+            &format!("{}-{}", &code[..4], &code[4..]),
+        )
+        .unwrap();
+    let who = env.auth.resolve_session(&session).unwrap();
+    assert_eq!(
+        (
+            who.account.email.as_str(),
+            who.scope,
+            who.via.clone(),
+            who.policy.as_str()
+        ),
+        ("ada@example.com", Scope::Push, Via::Session, "team")
+    );
+    assert!(who.account.last_sign_in_at.is_some());
+
+    unauthenticated(env.auth.verify("ada@example.com", &code));
+}
+
+#[test]
+fn a_code_expires() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("ada@example.com");
+    env.advance(CODE_TTL_MS);
+    assert!(unauthenticated(env.auth.verify("ada@example.com", &code)).contains("expired"));
+}
+
+#[test]
+fn a_code_dies_after_the_attempt_limit_and_a_new_code_replaces_it() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("ada@example.com");
+    for left in (1..CODE_MAX_ATTEMPTS).rev() {
+        assert!(
+            unauthenticated(env.auth.verify("ada@example.com", "00000000"))
+                .contains(&format!("{left} tries left"))
+        );
+    }
+    assert!(
+        unauthenticated(env.auth.verify("ada@example.com", "00000000"))
+            .contains("ask for a new one")
+    );
+    unauthenticated(env.auth.verify("ada@example.com", &code));
+
+    let first = env.code("ada@example.com");
+    let second = env.code("ada@example.com");
+    if first != second {
+        unauthenticated(env.auth.verify("ada@example.com", &first));
+    }
+    env.auth.verify("ada@example.com", &second).unwrap();
+}
+
+#[test]
+fn a_code_for_one_email_does_not_work_for_another() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let code = env.code("ada@example.com");
+    env.code("bob@example.com");
+    unauthenticated(env.auth.verify("bob@example.com", &code));
+}
+
+#[test]
+fn an_email_no_policy_admits_gets_no_mail_and_the_same_answer() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    env.auth.start_sign_in("eve@elsewhere.org").unwrap();
+    assert!(env.auth.pending_mail().unwrap().is_empty());
+    let unknown = unauthenticated(env.auth.verify("eve@elsewhere.org", "12345678"));
+    let code = env.code("ada@example.com");
+    env.auth.verify("ada@example.com", &code).unwrap();
+    let used = unauthenticated(env.auth.verify("ada@example.com", &code));
+    assert_eq!(
+        unknown, used,
+        "an unknown email and a used code read the same"
+    );
+}
+
+#[test]
+fn sign_up_off_admits_only_existing_accounts() {
+    let env = env(vec![policy("closed", &["*@example.com"], false)]);
+    env.auth.start_sign_in("new@example.com").unwrap();
+    assert!(
+        env.auth.pending_mail().unwrap().is_empty(),
+        "no code for an address without an account"
+    );
+
+    env.store.create_account("old@example.com").unwrap();
+    env.sign_in("old@example.com");
+
+    // A code sent while sign-up was open does not make an account after it closes.
+    env.set_policies(vec![policy("open", &["*@example.com"], true)]);
+    let code = env.code("late@example.com");
+    env.set_policies(vec![policy("closed", &["*@example.com"], false)]);
+    unauthenticated(env.auth.verify("late@example.com", &code));
+    assert!(
+        env.store
+            .account_by_email("late@example.com")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn removing_a_policy_locks_its_sessions_and_tokens_out_at_once() {
+    let env = env(vec![
+        policy("team", &["*@example.com"], true),
+        policy("guests", &["*@guest.org"], true),
+    ]);
+    let ada = env.sign_in("ada@example.com");
+    let gus = env.sign_in("gus@guest.org");
+    let gus_id = env.auth.resolve_session(&gus).unwrap().account.id;
+    let (token, _) = env
+        .auth
+        .mint_token(&gus_id, "laptop", Scope::Push, "")
+        .unwrap();
+
+    env.set_policies(vec![policy("team", &["*@example.com"], true)]);
+    unauthenticated(env.auth.resolve_session(&gus));
+    unauthenticated(env.auth.resolve_token(&token));
+    env.auth.resolve_session(&ada).unwrap();
+
+    // Putting the policy back lets them in again: nothing was deleted.
+    env.set_policies(vec![
+        policy("team", &["*@example.com"], true),
+        policy("guests", &["*@guest.org"], true),
+    ]);
+    env.auth.resolve_session(&gus).unwrap();
+    env.auth.resolve_token(&token).unwrap();
+}
+
+#[test]
+fn a_disabled_account_is_locked_out() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let session = env.sign_in("ada@example.com");
+    env.store
+        .with(|c| c.execute("UPDATE accounts SET disabled_at = 'now'", []))
+        .unwrap();
+    unauthenticated(env.auth.resolve_session(&session));
+    let code = env.code("ada@example.com");
+    unauthenticated(env.auth.verify("ada@example.com", &code));
+}
+
+#[test]
+fn sessions_slide_and_expire_and_sign_out_ends_them() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let session = env.sign_in("ada@example.com");
+    // Used once a day, a session outlives its first 30 days.
+    for _ in 0..40 {
+        env.advance(24 * 60 * 60 * 1000);
+        env.auth.resolve_session(&session).unwrap();
+    }
+    env.advance(SESSION_TTL_MS);
+    unauthenticated(env.auth.resolve_session(&session));
+
+    let session = env.sign_in("ada@example.com");
+    env.auth.sign_out(&session).unwrap();
+    unauthenticated(env.auth.resolve_session(&session));
+    unauthenticated(env.auth.resolve_session("made-up"));
+}
+
+#[test]
+fn token_scopes_limit_what_a_token_may_do() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let id = env
+        .auth
+        .resolve_session(&env.sign_in("ada@example.com"))
+        .unwrap()
+        .account
+        .id;
+    let (read, _) = env.auth.mint_token(&id, "reader", Scope::Read, "").unwrap();
+    let (push, made) = env
+        .auth
+        .mint_token(&id, "daemon", Scope::Push, "30d")
+        .unwrap();
+    assert!(push.starts_with("kc_") && made.expires_at.is_some() && made.scope == "push");
+
+    let reader = env.auth.resolve_token(&read).unwrap();
+    reader.require(Scope::Read).unwrap();
+    assert!(matches!(
+        reader.require(Scope::Push),
+        Err(AuthError::Forbidden(_))
+    ));
+    let pusher = env.auth.resolve_token(&push).unwrap();
+    pusher.require(Scope::Push).unwrap();
+    pusher.require(Scope::Read).unwrap();
+    assert_eq!(pusher.via, Via::Token("daemon".into()));
+
+    env.advance(30 * 24 * 60 * 60 * 1000);
+    unauthenticated(env.auth.resolve_token(&push));
+    env.auth.resolve_token(&read).unwrap();
+
+    assert!(matches!(
+        env.auth.mint_token(&id, " ", Scope::Read, ""),
+        Err(AuthError::Invalid(_))
+    ));
+    assert!(matches!(
+        env.auth.mint_token(&id, "x", Scope::Read, "2d"),
+        Err(AuthError::Invalid(_))
+    ));
+    assert!(Scope::parse("admin").is_none());
+}
+
+#[test]
+fn bad_token_secrets_all_read_the_same() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let id = env
+        .auth
+        .resolve_session(&env.sign_in("ada@example.com"))
+        .unwrap()
+        .account
+        .id;
+    let (secret, made) = env.auth.mint_token(&id, "laptop", Scope::Read, "").unwrap();
+    let wrong_prefix = unauthenticated(env.auth.resolve_token("hds_whatever"));
+    let unknown = unauthenticated(env.auth.resolve_token("kc_whatever"));
+    env.auth.revoke_token(&id, &made.id).unwrap();
+    let revoked = unauthenticated(env.auth.resolve_token(&secret));
+    assert!(wrong_prefix == unknown && unknown == revoked);
+}
+
+// ---- Isolation between accounts (Hive's isolation_test.go, the parts about accounts) ----------------
+
+#[test]
+fn isolation_a_session_resolves_only_to_its_own_account() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let ada = env.sign_in("ada@example.com");
+    let bob = env.sign_in("bob@example.com");
+    let (a, b) = (
+        env.auth.resolve_session(&ada).unwrap().account,
+        env.auth.resolve_session(&bob).unwrap().account,
+    );
+    assert_ne!(a.id, b.id);
+    assert_eq!(
+        (a.email.as_str(), b.email.as_str()),
+        ("ada@example.com", "bob@example.com")
+    );
+}
+
+#[test]
+fn isolation_tokens_are_listed_and_revoked_only_by_their_owner() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    let ada = env
+        .auth
+        .resolve_session(&env.sign_in("ada@example.com"))
+        .unwrap()
+        .account
+        .id;
+    let bob = env
+        .auth
+        .resolve_session(&env.sign_in("bob@example.com"))
+        .unwrap()
+        .account
+        .id;
+    let (ada_secret, ada_token) = env
+        .auth
+        .mint_token(&ada, "ada laptop", Scope::Push, "")
+        .unwrap();
+    env.auth
+        .mint_token(&bob, "bob laptop", Scope::Push, "")
+        .unwrap();
+
+    assert_eq!(
+        env.auth
+            .tokens(&ada)
+            .unwrap()
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["ada laptop"]
+    );
+    assert_eq!(
+        env.auth
+            .tokens(&bob)
+            .unwrap()
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["bob laptop"]
+    );
+
+    // Bob cannot revoke Ada's token, and the refusal reads like an unknown id.
+    let foreign = env
+        .auth
+        .revoke_token(&bob, &ada_token.id)
+        .unwrap_err()
+        .to_string();
+    let unknown = env
+        .auth
+        .revoke_token(&bob, "tk-nothing")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(foreign, unknown);
+    assert_eq!(env.auth.resolve_token(&ada_secret).unwrap().account.id, ada);
+}
+
+#[test]
+fn isolation_a_locked_account_does_not_lock_out_another() {
+    let env = env(vec![policy(
+        "team",
+        &["ada@example.com", "bob@example.com"],
+        true,
+    )]);
+    let ada = env.sign_in("ada@example.com");
+    let bob = env.sign_in("bob@example.com");
+    env.set_policies(vec![policy("team", &["bob@example.com"], true)]);
+    unauthenticated(env.auth.resolve_session(&ada));
+    env.auth.resolve_session(&bob).unwrap();
+}
+
+#[test]
+fn sweep_deletes_expired_codes_and_sessions() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    env.code("ada@example.com");
+    let session = env.sign_in("bob@example.com");
+    env.advance(SESSION_TTL_MS);
+    env.auth.sweep().unwrap();
+    let count = |table: &str| {
+        env.store
+            .with(|c| {
+                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            })
+            .unwrap()
+    };
+    assert_eq!((count("sign_in_codes"), count("web_sessions")), (0, 0));
+    unauthenticated(env.auth.resolve_session(&session));
+}

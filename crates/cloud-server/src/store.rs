@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use ktrlr_cloud_proto::Account;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::config::normalize_email;
 
 pub const FILE: &str = "cloud.db";
 
@@ -18,6 +20,44 @@ const MIGRATIONS: &[&str] = &[
         email TEXT NOT NULL UNIQUE COLLATE NOCASE,
         created_at TEXT NOT NULL,
         disabled_at TEXT
+    );",
+    // 2: email-code sign-in, browser sessions, API tokens and the outbox that mails the codes. Secrets are stored
+    // only as SHA-256. Times in these tables are unix milliseconds, compared in SQL.
+    "ALTER TABLE accounts ADD COLUMN display_name TEXT;
+    ALTER TABLE accounts ADD COLUMN last_sign_in_at TEXT;
+    CREATE TABLE sign_in_codes (
+        email TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE web_sessions (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        value_hash TEXT NOT NULL UNIQUE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE api_tokens (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        secret_hash TEXT NOT NULL UNIQUE,
+        scope TEXT NOT NULL,
+        expires_at INTEGER,
+        last_used_at INTEGER,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE mail_outbox (
+        id TEXT PRIMARY KEY,
+        recipient TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL,
+        last_error TEXT,
+        sent_at INTEGER,
+        created_at INTEGER NOT NULL
     );",
 ];
 
@@ -76,15 +116,41 @@ impl Store {
 
     pub fn accounts(&self) -> anyhow::Result<Vec<Account>> {
         self.with(|c| {
-            let mut stmt = c.prepare("SELECT id, email, created_at, disabled_at FROM accounts ORDER BY created_at, email")?;
-            let rows = stmt.query_map([], |r| Ok(Account { id: r.get(0)?, email: r.get(1)?, created_at: r.get(2)?, disabled_at: r.get(3)? }))?;
+            let mut stmt = c.prepare(&format!(
+                "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at, email"
+            ))?;
+            let rows = stmt.query_map([], account_row)?;
             rows.collect()
         })
     }
 
-    /// Adds an account, or returns the one that already has this email.
+    pub fn account_by_email(&self, email: &str) -> anyhow::Result<Option<Account>> {
+        let email = normalize_email(email);
+        self.with(|c| {
+            c.query_row(
+                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ?1"),
+                [email],
+                account_row,
+            )
+            .optional()
+        })
+    }
+
+    pub fn account_by_id(&self, id: &str) -> anyhow::Result<Option<Account>> {
+        self.with(|c| {
+            c.query_row(
+                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
+                [id],
+                account_row,
+            )
+            .optional()
+        })
+    }
+
+    /// Adds an account, or returns the one that already has this email. Policies are the caller's business: the
+    /// operator may add anyone, sign-in only who a policy admits.
     pub fn create_account(&self, email: &str) -> anyhow::Result<Account> {
-        let email = email.trim();
+        let email = normalize_email(email);
         if !email.contains('@') {
             bail!("{email:?} is not an email address");
         }
@@ -92,9 +158,22 @@ impl Store {
         let now = jiff::Timestamp::now().to_string();
         self.with(|c| {
             c.execute("INSERT INTO accounts (id, email, created_at) VALUES (?1, ?2, ?3) ON CONFLICT(email) DO NOTHING", params![id, email, now])?;
-            c.query_row("SELECT id, email, created_at, disabled_at FROM accounts WHERE email = ?1", [email], |r| Ok(Account { id: r.get(0)?, email: r.get(1)?, created_at: r.get(2)?, disabled_at: r.get(3)? }))
+            c.query_row(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ?1"), [&email], account_row)
         })
     }
+}
+
+const ACCOUNT_COLUMNS: &str = "id, email, display_name, created_at, disabled_at, last_sign_in_at";
+
+fn account_row(r: &rusqlite::Row) -> rusqlite::Result<Account> {
+    Ok(Account {
+        id: r.get(0)?,
+        email: r.get(1)?,
+        display_name: r.get(2)?,
+        created_at: r.get(3)?,
+        disabled_at: r.get(4)?,
+        last_sign_in_at: r.get(5)?,
+    })
 }
 
 fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
@@ -115,7 +194,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
 }
 
 /// `<prefix>-` and 10 lowercase base-32 characters, like ktrl's ids.
-fn new_id(prefix: &str) -> anyhow::Result<String> {
+pub(crate) fn new_id(prefix: &str) -> anyhow::Result<String> {
     const ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;

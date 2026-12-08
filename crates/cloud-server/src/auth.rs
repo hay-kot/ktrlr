@@ -1,0 +1,544 @@
+//! Who is asking: emailed sign-in codes, browser sessions and API tokens, all checked against the live
+//! `policies` in `cloud.json`. Emailed codes are the only way in (no OAuth, no passkeys: Hayden, approval #95).
+//!
+//! Every failure a caller can cause and probe for (a wrong code, an unknown email, a stale session, a token of a
+//! locked account) answers with the same words, so a response never tells which emails or secrets exist.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use ktrlr_cloud_proto::{Account, ApiToken};
+use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+
+use crate::config::{Config, Policy, normalize_email, policy_for};
+use crate::store::{Store, new_id};
+
+pub const CODE_DIGITS: u32 = 8;
+pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
+pub const CODE_MAX_ATTEMPTS: i64 = 5;
+/// How long a session lives past its last use.
+pub const SESSION_TTL_MS: i64 = 30 * DAY_MS;
+/// Expiry and last-use writes happen at most this often, so a busy session or token is not a write per request.
+const TOUCH_MS: i64 = 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub const TOKEN_PREFIX: &str = "kc_";
+
+/// Unix milliseconds. Tests move it by hand.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    Arc::new(|| jiff::Timestamp::now().as_millisecond())
+}
+
+#[derive(Debug)]
+pub enum AuthError {
+    /// Not signed in, or the proof is wrong, expired or no longer admitted. The message is safe to show.
+    Unauthenticated(String),
+    /// Signed in, but not allowed to do this.
+    Forbidden(String),
+    Invalid(String),
+    Internal(anyhow::Error),
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthError::Unauthenticated(m) | AuthError::Forbidden(m) | AuthError::Invalid(m) => {
+                f.write_str(m)
+            }
+            AuthError::Internal(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl From<anyhow::Error> for AuthError {
+    fn from(e: anyhow::Error) -> Self {
+        AuthError::Internal(e)
+    }
+}
+
+impl From<rusqlite::Error> for AuthError {
+    fn from(e: rusqlite::Error) -> Self {
+        AuthError::Internal(e.into())
+    }
+}
+
+type Result<T> = std::result::Result<T, AuthError>;
+
+/// What a token may do. A session may do everything its account may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// List and read the account's documents and threads.
+    Read,
+    /// Read, and push documents and comments.
+    Push,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Read => "read",
+            Scope::Push => "push",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Scope> {
+        match text {
+            "read" => Some(Scope::Read),
+            "push" => Some(Scope::Push),
+            _ => None,
+        }
+    }
+
+    pub fn allows(self, needed: Scope) -> bool {
+        self == Scope::Push || needed == Scope::Read
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    Session,
+    /// The token's name: the badge an agent's comment carries.
+    Token(String),
+}
+
+/// A signed-in caller, resolved per request.
+#[derive(Debug, Clone)]
+pub struct Principal {
+    pub account: Account,
+    pub scope: Scope,
+    pub via: Via,
+    pub policy: String,
+}
+
+impl Principal {
+    pub fn require(&self, needed: Scope) -> Result<()> {
+        if self.scope.allows(needed) {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden(format!(
+                "this token's scope is {}; this needs {}",
+                self.scope.as_str(),
+                needed.as_str()
+            )))
+        }
+    }
+}
+
+/// A sign-in mail waiting in the outbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mail {
+    pub id: String,
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+}
+
+#[derive(Clone)]
+pub struct Auth {
+    store: Store,
+    config: watch::Receiver<Arc<Config>>,
+    clock: Clock,
+}
+
+impl Auth {
+    pub fn new(store: Store, config: watch::Receiver<Arc<Config>>, clock: Clock) -> Self {
+        Auth {
+            store,
+            config,
+            clock,
+        }
+    }
+
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    fn policy(&self, email: &str) -> Option<Policy> {
+        policy_for(&self.config.borrow().policies, email).cloned()
+    }
+
+    /// Queues a sign-in code for `email` when a policy admits it. Returns Ok either way, so the answer never says
+    /// which addresses can sign in. A new code replaces the last one.
+    pub fn start_sign_in(&self, email: &str) -> Result<()> {
+        let email = normalize_email(email);
+        if !email.contains('@') {
+            return Err(AuthError::Invalid("enter an email address".into()));
+        }
+        let Some(policy) = self.policy(&email) else {
+            tracing::info!("sign-in code not sent: the email matches no policy");
+            return Ok(());
+        };
+        if !policy.sign_up && self.store.account_by_email(&email)?.is_none() {
+            tracing::info!(policy = %policy.name, "sign-in code not sent: the policy has sign-up off and there is no account");
+            return Ok(());
+        }
+        let code = new_code()?;
+        let now = self.now();
+        let link = match &self.config.borrow().public_url {
+            Some(url) => format!(
+                " at {}/sign-in?email={}",
+                url.trim_end_matches('/'),
+                query_escape(&email)
+            ),
+            None => String::new(),
+        };
+        let body = format!(
+            "Your ktrlr cloud sign-in code is:\n\n    {code}\n\nIt expires in {} minutes. Enter it{link}.\n\nIf you did not ask for it, ignore this mail.\n",
+            CODE_TTL_MS / 60_000
+        );
+        let mail_id = new_id("m")?;
+        self.store.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO sign_in_codes (email, code_hash, attempts, expires_at) VALUES (?1, ?2, 0, ?3)
+                 ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at",
+                params![email, code_hash(&email, &code), now + CODE_TTL_MS],
+            )?;
+            tx.execute(
+                "INSERT INTO mail_outbox (id, recipient, subject, body, next_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![mail_id, email, "Your ktrlr cloud sign-in code", body, now],
+            )?;
+            tx.commit()
+        })?;
+        Ok(())
+    }
+
+    /// Trades `email`'s pending code for a session and returns the cookie value. A code works once, for
+    /// `CODE_TTL_MS`, and dies after `CODE_MAX_ATTEMPTS` wrong tries.
+    pub fn verify(&self, email: &str, code: &str) -> Result<String> {
+        let email = normalize_email(email);
+        let code: String = code
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect();
+        let now = self.now();
+        let left = self.store.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let row: Option<(String, i64, i64)> = tx
+                .query_row(
+                    "SELECT code_hash, attempts, expires_at FROM sign_in_codes WHERE email = ?1",
+                    [&email],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let left = match row {
+                None => Some(0),
+                Some((_, _, expires_at)) if now >= expires_at => {
+                    tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                    Some(0)
+                }
+                Some((hash, _, _))
+                    if constant_time_eq(hash.as_bytes(), code_hash(&email, &code).as_bytes()) =>
+                {
+                    tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                    None
+                }
+                Some((_, attempts, _)) => {
+                    let attempts = attempts + 1;
+                    if attempts >= CODE_MAX_ATTEMPTS {
+                        tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
+                    } else {
+                        tx.execute(
+                            "UPDATE sign_in_codes SET attempts = ?2 WHERE email = ?1",
+                            params![email, attempts],
+                        )?;
+                    }
+                    Some(CODE_MAX_ATTEMPTS - attempts)
+                }
+            };
+            tx.commit()?;
+            Ok(left)
+        })?;
+        match left {
+            None => {}
+            Some(0) => {
+                return Err(AuthError::Unauthenticated(
+                    "that code is wrong or has expired: ask for a new one".into(),
+                ));
+            }
+            Some(n) => {
+                return Err(AuthError::Unauthenticated(format!(
+                    "that code is wrong: {n} tries left"
+                )));
+            }
+        }
+
+        // The policy is checked again: it may have changed while the mail was on its way.
+        let Some(policy) = self.policy(&email) else {
+            return Err(AuthError::Unauthenticated(
+                "that code is wrong or has expired: ask for a new one".into(),
+            ));
+        };
+        let account = match self.store.account_by_email(&email)? {
+            Some(account) => account,
+            None if policy.sign_up => self.store.create_account(&email)?,
+            None => {
+                return Err(AuthError::Unauthenticated(
+                    "that code is wrong or has expired: ask for a new one".into(),
+                ));
+            }
+        };
+        if account.disabled_at.is_some() {
+            return Err(AuthError::Unauthenticated(
+                "that code is wrong or has expired: ask for a new one".into(),
+            ));
+        }
+        let at = jiff::Timestamp::from_millisecond(now)
+            .map(|t| t.to_string())
+            .unwrap_or_default();
+        self.store.with(|c| {
+            c.execute(
+                "UPDATE accounts SET last_sign_in_at = ?2 WHERE id = ?1",
+                params![account.id, at],
+            )
+        })?;
+        self.mint_session(&account.id)
+    }
+
+    fn mint_session(&self, account_id: &str) -> Result<String> {
+        let value = random_secret()?;
+        let now = self.now();
+        let id = new_id("ws")?;
+        self.store.with(|c| c.execute("INSERT INTO web_sessions (id, account_id, value_hash, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, account_id, sha256_hex(&value), now + SESSION_TTL_MS, now]))?;
+        Ok(value)
+    }
+
+    /// The caller behind a session cookie. Slides the expiry at most hourly.
+    pub fn resolve_session(&self, value: &str) -> Result<Principal> {
+        let invalid = || AuthError::Unauthenticated("not signed in".into());
+        let now = self.now();
+        let row: Option<(String, String, i64)> = self.store.with(|c| {
+            c.query_row(
+                "SELECT id, account_id, expires_at FROM web_sessions WHERE value_hash = ?1",
+                [sha256_hex(value)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })?;
+        let Some((id, account_id, expires_at)) = row else {
+            return Err(invalid());
+        };
+        if now >= expires_at {
+            return Err(invalid());
+        }
+        let (account, policy) = self.admitted(&account_id)?.ok_or_else(invalid)?;
+        if now + SESSION_TTL_MS - expires_at >= TOUCH_MS {
+            self.store.with(|c| {
+                c.execute(
+                    "UPDATE web_sessions SET expires_at = ?2 WHERE id = ?1",
+                    params![id, now + SESSION_TTL_MS],
+                )
+            })?;
+        }
+        Ok(Principal {
+            account,
+            scope: Scope::Push,
+            via: Via::Session,
+            policy: policy.name,
+        })
+    }
+
+    /// Ends a session. An unknown value is not an error.
+    pub fn sign_out(&self, value: &str) -> Result<()> {
+        self.store.with(|c| {
+            c.execute(
+                "DELETE FROM web_sessions WHERE value_hash = ?1",
+                [sha256_hex(value)],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The account, when it exists, is not disabled and a policy still admits it. Checked on every request.
+    fn admitted(&self, account_id: &str) -> Result<Option<(Account, Policy)>> {
+        let Some(account) = self.store.account_by_id(account_id)? else {
+            return Ok(None);
+        };
+        if account.disabled_at.is_some() {
+            return Ok(None);
+        }
+        Ok(self.policy(&account.email).map(|p| (account, p)))
+    }
+
+    /// Makes a token for the account and returns its secret, shown once: only its SHA-256 is kept.
+    /// `expires_in` is "", "1d", "7d", "30d", "90d" or "365d"; "" never expires.
+    pub fn mint_token(
+        &self,
+        account_id: &str,
+        name: &str,
+        scope: Scope,
+        expires_in: &str,
+    ) -> Result<(String, ApiToken)> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AuthError::Invalid("a token needs a name".into()));
+        }
+        let days = match expires_in {
+            "" => None,
+            "1d" => Some(1),
+            "7d" => Some(7),
+            "30d" => Some(30),
+            "90d" => Some(90),
+            "365d" => Some(365),
+            _ => {
+                return Err(AuthError::Invalid(
+                    r#"expires_in is "", "1d", "7d", "30d", "90d" or "365d""#.into(),
+                ));
+            }
+        };
+        let now = self.now();
+        let expires_at = days.map(|d| now + d * DAY_MS);
+        let secret = format!("{TOKEN_PREFIX}{}", random_secret()?);
+        let id = new_id("tk")?;
+        self.store.with(|c| c.execute("INSERT INTO api_tokens (id, account_id, name, secret_hash, scope, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![id, account_id, name, sha256_hex(&secret), scope.as_str(), expires_at, now]))?;
+        let token = ApiToken {
+            id,
+            name: name.into(),
+            scope: scope.as_str().into(),
+            expires_at: expires_at.map(rfc3339),
+            last_used_at: None,
+            created_at: rfc3339(now),
+        };
+        Ok((secret, token))
+    }
+
+    /// The caller behind a bearer token. Records its last use at most hourly.
+    pub fn resolve_token(&self, secret: &str) -> Result<Principal> {
+        let invalid = || AuthError::Unauthenticated("invalid token".into());
+        if !secret.starts_with(TOKEN_PREFIX) {
+            return Err(invalid());
+        }
+        let now = self.now();
+        type Row = (String, String, String, String, Option<i64>, Option<i64>);
+        let row: Option<Row> = self.store.with(|c| c.query_row("SELECT id, account_id, name, scope, expires_at, last_used_at FROM api_tokens WHERE secret_hash = ?1", [sha256_hex(secret)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).optional())?;
+        let Some((id, account_id, name, scope, expires_at, last_used_at)) = row else {
+            return Err(invalid());
+        };
+        if expires_at.is_some_and(|at| now >= at) {
+            return Err(invalid());
+        }
+        let scope = Scope::parse(&scope).ok_or_else(invalid)?;
+        let (account, policy) = self.admitted(&account_id)?.ok_or_else(invalid)?;
+        if last_used_at.is_none_or(|at| now - at >= TOUCH_MS) {
+            self.store.with(|c| {
+                c.execute(
+                    "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )
+            })?;
+        }
+        Ok(Principal {
+            account,
+            scope,
+            via: Via::Token(name),
+            policy: policy.name,
+        })
+    }
+
+    /// The account's own tokens, newest first.
+    pub fn tokens(&self, account_id: &str) -> Result<Vec<ApiToken>> {
+        let tokens = self.store.with(|c| {
+            let mut stmt = c.prepare("SELECT id, name, scope, expires_at, last_used_at, created_at FROM api_tokens WHERE account_id = ?1 ORDER BY created_at DESC, id")?;
+            let rows = stmt.query_map([account_id], |r| {
+                Ok(ApiToken { id: r.get(0)?, name: r.get(1)?, scope: r.get(2)?, expires_at: r.get::<_, Option<i64>>(3)?.map(rfc3339), last_used_at: r.get::<_, Option<i64>>(4)?.map(rfc3339), created_at: rfc3339(r.get(5)?) })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        Ok(tokens)
+    }
+
+    /// Deletes one of the account's tokens. Another account's token id is "not found", like an unknown one.
+    pub fn revoke_token(&self, account_id: &str, token_id: &str) -> Result<()> {
+        let gone = self.store.with(|c| {
+            c.execute(
+                "DELETE FROM api_tokens WHERE id = ?1 AND account_id = ?2",
+                params![token_id, account_id],
+            )
+        })?;
+        if gone == 0 {
+            return Err(AuthError::Invalid("no such token".into()));
+        }
+        Ok(())
+    }
+
+    /// Mail waiting to go out, oldest first.
+    pub fn pending_mail(&self) -> Result<Vec<Mail>> {
+        let now = self.now();
+        Ok(self.store.with(|c| {
+            let mut stmt = c.prepare("SELECT id, recipient, subject, body FROM mail_outbox WHERE sent_at IS NULL AND next_at <= ?1 ORDER BY created_at, id")?;
+            let rows = stmt.query_map([now], |r| Ok(Mail { id: r.get(0)?, to: r.get(1)?, subject: r.get(2)?, body: r.get(3)? }))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?)
+    }
+
+    /// Deletes expired codes and sessions.
+    pub fn sweep(&self) -> Result<()> {
+        let now = self.now();
+        self.store.with(|c| {
+            c.execute("DELETE FROM sign_in_codes WHERE expires_at <= ?1", [now])?;
+            c.execute("DELETE FROM web_sessions WHERE expires_at <= ?1", [now])
+        })?;
+        Ok(())
+    }
+}
+
+fn rfc3339(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms)
+        .map(|t| t.to_string())
+        .unwrap_or_default()
+}
+
+/// Bound to the email: two people can be sent the same eight digits.
+fn code_hash(email: &str, code: &str) -> String {
+    sha256_hex(&format!("{email}\0{code}"))
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Eight uniform digits: rejection sampling keeps every code equally likely.
+fn new_code() -> anyhow::Result<String> {
+    let limit = 10u64.pow(CODE_DIGITS);
+    let zone = u64::MAX - u64::MAX % limit;
+    loop {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+        let n = u64::from_le_bytes(bytes);
+        if n < zone {
+            return Ok(format!(
+                "{:0width$}",
+                n % limit,
+                width = CODE_DIGITS as usize
+            ));
+        }
+    }
+}
+
+fn random_secret() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn query_escape(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
