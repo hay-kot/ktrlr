@@ -128,7 +128,7 @@ pub(crate) fn add_outside(inner: &Arc<Inner>, dir: &Path, name: Option<&str>, de
 }
 
 fn switch_on(inner: &Arc<Inner>, name: &str) -> Result<(), RpcError> {
-    let switched = write_switch(&inner.options.paths.config_home, name, true);
+    let switched = write_switch(inner, name, true);
     reload(inner);
     switched.map_err(|e| e.hint(format!("the plugin is listed but not switched on: ktrl plugin enable {name}")))
 }

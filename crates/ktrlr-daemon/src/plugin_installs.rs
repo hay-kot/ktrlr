@@ -410,7 +410,7 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
         let _ = std::fs::remove_dir_all(&folder);
         return Err(db_error(e));
     }
-    let switched = crate::plugins::write_switch(&inner.options.paths.config_home, id, true);
+    let switched = crate::plugins::write_switch(inner, id, true);
     settle(inner);
     crate::jobs::switch_on_jobs_of(inner, id);
     switched.map_err(|e| e.hint(format!("the plugin is installed but not switched on: ktrl plugin enable {id}")))?;
@@ -643,7 +643,7 @@ fn remove(inner: &Arc<Inner>, caller: Option<&Caller>, input: &RemoveIn) -> Resu
         std::fs::remove_dir_all(&copy).map_err(|e| unavailable(format!("cannot delete {}: {e}", copy.display())))?;
     }
     with_db(inner, |db| db.remove_install(&id)).map_err(db_error)?;
-    let forgot = crate::plugins::forget_plugin(&inner.options.paths.config_home, &id);
+    let forgot = crate::plugins::forget_plugin(inner, &id);
     if let Err(e) = ::plugins::secrets::Secrets::new(&inner.options.paths.data_home).remove_plugin(&id) {
         tracing::warn!(plugin = %id, error = %e, "cannot delete a removed plugin's secrets");
     }

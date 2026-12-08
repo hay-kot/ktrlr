@@ -808,7 +808,7 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
         crate::chats::delete(inner, chat)?;
     }
     let trashed = if let Some(name) = &built_in {
-        crate::plugins::write_built_in_removed(&inner.options.paths.config_home, &crate::built_in::workspace_piece(name), true)?;
+        crate::plugins::write_built_in_removed(inner, &crate::built_in::workspace_piece(name), true)?;
         crate::plugins::reload(inner);
         false
     } else if let (true, Some(plugin)) = (external, &plugin) {

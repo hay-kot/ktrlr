@@ -3316,7 +3316,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `overrides` gives a workspace this machine's agent command, `built_in.removed` lists
   the built-in pieces deleted here; a hand edit applies live, a
   bad one keeps the last good and writes `plugins.error`; so does an empty file, and a
-  deleted one keeps the last good switches too: write `{}` to reset them). A plugin that shows up in
+  deleted one keeps the last good switches too, and an op that writes the file then
+  writes them back with its change: write `{}` to reset them). A plugin that shows up in
   a collection the machine already knew (a sync, a pull) starts disabled with
   `new: true`; the plugins of a collection added by the person start enabled. A
   plugin with a blocking problem cannot be switched. A plugin's workspaces are its

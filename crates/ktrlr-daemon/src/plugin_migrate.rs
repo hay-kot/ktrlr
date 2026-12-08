@@ -141,7 +141,7 @@ fn move_registered_folders(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Stri
     // Every registered folder ran here, so its plugin is on here unless the person already chose.
     for name in names.iter().chain(listed.iter().map(|(_, name)| name)) {
         if !crate::plugins::has_switch(inner, name)
-            && let Err(e) = crate::plugins::write_switch(&inner.options.paths.config_home, name, true)
+            && let Err(e) = crate::plugins::write_switch(inner, name, true)
         {
             tracing::warn!(plugin = %name, error = %e.message, "cannot switch a moved external workspace's plugin on");
         }
@@ -241,7 +241,7 @@ fn move_path_keys(inner: &Arc<Inner>, run: &mut Run) {
                 Ok(moved) => {
                     run.note("moved_keys", json!({ "from": from, "to": to, "rows": moved.0, "memories": moved.1 }));
                     if !crate::plugins::has_switch(inner, &plugin.name)
-                        && let Err(e) = crate::plugins::write_switch(&inner.options.paths.config_home, &plugin.name, true)
+                        && let Err(e) = crate::plugins::write_switch(inner, &plugin.name, true)
                     {
                         tracing::warn!(plugin = %plugin.name, error = %e.message, "cannot switch a moved external workspace's plugin on");
                     }
@@ -336,7 +336,7 @@ fn move_command_overrides(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Strin
     let config_home = &inner.options.paths.config_home;
     for (key, old, command) in &mapped {
         if !existing.contains_key(key) {
-            crate::plugins::write_command_override(config_home, key, command).map_err(|e| e.message)?;
+            crate::plugins::write_command_override(inner, key, command).map_err(|e| e.message)?;
         }
         run.note("command_overrides", json!({ "from": old, "to": key }));
     }

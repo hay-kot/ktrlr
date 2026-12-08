@@ -19,7 +19,7 @@ use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionLis
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config_file::{self, Watch};
@@ -36,23 +36,23 @@ const DEFAULT_INDEX: &str = "schema: 1\nname: personal\ndefault: scratch\nplugin
 const BUILT_IN_DESCRIPTION: &str = "The daemon's own pieces.";
 
 /// `plugins.json`: what this machine switched on or off. A key that this build does not know is refused, so a typo shows at once.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StateFile {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     plugins: BTreeMap<String, Switch>,
     /// The switches of jobs that belong to no plugin yet: the schedules of external workspaces.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     jobs: BTreeMap<String, bool>,
     /// This machine's changes to a workspace, keyed by its key (`orchestration:orchestration`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     overrides: BTreeMap<String, Override>,
     /// What this machine did to the built-in plugin. None: never written, so the old root's seed marker is still read once.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     built_in: Option<BuiltIn>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BuiltIn {
     /// The built-in pieces removed here, as `<kind>:<name>` (`workspace:ktrlr`). They stop loading until their entry goes.
@@ -60,22 +60,24 @@ struct BuiltIn {
     removed: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Override {
     /// The agent command template this machine runs instead of the manifest's.
+    #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Switch {
+    #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
     /// Which of the plugin's jobs run on this machine, by job id. A job with no entry is off.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     jobs: BTreeMap<String, bool>,
     /// This machine's values of the plugin's non-secret inputs, by key. A key with no value takes the default of `plugin.yaml`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     inputs: BTreeMap<String, Value>,
 }
 
@@ -898,17 +900,22 @@ fn show(inner: &Inner, input: &PluginRef) -> Result<PluginDetail, RpcError> {
 
 /// Changes `plugins.json` and keeps everything the edit does not touch. A file that does not read is refused, not replaced. The file is
 /// replaced by a rename, so the watcher never reads half of it.
-fn edit_state_file(config_home: &Path, edit: impl FnOnce(&mut Value)) -> Result<(), RpcError> {
+///
+/// An empty or missing file starts from the switches this daemon holds, which `read_switches` kept from the last good read: an op
+/// that writes then keeps them, where starting from nothing would switch every other plugin and job back to its default.
+fn edit_state_file(inner: &Inner, edit: impl FnOnce(&mut Value)) -> Result<(), RpcError> {
+    let config_home = &inner.options.paths.config_home;
     let refuse = |reason: String| RpcError::new(ErrorKind::Invalid, format!("{reason}; nothing changed"));
     let path = config_home.join(STATE_FILE);
     let _writing = config::writing();
+    let kept = || serde_json::to_value(&lock(&inner.plugins.view).switches).expect("the switches render as JSON");
     let mut document = match std::fs::read_to_string(&path) {
-        Ok(text) if text.trim().is_empty() => json!({}),
+        Ok(text) if text.trim().is_empty() => kept(),
         Ok(text) => {
             serde_json::from_str::<StateFile>(&text).map_err(|e| refuse(format!("{} does not read ({e}): fix or delete it first", path.display())))?;
             serde_json::from_str::<Value>(&text).map_err(|e| refuse(format!("{}: {e}", path.display())))?
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => kept(),
         Err(e) => return Err(refuse(format!("cannot read {}: {e}", path.display()))),
     };
     edit(&mut document);
@@ -919,8 +926,8 @@ fn edit_state_file(config_home: &Path, edit: impl FnOnce(&mut Value)) -> Result<
 }
 
 /// Writes `plugins.<plugin>.inputs.<key>`, or with `None` removes it, keeping every other entry of the file.
-pub(crate) fn write_input(config_home: &Path, plugin: &str, key: &str, value: Option<Value>) -> Result<(), RpcError> {
-    edit_state_file(config_home, |document| match value {
+pub(crate) fn write_input(inner: &Inner, plugin: &str, key: &str, value: Option<Value>) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| match value {
         Some(value) => document["plugins"][plugin]["inputs"][key] = value,
         None => {
             if let Some(inputs) = document.get_mut("plugins").and_then(|plugins| plugins.get_mut(plugin)).and_then(|switch| switch.get_mut("inputs")).and_then(Value::as_object_mut) {
@@ -931,26 +938,26 @@ pub(crate) fn write_input(config_home: &Path, plugin: &str, key: &str, value: Op
 }
 
 /// Drops everything `plugins.json` keeps for a plugin: its switch, its jobs' switches and its inputs.
-pub(crate) fn forget_plugin(config_home: &Path, name: &str) -> Result<(), RpcError> {
-    edit_state_file(config_home, |document| {
+pub(crate) fn forget_plugin(inner: &Inner, name: &str) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| {
         if let Some(plugins) = document.get_mut("plugins").and_then(Value::as_object_mut) {
             plugins.remove(name);
         }
     })
 }
 
-pub(crate) fn write_switch(config_home: &Path, name: &str, enabled: bool) -> Result<(), RpcError> {
-    edit_state_file(config_home, |document| document["plugins"][name]["enabled"] = json!(enabled))
+pub(crate) fn write_switch(inner: &Inner, name: &str, enabled: bool) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| document["plugins"][name]["enabled"] = json!(enabled))
 }
 
 /// Writes `overrides.<key>.command` in `plugins.json`, keeping every other entry of the file.
-pub(crate) fn write_command_override(config_home: &Path, key: &str, command: &str) -> Result<(), RpcError> {
-    edit_state_file(config_home, |document| document["overrides"][key]["command"] = json!(command))
+pub(crate) fn write_command_override(inner: &Inner, key: &str, command: &str) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| document["overrides"][key]["command"] = json!(command))
 }
 
 /// Adds `piece` to `built_in.removed` in `plugins.json`, or with `removed` false takes it out, keeping every other entry of the file.
-pub(crate) fn write_built_in_removed(config_home: &Path, piece: &str, removed: bool) -> Result<(), RpcError> {
-    edit_state_file(config_home, |document| {
+pub(crate) fn write_built_in_removed(inner: &Inner, piece: &str, removed: bool) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| {
         let list = document["built_in"]["removed"].as_array().cloned().unwrap_or_default();
         let mut pieces: BTreeSet<String> = list.iter().filter_map(Value::as_str).map(str::to_owned).collect();
         if removed {
@@ -964,8 +971,8 @@ pub(crate) fn write_built_in_removed(config_home: &Path, piece: &str, removed: b
 
 /// Writes `built_in.removed` as `pieces` only when the file has no `built_in` yet: a one-time adoption, which a later edit by the
 /// person (an entry taken out) always wins over.
-pub(crate) fn adopt_built_in_removed(config_home: &Path, pieces: &BTreeSet<String>) -> Result<(), RpcError> {
-    edit_state_file(config_home, |document| {
+pub(crate) fn adopt_built_in_removed(inner: &Inner, pieces: &BTreeSet<String>) -> Result<(), RpcError> {
+    edit_state_file(inner, |document| {
         if document.get("built_in").is_none() {
             document["built_in"]["removed"] = json!(pieces);
         }
@@ -1007,7 +1014,7 @@ pub(crate) fn write_jobs(inner: &Arc<Inner>, edits: &[JobEdit]) -> Result<(), Rp
     if edits.is_empty() {
         return Ok(());
     }
-    edit_state_file(&inner.options.paths.config_home, |document| edits.iter().for_each(|edit| apply_job_edit(document, edit)))?;
+    edit_state_file(inner, |document| edits.iter().for_each(|edit| apply_job_edit(document, edit)))?;
     reload(inner);
     Ok(())
 }
@@ -1074,7 +1081,7 @@ fn switch(inner: &Arc<Inner>, input: &PluginRef, enabled: bool) -> Result<Plugin
             return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has a problem that blocks it: {}", blocking.message)).hint("fix it, then switch the plugin"));
         }
     }
-    write_switch(&inner.options.paths.config_home, name, enabled)?;
+    write_switch(inner, name, enabled)?;
     reload(inner);
     row_of(inner, name)
 }
@@ -1267,16 +1274,42 @@ mod tests {
 
     #[test]
     fn writing_a_switch_keeps_the_other_entries_and_refuses_a_file_that_does_not_read() {
-        let home = tempfile::tempdir().unwrap();
-        write_switch(home.path(), "lab", true).unwrap();
-        write_switch(home.path(), "other", false).unwrap();
-        write_switch(home.path(), "lab", false).unwrap();
-        let written: Value = serde_json::from_str(&std::fs::read_to_string(home.path().join(STATE_FILE)).unwrap()).unwrap();
+        let collection = tempfile::tempdir().unwrap();
+        let (_dir, daemon) = open_daemon(json!({}), collection.path());
+        let inner = &daemon.inner;
+        let file = inner.options.paths.config_home.join(STATE_FILE);
+        write_switch(inner, "lab", true).unwrap();
+        write_switch(inner, "other", false).unwrap();
+        write_switch(inner, "lab", false).unwrap();
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(written, json!({"plugins": {"lab": {"enabled": false}, "other": {"enabled": false}}}));
-        std::fs::write(home.path().join(STATE_FILE), "{ nope").unwrap();
-        let error = write_switch(home.path(), "lab", true).unwrap_err();
+        std::fs::write(&file, "{ nope").unwrap();
+        let error = write_switch(inner, "lab", true).unwrap_err();
         assert!(error.message.contains("nothing changed"), "{}", error.message);
-        assert_eq!(std::fs::read_to_string(home.path().join(STATE_FILE)).unwrap(), "{ nope");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ nope");
+    }
+
+    #[test]
+    fn an_op_that_writes_a_missing_or_empty_switch_file_keeps_the_switches_the_daemon_holds() {
+        let collection = tempfile::tempdir().unwrap();
+        let (_dir, daemon) = open_daemon(json!({}), collection.path());
+        let inner = &daemon.inner;
+        let file = inner.options.paths.config_home.join(STATE_FILE);
+        let held = json!({"plugins": {"lab": {"enabled": false, "jobs": {"workflow:lab:sweep": true}, "inputs": {"host": "box"}}}, "jobs": {"schedule:/ext#daily": true}, "overrides": {"gtm:gtm": {"command": "codex"}}, "built_in": {"removed": ["workspace:ktrlr"]}});
+        for (what, gone) in [("missing", None), ("empty", Some(""))] {
+            std::fs::write(&file, held.to_string()).unwrap();
+            reload(inner);
+            match gone {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            reload(inner);
+            write_switch(inner, "other", true).unwrap();
+            let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let mut want = held.clone();
+            want["plugins"]["other"] = json!({"enabled": true});
+            assert_eq!(written, want, "{what}: the held switches plus the op's change");
+        }
     }
 
     fn view_with(registry: Registry) -> View {
@@ -1410,7 +1443,7 @@ mod tests {
         assert_eq!(stopped(inner, ci).as_deref(), Some("it is switched off on this machine"), "an op that writes the piece again keeps the person's switch");
 
         write_jobs(inner, &[JobEdit { owner: Some("lab".into()), job: "workflow:ci".into(), on: Some(true) }]).unwrap();
-        write_switch(&inner.options.paths.config_home, "lab", false).unwrap();
+        write_switch(inner, "lab", false).unwrap();
         reload(inner);
         assert_eq!(stopped(inner, ci).as_deref(), Some("plugin lab is disabled on this machine"));
 

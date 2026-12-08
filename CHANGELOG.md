@@ -32,7 +32,7 @@
 
 ### Fixes
 
-- An empty or deleted `plugins.json` no longer switches every plugin and job back to its default. An editor that saves in place empties the file for a moment, and the daemon could read it then. Now an empty file is a bad edit: the last good switches stay and `plugins.error` says why. A file you delete also keeps the last good switches until you write it again; write `{}` to reset them.
+- An empty or deleted `plugins.json` no longer switches every plugin and job back to its default. An editor that saves in place empties the file for a moment, and the daemon could read it then. Now an empty file is a bad edit: the last good switches stay and `plugins.error` says why. A file you delete also keeps the last good switches until you write it again, and a switch you flip in the app or with `ktrl` meanwhile writes them back along with your change; write `{}` to reset them.
 
 ## [0.1.162] - 2026-12-08
 

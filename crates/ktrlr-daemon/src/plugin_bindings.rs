@@ -433,7 +433,7 @@ fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcErro
         return Err(RpcError::new(ErrorKind::Invalid, format!("input {key:?} of plugin {name:?} is a secret; nothing changed")).hint("the person sets it: ktrl plugin secret set <plugin> <key> reads the value from stdin"));
     }
     let value = input.value.clone().map(|value| typed(declared.kind, value)).transpose().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
-    plugins::write_input(&inner.options.paths.config_home, name, key, value)?;
+    plugins::write_input(inner, name, key, value)?;
     plugins::reload(inner);
     input_rows(inner, Some(name)).into_iter().find(|row| row.key == key).ok_or_else(|| not_found(name))
 }

@@ -101,7 +101,7 @@ fn adopt_seed_marker(inner: &Arc<Inner>, root: &Path) -> BTreeSet<String> {
         return BTreeSet::new();
     }
     let removed = BTreeSet::from([workspace_piece(WORKSPACE)]);
-    if let Err(e) = crate::plugins::adopt_built_in_removed(&inner.options.paths.config_home, &removed) {
+    if let Err(e) = crate::plugins::adopt_built_in_removed(inner, &removed) {
         tracing::warn!(error = %e.message, "cannot note the seeded Ktrlr workspace in plugins.json");
     }
     removed
