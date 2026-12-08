@@ -1,5 +1,7 @@
 /* The docs site's palette, type and scales (site/docs/assets/stylesheets/home.css).
-   Keep the two in step: Ktrlr Cloud is meant to look like the site. */
+   Keep the two in step: Ktrlr Cloud is meant to look like the site. The site is
+   dark only, so the light half takes the app's hive-light theme (HIVE_LIGHT in
+   src/settings.rs) under the same token names. */
 
 @font-face {
   font-family: "Geist";
@@ -29,9 +31,31 @@
   --amber-deep: #a8741f;
   --amber-ink: #101318;
   --amber-tint: #f5b23f21;
+  --grid-dot: #ffffff0f;
   --sans: "Geist", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --col: 1180px;
   --pad: clamp(20px, 3vw, 32px);
   --list-width: 280px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --page: #eceff4;
+    --app: #ffffff;
+    --chrome: #f6f8fa;
+    --raised: #e4e8ef;
+    --line: #e3e8ef;
+    --line-strong: #c9d1dc;
+    --text: #121722;
+    --muted: #4b5568;
+    --dim: #6a7688;
+    --faint: #99a3b2;
+    --amber: #f5a524;
+    /* hive-light's focus colour: the accent dark enough to read on white. */
+    --amber-deep: #a8740f;
+    --amber-ink: #14100a;
+    --amber-tint: #f5a52421;
+    --grid-dot: #00000014;
+  }
 }

@@ -3,3 +3,6 @@
 /.brain
 /AGENTS.local.md
 /node_modules
+
+# Playwright MCP snapshots and screenshots from web UI checks.
+.playwright-mcp/

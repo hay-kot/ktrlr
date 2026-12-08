@@ -11,7 +11,7 @@ body {
   margin: 0;
   /* The site's dot grid outside the column. */
   background:
-    radial-gradient(circle at 1px 1px, #ffffff0f 1px, transparent 1.5px) 0 0 / 24px 24px,
+    radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 1.5px) 0 0 / 24px 24px,
     var(--page);
   color: var(--text);
   font: 16px/1.6 var(--sans);
