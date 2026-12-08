@@ -276,6 +276,48 @@ pub fn scope_choices(projects: &[Project]) -> Vec<ScopeChoice> {
     super::data::grouped(projects).into_iter().map(ScopeChoice::of).collect()
 }
 
+/// Where a shown memory can go. A move changes its scope on its own machine (`memory.edit {scope}`); a copy makes
+/// a new memory with the same scope on another machine (`memory.copy {to}`), with a link back to the original.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relocation {
+    Move(ScopeChoice),
+    Copy(String),
+}
+
+impl Relocation {
+    /// The Select's value.
+    pub fn key(&self) -> String {
+        match self {
+            Relocation::Move(place) => format!("move\t{}", place.key()),
+            Relocation::Copy(machine) => format!("copy\t{machine}"),
+        }
+    }
+
+    /// The op and its params. A move out of a repository drops the paths, which only fit one.
+    pub fn params(&self, memory: &MemoryDetail) -> (&'static str, Value) {
+        match self {
+            Relocation::Move(place) => {
+                let mut params = json!({ "id": memory.id, "scope": place.scope });
+                if !memory.paths.is_empty() && !place.takes_paths() {
+                    params["clear_paths"] = json!(true);
+                }
+                ("memory.edit", params)
+            }
+            Relocation::Copy(machine) => ("memory.copy", json!({ "id": memory.id, "to": machine })),
+        }
+    }
+}
+
+/// The moves (every other place on the memory's machine) then the copies (every other machine with a Drive project).
+pub fn relocations(memory: &MemoryDetail, places: &[ScopeChoice]) -> Vec<Relocation> {
+    let here = |place: &ScopeChoice| place.scope == memory.scope || (place.scope == "user" && memory.scope.starts_with("user/"));
+    let moves = places.iter().filter(|p| p.machine == memory.machine && !here(p)).cloned().map(Relocation::Move);
+    let mut machines: Vec<String> = places.iter().map(|p| p.machine.clone()).filter(|m| *m != memory.machine).collect();
+    machines.sort();
+    machines.dedup();
+    moves.chain(machines.into_iter().map(Relocation::Copy)).collect()
+}
+
 /// What the memory form holds when the person saves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MemoryDraft {
@@ -528,5 +570,27 @@ mod tests {
             (2, "sam", vec!["links".to_owned(), "status".to_owned()], None),
             (1, "claude", vec!["body".to_owned(), "title".to_owned()], Some("Old".to_owned())),
         ]);
+    }
+
+    #[test]
+    fn a_memory_moves_to_another_scope_on_its_machine_and_copies_to_other_machines() {
+        let projects = [project("local", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Repo, "acme/web"), project("local", ProjectKind::Personal, "personal"), project("box", ProjectKind::Repo, "acme/app"), project("box", ProjectKind::Shared, "shared")];
+        let places = scope_choices(&projects);
+        let memory = MemoryDetail { machine: "local".into(), ..detail("repo/acme/app") };
+        let options = relocations(&memory, &places);
+        let keys: Vec<String> = options.iter().map(|o| match o {
+            Relocation::Move(p) => format!("move {}", p.scope),
+            Relocation::Copy(m) => format!("copy {m}"),
+        }).collect();
+        assert_eq!(keys, ["move repo/acme/web", "move user", "copy box"], "no move to where it is, and no move to another machine");
+
+        let to_user = options.iter().find(|o| matches!(o, Relocation::Move(p) if p.scope == "user")).unwrap();
+        assert_eq!(to_user.params(&memory), ("memory.edit", json!({ "id": "box/mem-a", "scope": "user", "clear_paths": true })), "paths only fit a repository");
+        let to_web = options.iter().find(|o| matches!(o, Relocation::Move(p) if p.scope == "repo/acme/web")).unwrap();
+        assert_eq!(to_web.params(&memory).1, json!({ "id": "box/mem-a", "scope": "repo/acme/web" }));
+        assert_eq!(Relocation::Copy("box".into()).params(&memory), ("memory.copy", json!({ "id": "box/mem-a", "to": "box" })));
+
+        let mine = MemoryDetail { machine: "local".into(), ..detail("user/sam") };
+        assert!(!relocations(&mine, &places).iter().any(|o| matches!(o, Relocation::Move(p) if p.scope == "user")), "a memory of yours is already in your scope");
     }
 }

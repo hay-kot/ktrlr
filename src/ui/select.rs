@@ -172,6 +172,11 @@ impl Select {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn items_for_test(&self) -> &[SelectItem] {
+        &self.items
+    }
+
     pub fn selected(&self) -> Option<&SelectItem> {
         self.selected.as_ref()
     }

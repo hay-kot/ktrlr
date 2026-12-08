@@ -1079,7 +1079,11 @@ The main ones:
   verdict with an optional note (`memory.feedback`). History counts its changes;
   Show lists them newest first (who, when, which fields, the old title), and
   Restore before this undoes that change and every later one as a new change
-  (`memory.edit {revert_to}`). `drive.memory_delete {id}` is the page's Delete: a
+  (`memory.edit {revert_to}`). Move or copy picks a place: a move sets another
+  Drive project's scope on the memory's own machine (`memory.edit {scope}`,
+  dropping paths outside a repository), a copy makes one with the same scope
+  on another machine (`memory.copy {to}`) and selects it.
+  `drive.memory_delete {id}` is the page's Delete: a
   person confirms first unless `confirmed` is true, an agent's call deletes at
   once and answers `{id}`. Agents write memories with `ktrl memory`. Opening a
   document leaves it. Drive also opens

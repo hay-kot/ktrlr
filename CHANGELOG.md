@@ -7,6 +7,7 @@
 - The Memories page shows a memory's score and feedback under its body, and a person can mark it Accurate or Wrong with an optional note.
 - The conversation view has a side card: the session's machine, Open in editor, the branch, Changes +N -N (opens the diff view) and the conversation's subagents with their status. It resizes from its edge, and the header's card button hides it. `file.edit` with a session and no path opens its checkout. (Experimental.)
 - The Memories page lists a memory's changes under History, and Restore before this undoes a change and every later one.
+- Move or copy on the Memories page moves a memory to another scope on its machine, or copies it to another machine with a link back to the original.
 
 ## [0.1.151] - 2026-12-07
 

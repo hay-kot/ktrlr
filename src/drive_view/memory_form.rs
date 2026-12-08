@@ -483,3 +483,120 @@ impl Render for FeedbackForm {
             .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
     }
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RelocateEvent {
+    Cancel,
+    /// The picked item's value.
+    Go(String),
+}
+
+/// Move or copy, under the memory's actions: one picker with the moves and the copies, and a button named for the pick.
+pub struct RelocateForm {
+    select: Entity<Select>,
+    error: Option<String>,
+    working: bool,
+    focused_once: bool,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<RelocateEvent> for RelocateForm {}
+
+impl RelocateForm {
+    pub fn new(items: Vec<SelectItem>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let first = items.first().cloned();
+        let select = cx.new(|cx| {
+            let mut select = Select::new("drive-memory-relocate-to", window, cx);
+            select.set_items(items, cx);
+            select.set_selected(first, cx);
+            select
+        });
+        let weak = cx.entity().downgrade();
+        let subscriptions = vec![
+            cx.subscribe(&select, |this, _, SelectEvent::Change(_), cx| {
+                this.error = None;
+                cx.notify();
+            }),
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(this) = weak.upgrade() else { return };
+                if !this.read(cx).focus.contains_focused(window, cx) {
+                    return;
+                }
+                let select = this.read(cx).select.clone();
+                if select.update(cx, |s, cx| s.handle_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    this.update(cx, |_, cx| cx.emit(RelocateEvent::Cancel));
+                    cx.stop_propagation();
+                }
+            }),
+        ];
+        RelocateForm { select, error: None, working: false, focused_once: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
+    }
+
+    fn picked(&self, cx: &App) -> Option<SelectItem> {
+        self.select.read(cx).selected().cloned()
+    }
+
+    fn go(&mut self, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let Some(item) = self.picked(cx) else { return };
+        self.working = true;
+        cx.notify();
+        cx.emit(RelocateEvent::Go(item.value.to_string()));
+    }
+
+    pub fn failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.working = false;
+        self.error = Some(error);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn pick_for_test(&mut self, value: &str, cx: &mut Context<Self>) {
+        let item = self.select.read(cx).items_for_test().iter().find(|i| i.value.as_ref() == value).cloned();
+        assert!(item.is_some(), "{value} is offered");
+        self.select.update(cx, |s, cx| s.set_selected(item, cx));
+    }
+
+    #[cfg(test)]
+    pub fn values_for_test(&self, cx: &App) -> Vec<String> {
+        self.select.read(cx).items_for_test().iter().map(|i| i.value.to_string()).collect()
+    }
+}
+
+impl Render for RelocateForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused_once {
+            self.focused_once = true;
+            let handle = self.select.read(cx).focus_handle().clone();
+            window.focus(&handle, cx);
+        }
+        let copy = self.picked(cx).is_some_and(|i| i.value.starts_with("copy\t"));
+        let label = match (copy, self.working) {
+            (true, true) => "Copying\u{2026}",
+            (true, false) => "Copy",
+            (false, true) => "Moving\u{2026}",
+            (false, false) => "Move",
+        };
+        div()
+            .debug_selector(|| "drive-memory-relocate".into())
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap(z(10.0))
+            .child(form_field("Move or copy to", false, self.select.clone()))
+            .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(z(8.0))
+                    .child(Button::new("drive-memory-relocate-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(RelocateEvent::Cancel))))
+                    .child(Button::new("drive-memory-relocate-go", label, ButtonKind::Primary).disabled(self.working).on_click(cx.listener(|this, _, _, cx| this.go(cx)))),
+            )
+    }
+}

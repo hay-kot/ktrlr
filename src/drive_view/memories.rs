@@ -2,22 +2,22 @@
 //! reader's place, with the memories of the project's scope in a list on the left and the one
 //! selected on the right, its body rendered as Markdown. A person has the controls agents have
 //! through `ktrl memory`: add one where it applies, edit in place, approve as verified (only a person can), say
-//! whether it is accurate or wrong, read its history and restore it to before a change, retire or restore, and
-//! delete after the window's confirm. Every write is a daemon op on the memory's own
+//! whether it is accurate or wrong, read its history and restore it to before a change, move it to another scope or
+//! copy it to another machine, retire or restore, and delete after the window's confirm. Every write is a daemon op on the memory's own
 //! machine, and a `memory.*` event from any machine reads the list again.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::data::User;
-use super::memory_data::{FeedbackRow, MemoryDetail, RevisionRow, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
-use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RetireEvent, RetireForm};
+use super::memory_data::{FeedbackRow, MemoryDetail, Relocation, RevisionRow, relocations, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
+use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RelocateEvent, RelocateForm, RetireEvent, RetireForm};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
 use crate::settings::{color as c, z};
 use crate::ui::list_nav::{self, Edge, Nav, NavKey, PAGE, nav_key, step};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Button, ButtonKind, Icon, sidebar_icons, tokens};
+use crate::ui::{self, Button, ButtonKind, Icon, SelectItem, sidebar_icons, tokens};
 use serde_json::{Value, json};
 
 const LIST: Spec = Spec { key: "drive.memories.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
@@ -40,6 +40,8 @@ pub(super) struct Memories {
     edit: Option<(Entity<MemoryForm>, Subscription)>,
     /// Retire's reason, under the memory's actions.
     retire: Option<(Entity<RetireForm>, Subscription)>,
+    /// Move or copy's picker, under the memory's actions.
+    relocate: Option<(Entity<RelocateForm>, Subscription)>,
     /// Accurate or Wrong with a note, under the selected memory: a fresh one for each memory selected.
     feedback: Option<(Entity<FeedbackForm>, Subscription)>,
     /// The selected memory's changes while History is open: None while it is closed.
@@ -50,7 +52,7 @@ pub(super) struct Memories {
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, feedback: None, history: None, writing: false }
+        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, relocate: None, feedback: None, history: None, writing: false }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -202,7 +204,7 @@ impl DriveView {
     /// Up, Down, Home, End and the Page keys move the selection itself while the page has the keyboard: the
     /// list has a detail pane, so the row that is selected is the row that is open (as in Runs and the Inbox).
     pub(super) fn memories_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.memories.open || keystroke.modifiers.modified() || self.tree_focus.contains_focused(window, cx) || self.memories.edit.is_some() || self.memories.retire.is_some() {
+        if !self.memories.open || keystroke.modifiers.modified() || self.tree_focus.contains_focused(window, cx) || self.memories.edit.is_some() || self.memories.retire.is_some() || self.memories.relocate.is_some() {
             return false;
         }
         let key = match nav_key(&keystroke.key) {
@@ -424,6 +426,7 @@ impl DriveView {
     fn close_memory_forms(&mut self) {
         self.memories.edit = None;
         self.memories.retire = None;
+        self.memories.relocate = None;
     }
 
     fn shown_memory(&self) -> Option<&MemoryDetail> {
@@ -603,6 +606,7 @@ impl DriveView {
 
     pub(super) fn ask_retire_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.shown_memory().map(|m| m.id.clone()) else { return };
+        self.memories.relocate = None;
         let form = cx.new(|cx| RetireForm::new(window, cx));
         let subscription = cx.subscribe_in(&form, window, move |this, form, event: &RetireEvent, window, cx| match event {
             RetireEvent::Cancel => {
@@ -622,6 +626,60 @@ impl DriveView {
             }
         });
         self.memories.retire = Some((form, subscription));
+        cx.notify();
+    }
+
+    /// Where the shown memory can go from here.
+    fn memory_relocations(&self) -> Vec<Relocation> {
+        self.shown_memory().map(|m| relocations(m, &self.memory_places())).unwrap_or_default()
+    }
+
+    pub(super) fn ask_relocate_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(memory) = self.shown_memory().cloned() else { return };
+        let options = self.memory_relocations();
+        if options.is_empty() {
+            return;
+        }
+        self.memories.retire = None;
+        let items = options
+            .iter()
+            .map(|option| match option {
+                Relocation::Move(place) => SelectItem::new(option.key(), place.label.clone()).detail(place.scope.clone()).group("Move to"),
+                Relocation::Copy(machine) => SelectItem::new(option.key(), machine.clone()).detail("A copy in the same scope, linked to this one").group("Copy to another machine"),
+            })
+            .collect();
+        let form = cx.new(|cx| RelocateForm::new(items, window, cx));
+        let subscription = cx.subscribe_in(&form, window, move |this, form, event: &RelocateEvent, window, cx| match event {
+            RelocateEvent::Cancel => {
+                this.memories.relocate = None;
+                cx.notify();
+            }
+            RelocateEvent::Go(key) => {
+                let Some(option) = options.iter().find(|o| o.key() == *key).cloned() else { return };
+                let (method, params) = option.params(&memory);
+                let form = form.clone();
+                let id = memory.id.clone();
+                this.write_memory(method, params, window, cx, move |this, result, window, cx| match result {
+                    Ok(answer) => {
+                        this.memories.relocate = None;
+                        match &option {
+                            Relocation::Move(place) => {
+                                this.notice("Moved the memory", &format!("It now applies to {} ({})", place.label, place.scope), false, cx);
+                                this.read_memory(id, window, cx);
+                            }
+                            Relocation::Copy(machine) => {
+                                this.notice("Copied the memory", &format!("The copy on {machine} links back to this one"), false, cx);
+                                if let Some(copy) = answer["id"].as_str().filter(|c| !c.is_empty()) {
+                                    this.select_memory(crate::daemon::own_id(copy), window, cx);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => form.update(cx, |f, cx| f.failed(e, cx)),
+                });
+            }
+        });
+        self.memories.relocate = Some((form, subscription));
         cx.notify();
     }
 
@@ -664,6 +722,11 @@ impl DriveView {
         } else {
             Button::new("drive-memory-retire-open", "Retire", ButtonKind::Secondary).compact().disabled(busy || self.memories.retire.is_some()).on_click(cx.listener(|this, _, window, cx| this.ask_retire_memory(window, cx)))
         };
+        let can_relocate = !self.memory_relocations().is_empty();
+        let relocate = div()
+            .id("drive-memory-relocate-open-tip")
+            .child(Button::new("drive-memory-relocate-open", "Move or copy", ButtonKind::Secondary).compact().disabled(busy || !can_relocate || self.memories.relocate.is_some()).on_click(cx.listener(|this, _, window, cx| this.ask_relocate_memory(window, cx))))
+            .when(!can_relocate, |d| d.tooltip(|_, cx| cx.new(|_| ui::Tip("No other scope on its machine and no other machine to copy it to".into())).into()));
         let id = memory.id.clone();
         let delete = Button::new("drive-memory-delete", "Delete", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(super::DriveEvent::Run { name: "drive.memory_delete", args: json!({ "id": id }) });
@@ -676,6 +739,7 @@ impl DriveView {
             .gap(z(8.0))
             .child(Button::new("drive-memory-edit", "Edit", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.edit_memory(window, cx))))
             .child(approve)
+            .child(relocate)
             .child(retire)
             .child(delete)
     }
@@ -713,6 +777,7 @@ impl DriveView {
                     .children(reason)
                     .child(self.memory_actions(memory, cx))
                     .children(self.memories.retire.as_ref().map(|(form, _)| form.clone()))
+                    .children(self.memories.relocate.as_ref().map(|(form, _)| form.clone()))
                     .children(tags)
                     .children(paths)
                     .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories))))
@@ -863,14 +928,16 @@ mod tests {
         added: Mutex<Vec<String>>,
         /// `mem-a`'s verdicts, oldest first.
         feedback: Mutex<Vec<Value>>,
+        /// `mem-a`'s scope once a move changed it.
+        moved_to: Mutex<Option<String>>,
         /// `mem-a`'s changes, oldest first, as `memory.revisions` answers them: edits of the title only.
         revisions: Mutex<Vec<Value>>,
     }
 
     impl Backend for Store {
         fn projects(&self) -> Result<Projects, String> {
-            let project = |kind, name: &str| Project { id: format!("local/drive/{name}"), machine: "local".into(), kind, name: name.into(), documents: 0, root: None };
-            Ok(Projects { projects: vec![project(ProjectKind::Repo, "acme/app"), project(ProjectKind::Personal, "personal")], unreachable: vec![] })
+            let project = |machine: &str, kind, name: &str| Project { id: format!("{machine}/drive/{name}"), machine: machine.into(), kind, name: name.into(), documents: 0, root: None };
+            Ok(Projects { projects: vec![project("local", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Personal, "personal"), project("box", ProjectKind::Repo, "acme/app")], unreachable: vec![] })
         }
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
             Ok(vec![])
@@ -893,12 +960,14 @@ mod tests {
         fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
             let status = if self.retired.lock().unwrap().is_some() { "retired" } else { "active" };
             let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z" });
-            let mut rows = vec![row];
+            let moved = self.moved_to.lock().unwrap().clone();
+            let mut rows = if moved.is_some_and(|scope| scope != query.scope) { vec![] } else { vec![row] };
             rows.extend(self.added.lock().unwrap().iter().map(|id| json!({ "id": id, "machine": "local", "scope": query.scope, "title": "Added", "kind": "lesson", "status": "active", "author_kind": "human", "user": "sam", "score": 0, "updated_at": "2026-12-07T12:00:00Z" })));
             Ok(MemoryList::from_json(&json!({ "memories": rows, "machines": [{ "name": "local", "state": "connected" }] })))
         }
         fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
-            let mut memory = json!({ "id": id, "machine": "local", "scope": "repo/acme/app", "title": *self.title.lock().unwrap(), "body": "Run cargo through `just`.", "kind": "lesson", "status": "active", "tags": ["build"], "paths": [], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
+            let scope = self.moved_to.lock().unwrap().clone().unwrap_or_else(|| "repo/acme/app".into());
+            let mut memory = json!({ "id": id, "machine": "local", "scope": scope, "title": *self.title.lock().unwrap(), "body": "Run cargo through `just`.", "kind": "lesson", "status": "active", "tags": ["build"], "paths": [], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
             let feedback = self.feedback.lock().unwrap().clone();
             memory["score"] = json!(feedback.iter().map(|f| super::verdict_weight(f["verdict"].as_str().unwrap_or_default())).sum::<i64>());
             if *self.approved.lock().unwrap() {
@@ -930,6 +999,11 @@ mod tests {
                     }
                     return Ok(json!({ "id": "local/mem-new", "scope": params["scope"] }));
                 }
+                "memory.copy" => {
+                    self.added.lock().unwrap().push("box/mem-copy".into());
+                    return Ok(json!({ "id": "box/mem-copy" }));
+                }
+                "memory.edit" if params.get("scope").is_some() => *self.moved_to.lock().unwrap() = params["scope"].as_str().map(str::to_owned),
                 "memory.edit" => {
                     let mut revisions = self.revisions.lock().unwrap();
                     let mut title = self.title.lock().unwrap();
@@ -1183,5 +1257,56 @@ mod tests {
 
         click(cx, "drive-memory-history-toggle");
         assert!(cx.debug_bounds("drive-memory-revision-3").is_none(), "Hide closes it");
+    }
+
+    fn relocate_form(cx: &mut VisualTestContext, view: &Entity<DriveView>) -> Entity<super::RelocateForm> {
+        click(cx, "drive-memory-relocate-open");
+        view.read_with(cx, |v, _| v.memories.relocate.as_ref().expect("the picker opens under the actions").0.clone())
+    }
+
+    fn notices(events: &Events) -> Vec<String> {
+        events.borrow().iter().filter_map(|e| if let DriveEvent::Notice { title, .. } = e { Some(title.clone()) } else { None }).collect()
+    }
+
+    #[gpui::test]
+    fn move_changes_the_scope_on_its_machine_and_the_memory_leaves_the_list(cx: &mut TestAppContext) {
+        let (store, view, events, cx) = page(cx);
+        let form = relocate_form(cx, &view);
+        assert_eq!(form.read_with(cx, |f, cx| f.values_for_test(cx)), ["move\tlocal\tuser", "copy\tbox"], "the moves on its machine, then the other machines");
+        form.update(cx, |f, cx| f.pick_for_test("move\tlocal\tuser", cx));
+        click(cx, "drive-memory-relocate-go");
+        assert_eq!(writes(&store), [("memory.edit".to_owned(), json!({ "id": "mem-a", "scope": "user" }))]);
+        assert_eq!(notices(&events), ["Moved the memory"]);
+        view.read_with(cx, |v, _| {
+            assert!(v.memories.relocate.is_none());
+            assert!(v.listed_memories().is_empty(), "it now belongs to another page");
+            assert_eq!(v.selected_memory(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn copy_makes_one_on_another_machine_and_shows_it(cx: &mut TestAppContext) {
+        let (store, view, events, cx) = page(cx);
+        let form = relocate_form(cx, &view);
+        form.update(cx, |f, cx| f.pick_for_test("copy\tbox", cx));
+        click(cx, "drive-memory-relocate-go");
+        assert_eq!(writes(&store), [("memory.copy".to_owned(), json!({ "id": "mem-a", "to": "box" }))]);
+        assert_eq!(notices(&events), ["Copied the memory"]);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.listed_memories(), ["mem-a", "box/mem-copy"], "a repository's memories list from every machine");
+            assert_eq!(v.selected_memory(), Some("box/mem-copy"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_move_keeps_the_picker_and_esc_closes_it(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = relocate_form(cx, &view);
+        *store.refuse.lock().unwrap() = Some("a memory with globs keeps a repo/ scope".into());
+        click(cx, "drive-memory-relocate-go");
+        assert!(cx.debug_bounds("drive-memory-relocate").is_some());
+        click(cx, "drive-memory-relocate-cancel");
+        view.read_with(cx, |v, _| assert!(v.memories.relocate.is_none()));
+        let _ = form;
     }
 }
