@@ -1944,9 +1944,12 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
   folder to the Trash on <machine> and deletes N chats"; for an external workspace
   only its outside-path plugin's entry leaves `ktrlr-plugins.yaml`), sends `workspace.delete` with `confirmed`, and closes the
-  workspace's editor tabs. A click on a workspace row's name in the Chats section
+  workspace's editor tabs. `workspace.to_plugin {id, to?, copy?}` moves a workspace into a plugin of its
+  machine's own collection with `plugin.move` (its chats, schedules, memories and Drive folder follow; refused while a chat
+  could be resumed), or with `copy: true` copies its own files with `plugin.copy`; a person's call without `to` opens a
+  menu of the plugins, an agent's call needs `to`. A click on a workspace row's name in the Chats section
   (or Enter on the row) opens its editor; the rest of the row, and Left and
-  Right, fold it. The row has the same Edit and Delete in its ⋮ and right-click menu, and the Chats heading's folder
+  Right, fold it. The row has the same Edit, Move to plugin..., Copy to plugin... and Delete in its ⋮ and right-click menu, and the Chats heading's folder
   button offers New workspace and Add existing folder. A machine's command
   override of a workspace lives in its plugins.json; the editor does not write it.
   The editor also lists the workspace's schedules (`schedule.list` on its
@@ -4381,6 +4384,11 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   `workflow.delete {workflow, confirmed?}` deletes a workflow (`<machine>/<id>`, or a bare
   `<id>` for this machine) with `workflow.delete` of the daemon and closes its tabs; a person is asked first unless
   `confirmed` is true, and an agent's call deletes at once. The items it delivered stay in their inboxes.
+  `workflow.to_plugin {workflow, to?, copy?}` moves a workflow into a plugin of its machine's own collection with
+  `plugin.move` (its items, read marks, runs and switch go with it, and its tabs close, since its id becomes
+  `<plugin>:<stem>`), or with `copy: true` copies it there with `plugin.copy` (the copy starts off). A person's call without
+  `to` opens a menu of the plugins it can go into; an agent's call needs `to`. A row's menu has Move to plugin... and
+  Copy to plugin....
 - `inbox.new {title?, machine?, folder?}` makes an inbox with `inbox.create` (on `machine`, default this one, or the folder's
   machine; in `folder`, `<machine>/<id>`, default none). A person's call without `title` opens a dialog with a name, and a
   machine picker when other machines are known and `machine` is not given; an agent's call needs `title`.

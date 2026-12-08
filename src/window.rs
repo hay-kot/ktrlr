@@ -15,6 +15,7 @@ mod pane_drag;
 mod pane_size;
 mod row_window;
 mod section_drag;
+mod plugin_move;
 mod section_ops;
 mod section_size;
 mod session_tree;
@@ -7487,6 +7488,10 @@ impl AppWindow {
             }
             "inbox_folder.delete" => {
                 let r = self.folder_delete(a, person, window, cx);
+                self.answer(r);
+            }
+            "workflow.to_plugin" | "workspace.to_plugin" => {
+                let r = self.piece_to_plugin(name, a, person, window, cx);
                 self.answer(r);
             }
             "workflow.delete" => {
@@ -17027,6 +17032,15 @@ mod tests {
             assert_eq!(ops(this).last().cloned(), Some(("inbox_folder.update".to_owned(), json!({ "folder": "local/fo-2", "parent": "" }))));
             assert_eq!(this.run_as("inbox_folder.move", json!({ "folder": "fo-2" }), true, window, cx), json!({ "asked": "parent" }));
             assert!(this.run_as("inbox_folder.move", json!({ "folder": "fo-nope" }), true, window, cx)["error"].is_string(), "a folder the panel does not list has no choices");
+
+            // Move to plugin: an agent names the plugin, a person is asked; the op goes to the piece's machine.
+            assert!(this.run_as("workflow.to_plugin", json!({ "workflow": "wf-1" }), false, window, cx)["error"].as_str().unwrap().contains("needs to"));
+            assert_eq!(this.run_as("workflow.to_plugin", json!({ "workflow": "wf-1" }), true, window, cx), json!({ "asked": "to" }));
+            this.run_as("workflow.to_plugin", json!({ "workflow": "box/wf-1", "to": "homelab" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("plugin.move".to_owned(), json!({ "machine": "box", "kind": "workflow", "piece": "wf-1", "to": "homelab" }))));
+            this.run_as("workspace.to_plugin", json!({ "id": "local/workspace/notes", "to": "lab", "copy": true }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("plugin.copy".to_owned(), json!({ "machine": "local", "kind": "workspace", "piece": "notes", "to": "lab" }))));
+            assert!(this.run_as("workspace.to_plugin", json!({ "id": "notes", "to": "lab" }), false, window, cx)["error"].is_string(), "a workspace is named with its machine");
         });
 
         // Other machines are known: the create dialogs gain the picker, an agent's call still goes straight through.

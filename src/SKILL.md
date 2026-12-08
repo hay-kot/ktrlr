@@ -130,7 +130,7 @@ fields edit the manifest's schedules, saved with the rest). A click on a workspa
 the Chats section opens it too. `workspace.new {machine?, existing?}` opens the
 form that makes a workspace, or with `existing: true` lists a folder by its
 path as a plugin (`plugin.add`) and opens the workspace at its top. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
-and an external workspace only loses its plugin entry; its folder stays.
+and an external workspace only loses its plugin entry; its folder stays. `workspace.to_plugin {id, to?, copy?}` and `workflow.to_plugin {workflow, to?, copy?}` move (or with `copy: true` copy) one into a plugin of its machine's own collection; an agent passes `to`.
 
 ```sh
 ktrlr do workspace.open --id local/workspace/homelab

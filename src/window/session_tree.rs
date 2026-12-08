@@ -1109,11 +1109,18 @@ impl AppWindow {
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => {
-                let items = [
+                // An external workspace or one of an installed plugin is not in a folder of the person's collection, so it has
+                // nothing to move or copy.
+                let movable = crate::daemon::with_workspaces(|w| w.items.get(id).is_some_and(|r| r["external"] != true && r["run_path"].is_null()));
+                let mut items = vec![
                     ("Edit...".to_owned(), "square-pen", "workspace.edit", json!({ "id": id }), false),
                     ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false),
-                    (strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true),
                 ];
+                if movable {
+                    items.push(("Move to plugin...".to_owned(), "folder", "workspace.to_plugin", json!({ "id": id }), true));
+                    items.push(("Copy to plugin...".to_owned(), "files", "workspace.to_plugin", json!({ "id": id, "copy": true }), false));
+                }
+                items.push((strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true));
                 Some(items_menu(&items))
             }
             _ => None,
@@ -1152,6 +1159,8 @@ impl AppWindow {
             ("Edit...".to_owned(), "square-pen", "workflow.edit", json!({ "workflow": workflow }), false),
             ("Open in editor".to_owned(), "file-text", "file.edit", json!({ "workflow": workflow }), false),
             ("Refresh".to_owned(), "rotate-ccw", "inbox.refresh", json!({ "workflow": workflow }), false),
+            ("Move to plugin...".to_owned(), "folder", "workflow.to_plugin", json!({ "workflow": workflow }), true),
+            ("Copy to plugin...".to_owned(), "files", "workflow.to_plugin", json!({ "workflow": workflow, "copy": true }), false),
             ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
         ]);
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);

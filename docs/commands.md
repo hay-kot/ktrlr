@@ -719,6 +719,26 @@ Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it
 | `workflow` | yes |
 | `confirmed` | no |
 
+## `workflow.to_plugin`
+
+Move a workflow into a plugin of its machine's own collection (`plugin.move` of the daemon), or with copy true copy it there (`plugin.copy`; the copy starts switched off). to is the plugin's id from `ktrl plugin list`. A move keeps its inbox items, read marks, runs and switch, and closes its tabs, since its id changes to `<plugin>:<stem>`. A person's call without to opens a menu of the plugins it can go into; an agent's call needs to. Move to plugin... and Copy to plugin... in a row's menu in the Workflows section do the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `workflow` | yes |
+| `to` | no |
+| `copy` | no |
+
+## `workspace.to_plugin`
+
+Move an agent workspace (`local/workspace/notes`) into a plugin of its machine's own collection (`plugin.move` of the daemon), or with copy true copy its own files there (`plugin.copy`; its schedules start off). to is the plugin's id from `ktrl plugin list`. A move keeps its chats, schedules, memories and Drive folder, and closes its editor tabs; it is refused while a chat could be resumed. A person's call without to opens a menu of the plugins it can go into; an agent's call needs to. Move to plugin... and Copy to plugin... in a workspace row's menu in the Chats section do the same.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `to` | no |
+| `copy` | no |
+
 ## `inbox.new`
 
 Make an inbox (`inbox.create` of the daemon) on machine (default: this one; the folder's machine when folder is given) with title, in folder (`<machine>/<id>`, default none). A person's call without title opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs title. The + button of the Inbox section does the same. Needs the inbox feature.
