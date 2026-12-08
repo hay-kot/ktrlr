@@ -653,6 +653,9 @@ pub struct AppWindow {
     restarting_mods: bool,
     /// The `plugin.changed` count the plugin mod folders were last asked at.
     plugin_roots_asked: Option<u64>,
+    /// The `plugin_changes` count the last plugin problem read was for, and the problems it saw.
+    plugin_problems_asked: Option<u64>,
+    plugin_problems: crate::plugin_toasts::Seen,
     /// The saved layout, when it may be a plugin's and the plugin folders are not known yet.
     waiting_layout: Option<String>,
     load_recovery: Option<Instant>,
@@ -971,6 +974,8 @@ impl AppWindow {
             runtime,
             restarting_mods: false,
             plugin_roots_asked: None,
+            plugin_problems_asked: None,
+            plugin_problems: Default::default(),
             waiting_layout: None,
             load_recovery: None,
             failed_loads: HashSet::new(),
@@ -1221,6 +1226,7 @@ impl AppWindow {
                     this.settle_sessions(cx);
                     this.toast_failed_creates(window, cx);
                     this.toast_config_error(window, cx);
+                    this.toast_plugin_problems(window, cx);
                     this.open_drive_shows(window, cx);
                     this.deliver_notifications(window, cx);
                     this.prompt_machine_updates(window, cx);
@@ -3165,6 +3171,29 @@ impl AppWindow {
             });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
+    }
+
+    /// One toast per plugin problem that appears on any machine, read again whenever `plugin.list` may answer differently.
+    fn toast_plugin_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = crate::daemon::plugin_changes();
+        if self.plugin_problems_asked == Some(changes) || crate::daemon::status().state != "connected" {
+            return;
+        }
+        self.plugin_problems_asked = Some(changes);
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = cx.background_executor().spawn(async move { crate::daemon::call("plugin.list", serde_json::json!({})) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // An older answer would toast what a later one already took back.
+                if this.plugin_problems_asked != Some(changes) {
+                    return;
+                }
+                let Ok(listed) = listed.map_err(|e| tracing::warn!("cannot read plugin problems: {e}")) else { return };
+                for notification in this.plugin_problems.toasts(&listed) {
+                    this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// One toast per new daemon.json error, at start too. The daemon keeps the last good config, so nothing stops working.

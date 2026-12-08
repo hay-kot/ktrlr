@@ -9,6 +9,7 @@
 
 ### Improvements
 
+- A plugin problem that appears on any machine while Ktrlr runs shows a toast. Its Open button goes to the plugin's Settings page on that machine, at the section that fixes it.
 - Links into a plugin's Settings page land on a section: `ktrlr do app.settings:plugin:<id>#<section>@<machine>` (or `anchor` and `machine` arguments) scrolls it to the top and marks it for a moment. Each problem on the page has a Go to link to the section that fixes it, and Open in Needs you goes there.
 - `ktrl plugin list` and `ktrl plugin show` give each plugin problem the section of the plugin's Settings page that fixes it, and the `ktrlr do` target that opens it there on the problem's machine.
 

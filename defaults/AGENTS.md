@@ -3425,7 +3425,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   page; `anchor` (`problems`, `machine`, `inputs`, `bindings`, `jobs`, `source`) scrolls
   that section to the top and marks it for a moment, and `machine` picks the machine
   the page shows. The short form `app.settings:plugin:<id>#<anchor>@<machine>` is what
-  a problem's `settings` field gives. A plugin no machine has opens All plugins, an
+  a problem's `settings` field gives. A plugin problem that appears on any machine while
+  the app runs raises one toast whose Open goes there; what was wrong at start, or when
+  a machine connects, shows only in Settings. A plugin no machine has opens All plugins, an
   anchor the page lacks opens its top, and a machine without the plugin gets the usual
   pick. Each problem on the page links to its section, and Needs you's Open goes
   there. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list

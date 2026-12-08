@@ -37,6 +37,7 @@ mod session_tags;
 mod mirror;
 mod mirror_sync;
 mod place;
+mod plugin_toasts;
 mod pages;
 mod persist;
 #[cfg(any(target_os = "macos", test))]
