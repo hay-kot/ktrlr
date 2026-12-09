@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
@@ -37,6 +37,7 @@ use ::inbox::github_client::BranchRef;
 use crate::errors::store_error;
 use crate::forge::Forge;
 use crate::paths::expand_home;
+use crate::repeats::Repeats;
 use crate::session_runs::{self, SESSION_RUN_KINDS};
 use crate::terminals::{DEFAULT_LINES, send_text, sent};
 use crate::{Caller, Inner, Router, State, lock, session_token};
@@ -410,14 +411,22 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
     }
 }
 
+/// A herdr-core event stream open this long before it ended was a working one, so its end starts a new run of failures.
+const STREAM_LIVED: Duration = Duration::from_secs(60);
+
 fn watch(inner: &Arc<Inner>) {
     let mut backoff = Duration::from_secs(1);
     // Kept across streams: a terminal that ended while core was unreachable is missing from the next snapshot.
     let mut seen = pins::SeenTerminals::default();
+    let mut repeats = Repeats::default();
     while !inner.stopping.load(Ordering::SeqCst) {
         match inner.terminals.watch() {
             Ok(mut stream) => {
                 backoff = Duration::from_secs(1);
+                if repeats.succeeded() {
+                    tracing::info!("watching herdr-core terminals again");
+                }
+                let opened = Instant::now();
                 let mut board = StatusBoard::with_keys(&[SESSION_LABEL, SPACE_LABEL]);
                 let mut screens = ScreenReads::default();
                 loop {
@@ -439,9 +448,18 @@ fn watch(inner: &Arc<Inner>) {
                         break;
                     }
                 }
-                tracing::info!("the herdr-core event stream ended; watching again");
+                // A stream that ends at once, again and again, is one outage: only its first end is news.
+                if opened.elapsed() >= STREAM_LIVED {
+                    repeats.succeeded();
+                }
+                if repeats.failed() {
+                    tracing::info!("the herdr-core event stream ended; watching again");
+                } else {
+                    tracing::debug!("the herdr-core event stream ended again");
+                }
             }
-            Err(e) => tracing::warn!("cannot watch herdr-core terminals: {}", e.message),
+            Err(e) if repeats.failed() => tracing::warn!("cannot watch herdr-core terminals: {}", e.message),
+            Err(e) => tracing::debug!("still cannot watch herdr-core terminals: {}", e.message),
         }
         inner.nap(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(30));

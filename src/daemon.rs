@@ -1740,15 +1740,24 @@ const UNREAD_ROWS: u32 = 1000;
 /// history from before the app started is never delivered, and a reconnect resumes from it.
 fn notification_loop() {
     let mut delivered: Option<i64> = None;
+    // While the daemon is away every fetch fails: the first failure and the recovery log at info, the repeats at debug.
+    let mut failing = false;
     while NOTIFICATION_FETCH.1.recv_blocking().is_ok() {
         let limit = if delivered.is_some() { NOTIFICATION_BATCH } else { 1 };
         let reply = match call("notification.list", json!({ "limit": limit })) {
             Ok(reply) => reply,
             Err(e) => {
-                tracing::info!("notification.list: {}", e.message);
+                if std::mem::replace(&mut failing, true) {
+                    tracing::debug!("notification.list: {}", e.message);
+                } else {
+                    tracing::info!("notification.list: {}", e.message);
+                }
                 continue;
             }
         };
+        if std::mem::replace(&mut failing, false) {
+            tracing::info!("notification.list answers again");
+        }
         let rows = reply["notifications"].as_array().map(Vec::as_slice).unwrap_or_default();
         let fresh = take_fresh(&mut delivered, rows);
         let unread = reply["unread"].as_u64().unwrap_or(0);
@@ -1758,7 +1767,7 @@ fn notification_loop() {
             match call("notification.list", json!({ "unread": true, "limit": UNREAD_ROWS })) {
                 Ok(reply) => Some(reply["notifications"].as_array().cloned().unwrap_or_default()),
                 Err(e) => {
-                    tracing::info!("notification.list unread: {}", e.message);
+                    tracing::debug!("notification.list unread: {}", e.message);
                     None
                 }
             }

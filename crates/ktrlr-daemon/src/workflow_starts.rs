@@ -7,7 +7,7 @@
 //! Each start claims the message id in `inbox.db` before it calls `session.create`: a start is at most once, as a schedule's fire
 //! is, and a failed one is not retried. It records an `unattended.start` run, linked to the session when one started.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use ::inbox::notify as template;
 use ::inbox::workflow::{Chat, SessionStart, Start};
@@ -16,6 +16,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, Value, json};
 
 use crate::Inner;
+use crate::repeats::KeyedRepeats;
 use crate::unattended::{self, StartRun};
 
 /// The session prop that names the start node a session came from, as `<workflow>/<node>`. The live count reads it.
@@ -68,6 +69,11 @@ fn run(inner: &Arc<Inner>, job: &Pending) {
     }
 }
 
+/// The nodes whose due times are skipped at `max_live` now, by address. A node that stays at its cap skips a due time at every
+/// tick, so only the first skip and the first start after it log at info. A static, not daemon state: two daemons in one test
+/// process share it, which changes only a log level.
+static AT_CAP: LazyLock<Mutex<KeyedRepeats>> = LazyLock::new(Mutex::default);
+
 fn node_turn(inner: &Arc<Inner>, address: &str) -> Arc<Mutex<()>> {
     inner.state().inbox.start_turn(address)
 }
@@ -88,8 +94,15 @@ fn start_within_cap(inner: &Arc<Inner>, job: &Pending, address: &str) -> Result<
             continue;
         }
         if at_cap {
-            tracing::info!(node = %address, item = %id, "skipped a due time: the node is at max_live");
+            if crate::lock(&AT_CAP).failed(address) {
+                tracing::info!(node = %address, item = %id, "skipped a due time: the node is at max_live");
+            } else {
+                tracing::debug!(node = %address, item = %id, "skipped a due time: the node is still at max_live");
+            }
             continue;
+        }
+        if crate::lock(&AT_CAP).succeeded(address) {
+            tracing::info!(node = %address, "the node is below max_live again and starts due times");
         }
         match start_one(inner, job, &machine, id, message).outcome {
             Ok(()) => live += 1,

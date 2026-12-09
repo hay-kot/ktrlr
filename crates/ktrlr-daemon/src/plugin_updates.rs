@@ -14,6 +14,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::plugin_db::Install;
+use crate::repeats::KeyedRepeats;
 use crate::{Inner, Router, lock};
 
 /// Long enough after a start that the daemon's own startup work is done; a source that is slow then does not hold anything up.
@@ -56,11 +57,21 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("plugin-updates".into()).spawn(move || {
         std::thread::sleep(FIRST_CHECK);
+        let mut repeats = KeyedRepeats::default();
         loop {
             let Some(inner) = reach.upgrade() else { return };
             let out = check(&inner);
+            let recovered: Vec<String> = repeats.failing().filter(|plugin| !out.failed.iter().any(|f| &f.plugin == *plugin)).cloned().collect();
+            for plugin in recovered {
+                repeats.succeeded(&plugin);
+                tracing::info!(%plugin, "the plugin's source answers the update check again");
+            }
             for failed in out.failed {
-                tracing::info!(plugin = %failed.plugin, error = %failed.error, "cannot check the plugin's source for updates");
+                if repeats.failed(&failed.plugin) {
+                    tracing::info!(plugin = %failed.plugin, error = %failed.error, "cannot check the plugin's source for updates");
+                } else {
+                    tracing::debug!(plugin = %failed.plugin, error = %failed.error, "still cannot check the plugin's source for updates");
+                }
             }
             drop(inner);
             std::thread::sleep(EVERY);

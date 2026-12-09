@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::cloud_client::Client;
 use crate::cloud_uploads::Upload;
 use crate::conversation::clip_words;
+use crate::repeats::Repeats;
 use crate::{Inner, lock};
 
 /// How often the poller looks at the clock and the config, so a changed `cloud.pull_minutes` and a stop apply soon.
@@ -31,6 +32,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 /// The thread holds the daemon only while it pulls: a stopped daemon's watchers and stores must not wait out a tick.
 fn poll(weak: &Weak<Inner>) {
     let mut last = Instant::now();
+    let mut repeats = Repeats::default();
     loop {
         std::thread::sleep(TICK);
         let Some(inner) = weak.upgrade() else { return };
@@ -48,11 +50,15 @@ fn poll(weak: &Weak<Inner>) {
         }
         match crate::cloud::pull_comments(inner, None, CloudPullCommentsIn::default()) {
             Ok(out) => {
+                if repeats.succeeded() {
+                    tracing::info!("the Ktrlr Cloud comment pull works again");
+                }
                 for failed in out.documents.iter().filter_map(|d| d.error.as_ref().map(|e| (d, e))) {
                     tracing::debug!(project = %failed.0.project, path = %failed.0.path, error = %failed.1, "a cloud comment pull skipped a document");
                 }
             }
-            Err(e) => tracing::info!(error = %e.message, "the Ktrlr Cloud comment pull failed; the next one tries again"),
+            Err(e) if repeats.failed() => tracing::info!(error = %e.message, "the Ktrlr Cloud comment pull failed; the next one tries again"),
+            Err(e) => tracing::debug!(error = %e.message, "the Ktrlr Cloud comment pull failed again"),
         }
     }
 }
