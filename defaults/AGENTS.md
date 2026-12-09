@@ -1142,26 +1142,45 @@ The main ones:
   (`{diagrams: [{index, line, state, width?, height?, error?, error_line?}]}`,
   `state` ready, pending or failed) and with `out` (an absolute folder) writes
   `diagram-<index>.svg` for each ready one.
-  A top-level `ktrlr-chart` fence draws a line chart of data you write into the
+  A top-level `ktrlr-chart` fence draws a chart of data you write into the
   document (a card in the reader, the same chart a step shorter in a feed card).
   ktrlr never runs a query: the fence is everything the chart shows. A body that
-  does not fit shows its error above the source. Keys (unknown ones are ignored):
-  `title` (required), `kind` (`timeseries`, the default and the only one),
-  `unit` (text such as `req/s`, or `reqps`, `ms`, `s`, `bytes`, `percent`),
-  `as_of` (shown as "As of 21:40"), `fill: area`, `start` and `step` (unix
-  seconds of the first value, seconds between values) or `times` (one unix
-  second per value, ascending; not both), `series` (each `name` and `values`,
-  `null` is a gap; all the same length) and `links` (`label` and an `http` or
-  `https` `url`, shown as buttons that open the source). Limits: 1,500 values a
-  series (widen the step), 256 KiB a body, 8 series drawn (the rest show as "N
-  more series"; the table view lists them all). A series keeps its colour by its
-  position. Axis times show on the reader's clock. Hover shows a crosshair and a
-  tooltip with every series' value; a legend click hides a series and Alt-click
-  shows only it; after a click on the chart, Left, Right, Home and End move the
-  crosshair and Esc clears it; the Table button swaps the plot for the values.
-  A drag across the plot zooms to that stretch (the y axis fits it), Shift+scroll
-  pans the zoom, and a double-click or a second Esc shows every value again.
-  Example:
+  does not fit shows its error above the source. Pick `kind` by what the reader
+  must see:
+
+  - `timeseries` (the default): values over time. `start` and `step` (unix
+    seconds of the first value, seconds between values) or `times` (one unix
+    second per value, ascending; not both). `fill: area` shades under lines.
+  - `bar`: compare amounts per category. `categories` (one label per value;
+    quote a version such as `"1.10"`), `orientation: vertical` (default) or
+    `horizontal` (long labels or many categories; the card grows a row per
+    category), `layout: grouped` (default) or `stacked` (parts of a whole;
+    values 0 or more, the tooltip adds the total).
+  - `line`: a trend over ordered steps that are not times (builds, releases).
+    `categories`, and `fill: area` as above.
+  - `histogram`: one measure counted into bins. `edges` (ascending, one more
+    than the values); one series of counts; `unit` is the edges' unit.
+  - `stat`: a few headline numbers. One tile per series: its name, its last
+    value and a sparkline of its values when it has two or more. A series may
+    give its own `unit` here.
+
+  Keys for every kind (unknown ones are ignored): `title` (required), `unit`
+  (text such as `req/s`, or `reqps`, `ms`, `s`, `bytes`, `percent`; axes step
+  in whole units such as KiB or minutes), `as_of` (shown as "As of 21:40"),
+  `series` (each `name` and `values`, `null` is a gap or a missing bar; all the
+  same length except in `stat`), `thresholds` (timeseries, line and bar: up to
+  4 `value` and optional `label`, drawn as a line across the plot) and `links`
+  (`label` and an `http` or `https` `url`, shown as buttons that open the
+  source). Limits: 1,500 values a series (widen the step), 100 categories or
+  bins, 256 KiB a body, 8 series drawn (the rest show as "N more series"; the
+  table view lists them all). A series keeps its colour by its position. Axis
+  times show on the reader's clock. Hover shows a crosshair (a band on bars)
+  and a tooltip with every series' value; a legend click hides a series and
+  Alt-click shows only it; after a click on the chart, Left, Right, Home and End
+  (Up and Down on horizontal bars) move the crosshair and Esc clears it; the
+  Table button swaps the plot for the values. On a timeseries a drag across
+  the plot zooms to that stretch (the y axis fits it), Shift+scroll pans the
+  zoom, and a double-click or a second Esc shows every value again. Examples:
 
   ````
   ```ktrlr-chart
@@ -1178,6 +1197,32 @@ The main ones:
   links:
     - label: Grafana
       url: https://example.grafana.net/d/abc123
+  ```
+
+  ```ktrlr-chart
+  title: p95 latency by endpoint
+  kind: bar
+  orientation: horizontal
+  unit: ms
+  categories: [/api/checkout, /api/search, /api/cart]
+  series:
+    - name: p95
+      values: [612, 480, 302]
+  thresholds:
+    - value: 500
+      label: SLO
+  ```
+
+  ```ktrlr-chart
+  title: Checkout right now
+  kind: stat
+  series:
+    - name: Error rate
+      unit: percent
+      values: [0.4, 0.6, 0.9, 0.5]
+    - name: p95 latency
+      unit: ms
+      values: [212, 240, 251]
   ```
   ````
 

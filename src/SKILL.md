@@ -451,7 +451,7 @@ reader. Unlike an HTML page it is part of the window's own frame, so `shot` show
 writes `diagram-<index>.svg` for each ready one. A pending diagram settles in
 milliseconds: ask again before a `shot`.
 `ktrlr do drive.diagram '{"index":0}'` shows one full screen in a modal overlay (a
-`shot` then shows it at 94% of the window); `ktrlr do overlay.close` closes it. The reader also draws `ktrlr-tree` (changed files), `ktrlr-calls` (a call tree), `ktrlr-forge` (PR and issue cards) and `ktrlr-chart` (a line chart) fences natively; `~/.config/ktrlr/AGENTS.md` has their formats.
+`shot` then shows it at 94% of the window); `ktrlr do overlay.close` closes it. The reader also draws `ktrlr-tree` (changed files), `ktrlr-calls` (a call tree), `ktrlr-forge` (PR and issue cards) and `ktrlr-chart` (a timeseries, bar, line, histogram or stat chart) fences natively; `~/.config/ktrlr/AGENTS.md` has their formats.
 
 A file anywhere on a machine opens in a Drive reader tab from its link,
 `ktrlr://file/<machine>/<absolute path>` (`local` is this computer, each segment

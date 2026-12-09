@@ -513,6 +513,7 @@ fn add_component_tokens(t: &mut Theme) {
         ("chart_grid", "dim", 0.22),
         ("chart_crosshair", "dim", 0.7),
         ("chart_selection", "foreground", 0.14),
+        ("chart_threshold", "foreground", 0.55),
     ]
     .into_iter()
     .filter(|(token, ..)| !t.contains_key(*token))
@@ -1233,7 +1234,7 @@ fn every_theme_has_the_chart_tokens() {
             let value = t.get(*token).unwrap_or_else(|| panic!("{name} has no {token}"));
             assert!(seen.insert(value.clone()), "{name}: {token} repeats a colour");
         }
-        for token in ["chart_grid", "chart_crosshair", "chart_selection"] {
+        for token in ["chart_grid", "chart_crosshair", "chart_selection", "chart_threshold"] {
             assert!(t.get(token).and_then(|v| parse_hex(v)).is_some(), "{name} has no {token}");
         }
     }

@@ -14,6 +14,10 @@
 
 ### Drive
 
+#### Features
+
+- A `ktrlr-chart` fence now draws bar charts (vertical or horizontal, grouped or stacked), a line over categories such as releases, a histogram, and stat tiles with a sparkline, beside the time series it drew before. Time series, line and bar charts can draw threshold lines, such as an SLO. Axes in bytes or seconds now step in whole KiB or minutes.
+
 #### Improvements
 
 - The sidebar button in the page bar now folds Drive's file tree, in the same place as on every other page. The extra button in Drive's top bar is gone.

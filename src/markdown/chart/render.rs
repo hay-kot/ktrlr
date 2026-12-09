@@ -15,7 +15,7 @@ use gpui_base::plot::shape::{Area, Line};
 use gpui_base::plot::{Curve, Grid, PlotLabel};
 
 use super::interact::{self, Move, Side};
-use super::{Chart, Series, runs, scale};
+use super::{Chart, Kind, Series, bands, runs, scale};
 use crate::markdown::fences::{Density, frame};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, tokens};
@@ -42,7 +42,7 @@ struct Geometry {
     t1: f64,
 }
 
-struct ChartState {
+pub struct ChartState {
     /// The value the crosshair is on, from the pointer or the keyboard.
     index: Option<usize>,
     hidden: Vec<bool>,
@@ -53,8 +53,9 @@ struct ChartState {
     view: Option<(f64, f64)>,
     /// A drag in progress across the plot: where it started and where the pointer is now.
     drag: Option<(Pixels, Pixels)>,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     geometry: Rc<Cell<Option<Geometry>>>,
+    bands: Rc<Cell<Option<bands::Geometry>>>,
 }
 
 #[cfg(test)]
@@ -70,6 +71,11 @@ pub(super) struct Snapshot {
 #[cfg(test)]
 thread_local! {
     pub(super) static SNAPSHOT: std::cell::RefCell<Option<Snapshot>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The value range widened to every threshold, so a limit the data has not reached stays in view.
+fn with_thresholds(chart: &Chart, range: (f64, f64)) -> (f64, f64) {
+    chart.thresholds.iter().fold(range, |(lo, hi), t| (lo.min(t.value), hi.max(t.value)))
 }
 
 fn set_view(state: &Entity<ChartState>, view: Option<(f64, f64)>, cx: &mut App) {
@@ -97,7 +103,7 @@ struct Shown<'a> {
     drag: Option<(Pixels, Pixels)>,
 }
 
-fn set_index(state: &Entity<ChartState>, index: Option<usize>, cx: &mut App) {
+pub(super) fn set_index(state: &Entity<ChartState>, index: Option<usize>, cx: &mut App) {
     state.update(cx, |s, cx| {
         if s.index != index {
             s.index = index;
@@ -107,7 +113,10 @@ fn set_index(state: &Entity<ChartState>, index: Option<usize>, cx: &mut App) {
 }
 
 pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, cx: &mut App) -> AnyElement {
-    let height = if density == Density::Compact { COMPACT_PLOT_HEIGHT } else { PLOT_HEIGHT };
+    if chart.kind == Kind::Stat {
+        return super::stat::render(chart, key, density);
+    }
+    let height = bands::height(chart, if density == Density::Compact { COMPACT_PLOT_HEIGHT } else { PLOT_HEIGHT });
     let state = window.use_keyed_state(SharedString::from(format!("fence-chart-{key}")), cx, |_, cx| ChartState {
         index: None,
         hidden: Vec::new(),
@@ -117,15 +126,17 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
         drag: None,
         focus: cx.focus_handle().tab_stop(true),
         geometry: Rc::default(),
+        bands: Rc::default(),
     });
-    let full = full_span(chart);
+    let banded = chart.kind.banded();
+    let full = if banded { (0.0, chart.len() as f64 - 1.0) } else { full_span(chart) };
     let (index, hidden, table, focus, geometry, view, drag) = {
         let s = state.read(cx);
-        (s.index.filter(|i| *i < chart.times.len()), s.hidden.clone(), s.table, s.focus.clone(), s.geometry.clone(), s.view, s.drag)
+        (s.index.filter(|i| *i < chart.len()), s.hidden.clone(), s.table, s.focus.clone(), s.geometry.clone(), s.view, s.drag)
     };
     let window_span = view.unwrap_or(full);
     let near = interact::indices_near(&chart.times, window_span.0, window_span.1);
-    let range = near.and_then(|near| chart.visible_range(&hidden, near)).or(state.read(cx).last_range);
+    let range = near.and_then(|near| chart.visible_range(&hidden, near)).map(|range| with_thresholds(chart, range)).or(state.read(cx).last_range);
     state.update(cx, |s, _| s.last_range = range);
     let colors: Vec<Hsla> = (1..=super::MAX_SERIES).map(|n| c(&format!("chart_{n}"))).collect();
     #[cfg(test)]
@@ -133,7 +144,15 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
 
     let chart = Rc::new(chart.clone());
     let shown = Shown { index, hidden: &hidden, range, view: window_span, full, drag };
-    let body = if table { table_view(&chart, key, height) } else { plot_view(&chart, key, height, &state, shown, &colors, geometry) };
+    let body = if table {
+        table_view(&chart, key, height)
+    } else if banded {
+        let geometry = state.read(cx).bands.clone();
+        bands::plot_view(&chart, key, height, &state, (index, &hidden), &colors, geometry)
+    } else {
+        plot_view(&chart, key, height, &state, shown, &colors, geometry)
+    };
+    let horizontal = matches!(chart.kind, Kind::Bar { horizontal: true, .. });
     frame()
         .id(SharedString::from(format!("fence-chart-{key}")))
         .debug_selector(|| "chart-card".into())
@@ -150,7 +169,7 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
         })
         .focus_visible(|s| s.border_color(c("focus")))
         .on_key_down({
-            let (state, times) = (state.clone(), chart.times.clone());
+            let (state, times, len) = (state.clone(), chart.times.clone(), chart.len());
             move |event, _, cx| {
                 if event.keystroke.modifiers.modified() || state.read(cx).table {
                     return;
@@ -158,6 +177,8 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
                 let movement = match event.keystroke.key.as_str() {
                     "left" => Move::Left,
                     "right" => Move::Right,
+                    "up" if horizontal => Move::Left,
+                    "down" if horizontal => Move::Right,
                     "home" => Move::First,
                     "end" => Move::Last,
                     "escape" if state.read(cx).index.is_some() => {
@@ -173,14 +194,16 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
                     _ => return,
                 };
                 let (t0, t1) = state.read(cx).view.unwrap_or(full);
-                let next = interact::step(state.read(cx).index, movement, interact::indices_inside(&times, t0, t1));
+                let shown = if banded { 0..=len - 1 } else { interact::indices_inside(&times, t0, t1) };
+                let next = interact::step(state.read(cx).index, movement, shown);
                 set_index(&state, next, cx);
                 cx.stop_propagation();
             }
         })
         .child(header(&chart, key, table, view.is_some(), &state))
         .child(body)
-        .child(legend(&chart, key, &colors, &hidden, &state))
+        // One series on a band axis needs no legend: the title and the axis name it.
+        .when(!(banded && chart.series.len() == 1 && chart.folded.is_empty()), |d| d.child(legend(&chart, key, &colors, &hidden, &state)))
         .into_any_element()
 }
 
@@ -366,7 +389,7 @@ fn header(chart: &Chart, key: usize, table: bool, zoomed: bool, state: &Entity<C
         .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url)))
 }
 
-fn caption(text: String) -> Div {
+pub(super) fn caption(text: String) -> Div {
     div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text)
 }
 
@@ -405,7 +428,7 @@ fn table_button(key: usize, table: bool, state: &Entity<ChartState>) -> Stateful
 }
 
 /// Opens `url` in the system browser, as a forge card does. The parser keeps only http and https.
-fn link_button(key: usize, index: usize, label: &str, url: &str) -> Stateful<Div> {
+pub(super) fn link_button(key: usize, index: usize, label: &str, url: &str) -> Stateful<Div> {
     let open = url.to_owned();
     header_button(format!("fence-chart-{key}-link-{index}"), format!("chart-link-{index}"))
         .tooltip(ui::tip(url.to_owned()))
@@ -452,13 +475,13 @@ fn legend(chart: &Chart, key: usize, colors: &[Hsla], hidden: &[bool], state: &E
 
 /// The table's header cells: the time, then every series, the folded ones too.
 fn table_header(chart: &Chart) -> Vec<String> {
-    std::iter::once("Time".to_owned()).chain(chart.series.iter().chain(&chart.folded).map(|s| s.name.clone())).collect()
+    std::iter::once(chart.axis_name().to_owned()).chain(chart.series.iter().chain(&chart.folded).map(|s| s.name.clone())).collect()
 }
 
 /// One table row: the time, then each series' value in the unit, `-` for a gap.
 fn table_row(chart: &Chart, index: usize, offset: f64) -> Vec<String> {
-    std::iter::once(scale::stamp(chart.times[index], offset))
-        .chain(chart.series.iter().chain(&chart.folded).map(|s| s.values[index].map_or_else(|| "-".to_owned(), |v| chart.unit.format_value(v))))
+    std::iter::once(chart.row_label(index, offset))
+        .chain(chart.series.iter().chain(&chart.folded).map(|s| s.values[index].map_or_else(|| "-".to_owned(), |v| chart.value_unit().format_value(v))))
         .collect()
 }
 
@@ -479,7 +502,7 @@ fn table_view(chart: &Rc<Chart>, key: usize, height: f32) -> AnyElement {
         .border_color(c("border"))
         .children(table_header(chart).into_iter().enumerate().map(|(col, name)| cell(col == 0, c("dim")).child(name)));
     let rows = Rc::clone(chart);
-    let list = uniform_list(SharedString::from(format!("fence-chart-{key}-rows")), chart.times.len(), move |range, _, _| {
+    let list = uniform_list(SharedString::from(format!("fence-chart-{key}-rows")), chart.len(), move |range, _, _| {
         range
             .map(|row| {
                 div().flex().gap(z(10.0)).h(z(TABLE_ROW)).items_center().children(table_row(&rows, row, offset).into_iter().enumerate().map(|(col, text)| {
@@ -531,8 +554,8 @@ impl Plot {
         let font = z(tokens::text::CAPTION);
         let Some((lo, hi)) = self.range else { return };
         let y_target = (bounds.size.height.as_f32() / z(Y_TICK_SPACING).as_f32()).round().max(2.0) as usize;
-        let y_axis = scale::y_axis(lo, hi, self.chart.area, y_target);
-        let y_labels: Vec<SharedString> = y_axis.ticks.iter().map(|t| SharedString::from(self.chart.unit.format(*t, y_axis.step))).collect();
+        let y_axis = scale::value_axis(lo, hi, self.chart.area, y_target, &self.chart.unit);
+        let y_labels: Vec<SharedString> = y_axis.labels(&self.chart.unit).into_iter().map(SharedString::from).collect();
         let widest = y_labels.iter().map(|label| measure_text_width(label, font, window)).fold(0.0, f32::max);
         let gap = z(6.0).as_f32();
         let left = widest + gap * 2.0;
@@ -568,6 +591,13 @@ impl Plot {
                 continue;
             }
             labels.push(Text::new(label, point(px(left + at), px(top + plot_height + z(6.0).as_f32())), self.ink).font_size(font).align(TextAlign::Center));
+        }
+        for threshold in &self.chart.thresholds {
+            let Some(at) = y.tick(&threshold.value) else { continue };
+            window.paint_quad(fill(Bounds::new(point(plot.origin.x, plot.origin.y + px(at)), size(plot.size.width, px(1.0))), c("chart_threshold")));
+            if let Some(label) = threshold.label.clone() {
+                labels.push(Text::new(label, point(px(left + plot_width - 2.0), px(top + scale::threshold_label_y(at, font.as_f32()))), self.ink).font_size(font).align(TextAlign::Right));
+            }
         }
         PlotLabel::new(labels).paint(&bounds, window, cx);
 
@@ -887,6 +917,66 @@ mod tests {
         let full = open(&source, Density::Full, cx).debug_bounds("chart-card").expect("full card").size.height;
         let compact = open(&source, Density::Compact, cx).debug_bounds("chart-card").expect("compact card").size.height;
         assert!(compact < full, "{compact:?} < {full:?}");
+    }
+
+    const BARS: &str = "title: Bars\nkind: bar\nlayout: stacked\ncategories: [api, web, worker, cron]\nseries:\n  - name: a\n    values: [1, 2, 3, 4]\n  - name: b\n    values: [4, 3, null, 1]\nthresholds:\n  - value: 6\n    label: budget\n";
+
+    #[gpui::test]
+    fn every_kind_draws_a_card_with_no_error(cx: &mut TestAppContext) {
+        let bodies = [
+            BODY.to_owned(),
+            BARS.to_owned(),
+            BARS.replace("layout: stacked", "orientation: horizontal"),
+            "title: L\nkind: line\nfill: area\ncategories: [v1, v2, v3]\nseries:\n  - name: a\n    values: [3, null, 5]\n".to_owned(),
+            "title: H\nkind: histogram\nedges: [0, 10, 20, 50]\nseries:\n  - name: a\n    values: [3, 9, 2]\n".to_owned(),
+            "title: S\nkind: stat\nunit: ms\nseries:\n  - name: p50\n    values: [40, 42, 41]\n  - name: p99\n    values: [null]\n".to_owned(),
+        ];
+        let source: String = bodies.iter().map(|body| format!("```ktrlr-chart\n{body}```\n\n")).collect();
+        let cx = open(&source, Density::Full, cx);
+        assert!(cx.debug_bounds("fence-invalid").is_none(), "every body parses");
+        assert!(cx.debug_bounds("chart-stat-0").is_some() && cx.debug_bounds("chart-stat-1").is_some(), "a tile per series");
+    }
+
+    #[gpui::test]
+    fn hovering_a_bar_shows_the_band_and_a_stack_adds_its_total(cx: &mut TestAppContext) {
+        let cx = open(&format!("```ktrlr-chart\n{BARS}```\n"), Density::Full, cx);
+        let plot = cx.debug_bounds("chart-plot").expect("the plot");
+        cx.simulate_mouse_move(point(plot.right() - px(30.0), plot.center().y), None, Modifiers::none());
+        settle(cx);
+        assert_eq!(snapshot().index, Some(3), "the right end is the last category");
+        let tooltip = cx.debug_bounds("chart-tooltip-3").expect("a tooltip on the hovered band");
+        assert!(inside(tooltip, cx.debug_bounds("chart-card").expect("card")));
+        cx.simulate_click(point(plot.right() - px(30.0), plot.center().y), Modifiers::none());
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        assert_eq!(snapshot().index, Some(0), "the keys step through categories");
+    }
+
+    #[gpui::test]
+    fn a_horizontal_bar_chart_takes_up_and_down_and_its_table_keeps_the_height(cx: &mut TestAppContext) {
+        let body = BARS.replace("layout: stacked", "orientation: horizontal");
+        let cx = open(&format!("```ktrlr-chart\n{body}```\n"), Density::Full, cx);
+        let plot = cx.debug_bounds("chart-plot").expect("the plot");
+        cx.simulate_mouse_move(point(plot.center().x, plot.top() + px(20.0)), None, Modifiers::none());
+        settle(cx);
+        assert_eq!(snapshot().index, Some(0), "the top row is the first category");
+        cx.simulate_click(point(plot.center().x, plot.top() + px(20.0)), Modifiers::none());
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        assert_eq!(snapshot().index, Some(1));
+        let before = cx.debug_bounds("chart-card").expect("card").size.height;
+        let toggle = cx.debug_bounds("chart-table-toggle").expect("the table button");
+        cx.simulate_click(toggle.center(), Modifiers::none());
+        settle(cx);
+        assert!(cx.debug_bounds("chart-cell-3-0").is_some());
+        assert_eq!(cx.debug_bounds("chart-card").expect("card").size.height, before);
+    }
+
+    #[test]
+    fn a_category_table_names_its_rows_by_category() {
+        let chart = super::super::parse(BARS).unwrap();
+        assert_eq!(table_header(&chart), ["Category", "a", "b"]);
+        assert_eq!(table_row(&chart, 2, 0.0), ["worker", "3", "-"]);
     }
 
     #[gpui::test]

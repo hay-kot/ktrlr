@@ -64,6 +64,27 @@ pub fn y_axis(lo: f64, hi: f64, area: bool, target: usize) -> YAxis {
     YAxis { ticks: (first..=last).map(|k| k as f64 * step).collect(), step }
 }
 
+/// `y_axis` with steps nice in the unit the range reads in: whole KiB or minutes, not 97.65625 KiB.
+pub fn value_axis(lo: f64, hi: f64, area: bool, target: usize, unit: &super::Unit) -> YAxis {
+    let size = unit.axis_size(lo.abs().max(hi.abs()));
+    let axis = y_axis(lo / size, hi / size, area, target);
+    YAxis { ticks: axis.ticks.iter().map(|t| t * size).collect(), step: axis.step * size }
+}
+
+impl YAxis {
+    /// Each tick's label in `unit`, all in the top tick's unit.
+    pub fn labels(&self, unit: &super::Unit) -> Vec<String> {
+        let top = self.ticks.iter().fold(0.0f64, |top, t| top.max(t.abs()));
+        self.ticks.iter().map(|t| unit.format_axis(*t, self.step, top)).collect()
+    }
+}
+
+/// A threshold label's top, from the plot's top, for a line `at` pixels down: above the line, or under it when the
+/// line runs too near the top for the label to fit over it.
+pub fn threshold_label_y(at: f32, font: f32) -> f32 {
+    if at < font * 1.6 { at + 3.0 } else { at - font * 1.4 }
+}
+
 /// Tick spacings in seconds: 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, 1, 2 and 7 days. Past those, a nice number of weeks.
 const INTERVALS: [f64; 11] = [60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 604800.0];
 

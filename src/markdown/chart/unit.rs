@@ -57,6 +57,41 @@ impl Unit {
     }
 }
 
+impl Unit {
+    /// The size of the unit `top` reads in, and its name, for units that step up (bytes to KiB, seconds to
+    /// minutes). An axis writes every tick in its top tick's unit, so "50 s" never sits beside "2 min".
+    fn scaled(&self, top: f64) -> Option<(f64, &'static str)> {
+        let top = top.abs();
+        match self {
+            Unit::Millis if top >= 1000.0 => Some((1000.0, "s")),
+            Unit::Millis => Some((1.0, "ms")),
+            Unit::Seconds => {
+                let steps: [(f64, &str); 4] = [(86400.0, "d"), (3600.0, "h"), (60.0, "min"), (1.0, "s")];
+                Some(steps.iter().find(|(size, _)| top >= *size).copied().unwrap_or((0.001, "ms")))
+            }
+            Unit::Bytes => {
+                let names = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+                let index = (0..names.len()).rev().find(|i| top >= 1024f64.powi(*i as i32)).unwrap_or(0);
+                Some((1024f64.powi(index as i32), names[index]))
+            }
+            _ => None,
+        }
+    }
+
+    /// The step size an axis reaching `top` counts in: nice steps are nice in this size (1 KiB, 1 min).
+    pub fn axis_size(&self, top: f64) -> f64 {
+        self.scaled(top).map_or(1.0, |(size, _)| size)
+    }
+
+    /// `value` as an axis label on an axis whose largest tick is `top`, in that tick's unit.
+    pub fn format_axis(&self, value: f64, step: f64, top: f64) -> String {
+        match self.scaled(top) {
+            Some((size, name)) => format!("{} {name}", number(value / size, step / size)),
+            None => self.format(value, step),
+        }
+    }
+}
+
 fn seconds(value: f64, step: f64) -> String {
     let steps: [(f64, &str); 4] = [(86400.0, "d"), (3600.0, "h"), (60.0, "min"), (1.0, "s")];
     match steps.iter().find(|(size, _)| value.abs() >= *size) {
@@ -143,5 +178,15 @@ mod tests {
         assert_eq!(Unit::Bytes.format(0.0, 512.0), "0 B");
         assert_eq!(Unit::Bytes.format(1536.0, 512.0), "1.5 KiB");
         assert_eq!(Unit::Bytes.format(3.0 * 1024.0 * 1024.0, 1024.0 * 1024.0), "3 MiB");
+    }
+
+    #[test]
+    fn an_axis_writes_every_tick_in_its_top_ticks_unit() {
+        assert_eq!(Unit::Seconds.format_axis(0.0, 60.0, 360.0), "0 min");
+        assert_eq!(Unit::Seconds.format_axis(120.0, 60.0, 360.0), "2 min");
+        assert_eq!(Unit::Bytes.format_axis(512.0 * 1024.0, 256.0 * 1024.0, 1024.0 * 1024.0), "0.5 MiB");
+        assert_eq!(Unit::Millis.format_axis(500.0, 500.0, 1500.0), "0.5 s");
+        assert_eq!(Unit::None.format_axis(1500.0, 500.0, 2000.0), "1.5k", "units that do not step up format as before");
+        assert_eq!((Unit::Bytes.axis_size(900_000.0), Unit::Seconds.axis_size(400.0), Unit::None.axis_size(5e6)), (1024.0, 60.0, 1.0));
     }
 }
