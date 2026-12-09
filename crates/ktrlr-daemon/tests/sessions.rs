@@ -6832,7 +6832,10 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
 
     // A value set on this machine wins over the default, live.
     set_input_by_hand(&h.paths.config_home, "homelab", "gitea_repo", json!("hay-kot/other"));
-    std::thread::sleep(Duration::from_millis(400));
+    wait_until("the daemon to reload the hand-edited input", || {
+        let listed = conn.call("plugin_input.list", json!({"plugin": "homelab"})).unwrap();
+        listed["inputs"].as_array().unwrap().iter().any(|row| row["key"] == "gitea_repo" && row["value"] == "hay-kot/other")
+    });
     conn.call("workflow.refresh", json!({"inbox": alerts})).unwrap();
     wait_until("the input's new value to reach the command", || item_titles(&mut conn, &alerts).contains(&"Repo hay-kot/other".to_owned()));
 
