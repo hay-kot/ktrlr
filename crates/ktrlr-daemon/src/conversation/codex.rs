@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::claude::clip;
 use super::adapter::{AgentAdapter, Fold as FoldApi};
 use super::attachments::Attachments;
+use super::store::{HistoryMeta, TranscriptStore, find_by_suffix};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
 
 /// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
@@ -43,11 +44,36 @@ fn rollouts(home: &Path) -> impl Iterator<Item = PathBuf> {
     level(home.join("sessions")).flat_map(level).flat_map(level).flat_map(level).filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
 }
 
-/// Whether codex keeps thread `id` on disk, so `codex resume` and `thread/resume` find it. A thread with no turn yet
-/// has no rollout.
-pub(crate) fn has_thread(home: &Path, id: &str) -> bool {
-    let suffix = format!("-{id}.jsonl");
-    rollouts(home).any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
+/// codex's threads under one home.
+pub(crate) struct Store(pub(crate) PathBuf);
+
+impl TranscriptStore for Store {
+    /// A thread with no turn yet has no rollout, so `codex resume` and `thread/resume` do not find it.
+    fn has(&self, _cwd: Option<&str>, id: &str) -> bool {
+        find_by_suffix(rollouts(&self.0), id).is_some()
+    }
+
+    fn newest(&self, cwd: &str, since: SystemTime, exclude: &[String]) -> Option<String> {
+        newest_thread(&self.0, cwd, since, exclude)
+    }
+
+    fn file(&self, _cwd: &str, id: &str) -> Option<PathBuf> {
+        find_by_suffix(rollouts(&self.0), id)
+    }
+
+    fn history(&self, cwd: &str, id: &str) -> HistoryMeta {
+        let Some(text) = self.file(cwd, id).and_then(|file| std::fs::read_to_string(file).ok()) else { return HistoryMeta::default() };
+        let mode = turn_payloads(&text).find_map(|payload| preset_of(payload["approval_policy"].as_str()?, payload["sandbox_policy"]["type"].as_str()?));
+        let Some(payload) = turn_payloads(&text).next() else { return HistoryMeta { mode, ..HistoryMeta::default() } };
+        let effort = payload["effort"].as_str().or_else(|| payload["collaboration_mode"]["settings"]["reasoning_effort"].as_str());
+        HistoryMeta { mode, model: payload["model"].as_str().map(str::to_owned), effort: effort.map(str::to_owned) }
+    }
+}
+
+/// The `turn_context` payloads of a rollout, newest first: codex writes its approval policy, sandbox, model and effort
+/// with every turn.
+fn turn_payloads(text: &str) -> impl Iterator<Item = Value> + '_ {
+    text.lines().rev().filter(|l| l.contains("\"turn_context\"")).filter_map(|line| serde_json::from_str::<Value>(line).ok()).map(|record| record["payload"].clone())
 }
 
 /// The newest thread codex ran in `cwd` that changed at or after `since` and is not in `exclude`: the agent of a session
@@ -86,18 +112,6 @@ pub(crate) fn command_mode(command: &str) -> Option<String> {
     preset_of(settings["approvalPolicy"].as_str()?, settings["sandbox"].as_str()?)
 }
 
-/// The preset thread `id` last ran a turn in: codex writes its approval policy and sandbox with every turn.
-pub(crate) fn thread_mode(home: &Path, id: &str) -> Option<String> {
-    let suffix = format!("-{id}.jsonl");
-    let file = rollouts(home).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))?;
-    let text = std::fs::read_to_string(file).ok()?;
-    text.lines().rev().filter(|l| l.contains("\"turn_context\"")).find_map(|line| {
-        let record = serde_json::from_str::<Value>(line).ok()?;
-        let payload = &record["payload"];
-        preset_of(payload["approval_policy"].as_str()?, payload["sandbox_policy"]["type"].as_str()?)
-    })
-}
-
 /// `command` with its approval and sandbox flags replaced by preset `mode`'s.
 pub(crate) fn with_mode(command: &str, mode: Option<&str>) -> String {
     let Some((_, approval, sandbox)) = mode.and_then(|m| PRESETS.iter().find(|(name, ..)| *name == m)) else { return command.to_owned() };
@@ -125,17 +139,6 @@ pub(crate) fn with_choice(command: &str, model: Option<&str>, effort: Option<&st
         line.push_str(&format!(" -c {EFFORT_KEY}{effort}"));
     }
     line
-}
-
-/// The model and effort thread `id` last ran a turn with.
-pub(crate) fn thread_choice(home: &Path, id: &str) -> (Option<String>, Option<String>) {
-    let suffix = format!("-{id}.jsonl");
-    let Some(text) = rollouts(home).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix))).and_then(|file| std::fs::read_to_string(file).ok()) else { return (None, None) };
-    let turn = text.lines().rev().filter(|l| l.contains("\"turn_context\"")).find_map(|line| serde_json::from_str::<Value>(line).ok());
-    let Some(record) = turn else { return (None, None) };
-    let payload = &record["payload"];
-    let effort = payload["effort"].as_str().or_else(|| payload["collaboration_mode"]["settings"]["reasoning_effort"].as_str());
-    (payload["model"].as_str().map(str::to_owned), effort.map(str::to_owned))
 }
 
 /// The models in codex's `model/list` reply that it shows people, with the effort levels each takes.
@@ -511,6 +514,11 @@ impl AgentAdapter for Adapter {
         "codex"
     }
 
+    fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
+        let home = inner.options.codex_home.clone().or_else(home_from_env)?;
+        Some(Box::new(Store(home)))
+    }
+
     fn modes(&self) -> &'static [&'static str] {
         MODES
     }
@@ -883,8 +891,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let turn = |model: &str, effort: Option<&str>| json!({"type": "turn_context", "payload": {"model": model, "effort": effort}}).to_string();
         std::fs::write(dir.join("rollout-2026-12-07T10-00-00-th-1.jsonl"), [turn("gpt-5", None), turn("gpt-6", Some("high"))].join("\n")).unwrap();
-        assert_eq!(thread_choice(home.path(), "th-1"), (Some("gpt-6".to_owned()), Some("high".to_owned())));
-        assert_eq!(thread_choice(home.path(), "th-2"), (None, None));
+        let store = Store(home.path().to_owned());
+        let choice = |id: &str| { let h = store.history("/work", id); (h.model, h.effort) };
+        assert_eq!(choice("th-1"), (Some("gpt-6".to_owned()), Some("high".to_owned())));
+        assert_eq!(choice("th-2"), (None, None));
     }
 
     #[test]
@@ -936,8 +946,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let turn = |approval: &str, sandbox: &str| json!({"type": "turn_context", "payload": {"approval_policy": approval, "sandbox_policy": {"type": sandbox}}}).to_string();
         std::fs::write(dir.join("rollout-2026-12-07T10-00-00-th-1.jsonl"), [turn("never", "danger-full-access"), turn("on-request", "read-only")].join("\n")).unwrap();
-        assert_eq!(thread_mode(home.path(), "th-1").as_deref(), Some("read-only"));
-        assert_eq!(thread_mode(home.path(), "th-2"), None);
+        assert_eq!(Store(home.path().to_owned()).history("/work", "th-1").mode.as_deref(), Some("read-only"));
+        assert_eq!(Store(home.path().to_owned()).history("/work", "th-2").mode, None);
     }
 
     #[test]
@@ -1078,8 +1088,11 @@ mod tests {
         let day = home.path().join("sessions/2026/12/07");
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), "{\"type\":\"session_meta\",\"payload\":{\"id\":\"th-1\",\"cwd\":\"/work\"}}\n").unwrap();
-        assert!(has_thread(home.path(), "th-1"));
-        assert!(!has_thread(home.path(), "th-2"));
+        let store = Store(home.path().to_owned());
+        assert!(store.has(Some("/work"), "th-1"));
+        assert!(!store.has(Some("/work"), "th-2"));
+        assert!(store.file("/work", "th-1").is_some_and(|f| f.ends_with("rollout-2026-12-07T00-00-00-th-1.jsonl")));
+        assert_eq!(store.file("/work", "th-2"), None);
         let epoch = std::time::UNIX_EPOCH;
         assert_eq!(newest_thread(home.path(), "/work", epoch, &[]).as_deref(), Some("th-1"));
         assert_eq!(newest_thread(home.path(), "/elsewhere", epoch, &[]), None);

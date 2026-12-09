@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi};
 use super::attachments::Attachments;
+use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
 
 /// The flag that puts pi in its structured mode.
@@ -141,20 +142,21 @@ fn file_id(path: &Path) -> Option<&str> {
 }
 
 /// The folder pi files sessions under for working folder `cwd`. pi names it after the real path.
-pub(crate) fn session_folder(sessions: &Path, cwd: &Path) -> PathBuf {
+fn session_folder(sessions: &Path, cwd: &Path) -> PathBuf {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     sessions.join(cwd_dir_name(&real.to_string_lossy()))
 }
 
 /// The session file of conversation `id`: under the working folder's name first, then in any folder.
-pub(crate) fn session_file(sessions: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
+fn session_file(sessions: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let find = |dir: &Path| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| file_id(p) == Some(id));
     cwd_dirs(sessions, cwd).iter().find_map(|dir| find(dir)).or_else(|| std::fs::read_dir(sessions).ok()?.flatten().find_map(|entry| find(&entry.path())))
 }
 
-/// The newest pi session for `cwd` that changed at or after `since`: the agent of a session started without an id.
-/// Older ones belong to whoever used the folder before, which a session on a shared folder must not take over.
-pub(crate) fn newest_session(sessions: &Path, cwd: &str, since: std::time::SystemTime) -> Option<String> {
+/// The newest pi session for `cwd` that changed at or after `since` and is not in `exclude`: the agent of a session
+/// started without an id. Older ones belong to whoever used the folder before, which a session on a shared folder must
+/// not take over.
+fn newest_session(sessions: &Path, cwd: &str, since: std::time::SystemTime, exclude: &[String]) -> Option<String> {
     cwd_dirs(sessions, cwd)
         .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
@@ -166,8 +168,39 @@ pub(crate) fn newest_session(sessions: &Path, cwd: &str, since: std::time::Syste
             Some((entry.metadata().ok()?.modified().ok()?, id))
         })
         .filter(|(modified, _)| *modified >= since)
+        .filter(|(_, id)| !exclude.contains(id))
         .max()
         .map(|(_, id)| id)
+}
+
+/// pi's sessions under one session folder.
+pub(crate) struct Store(pub(crate) PathBuf);
+
+impl TranscriptStore for Store {
+    fn has(&self, cwd: Option<&str>, id: &str) -> bool {
+        match cwd {
+            Some(cwd) => session_file(&self.0, cwd, id).is_some(),
+            None => true,
+        }
+    }
+
+    fn newest(&self, cwd: &str, since: std::time::SystemTime, exclude: &[String]) -> Option<String> {
+        newest_session(&self.0, cwd, since, exclude)
+    }
+
+    fn file(&self, cwd: &str, id: &str) -> Option<PathBuf> {
+        session_file(&self.0, cwd, id)
+    }
+
+    fn folder(&self, cwd: &Path) -> Option<PathBuf> {
+        Some(session_folder(&self.0, cwd))
+    }
+
+    fn history(&self, cwd: &str, id: &str) -> HistoryMeta {
+        let Some(text) = session_file(&self.0, cwd, id).and_then(|file| std::fs::read_to_string(file).ok()) else { return HistoryMeta::default() };
+        let (model, effort) = session_choice(&text);
+        HistoryMeta { mode: None, model, effort }
+    }
 }
 
 /// The conversation in a session file: the messages on the branch that ends at the last entry, as items.
@@ -485,6 +518,11 @@ impl AgentAdapter for Adapter {
         "pi"
     }
 
+    fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
+        let dir = inner.options.pi_sessions_dir.clone().or_else(sessions_dir_from_env)?;
+        Some(Box::new(Store(dir)))
+    }
+
     fn with_choice(&self, line: &str, model: Option<&str>, effort: Option<&str>) -> String {
         with_choice(line, model, effort)
     }
@@ -794,6 +832,25 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_session_leaves_out_the_ones_held_elsewhere() {
+        let sessions = tempfile::tempdir().unwrap();
+        let folder = sessions.path().join("--work--");
+        std::fs::create_dir_all(&folder).unwrap();
+        let older = folder.join("2026-12-01T00-00-00Z_p1.jsonl");
+        std::fs::write(&older, "").unwrap();
+        std::fs::File::options().write(true).open(&older).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(30)).unwrap();
+        std::fs::write(folder.join("2026-12-01T00-00-10Z_p2.jsonl"), "").unwrap();
+        let store = Store(sessions.path().to_owned());
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(store.newest("/work", epoch, &[]).as_deref(), Some("p2"));
+        assert_eq!(store.newest("/work", epoch, &["p2".to_owned()]).as_deref(), Some("p1"));
+        assert_eq!(store.newest("/work", epoch, &["p1".to_owned(), "p2".to_owned()]), None);
+        assert!(store.has(Some("/work"), "p1") && !store.has(Some("/work"), "p3") && store.has(None, "p3"));
+        assert_eq!(store.file("/work", "p1"), Some(older));
+        assert_eq!(store.history("/work", "p3"), HistoryMeta::default());
+    }
+
+    #[test]
     fn a_session_file_is_found_by_its_folders_name_or_in_any_folder() {
         let sessions = tempfile::tempdir().unwrap();
         let named = sessions.path().join("--work-my.repo--");
@@ -805,8 +862,8 @@ mod tests {
         std::fs::write(other.join("2026-12-07T08-00-00-000Z_c2.jsonl"), "").unwrap();
         assert_eq!(session_file(sessions.path(), "/work", "c2"), Some(other.join("2026-12-07T08-00-00-000Z_c2.jsonl")));
         assert_eq!(session_file(sessions.path(), "/work", "c3"), None);
-        assert_eq!(newest_session(sessions.path(), "/work/my.repo", std::time::UNIX_EPOCH).as_deref(), Some("c1"));
+        assert_eq!(newest_session(sessions.path(), "/work/my.repo", std::time::UNIX_EPOCH, &[]).as_deref(), Some("c1"));
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        assert_eq!(newest_session(sessions.path(), "/work/my.repo", later), None, "a session from before ktrlr's is not its own");
+        assert_eq!(newest_session(sessions.path(), "/work/my.repo", later, &[]), None, "a session from before ktrlr's is not its own");
     }
 }

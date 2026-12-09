@@ -19,6 +19,7 @@ pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;
 pub(crate) mod skills;
+pub(crate) mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,6 +28,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use store::{HistoryMeta, TranscriptStore};
 
 use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAttach, ConversationClose, ConversationCloseIn, ConversationAttachIn, ConversationAttached, ConversationAnswerIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, CommandChoice, ItemKind, ModelChoice, ToolStatus, CONVERSATIONS_PROP, EFFORT_PROP, MODE_PROP, MODEL_PROP, VIEW_PROP};
 use ktrlr_ops::core::terminals::{SendText, SentOut};
@@ -150,31 +153,12 @@ fn mode_of(session: &Session) -> Option<&str> {
     session.props.get(MODE_PROP).and_then(Value::as_str)
 }
 
-/// The mode the agent's own record of conversation `id` was last in: a terminal's Shift+Tab or `/approvals` changes it
-/// without telling us.
-fn history_mode(inner: &Inner, session: &Session, agent: Agent, id: &str) -> Option<String> {
-    match agent {
-        Agent::Claude => claude::transcript_mode(&std::fs::read_to_string(claude::transcript_file(&claude_config_dir(inner)?, &session.path, id)?).ok()?),
-        Agent::Codex => codex::thread_mode(&codex_home(inner)?, id),
-        Agent::Pi => None,
-    }
-}
-
-/// The model and effort the agent's own record of conversation `id` was last in: a terminal's `/model` changes them
-/// without telling us. A name the cached `models` know by another name comes back as their `value`.
-fn history_choice(inner: &Inner, session: &Session, agent: Agent, id: &str, models: &[ModelChoice]) -> (Option<String>, Option<String>) {
-    let (model, effort) = match agent {
-        Agent::Claude => {
-            let text = claude_config_dir(inner).and_then(|config| claude::transcript_file(&config, &session.path, id)).and_then(|file| std::fs::read_to_string(file).ok());
-            (text.as_deref().and_then(claude::transcript_model), None)
-        }
-        Agent::Codex => codex_home(inner).map_or((None, None), |home| codex::thread_choice(&home, id)),
-        Agent::Pi => {
-            let text = pi_sessions_dir(inner).and_then(|dir| pi::session_file(&dir, &session.path, id)).and_then(|file| std::fs::read_to_string(file).ok());
-            text.as_deref().map_or((None, None), pi::session_choice)
-        }
-    };
-    (model.map(|m| canonical_model(models, &m)), effort)
+/// What the agent's own record of conversation `id` was last set to. A name the cached `models` know by another name
+/// comes back as their `value`.
+fn history_of(inner: &Inner, session: &Session, agent: Agent, id: &str, models: &[ModelChoice]) -> HistoryMeta {
+    let Some(store) = agent.adapter().store(inner) else { return HistoryMeta::default() };
+    let history = store.history(&session.path, id);
+    HistoryMeta { model: history.model.map(|m| canonical_model(models, &m)), ..history }
 }
 
 fn canonical_model(models: &[ModelChoice], name: &str) -> String {
@@ -686,16 +670,8 @@ fn program(command: &str) -> String {
     agent_name(command).to_lowercase()
 }
 
-fn claude_config_dir(inner: &Inner) -> Option<PathBuf> {
-    inner.options.claude_config_dir.clone().or_else(crate::chats::claude_config_dir_from_env)
-}
-
 pub(crate) fn codex_home(inner: &Inner) -> Option<PathBuf> {
     inner.options.codex_home.clone().or_else(codex::home_from_env)
-}
-
-fn pi_sessions_dir(inner: &Inner) -> Option<PathBuf> {
-    inner.options.pi_sessions_dir.clone().or_else(pi::sessions_dir_from_env)
 }
 
 /// The runtime of conversation `key`, remembering which agent it runs.
@@ -798,14 +774,14 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
             }
         }
     } else if agent == Agent::Pi {
-        if let (Some(id), Some(dir)) = (&session.agent_session_id, pi_sessions_dir(inner))
-            && let Some(file) = pi::session_file(&dir, &session.path, id)
+        if let (Some(id), Some(store)) = (&session.agent_session_id, agent.adapter().store(inner))
+            && let Some(file) = store.file(&session.path, id)
             && let Ok(text) = std::fs::read_to_string(&file)
         {
             transcript = pi::load(&text);
         }
-    } else if let (Some(id), Some(config)) = (&session.agent_session_id, claude_config_dir(inner))
-        && let Some(file) = claude::transcript_file(&config, &session.path, id)
+    } else if let (Some(id), Some(store)) = (&session.agent_session_id, agent.adapter().store(inner))
+        && let Some(file) = store.file(&session.path, id)
         && let Ok(text) = std::fs::read_to_string(&file)
     {
         let mut fold = claude::Fold::default();
@@ -979,22 +955,20 @@ fn terminal_started(terminal: &Terminal) -> Option<std::time::SystemTime> {
     terminal.extra.get("created_ms").and_then(Value::as_u64).map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms))
 }
 
-/// The conversation an agent took without an id from ktrlr: the newest in the folder since it started. The main agent
-/// guesses from the session's start. An extra claude or pi got its id at launch (`launch_line`), so only an extra codex,
-/// which picks its own thread id, guesses, from its terminal's start. codex leaves out the threads the session's other
-/// agents hold.
+/// The conversation an agent took without an id from ktrlr: the newest in the folder since it started, leaving out
+/// the conversations the session's other agents hold. The main agent guesses from the session's start. An extra claude
+/// or pi got its id at launch (`launch_line`), so only an extra codex, which picks its own thread id, guesses, from its
+/// terminal's start.
 fn guess_id(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: Option<&Terminal>) -> Option<String> {
     let session = &slot.session;
-    match (agent, &slot.key.terminal) {
-        (Agent::Claude, None) => claude_config_dir(inner).and_then(|config| claude::newest_conversation(&config, &session.path, created(session))),
-        (Agent::Pi, None) => pi_sessions_dir(inner).and_then(|dir| pi::newest_session(&dir, &session.path, created(session))),
-        (Agent::Codex, _) => {
-            let since = terminal.filter(|_| slot.key.terminal.is_some()).and_then(terminal_started).unwrap_or_else(|| created(session));
-            let held = inner.state().sessions.get(&slot.key.session).map(|record| held_ids(&record, &slot.key)).unwrap_or_default();
-            codex_home(inner).and_then(|home| codex::newest_thread(&home, &session.path, since, &held))
-        }
-        (Agent::Claude | Agent::Pi, Some(_)) => None,
-    }
+    // An extra agent that takes its id up front never needs a guess; one that names its own started with its terminal.
+    let since = match &slot.key.terminal {
+        None => created(session),
+        Some(_) if agent.adapter().names_own_thread() => terminal.and_then(terminal_started).unwrap_or_else(|| created(session)),
+        Some(_) => return None,
+    };
+    let held = inner.state().sessions.get(&slot.key.session).map(|record| held_ids(&record, &slot.key)).unwrap_or_default();
+    agent.adapter().store(inner)?.newest(&session.path, since, &held)
 }
 
 fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Result<(), RpcError> {
@@ -1007,13 +981,13 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
     let launched = terminal.filter(|_| key.terminal.is_some()).and_then(|t| t.labels.get(AGENT_SESSION_LABEL)).cloned();
     let known = session.agent_session_id.clone().or(launched).filter(|id| agent != Agent::Codex || has_transcript(inner, session, agent, id));
     let id = known.or_else(|| guess_id(inner, &slot, agent, terminal));
-    let mode = id.as_deref().and_then(|id| history_mode(inner, session, agent, id)).or_else(|| mode_of(session).map(str::to_owned)).or_else(|| agent.adapter().command_mode(command));
     let known_models = inner.state().conversations.by_key.get(key).map(|c| c.models.clone()).unwrap_or_default();
-    let (history_model, history_effort) = id.as_deref().map_or((None, None), |id| history_choice(inner, session, agent, id, &known_models));
+    let history = id.as_deref().map(|id| history_of(inner, session, agent, id, &known_models)).unwrap_or_default();
+    let mode = history.mode.or_else(|| mode_of(session).map(str::to_owned)).or_else(|| agent.adapter().command_mode(command));
     let (command_model, command_effort) = agent.adapter().command_choice(command);
     let settings = settings_of(session);
-    let model = history_model.or_else(|| settings.model.map(str::to_owned)).or(command_model);
-    let effort = history_effort.or_else(|| settings.effort.map(str::to_owned)).or(command_effort);
+    let model = history.model.or_else(|| settings.model.map(str::to_owned)).or(command_model);
+    let effort = history.effort.or_else(|| settings.effort.map(str::to_owned)).or(command_effort);
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
     update_slot(inner, key, |props, agent_session_id| {
         props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
@@ -1138,18 +1112,15 @@ pub(crate) fn carry_transcripts(inner: &Arc<Inner>, chats: &[Session], from: &Pa
             held.push((agent, id));
         }
     }
-    carry_files(claude_config_dir(inner).as_deref(), pi_sessions_dir(inner).as_deref(), &held, from, to)
+    carry_files(&held, |agent| agent.adapter().store(inner), from, to)
 }
 
-fn carry_files(claude_dir: Option<&Path>, pi_dir: Option<&Path>, held: &[(Agent, String)], from: &Path, to: &Path) -> Result<(), RpcError> {
+fn carry_files(held: &[(Agent, String)], store_of: impl Fn(Agent) -> Option<Box<dyn TranscriptStore>>, from: &Path, to: &Path) -> Result<(), RpcError> {
     let from_text = from.to_string_lossy();
     for (agent, id) in held {
-        let (found, folder) = match (agent, claude_dir, pi_dir) {
-            (Agent::Claude, Some(dir), _) => (claude::transcript_file(dir, &from_text, id), claude::project_folder(dir, to)),
-            (Agent::Pi, _, Some(dir)) => (pi::session_file(dir, &from_text, id), pi::session_folder(dir, to)),
-            _ => continue,
-        };
-        let Some(file) = found else { continue };
+        let Some(store) = store_of(*agent) else { continue };
+        let Some(folder) = store.folder(to) else { continue };
+        let Some(file) = store.file(&from_text, id) else { continue };
         let target = folder.join(file.file_name().expect("a transcript file has a name"));
         if target == file {
             continue;
@@ -1166,10 +1137,11 @@ fn carry_files(claude_dir: Option<&Path>, pi_dir: Option<&Path>, held: &[(Agent,
 
 /// Whether the agent keeps conversation `id` on disk, so a new process can resume it.
 fn has_transcript(inner: &Inner, session: &Session, agent: Agent, id: &str) -> bool {
-    match agent {
-        Agent::Claude => claude_config_dir(inner).is_none_or(|config| claude::transcript_file(&config, &session.path, id).is_some()),
-        Agent::Codex => codex_home(inner).is_some_and(|home| codex::has_thread(&home, id)),
-        Agent::Pi => pi_sessions_dir(inner).is_none_or(|dir| pi::session_file(&dir, &session.path, id).is_some()),
+    // Without a folder to look in the store cannot tell, and a wrong "absent" abandons a real conversation. An id the
+    // agent names itself is not the conversation's until the agent's record of it exists.
+    match agent.adapter().store(inner) {
+        Some(store) => store.has(Some(&session.path), id),
+        None => !agent.adapter().names_own_thread(),
     }
 }
 
@@ -1875,25 +1847,59 @@ mod tests {
         let (from_text, to_text) = (from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned());
         std::fs::create_dir_all(&from).unwrap();
         std::fs::create_dir_all(&to).unwrap();
-        let claude_file = claude::project_folder(&claude_dir, &from).join("c-1.jsonl");
-        let pi_file = pi::session_folder(&pi_dir, &from).join("2026-12-01T00-00-00Z_p-1.jsonl");
+        let (claude_store, pi_store) = (claude::Store(claude_dir.clone()), pi::Store(pi_dir.clone()));
+        let claude_file = claude_store.folder(&from).unwrap().join("c-1.jsonl");
+        let pi_file = pi_store.folder(&from).unwrap().join("2026-12-01T00-00-00Z_p-1.jsonl");
         for file in [&claude_file, &pi_file] {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "{}\n").unwrap();
         }
         let held = [(Agent::Claude, "c-1".to_owned()), (Agent::Claude, "missing".to_owned()), (Agent::Pi, "p-1".to_owned()), (Agent::Codex, "x-1".to_owned())];
-        carry_files(Some(&claude_dir), Some(&pi_dir), &held, &from, &to).unwrap();
-        assert!(claude::transcript_file(&claude_dir, &to_text, "c-1").is_some_and(|f| f.starts_with(claude::project_folder(&claude_dir, &to))));
-        assert!(pi::session_file(&pi_dir, &to_text, "p-1").is_some_and(|f| f.starts_with(pi::session_folder(&pi_dir, &to))));
+        let stores = |agent: Agent| -> Option<Box<dyn TranscriptStore>> {
+            match agent {
+                Agent::Claude => Some(Box::new(claude::Store(claude_dir.clone()))),
+                Agent::Pi => Some(Box::new(pi::Store(pi_dir.clone()))),
+                Agent::Codex => None,
+            }
+        };
+        carry_files(&held, stores, &from, &to).unwrap();
+        assert!(claude_store.file(&to_text, "c-1").is_some_and(|f| f.starts_with(claude_store.folder(&to).unwrap())));
+        assert!(pi_store.file(&to_text, "p-1").is_some_and(|f| f.starts_with(pi_store.folder(&to).unwrap())));
         assert!(!claude_file.exists() && !pi_file.exists());
-        assert!(claude::transcript_file(&claude_dir, &from_text, "missing").is_none());
+        assert!(claude_store.file(&from_text, "missing").is_none());
 
-        let (waiting, taken) = (claude::project_folder(&claude_dir, &from).join("c-2.jsonl"), claude::project_folder(&claude_dir, &to).join("c-2.jsonl"));
+        let (waiting, taken) = (claude_store.folder(&from).unwrap().join("c-2.jsonl"), claude_store.folder(&to).unwrap().join("c-2.jsonl"));
         std::fs::write(&waiting, "mine").unwrap();
         std::fs::write(&taken, "theirs").unwrap();
-        let clash = carry_files(Some(&claude_dir), None, &[(Agent::Claude, "c-2".to_owned())], &from, &to).unwrap_err();
+        let clash = carry_files(&[(Agent::Claude, "c-2".to_owned())], |agent| (agent == Agent::Claude).then(|| Box::new(claude::Store(claude_dir.clone())) as Box<dyn TranscriptStore>), &from, &to).unwrap_err();
         assert!(clash.message.contains("c-2.jsonl"), "{clash:?}");
         assert_eq!((std::fs::read_to_string(&waiting).unwrap(), std::fs::read_to_string(&taken).unwrap()), ("mine".to_owned(), "theirs".to_owned()));
+    }
+
+    #[test]
+    fn the_main_agent_never_guesses_a_conversation_an_extra_agent_holds() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let daemon = crate::Daemon::open_for_test(&root);
+        let inner = &daemon.inner;
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        for (agent, command, older, newer) in [(Agent::Claude, "claude", "c-old.jsonl", "c-extra.jsonl"), (Agent::Pi, "pi", "2026-12-01T00-00-00Z_c-old.jsonl", "2026-12-01T00-00-10Z_c-extra.jsonl")] {
+            let folder = agent.adapter().store(inner).unwrap().folder(&work).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(older), "{}\n").unwrap();
+            std::fs::File::options().write(true).open(folder.join(older)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(30)).unwrap();
+            std::fs::write(folder.join(newer), "{}\n").unwrap();
+            let mut session = Session {
+                id: format!("s-{command}"), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: work.to_string_lossy().into_owned(), owned: false,
+                state: SessionState::Active, launch: sessions::Launch::default(), props: Default::default(), tags: Vec::new(),
+                created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: None, source_item: None, token_hash: None,
+            };
+            session.props.insert(CONVERSATIONS_PROP.into(), json!({"extra": {"agent_session_id": "c-extra"}}));
+            inner.state().sessions.save(&session).unwrap();
+            let slot = Slot { key: ConvKey::main(&session.id), session, command: command.to_owned() };
+            assert_eq!(guess_id(inner, &slot, agent, None).as_deref(), Some("c-old"), "{command}");
+        }
     }
 
     #[test]
@@ -1901,9 +1907,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(root.path());
         let inner = &daemon.inner;
-        let claude_dir = claude_config_dir(inner).unwrap();
+        let claude_store = Agent::Claude.adapter().store(inner).unwrap();
         let (from, to) = (root.path().join("old"), root.path().join("new"));
-        let file = claude::project_folder(&claude_dir, &from).join("c-9.jsonl");
+        let file = claude_store.folder(&from).unwrap().join("c-9.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
         let session = |id: Option<&str>| Session {
@@ -1912,7 +1918,7 @@ mod tests {
             created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: id.map(str::to_owned), source_item: None, token_hash: None,
         };
         carry_transcripts(inner, &[session(None), session(Some("c-9"))], &from, &to).unwrap();
-        assert!(claude::project_folder(&claude_dir, &to).join("c-9.jsonl").is_file() && !file.exists());
+        assert!(claude_store.folder(&to).unwrap().join("c-9.jsonl").is_file() && !file.exists());
     }
 
     #[test]

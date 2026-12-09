@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi};
 use super::attachments::Attachments;
+use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, MODEL_REQUEST, ModelNews, REQUESTS, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
@@ -172,19 +173,24 @@ pub(crate) fn answer(request_id: &str, input: &Value, allow: bool, message: Opti
     json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } })
 }
 
+/// claude's config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub(crate) fn config_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
+}
+
 /// claude's folder for a working folder's conversations: every character that is not a letter, a digit or `-` becomes `-`.
 fn project_dir_name(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect()
 }
 
 /// The folder claude files conversations under for working folder `cwd`. claude names it after the real path.
-pub(crate) fn project_folder(config_dir: &Path, cwd: &Path) -> PathBuf {
+fn project_folder(config_dir: &Path, cwd: &Path) -> PathBuf {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     config_dir.join("projects").join(project_dir_name(&real.to_string_lossy()))
 }
 
 /// The transcript file of conversation `id`, wherever claude keeps it.
-pub(crate) fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
+fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let file = format!("{id}.jsonl");
     let projects = config_dir.join("projects");
     let direct = projects.join(project_dir_name(cwd)).join(&file);
@@ -195,10 +201,10 @@ pub(crate) fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<
     std::fs::read_dir(&projects).ok()?.flatten().map(|entry| entry.path().join(&file)).find(|path| path.is_file())
 }
 
-/// The newest conversation claude holds for `cwd` that changed at or after `since`: the agent of a session started
-/// without a conversation id. Older ones belong to whoever used the folder before the session, which a session on a
-/// shared folder (`--path`) must not take over.
-pub(crate) fn newest_conversation(config_dir: &Path, cwd: &str, since: std::time::SystemTime) -> Option<String> {
+/// The newest conversation claude holds for `cwd` that changed at or after `since` and is not in `exclude`: the agent
+/// of a session started without a conversation id. Older ones belong to whoever used the folder before the session,
+/// which a session on a shared folder (`--path`) must not take over.
+fn newest_conversation(config_dir: &Path, cwd: &str, since: std::time::SystemTime, exclude: &[String]) -> Option<String> {
     let dirs = [cwd.to_owned(), std::fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
     dirs.iter()
         .filter(|d| !d.is_empty())
@@ -208,8 +214,53 @@ pub(crate) fn newest_conversation(config_dir: &Path, cwd: &str, since: std::time
         .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path().file_stem()?.to_string_lossy().into_owned())))
         .filter(|(modified, _)| *modified >= since)
+        .filter(|(_, id)| !exclude.contains(id))
         .max()
         .map(|(_, id)| id)
+}
+
+/// claude's conversations under one config folder.
+pub(crate) struct Store(pub(crate) PathBuf);
+
+impl TranscriptStore for Store {
+    fn has(&self, cwd: Option<&str>, id: &str) -> bool {
+        match cwd {
+            Some(cwd) => transcript_file(&self.0, cwd, id).is_some(),
+            // A chat's folder is not passed, and claude files a conversation under its folder's name.
+            None => any_project_has(&self.0, id),
+        }
+    }
+
+    fn newest(&self, cwd: &str, since: std::time::SystemTime, exclude: &[String]) -> Option<String> {
+        newest_conversation(&self.0, cwd, since, exclude)
+    }
+
+    fn file(&self, cwd: &str, id: &str) -> Option<PathBuf> {
+        transcript_file(&self.0, cwd, id)
+    }
+
+    fn folder(&self, cwd: &Path) -> Option<PathBuf> {
+        Some(project_folder(&self.0, cwd))
+    }
+
+    fn history(&self, cwd: &str, id: &str) -> HistoryMeta {
+        let Some(text) = transcript_file(&self.0, cwd, id).and_then(|file| std::fs::read_to_string(file).ok()) else { return HistoryMeta::default() };
+        HistoryMeta { mode: transcript_mode(&text), model: transcript_model(&text), effort: None }
+    }
+}
+
+/// Whether any project folder holds conversation `id`. True when the folders cannot be listed.
+fn any_project_has(config_dir: &Path, id: &str) -> bool {
+    let Ok(projects) = std::fs::read_dir(config_dir.join("projects")) else { return true };
+    let file = format!("{id}.jsonl");
+    for project in projects {
+        match project {
+            Ok(project) if project.path().join(&file).is_file() => return true,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// Folds claude's records into items. The same fold reads the live stream and a transcript file: their `user` and
@@ -703,6 +754,11 @@ impl AgentAdapter for Adapter {
         "claude"
     }
 
+    fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
+        let dir = inner.options.claude_config_dir.clone().or_else(config_dir_from_env)?;
+        Some(Box::new(Store(dir)))
+    }
+
     fn modes(&self) -> &'static [&'static str] {
         MODES
     }
@@ -1192,6 +1248,26 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_conversation_leaves_out_the_ones_held_elsewhere() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = config.path().join("projects/-work");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("c1.jsonl"), "").unwrap();
+        std::fs::File::options().write(true).open(folder.join("c1.jsonl")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(30)).unwrap();
+        std::fs::write(folder.join("c2.jsonl"), "{\"type\":\"assistant\",\"permissionMode\":\"plan\"}\n").unwrap();
+        let store = Store(config.path().to_owned());
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(store.newest("/work", epoch, &[]).as_deref(), Some("c2"));
+        assert_eq!(store.newest("/work", epoch, &["c2".to_owned()]).as_deref(), Some("c1"));
+        assert_eq!(store.newest("/work", epoch, &["c1".to_owned(), "c2".to_owned()]), None);
+        assert!(store.has(Some("/work"), "c1") && !store.has(Some("/work"), "c3"));
+        assert!(store.has(None, "c2") && !store.has(None, "c3"));
+        assert!(Store(config.path().join("missing")).has(None, "c3"), "claude's folders cannot be listed, so it cannot tell");
+        assert_eq!(store.history("/work", "c2").mode.as_deref(), Some("plan"));
+        assert_eq!(store.history("/work", "c3"), HistoryMeta::default());
+    }
+
+    #[test]
     fn a_transcript_is_found_under_its_folders_name_or_any_project() {
         let config = tempfile::tempdir().unwrap();
         let named = config.path().join("projects/-work-my-repo");
@@ -1204,8 +1280,8 @@ mod tests {
         assert_eq!(transcript_file(config.path(), "/work", "c2"), Some(other.join("c2.jsonl")));
         assert_eq!(transcript_file(config.path(), "/work", "c3"), None);
         let epoch = std::time::UNIX_EPOCH;
-        assert_eq!(newest_conversation(config.path(), "/work/my.repo", epoch).as_deref(), Some("c1"));
+        assert_eq!(newest_conversation(config.path(), "/work/my.repo", epoch, &[]).as_deref(), Some("c1"));
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        assert_eq!(newest_conversation(config.path(), "/work/my.repo", later), None, "a conversation from before the session is not its own");
+        assert_eq!(newest_conversation(config.path(), "/work/my.repo", later, &[]), None, "a conversation from before the session is not its own");
     }
 }

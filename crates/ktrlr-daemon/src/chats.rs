@@ -7,7 +7,7 @@
 //! chat (`stop_ended` marks it stopped). Only `session.start` restarts one, so an
 //! agent that crashes at once cannot loop.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use ::workspaces::template::{self, Template, Vars};
@@ -202,30 +202,13 @@ fn trust_folder(inner: &Inner, command: &str, dir: &Path) {
 /// Whether the agent holds a conversation under `id`. True when it cannot tell: a wrong "absent" abandons a real conversation without a word, while a wrong "present" only brings back the resume error the agent would show anyway.
 /// Only claude has a probe. It writes `<config>/projects/<project>/<id>.jsonl` on the first message, never at launch.
 fn has_conversation(command: &str, id: &str, claude_config_dir: Option<&Path>, codex_home: Option<&Path>) -> bool {
+    use crate::conversation::store::TranscriptStore;
     match ::workspaces::command::program(command).as_str() {
-        "claude" => claude_conversation_exists(claude_config_dir, id),
+        "claude" => claude_config_dir.map(Path::to_path_buf).or_else(crate::conversation::claude::config_dir_from_env).is_none_or(|dir| crate::conversation::claude::Store(dir).has(None, id)),
         // A chat mints its id before codex starts, and codex picks its own: the id is codex's only once it holds the thread.
-        "codex" => codex_home.is_none_or(|home| crate::conversation::codex::has_thread(home, id)),
+        "codex" => codex_home.is_none_or(|home| crate::conversation::codex::Store(home.to_path_buf()).has(None, id)),
         _ => true,
     }
-}
-
-fn claude_conversation_exists(config_dir: Option<&Path>, id: &str) -> bool {
-    let Some(root) = config_dir.map(Path::to_path_buf).or_else(claude_config_dir_from_env) else { return true };
-    let Ok(projects) = std::fs::read_dir(root.join("projects")) else { return true };
-    let file = format!("{id}.jsonl");
-    for project in projects {
-        match project {
-            Ok(project) if project.path().join(&file).is_file() => return true,
-            Ok(_) => {}
-            Err(_) => return true,
-        }
-    }
-    false
-}
-
-pub(crate) fn claude_config_dir_from_env() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
 }
 
 #[cfg(test)]
@@ -243,12 +226,12 @@ mod tests {
     fn claude_has_a_conversation_when_a_project_holds_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let id = "11111111-2222-4333-8444-555555555555";
-        assert!(claude_conversation_exists(Some(dir.path()), id), "no projects folder: cannot tell, so resume");
+        assert!(has_conversation("claude", id, Some(dir.path()), None), "no projects folder: cannot tell, so resume");
         std::fs::create_dir_all(dir.path().join("projects/-work-a")).unwrap();
-        assert!(!claude_conversation_exists(Some(dir.path()), id), "a readable projects folder without the file");
+        assert!(!has_conversation("claude", id, Some(dir.path()), None), "a readable projects folder without the file");
         std::fs::write(dir.path().join("projects/-work-a").join(format!("{id}.jsonl")), "{}").unwrap();
-        assert!(claude_conversation_exists(Some(dir.path()), id));
-        assert!(!claude_conversation_exists(Some(dir.path()), "other"));
+        assert!(has_conversation("claude", id, Some(dir.path()), None));
+        assert!(!has_conversation("claude", "other", Some(dir.path()), None));
     }
 
     #[test]

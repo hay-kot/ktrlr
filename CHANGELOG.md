@@ -8,6 +8,12 @@
 
 - The daemon's data folder (`~/.local/share/ktrlr`) is now private to you: each start sets it to 0700 and its databases, logs and backups to 0600. Before, other users on the machine could read tasks, memories, the inbox and session history.
 
+### Sessions
+
+#### Fixes
+
+- A Claude or Pi session's own agent no longer picks up the conversation of a second agent opened beside it in the same folder when it moves to the Conversation View. Codex sessions already worked this way.
+
 ## [0.1.185] - 2026-12-09
 
 ### Chats

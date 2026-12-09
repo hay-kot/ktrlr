@@ -9,6 +9,7 @@ use ktrlr_proto::RpcError;
 use serde_json::Value;
 
 use super::attachments::Attachments;
+use super::store::TranscriptStore;
 use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
 
@@ -74,6 +75,10 @@ pub(crate) trait AgentAdapter: Sync {
     fn effort_needs_restart(&self) -> bool {
         false
     }
+
+    /// The agent's conversation files, under the config folder `inner`'s options name, else the one the agent's own
+    /// environment names. None when neither is known: callers then keep the answer that does not need a transcript.
+    fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>>;
 
     /// The command line that starts the structured process for `slot`, and the fold for its protocol. Holds on to
     /// the conversation id for the agents that pick it up front.
