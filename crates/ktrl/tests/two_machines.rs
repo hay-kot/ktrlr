@@ -6249,8 +6249,10 @@ impl Graveyard {
         local.json(&["plugin", "source", "trust", &self.url, "--machine", REMOTE]);
     }
 
+    /// The installed copy on box, as its row names it: an update that finds the copy in use (on Windows) puts the new one beside it.
     fn remote_copy(&self) -> std::path::PathBuf {
-        self.f.machines.remote.path("data/plugins/hay-kot/graveyard")
+        let listed = self.f.machines.local.json(&["plugin", "list", "--machine", REMOTE]);
+        graveyard_row(&listed, REMOTE).and_then(|row| row["path"].as_str().map(std::path::PathBuf::from)).unwrap_or_else(|| self.f.machines.remote.path("data/plugins/hay-kot/graveyard"))
     }
 }
 
