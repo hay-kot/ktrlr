@@ -776,10 +776,10 @@ Source:
 
 Links to other Drive documents by path or name.
 
-A wikilink to a Drive document: [[fences-demo]], and one with its own text: [[fences-demo|this gallery]]. A link that matches nothing shows as plain text: [[no-such-doc]].
+A wikilink to a Drive document: [[fences-demo]], and one with its own text: [[fences-demo|this gallery]].
 
 Source:
 
 ````markdown
-A wikilink to a Drive document: [[fences-demo]], and one with its own text: [[fences-demo|this gallery]]. A link that matches nothing shows as plain text: [[no-such-doc]].
+A wikilink to a Drive document: [[fences-demo]], and one with its own text: [[fences-demo|this gallery]].
 ````
