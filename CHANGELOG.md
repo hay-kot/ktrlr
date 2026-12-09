@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+
+### Plugins
+
+#### Fixes
+
+- A plugin update check that cannot reach a source now names the source by its key in `daemon.log` and in `ktrl plugin check_updates`, so credentials in a git URL no longer show there.
+
 ## [0.1.194] - 2026-12-09
 
 ### CLI

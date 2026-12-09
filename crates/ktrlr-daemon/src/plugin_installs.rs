@@ -92,6 +92,11 @@ fn label(install: &Install) -> Option<String> {
     install.version.clone().or_else(|| install.commit.as_deref().map(|commit| commit.chars().take(10).collect()))
 }
 
+/// `message` with the source as the person gave it replaced by its key: a git URL can carry credentials.
+pub(crate) fn redact_source(message: &str, source: &str, key: &str) -> String {
+    if source.is_empty() { message.to_owned() } else { message.replace(source, key) }
+}
+
 /// One plugin's install, update or removal, for its log lines. A fetch error quotes the source as the person gave it, and a git URL
 /// can carry credentials, so a line names the source by its key and puts the key in the error's place of the source.
 struct Trail<'a> {
@@ -102,7 +107,7 @@ struct Trail<'a> {
 
 impl Trail<'_> {
     fn redact(&self, message: &str) -> String {
-        if self.source.is_empty() { message.to_owned() } else { message.replace(self.source, self.key) }
+        redact_source(message, self.source, self.key)
     }
 
     fn failed(&self, step: &str, error: &str) {

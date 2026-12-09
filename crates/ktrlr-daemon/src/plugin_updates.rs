@@ -109,7 +109,7 @@ pub(crate) fn check(inner: &Inner) -> CheckUpdatesOut {
                 finds.insert(install.id.clone(), Checked { commit: install.commit, version: install.version, digest: install.digest, update });
             }
             Ok(None) => {}
-            Err(error) => out.failed.push(CheckFailure { plugin: install.id, error }),
+            Err(error) => out.failed.push(failure(install, &error)),
         }
     }
     out.checked.sort();
@@ -117,6 +117,11 @@ pub(crate) fn check(inner: &Inner) -> CheckUpdatesOut {
     out.failed.sort_by(|a, b| a.plugin.cmp(&b.plugin));
     crate::plugins::set_updates(inner, finds);
     out
+}
+
+/// The failure names the source by its key: it goes to daemon.log and to the caller, and a git URL can carry credentials.
+fn failure(install: Install, error: &str) -> CheckFailure {
+    CheckFailure { error: crate::plugin_installs::redact_source(error, &install.source, &install.source_key), plugin: install.id }
 }
 
 /// What `plugin.update` with no version would fetch that differs from the copy, as `plugin_installs::update` picks it: the newest
@@ -137,5 +142,39 @@ fn newer(install: &Install, home: &Path) -> Result<Option<AvailableUpdate>, Stri
             let digest = fetch::tree_digest(&dir.join(&install.folder)).map_err(|e| format!("cannot read {}: {e}", dir.join(&install.folder).display()))?;
             Ok((digest != install.digest).then_some(AvailableUpdate { version: None, commit: None }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_check_names_the_source_by_its_key_and_not_with_its_credentials() {
+        let source = "https://me:tok3n@127.0.0.1:9/hay-kot/plugins.git";
+        let error = fetch::head_commit(&Location::Git(source.into())).unwrap_err();
+        assert!(error.contains("tok3n"), "git's error quotes the source as given: {error}");
+        let install = Install {
+            id: "graveyard".into(),
+            source: source.into(),
+            source_key: "127.0.0.1:9/hay-kot/plugins".into(),
+            collection: "hay-kot".into(),
+            plugin: "graveyard".into(),
+            folder: "graveyard".into(),
+            want: "default".into(),
+            version: None,
+            git_ref: None,
+            commit: None,
+            pinned: false,
+            digest: String::new(),
+            path: String::new(),
+            description: String::new(),
+            entry: "{}".into(),
+            installed_at: 0,
+            updated_at: 0,
+        };
+        let failed = failure(install, &error);
+        assert_eq!(failed.plugin, "graveyard");
+        assert!(!failed.error.contains("tok3n") && failed.error.contains("127.0.0.1:9/hay-kot/plugins"), "{}", failed.error);
     }
 }
