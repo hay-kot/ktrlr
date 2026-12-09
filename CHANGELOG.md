@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Improvements
+
+- A mod's script errors and console lines in the app's log now name the mod (`mod{name=...}`). A conversation whose transcript has lines that do not parse logs how many it left out, and the agent's transcript file when it cannot be read.
+
 ## [0.1.193] - 2026-12-09
 
 ### Sessions
