@@ -27,12 +27,14 @@ check: test
 # hooks path in the clone's config, so the recipes every session runs set
 # them: the CHANGELOG.md driver keeps [Unreleased] lines out of a release a
 # rebase passes over, and the pre-push hook refuses one that got there anyway.
-# A hooks path someone already set is left alone.
+# A hooks path someone already set is left alone. git blame skips the
+# formatting-only commits in .git-blame-ignore-revs.
 [private]
 [unix]
 git-setup:
     @git config merge.changelog.driver 'bun "{{justfile_directory()}}/scripts/changelog.ts" merge %O %A %B'
     @[ -n "$(git config core.hooksPath)" ] || git config core.hooksPath .githooks
+    @git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 [private]
 [windows]

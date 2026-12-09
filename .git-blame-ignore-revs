@@ -1,0 +1,5 @@
+# Formatting-only commits. git blame skips them through blame.ignoreRevsFile,
+# which the just recipes set (git-setup).
+
+# style: format the workspace with rustfmt at width 200
+f49dcb65d6b7dde3d258f510fbecebbf7bde83be
