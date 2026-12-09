@@ -560,6 +560,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "daemon.paths",
     // A process's `pid` is a process on the machine that answered, not a record; `reply` sets the machine.
     "debug.stats",
+    // Its `pid` is a process on the machine that answered and `file` a path there; `reply` sets the machine.
+    "debug.profile",
     "ask.create",
     "ask.wait",
     "ask.answer",
@@ -719,6 +721,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             | "machine.which"
             | "daemon.paths"
             | "debug.stats"
+            | "debug.profile"
             | "agent.detect"
             | "agent.set"
             | "agent.wire"

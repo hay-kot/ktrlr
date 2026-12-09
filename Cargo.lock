@@ -4836,6 +4836,7 @@ dependencies = [
  "libc",
  "notify",
  "rusqlite",
+ "rustc-demangle",
  "rustls",
  "serde",
  "serde_json",

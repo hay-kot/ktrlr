@@ -142,6 +142,7 @@ const READS: &[&str] = &[
     "action.list",
     "daemon.paths",
     "debug.stats",
+    "debug.profile",
     // A report is best effort and repeats, so a failed call needs no retry key.
     "input.active",
 ];
@@ -181,6 +182,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "machine.which"
         | "daemon.paths"
         | "debug.stats"
+        | "debug.profile"
         | "agent.detect"
         | "agent.set"
         | "agent.wire"
@@ -514,6 +516,7 @@ pub(super) fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) ->
         "plugin.install" | "plugin.update" | "plugin_source.trust" | "plugin.catalog" | "plugin.versions" | "plugin.check_updates" => ::plugins::fetch::OP_LIMIT,
         "terminal.hc" => hc_wait(&params),
         "ask.create" => send_wait(method, &params),
+        "debug.profile" => crate::debug_profile::wait(&params),
         _ => Duration::ZERO,
     };
     Routed::Done(forward(inner, &machine, method, params, wait))

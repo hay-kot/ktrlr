@@ -184,6 +184,7 @@ impl Catalog {
                 info::<core::machines::MachineWhich>(),
                 info::<core::paths::DaemonPaths>(),
                 info::<core::debug::DebugStats>(),
+                info::<core::debug::DebugProfile>(),
                 info::<core::ports::PortForward>(),
                 info::<core::ports::PortList>(),
                 info::<core::ports::PortClose>(),

@@ -21,6 +21,7 @@ mod config_file;
 mod contain;
 mod conversation;
 mod daemon_paths;
+mod debug_profile;
 mod debug_stats;
 mod default_migrate;
 mod diff;
@@ -130,6 +131,7 @@ pub fn all_handlers(router: &mut Router) {
     user::user_handlers(router);
     daemon_paths::daemon_paths_handlers(router);
     debug_stats::handlers(router);
+    debug_profile::handlers(router);
     inbox::inbox_handlers(router);
     actions::action_handlers(router);
     run_handlers(router);

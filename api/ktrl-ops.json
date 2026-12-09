@@ -8235,6 +8235,404 @@
     },
     {
       "effect": "read",
+      "guidance": "Answers for one machine: the hub forwards a call with another machine to that machine's daemon, and the capture runs and stays there. macOS only. kind cpu samples every thread's stack every millisecond for `seconds` (macOS `sample`); cpu_percent counts the samples not waiting in the kernel, top_self ranks the innermost functions of those samples and top_own the process's own functions (not the standard library's) anywhere on their stacks. kind heap reads `vmmap --summary` and `heap`: footprint, the regions that hold the most dirty memory and the malloc sizes that hold the most bytes. heap pauses the process while it walks the heap, about a second for a large app. file is the full capture on that machine; read it with file.read.",
+      "input_schema": {
+        "$defs": {
+          "ProfileKind": {
+            "oneOf": [
+              {
+                "const": "cpu",
+                "description": "Where the threads spend CPU time, from stack samples every millisecond.",
+                "type": "string"
+              },
+              {
+                "const": "heap",
+                "description": "Memory by region and malloc allocations by size.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProfileProcess": {
+            "description": "Which ktrlr process `debug.profile` captures.",
+            "oneOf": [
+              {
+                "enum": [
+                  "daemon"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "app",
+                "description": "A ktrlr app connected to the daemon.",
+                "type": "string"
+              },
+              {
+                "const": "core",
+                "description": "herdr-core: its server, or a holder named by `pid`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/ProfileKind",
+            "default": "cpu",
+            "description": "cpu or heap. Default: cpu."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose process to capture. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "pid": {
+            "default": null,
+            "description": "One process of that kind when several run (another app, a core holder), from `debug.stats`. Default: the first app, the core server.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "process": {
+            "$ref": "#/$defs/ProfileProcess",
+            "default": "daemon",
+            "description": "The process: daemon, app or core. Default: daemon."
+          },
+          "seconds": {
+            "default": 5,
+            "description": "How long a CPU capture samples, 1 to 60 seconds. Default: 5. A heap capture ignores it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "title": "DebugProfileIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "debug.profile",
+      "output_schema": {
+        "$defs": {
+          "CpuSummary": {
+            "properties": {
+              "cpu_percent": {
+                "description": "The process's CPU over the capture, in percent of one core: samples not waiting in the kernel.",
+                "format": "double",
+                "type": "number"
+              },
+              "samples": {
+                "description": "Every stack sample of every thread, waiting ones included.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seconds": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "threads": {
+                "description": "Threads that used CPU, most first.",
+                "items": {
+                  "$ref": "#/$defs/ThreadCpu"
+                },
+                "type": "array"
+              },
+              "top_own": {
+                "description": "Functions of the process's own code on the stack of busy samples, each counted once per sample, most first. Standard library frames are left out.",
+                "items": {
+                  "$ref": "#/$defs/FrameSamples"
+                },
+                "type": "array"
+              },
+              "top_self": {
+                "description": "Functions the busy samples were in, innermost frame only, most first.",
+                "items": {
+                  "$ref": "#/$defs/FrameSamples"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "seconds",
+              "samples",
+              "cpu_percent",
+              "threads",
+              "top_self",
+              "top_own"
+            ],
+            "type": "object"
+          },
+          "FrameSamples": {
+            "properties": {
+              "binary": {
+                "description": "The executable or library it is in.",
+                "type": "string"
+              },
+              "function": {
+                "description": "The function, demangled, without Rust's hash.",
+                "type": "string"
+              },
+              "percent": {
+                "description": "Of the busy samples.",
+                "format": "double",
+                "type": "number"
+              },
+              "samples": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "function",
+              "binary",
+              "samples",
+              "percent"
+            ],
+            "type": "object"
+          },
+          "HeapRegion": {
+            "properties": {
+              "dirty": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "description": "vmmap's region type (`MALLOC_SMALL`, `Stack`, `__DATA`).",
+                "type": "string"
+              },
+              "resident": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "swapped": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "resident",
+              "dirty",
+              "swapped"
+            ],
+            "type": "object"
+          },
+          "HeapSize": {
+            "properties": {
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "count": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "size": {
+                "description": "Bytes per allocation, as `heap` rounds them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "size",
+              "count",
+              "bytes"
+            ],
+            "type": "object"
+          },
+          "HeapSummary": {
+            "properties": {
+              "footprint": {
+                "default": null,
+                "description": "Bytes, as Activity Monitor counts them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "footprint_peak": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "malloc_bytes": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "malloc_count": {
+                "default": null,
+                "description": "Live malloc allocations.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "regions": {
+                "description": "Region types by dirty plus swapped bytes, most first.",
+                "items": {
+                  "$ref": "#/$defs/HeapRegion"
+                },
+                "type": "array"
+              },
+              "sizes": {
+                "description": "Allocation sizes by the bytes they hold, most first.",
+                "items": {
+                  "$ref": "#/$defs/HeapSize"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "regions",
+              "sizes"
+            ],
+            "type": "object"
+          },
+          "ProcessRole": {
+            "description": "What a process is to ktrlr.",
+            "oneOf": [
+              {
+                "const": "daemon",
+                "description": "The daemon that answered.",
+                "type": "string"
+              },
+              {
+                "const": "app",
+                "description": "A ktrlr app connected to that daemon.",
+                "type": "string"
+              },
+              {
+                "const": "core_server",
+                "description": "The herdr-core server the daemon uses.",
+                "type": "string"
+              },
+              {
+                "const": "core_holder",
+                "description": "A herdr-core holder: it keeps the terminals' programs alive.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProfileKind": {
+            "oneOf": [
+              {
+                "const": "cpu",
+                "description": "Where the threads spend CPU time, from stack samples every millisecond.",
+                "type": "string"
+              },
+              {
+                "const": "heap",
+                "description": "Memory by region and malloc allocations by size.",
+                "type": "string"
+              }
+            ]
+          },
+          "ThreadCpu": {
+            "properties": {
+              "cpu_percent": {
+                "description": "Of one core, over the capture.",
+                "format": "double",
+                "type": "number"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "cpu_percent"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cpu": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CpuSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "file": {
+            "description": "The full capture, a text file on that machine (`sample`'s report, or `vmmap` and `heap`). The newest 20 stay.",
+            "type": "string"
+          },
+          "heap": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HeapSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "kind": {
+            "$ref": "#/$defs/ProfileKind"
+          },
+          "machine": {
+            "description": "The machine that answered.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pid": {
+            "description": "The process id on that machine.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "$ref": "#/$defs/ProcessRole"
+          }
+        },
+        "required": [
+          "machine",
+          "role",
+          "pid",
+          "name",
+          "kind",
+          "file"
+        ],
+        "title": "DebugProfileOut",
+        "type": "object"
+      },
+      "summary": "Capture where a machine's daemon, app or herdr-core spends CPU, or what memory it holds",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
       "guidance": "Answers for one machine: the hub forwards a call with another machine to that machine's daemon. The daemon samples itself and each ktrlr app connected to it every every_s seconds and keeps the last hour; its herdr-core (server and holders) joins from the first debug.stats or debug.profile call on. The answer is the last `minutes` of it, oldest sample first. rss and footprint are bytes; footprint (resident plus compressed) is macOS only. cpu_percent is per core since the sample before. On an OS other than macOS and Linux the list is empty.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

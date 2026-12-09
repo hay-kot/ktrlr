@@ -14,6 +14,12 @@
 
 - A new `open` action type opens a page from a menu or the status bar, with no shell: `url: "{{ session.pr.url or session.repo.web_url }}"` opens the branch's pull request, or else the repository. The page opens on the computer that clicked, and only an http, https or mailto address opens.
 
+### Machines
+
+#### Features
+
+- [CLI only] `ktrl debug profile` captures where a machine's daemon, app or herdr-core spends CPU (`--kind cpu`, macOS `sample`) or what memory it holds (`--kind heap`, `vmmap` and `heap`), without root. It answers with a summary (busy threads, the functions that use the most CPU, memory by region and allocation size) and keeps the full capture on that machine. macOS only for now.
+
 ## [0.1.201] - 2026-12-09
 
 ### Sessions

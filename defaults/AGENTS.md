@@ -4684,6 +4684,14 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   10 s for the last hour (`--minutes`, default 10). herdr-core is sampled
   from the first call on. Read it before you guess at a slow or heavy
   process.
+- `ktrl debug profile --process app --kind cpu --seconds 10` captures where
+  a process spends CPU (`--process daemon|app|core`, `--pid` for one of
+  several from `debug stats`), and `--kind heap` what memory it holds
+  (footprint, regions, malloc sizes). macOS only, no root. The answer is a
+  summary: `cpu_percent`, busy threads, `top_self` (innermost functions)
+  and `top_own` (the process's own functions on the stack). `file` is the
+  full capture on that machine: read it with `ktrl file read <file>
+  --machine <m>`. `heap` pauses the process for about a second.
 - A port on the machine (a dev server) reaches this computer with
   `ktrl port forward box 3000`: this daemon runs `ssh -N -L` to the
   machine's ssh target and answers the `url` here (the same port number

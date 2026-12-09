@@ -1152,6 +1152,34 @@ fn two_machines_debug_stats() {
     assert_eq!(too_long.status.code(), Some(2), "{}", String::from_utf8_lossy(&too_long.stderr));
 }
 
+#[test]
+fn two_machines_debug_profile() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let remote_pid = machines.remote.json(&["debug", "stats"])["processes"].as_array().unwrap().iter().find(|p| p["role"] == "daemon").and_then(|p| p["pid"].as_u64());
+    let there = machines.local.run(&["debug", "profile", "--machine", REMOTE, "--seconds", "1"]);
+    if cfg!(target_os = "macos") {
+        assert!(there.status.success(), "{}", String::from_utf8_lossy(&there.stderr));
+        let there: Value = serde_json::from_slice(&there.stdout).unwrap();
+        assert_eq!(there["machine"], REMOTE, "the hub names the machine that answered: {there}");
+        assert_eq!(there["pid"].as_u64(), remote_pid, "the capture is of the remote's own daemon");
+        assert!(there["cpu"]["samples"].as_u64().is_some_and(|n| n > 0), "{there}");
+        let file = there["file"].as_str().unwrap();
+        let report = machines.local.json(&["file", "read", file, "--machine", REMOTE]);
+        assert!(report.to_string().contains("Call graph"), "the full capture is on the remote, read through it: {report}");
+    } else {
+        assert_eq!(there.status.code(), Some(3), "macOS only for now: {}", String::from_utf8_lossy(&there.stderr));
+    }
+
+    let nowhere = machines.local.run(&["debug", "profile", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let too_long = machines.local.run(&["debug", "profile", "--seconds", "61"]);
+    assert_eq!(too_long.status.code(), Some(2), "{}", String::from_utf8_lossy(&too_long.stderr));
+}
+
 fn is_git(found: &str) -> bool {
     std::path::Path::new(found).file_stem().is_some_and(|stem| stem == "git")
 }
