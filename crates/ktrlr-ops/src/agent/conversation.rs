@@ -316,7 +316,8 @@ pub struct ConversationView {
     /// The id the agent keeps the conversation under, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
-    /// The entries, oldest first. Empty in events, which carry one item each.
+    /// The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one
+    /// that has it replaces every item the client holds.
     #[serde(default)]
     pub items: Vec<Item>,
     /// Why the last start or turn failed.

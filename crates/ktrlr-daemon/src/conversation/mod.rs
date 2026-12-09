@@ -841,10 +841,15 @@ fn with_terminal_commands(mut commands: Vec<CommandChoice>, agent: Option<Agent>
     commands
 }
 
+/// The conversation's view without its items. The event leaves the `items` field out, not empty: a client replaces
+/// what it holds with an event's `items` (`publish_restarted`), so an empty list would clear its feed on every status
+/// change (t-nyvg39kn).
 fn publish_changed(state: &mut State, key: &ConvKey) {
     let Ok(session) = state.sessions.get(&key.session) else { return };
     let view = view_of(state, key, &as_slot(&session, key), agent_word(state, key), false);
-    state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
+    let mut data = serde_json::to_value(view).expect("a view is JSON");
+    data.as_object_mut().expect("a view is an object").remove("items");
+    state.hub.publish(Topic::Sessions, "conversation.changed", data);
     publish(state, &session, "session.updated");
 }
 

@@ -3424,7 +3424,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -4102,7 +4102,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -4866,7 +4866,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -5485,7 +5485,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -6113,7 +6113,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -6739,7 +6739,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -7353,7 +7353,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -7993,7 +7993,7 @@
           },
           "items": {
             "default": [],
-            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
             "items": {
               "$ref": "#/$defs/Item"
             },

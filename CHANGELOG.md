@@ -19,6 +19,12 @@
 
 - The Tasks board follows the view's group: grouped by `tag:stage`, `epic`, `repo`, `machine` or `session` it has a column per section, in the list's order, with a declared tag value kept as an empty column. Dragging a card to another `tag:<namespace>` column rewrites its tag (a drop on `No stage` removes it), and dragging to an `epic` column moves the task under that epic. The status columns can be dragged too. The Display button works on the board, and the Open, Active, Done and All segments filter a grouped board.
 
+### Chats
+
+#### Fixes
+
+- The conversation view no longer loses its messages and replies when the agent's status changes: a chat showed only "Working" and its latest tool call.
+
 ## [0.1.205] - 2026-12-09
 
 ### Sessions

@@ -8521,6 +8521,52 @@ fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Valu
     }
 }
 
+/// t-nyvg39kn: a client replaces what it holds with a `conversation.changed` event's items. The status changes of a turn
+/// carry none, so a feed made of the item events keeps the message, the tool call and the reply, and ends idle.
+#[test]
+fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create_id(&mut conn, json!({"name": "feed", "path": h.folder("feed"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    conn.call("conversation.send", json!({"session": id, "text": "Hello world"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
+    let bare = bare(&id).to_owned();
+    let mut feed: Vec<Value> = Vec::new();
+    let mut statuses = Vec::new();
+    sub.event_until(|kind, data| {
+        if !data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) {
+            return false;
+        }
+        match kind {
+            "conversation.item" => match feed.iter_mut().find(|i| i["id"] == data["item"]["id"]) {
+                Some(held) => *held = data["item"].clone(),
+                None => feed.push(data["item"].clone()),
+            },
+            "conversation.changed" => {
+                assert!(data.get("items").is_none(), "a status change carries no items, which a client would replace its feed with: {data}");
+                statuses.push(data["status"].as_str().unwrap_or_default().to_owned());
+            }
+            _ => {}
+        }
+        kind == "conversation.changed" && data["status"] == "idle"
+    });
+    assert!(statuses.contains(&"working".to_owned()) && statuses.contains(&"blocked".to_owned()), "{statuses:?}");
+    let kinds: Vec<_> = feed.iter().map(|i| i["kind"].as_str().unwrap_or_default()).collect();
+    assert_eq!(kinds, ["user", "tool", "assistant"], "the feed holds the message, the tool call and the reply: {feed:?}");
+    assert_eq!((feed[0]["text"].as_str(), feed[2]["text"].as_str()), (Some("Hello world"), Some("done")));
+}
+
 #[test]
 fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_back_to_its_terminal() {
     use std::os::unix::fs::PermissionsExt;
