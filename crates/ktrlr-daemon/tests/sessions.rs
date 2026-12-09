@@ -4059,16 +4059,17 @@ fn a_document_written_under_the_drive_root_sends_drive_changed() {
     let moved = sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null());
     assert_eq!(moved, json!({"machine": "local", "project": null, "paths": ["*"]}), "a new root reads everything again");
 
-    // The watch starts on its own thread; a write before it is live would be missed, so write until one is seen.
-    let deadline = Instant::now() + TIMEOUT;
+    // Written right after the root's event: a client reads the Drive again on that event, so a write after it must be
+    // reported (t-vtxff91a). Another whole-Drive event, such as one for a workspace's new folder, is written after too.
+    let mut writes = 0;
     let changed = loop {
-        drive_doc(&root, "hay-kot/ktrlr/plans/new.md", "# New\n");
+        writes += 1;
+        drive_doc(&root, "hay-kot/ktrlr/plans/new.md", &format!("# New {writes}\n"));
         drive_doc(&root, "hay-kot/ktrlr/.venv/skipped.py", "");
-        let event = sub.event_until(|kind, _| kind == "drive.changed");
-        if event["project"] == "local/drive/hay-kot/ktrlr" {
+        let event = sub.event_until(|kind, event| kind == "drive.changed" && (event["project"].is_null() || event["project"] == "local/drive/hay-kot/ktrlr"));
+        if !event["project"].is_null() {
             break event;
         }
-        assert!(Instant::now() < deadline, "no drive.changed for the project");
     };
     assert_eq!(changed["machine"], "local");
     let paths = changed["paths"].as_array().unwrap();

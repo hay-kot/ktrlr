@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- A document written to Drive right after `drive.root` moved Drive to another folder now always shows up. Before, a write in the moment before the daemon had looked at the new folder could go unreported until the next change to that file.
+
 ## [0.1.209] - 2026-12-09
 
 ### Sessions

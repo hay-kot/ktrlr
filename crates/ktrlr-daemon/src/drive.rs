@@ -55,9 +55,8 @@ struct Watching {
 /// The thread that follows one root. It scans the tree and publishes what differs from its last scan: when a file event
 /// comes, when the file watch goes live, and every `SCAN_EVERY` besides. On a loaded macOS FSEvents can take seconds to start
 /// a watch and to deliver an event (t-8gb3ncx8), so the scan is what makes a change seen; the events only make it sooner.
+/// Its first scan is done before it exists, so every change from then on is published.
 struct RootWatch {
-    /// The first scan is done: every change from then on is published.
-    live: Arc<AtomicBool>,
     signals: mpsc::Sender<Signal>,
 }
 
@@ -106,8 +105,7 @@ fn is_current(inner: &Inner, root: &Path) -> bool {
 
 /// Whether changes under `root` are seen yet, for `daemon.paths`.
 pub(crate) fn watch_state(inner: &Inner, root: &Path) -> WatchState {
-    let live = lock(&inner.drive_watch.current).as_ref().is_some_and(|w| w.root == root && w.watch.as_ref().is_some_and(|watch| watch.live.load(Ordering::SeqCst)));
-    if live { WatchState::Live } else { WatchState::Starting }
+    if is_current(inner, root) { WatchState::Live } else { WatchState::Starting }
 }
 
 /// The config can change while a watch starts, so it is read again after each one.
@@ -118,13 +116,15 @@ fn settle(inner: &Arc<Inner>) {
         if is_current(inner, &root) {
             return;
         }
-        // Before the watch: the projects must not wait on it, and the first scan then holds them.
-        ensure_projects(inner);
+        // Before the watch, so its first scan holds them.
+        let made = make_projects(inner);
         let watch = start(&root, Arc::downgrade(inner), inner.options.file_events);
         let failed = watch.is_none();
         let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watch });
         let moved = before.as_ref().is_none_or(|w| w.root != root);
-        if before.is_some_and(|w| w.root != root) {
+        // Only after the first scan: a client reads the Drive again on this event, and a write after its read must
+        // differ from that scan, or nothing reports it (t-vtxff91a).
+        if made || before.is_some_and(|w| w.root != root) {
             publish(inner, None, vec!["*".to_owned()]);
         }
         // The first sync after start can have run on a root that the config replaced since, with no event to say so.
@@ -144,10 +144,17 @@ fn settle(inner: &Arc<Inner>) {
 /// documents. An external workspace (its key is a path) has no project, as `default_project` decides.
 /// Sends `drive.changed` for the whole Drive only when a folder was made.
 pub(crate) fn ensure_projects(inner: &Inner) {
+    if make_projects(inner) {
+        publish(inner, None, vec!["*".to_owned()]);
+    }
+}
+
+/// `ensure_projects` without the event. Answers whether a folder was made.
+fn make_projects(inner: &Inner) -> bool {
     let root = root(inner);
     // A mistyped `drive.root` must not make a deep folder tree: only a root whose parent exists is made.
     if !root.path().exists() && !root.path().parent().is_some_and(Path::exists) {
-        return;
+        return false;
     }
     let projects: Vec<String> = inner
         .state()
@@ -164,9 +171,7 @@ pub(crate) fn ensure_projects(inner: &Inner) {
             Err(e) => tracing::warn!(%project, error = %e, "cannot make the drive project"),
         }
     }
-    if made {
-        publish(inner, None, vec!["*".to_owned()]);
-    }
+    made
 }
 
 /// `ensure_projects` for a caller that must not wait on the disk, such as a workspace reload.
@@ -192,14 +197,14 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
         return None;
     }
     let (signals, received) = mpsc::channel::<Signal>();
-    let live = Arc::new(AtomicBool::new(false));
-    let (followed, thread_live) = (root.to_owned(), Arc::clone(&live));
-    if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, &received, &thread_live, &inner)) {
+    let seen = scan(root);
+    let followed = root.to_owned();
+    if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, seen, &received, &inner)) {
         tracing::warn!(error = %e, "cannot start the drive watcher");
         return None;
     }
     if !file_events {
-        return Some(RootWatch { live, signals });
+        return Some(RootWatch { signals });
     }
     // Set up apart: on macOS a new watch can take many seconds, and the scans must run meanwhile.
     let (watched, events) = (root.to_owned(), signals.clone());
@@ -211,7 +216,7 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start the drive file watch");
     }
-    Some(RootWatch { live, signals })
+    Some(RootWatch { signals })
 }
 
 fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<RecommendedWatcher> {
@@ -234,11 +239,9 @@ fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<RecommendedW
     Some(watcher)
 }
 
-fn follow(root: &Path, signals: &mpsc::Receiver<Signal>, live: &AtomicBool, inner: &Weak<Inner>) {
+fn follow(root: &Path, mut seen: BTreeMap<PathBuf, Stamp>, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
     let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
-    let mut seen = scan(root);
-    live.store(true, Ordering::SeqCst);
     let mut watcher: Option<RecommendedWatcher> = None;
     let mut wait = SCAN_EVERY;
     loop {
