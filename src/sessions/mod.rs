@@ -96,8 +96,7 @@ pub struct Offline {
 impl Offline {
     /// Set for a record `session.list` sent from the hub's copy (`stale`).
     pub fn of(item: &serde_json::Value) -> Option<Offline> {
-        (item["stale"] == true)
-            .then(|| Offline { machine: item["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or("local").to_owned(), as_of: item["as_of"].as_str().filter(|a| !a.is_empty()).map(str::to_owned) })
+        (item["stale"] == true).then(|| Offline { machine: crate::daemon::machine_of(item).to_owned(), as_of: item["as_of"].as_str().filter(|a| !a.is_empty()).map(str::to_owned) })
     }
 
     /// What a faded control or a row's tooltip says.
