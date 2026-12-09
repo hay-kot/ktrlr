@@ -327,12 +327,11 @@ pub fn load(home: &Path, previous: &Config) -> Config {
 pub fn load_with_error(home: &Path, previous: &Config) -> (Config, Option<String>) {
     match read(home) {
         Ok(config) => {
-            crate::config_file::clear_error(&home.join(ERROR_FILE));
+            crate::config_file::clear_error(&home.join(FILE), &home.join(ERROR_FILE));
             (config, None)
         }
         Err(reason) => {
-            tracing::warn!(%reason, "daemon.json not applied");
-            crate::config_file::write_error(&home.join(ERROR_FILE), &reason);
+            crate::config_file::write_error(&home.join(FILE), &home.join(ERROR_FILE), &reason);
             (previous.clone(), Some(reason))
         }
     }

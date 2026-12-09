@@ -141,19 +141,21 @@ fn watch_folder(folder: &Path, file: &'static str, signals: mpsc::Sender<Signal>
     Some(watcher)
 }
 
-/// Records why the newest text of the file was refused, beside the file.
-pub fn write_error(error_file: &Path, reason: &str) {
+/// Records why the newest text of `file` was refused, in `error_file` beside it, and logs it.
+pub fn write_error(file: &Path, error_file: &Path, reason: &str) {
+    tracing::warn!(path = %file.display(), %reason, "config file not applied; the last good one stays");
     if let Err(e) = std::fs::write(error_file, format!("{reason}\n")) {
         tracing::warn!(error = %e, path = %error_file.display(), "cannot write the config error file");
     }
 }
 
-/// Removes the error file after a good edit, or when the file is gone.
-pub fn clear_error(error_file: &Path) {
-    if let Err(e) = std::fs::remove_file(error_file)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        tracing::warn!(error = %e, path = %error_file.display(), "cannot remove stale error file");
+/// Removes the error file after a good edit, or when the file is gone. An error file that was there means `file` was refused
+/// before, so its removal is logged: the log then shows when a bad edit was fixed.
+pub fn clear_error(file: &Path, error_file: &Path) {
+    match std::fs::remove_file(error_file) {
+        Ok(()) => tracing::info!(path = %file.display(), "config file error cleared: the file applies or is gone"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, path = %error_file.display(), "cannot remove stale error file"),
     }
 }
 

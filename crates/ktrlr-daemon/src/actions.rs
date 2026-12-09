@@ -59,6 +59,10 @@ fn error_path(inner: &Inner) -> PathBuf {
     inner.options.paths.config_home.join(ERROR_FILE)
 }
 
+fn file_path(inner: &Inner) -> PathBuf {
+    inner.options.paths.config_home.join(FILE)
+}
+
 // ---- the file ----------------------------------------------------------------
 
 /// Reads the file now and starts the watch. The actions are in force before the first call.
@@ -86,15 +90,14 @@ fn reload(inner: &Arc<Inner>) {
 }
 
 fn accept(inner: &Arc<Inner>, actions: Actions, text: String) {
-    config_file::clear_error(&error_path(inner));
+    config_file::clear_error(&file_path(inner), &error_path(inner));
     *lock(&inner.actions.loaded) = Loaded { actions, error: None, read_text: Some(text) };
     inner.state().hub.publish(Topic::Inbox, "action.changed", json!({ "machine": LOCAL, "error": null }));
 }
 
 /// A file that does not read: the last good actions stay in force, and the reason goes beside the file and to subscribers.
 fn refuse(inner: &Arc<Inner>, error: &str, text: Option<String>) {
-    tracing::warn!(%error, "actions.yml not applied");
-    config_file::write_error(&error_path(inner), error);
+    config_file::write_error(&file_path(inner), &error_path(inner), error);
     {
         let mut loaded = lock(&inner.actions.loaded);
         loaded.error = Some(error.to_owned());
@@ -109,7 +112,7 @@ fn refuse(inner: &Arc<Inner>, error: &str, text: Option<String>) {
 
 /// The file is gone: no actions and no error. A machine that never had one sends nothing.
 fn forget(inner: &Arc<Inner>) {
-    config_file::clear_error(&error_path(inner));
+    config_file::clear_error(&file_path(inner), &error_path(inner));
     let had_something = {
         let mut loaded = lock(&inner.actions.loaded);
         let had = loaded.read_text.is_some() || loaded.error.is_some();

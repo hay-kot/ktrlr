@@ -719,12 +719,11 @@ fn read_switches(config_home: &Path, previous: &StateFile) -> (StateFile, Option
     };
     match parsed {
         Ok(file) => {
-            config_file::clear_error(&error_file);
+            config_file::clear_error(&path, &error_file);
             (file, None)
         }
         Err(reason) => {
-            tracing::warn!(%reason, "plugins.json not applied");
-            config_file::write_error(&error_file, &reason);
+            config_file::write_error(&path, &error_file, &reason);
             (previous.clone(), Some(reason))
         }
     }
