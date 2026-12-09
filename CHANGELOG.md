@@ -8,6 +8,10 @@
 
 - Reopen closed tab, as in a browser: Cmd+Shift+T on macOS, and in the right-click menu of the tab bar, the page tabs and the sidebar's sections and session rows. It brings back the last closed tab with its splits and views, a closed pane of a split, a page tab with its name and filter, or a session or chat that was stopped, newest first through the last 20, which survive a restart. Closed terminals start again in their places: a session's agent, shell or launch terminal, a plain terminal as a shell in its folder.
 
+#### Fixes
+
+- When a git command the daemon runs for a session's status times out, the daemon now also ends any hook that command started. Before, the hook kept running and two daemon threads stayed waiting on it.
+
 ### Chats
 
 #### Improvements
