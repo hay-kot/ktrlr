@@ -315,7 +315,7 @@ fn list_folder(full: &Path) -> Result<(Vec<FileListEntry>, bool), RpcError> {
     Ok((entries, false))
 }
 
-fn only_local(machine: &str) -> Result<(), RpcError> {
+pub(crate) fn only_local(machine: &str) -> Result<(), RpcError> {
     if machine == LOCAL {
         return Ok(());
     }
@@ -478,6 +478,10 @@ impl Indexer {
 
     fn search(&self, query: &str, project: Option<&str>, limit: u32) -> Result<Vec<ktrlr_drive::Hit>, DriveError> {
         lock(&self.shared.reader).search(query, project, limit)
+    }
+
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Index) -> Result<T, DriveError>) -> Result<T, DriveError> {
+        f(&lock(&self.shared.reader))
     }
 }
 

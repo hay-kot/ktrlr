@@ -5,6 +5,7 @@
 //! must be able to use every core op, so core help text says "caller session", not "agent".
 
 pub mod drive;
+pub mod glossary;
 pub mod inbox;
 pub mod kv;
 pub mod machines;

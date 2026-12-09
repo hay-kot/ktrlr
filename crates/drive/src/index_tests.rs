@@ -184,3 +184,34 @@ fn an_index_file_reopens_with_its_content_and_refuses_another_schema() {
     rusqlite::Connection::open(&file).unwrap().execute("UPDATE meta SET value = '0' WHERE key = 'schema'", []).unwrap();
     assert!(Index::open(&file).is_err());
 }
+
+const GLOSSARY: &str = "# Terms\n\n```glossary\n- term: gate session\n  aliases: [the gate]\n  def: The one session that runs the full build. It also cuts releases.\n- term: bad\n```\n";
+
+fn term_names(index: &Index, projects: &[&str], doc: Option<(&str, &str)>) -> Vec<String> {
+    index.terms(projects, doc).unwrap().into_iter().map(|t| format!("{}:{}:{}", t.project, t.path, t.entry.term)).collect()
+}
+
+#[test]
+fn glossary_files_index_their_terms_and_errors_and_a_docs_own_fence_stays_with_it() {
+    let (dir, root, mut index) = vault();
+    write(dir.path(), "hay-kot/ktrlr/glossary.md", GLOSSARY);
+    write(dir.path(), "hay-kot/ktrlr/glossary/ops.md", "```ktrlr-glossary\n- term: trim\n  def: Drops stale build output.\n```\n");
+    write(dir.path(), "hay-kot/ktrlr/plan.md", "# Plan\n\n```glossary\n- term: slice\n  def: One pushed step.\n```\n");
+    write(dir.path(), "hay-kot/ktrlr/docs/glossary.md", "```glossary\n- term: nested\n  def: Not a glossary file.\n```\n");
+    write(dir.path(), "shared/glossary.md", "```glossary\n- term: Drive\n  def: The documents.\n```\n");
+    index.sync_all(&root).unwrap();
+
+    assert_eq!(term_names(&index, &["hay-kot/ktrlr"], None), ["hay-kot/ktrlr:glossary.md:gate session", "hay-kot/ktrlr:glossary/ops.md:trim"]);
+    assert_eq!(term_names(&index, &["hay-kot/ktrlr", "shared"], Some(("hay-kot/ktrlr", "plan.md"))).len(), 4, "the doc's own term joins when it is named");
+    assert_eq!(term_names(&index, &[], Some(("hay-kot/ktrlr", "docs/glossary.md"))), ["hay-kot/ktrlr:docs/glossary.md:nested"]);
+    assert_eq!(index.glossary_projects().unwrap(), ["hay-kot/ktrlr", "shared"]);
+    let errors = index.term_errors(&["hay-kot/ktrlr"], None).unwrap();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].error.starts_with("line 3: entry 2:"), "{errors:?}");
+
+    write(dir.path(), "hay-kot/ktrlr/glossary.md", "```glossary\n- term: gate\n  def: Shorter now.\n```\n");
+    fs::remove_file(dir.path().join("hay-kot/ktrlr/glossary/ops.md")).unwrap();
+    index.sync_all(&root).unwrap();
+    assert_eq!(term_names(&index, &["hay-kot/ktrlr"], None), ["hay-kot/ktrlr:glossary.md:gate"], "an edit replaces the file's terms and a delete drops them");
+    assert!(index.term_errors(&["hay-kot/ktrlr"], None).unwrap().is_empty());
+}

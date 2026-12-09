@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use ktrlr_ops::agent::drive::{DriveCommentsOut, DriveSendCommentsIn, DriveSendCommentsOut};
 use ktrlr_ops::core::drive::{DriveProjectsIn, DriveSearchIn};
+use ktrlr_ops::core::glossary::GlossaryListIn;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use reviews::{CommentStatus, FeedbackComment, doc_feedback};
@@ -22,6 +23,9 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "drive.projects" => projects(inner, caller, params),
         "drive.search" => search(inner, caller, params),
+        "glossary.list" => glossary_list(inner, caller, params),
+        "glossary.define" | "glossary.match" if params.get("project").is_some_and(|p| !p.is_null()) => by_project(inner, method, params),
+        "glossary.define" | "glossary.match" => super::route::by_machine(inner, method, params),
         "drive.list"
         | "drive.read"
         | "drive.file"
@@ -64,6 +68,26 @@ fn search(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed 
     let result = merged(inner, caller, wanted, &local_params, &local_params, &how).map(|(hits, machines)| {
         let indexing = wanted.is_none_or(|machine| machine == LOCAL) && inner.drive_index.indexing();
         json!({ "query": input.query, "hits": hits, "machines": machines, "indexing": indexing })
+    });
+    Routed::Done(result)
+}
+
+/// A list with a project runs on that project's machine. Without one it asks every machine for its projects' terms, and once more for
+/// their errors: a merge joins one list per call.
+fn glossary_list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<GlossaryListIn>(params.clone()) else { return Routed::Here(params) };
+    if input.project.is_some() {
+        return by_project(inner, "glossary.list", params);
+    }
+    let mut local_params = params;
+    local_params["machine"] = json!(LOCAL);
+    let keep = |_: &Value| true;
+    let wanted = input.machine.as_deref();
+    let terms = Merge { method: "glossary.list", key: "terms", qualify_row: qualify::glossary_row, cached: |_, _| None, keep: &keep };
+    let errors = Merge { method: "glossary.list", key: "errors", qualify_row: qualify::glossary_row, cached: |_, _| None, keep: &keep };
+    let result = merged(inner, caller, wanted, &local_params, &local_params, &terms).and_then(|(terms, machines)| {
+        let (errors, _) = merged(inner, caller, wanted, &local_params, &local_params, &errors)?;
+        Ok(json!({ "terms": terms, "errors": errors, "machines": machines }))
     });
     Routed::Done(result)
 }

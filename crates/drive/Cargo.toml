@@ -7,6 +7,7 @@ publish.workspace = true
 edition.workspace = true
 
 [dependencies]
+ktrlr-proto = { path = "../ktrlr-proto" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

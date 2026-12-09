@@ -24,6 +24,7 @@ mod default_migrate;
 mod diff;
 mod drive;
 mod drive_comments;
+mod drive_glossary;
 mod drive_tags;
 mod errors;
 mod events;
@@ -145,6 +146,7 @@ pub fn all_handlers(router: &mut Router) {
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
+    drive_glossary::handlers(router);
     drive_comments::drive_comment_handlers(router);
     file_watch::handlers(router);
     agents::agent_handlers(router);

@@ -20,6 +20,7 @@ fn purpose(toolset: &str) -> String {
         "machines" => "list and manage the machines this daemon links to".to_owned(),
         "workspaces" => "list agent workspaces and read what they enable".to_owned(),
         "memories" => "add, recall, search and curate repository memories: lessons learned, scoped to paths, with links and feedback".to_owned(),
+        "glossary" => "look up the terms a Drive project defines: list them, define named ones, and find the ones a text or document uses".to_owned(),
         "reviews" => "put a review of a session's branch diff and read, list and dismiss reviews".to_owned(),
         other => format!("use the {other} commands"),
     }

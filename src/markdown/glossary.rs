@@ -10,91 +10,15 @@ use std::sync::Arc;
 use gpui::{AppContext as _, HighlightStyle, SharedString, UnderlineStyle, px};
 use gpui_base::TextView;
 use gpui_base::markdown_ast::Node;
-use serde::Deserialize;
+use ktrlr_proto::glossary::{Entry, LANGS, Name, first_uses, names, parse, short};
 
 use crate::settings::color as c;
 use crate::ui;
 
-pub const LANGS: [&str; 2] = ["glossary", "ktrlr-glossary"];
-pub const TERM_CHARS: usize = 60;
-pub const DEF_CHARS: usize = 600;
-/// The short form of a definition: its first sentence, cut to this.
-pub const SHORT_CHARS: usize = 160;
+pub use ktrlr_proto::glossary::Glossary;
+
 /// The URL scheme of a marked term: `ktrlr-term:<index>`, the entry's index among the body's terms.
 const SCHEME: &str = "ktrlr-term:";
-
-/// One term of a glossary fence. Unknown keys are ignored, as in the other fences.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct Entry {
-    pub term: String,
-    #[serde(default)]
-    pub aliases: Vec<String>,
-    pub def: String,
-    #[serde(default)]
-    pub avoid: Vec<String>,
-    #[serde(default)]
-    pub code: Vec<String>,
-    #[serde(default)]
-    pub see: Vec<String>,
-}
-
-/// A fence's good entries and why each bad one was left out.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Glossary {
-    pub entries: Vec<Entry>,
-    pub errors: Vec<String>,
-}
-
-/// A fence body: a YAML list of entries. A body that is not a list is an error for the whole
-/// fence; an entry that breaks a rule is left out with its error, and the rest still count.
-pub fn parse(body: &str) -> Result<Glossary, String> {
-    let items: Vec<serde_yaml::Value> = serde_yaml::from_str(body).map_err(|e| e.to_string())?;
-    let mut glossary = Glossary::default();
-    let mut seen = HashSet::new();
-    for (n, item) in items.into_iter().enumerate() {
-        let at = n + 1;
-        let entry = match serde_yaml::from_value::<Entry>(item) {
-            Ok(entry) => entry,
-            Err(e) => {
-                glossary.errors.push(format!("entry {at}: {e}"));
-                continue;
-            }
-        };
-        let term = entry.term.trim();
-        let problem = if term.is_empty() {
-            Some("term is empty".to_owned())
-        } else if term.chars().count() > TERM_CHARS {
-            Some(format!("term is longer than {TERM_CHARS} characters"))
-        } else if term.contains(['[', ']', '\n']) {
-            Some("term has a bracket or a line break".to_owned())
-        } else if entry.def.trim().is_empty() {
-            Some("def is empty".to_owned())
-        } else if entry.def.chars().count() > DEF_CHARS {
-            Some(format!("def is longer than {DEF_CHARS} characters"))
-        } else if !seen.insert(term.to_lowercase()) {
-            Some(format!("\"{term}\" is defined twice; the first one counts"))
-        } else {
-            None
-        };
-        match problem {
-            Some(problem) => glossary.errors.push(format!("entry {at}: {problem}")),
-            None => glossary.entries.push(Entry { term: term.to_owned(), def: entry.def.trim().to_owned(), ..entry }),
-        }
-    }
-    Ok(glossary)
-}
-
-/// A definition's first sentence, at most `SHORT_CHARS` characters: what a tooltip shows.
-pub fn short(def: &str) -> String {
-    let def = def.trim();
-    let end = def.char_indices().find(|&(i, ch)| matches!(ch, '.' | '!' | '?') && def[i + ch.len_utf8()..].starts_with(char::is_whitespace)).map_or(def.len(), |(i, ch)| i + ch.len_utf8());
-    let sentence = &def[..end];
-    if sentence.chars().count() <= SHORT_CHARS {
-        return sentence.to_owned();
-    }
-    let cut: String = sentence.chars().take(SHORT_CHARS - 1).collect();
-    format!("{}\u{2026}", cut.trim_end())
-}
 
 /// A body with its glossary terms marked: the Markdown to draw, and each mark's tooltip by URL.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -168,32 +92,6 @@ pub fn is_term_url(url: &str) -> bool {
     url.starts_with(SCHEME)
 }
 
-/// A name a term matches by (the term or an alias), longest first so "gate session" wins over
-/// "gate", and whether it matches only in its own case.
-struct Name {
-    text: String,
-    entry: usize,
-    exact: bool,
-}
-
-fn names(entries: &[Entry]) -> Vec<Name> {
-    let mut names: Vec<Name> = entries
-        .iter()
-        .enumerate()
-        .flat_map(|(entry, e)| std::iter::once(&e.term).chain(&e.aliases).map(move |text| (entry, text.trim())))
-        .filter(|(_, text)| !text.is_empty())
-        .map(|(entry, text)| Name { text: text.to_owned(), entry, exact: exact_case(text) })
-        .collect();
-    names.sort_by_key(|n| std::cmp::Reverse(n.text.len()));
-    names
-}
-
-/// All-caps words ("CI") and code-like names (`just build`, `drive.read`) match only as written;
-/// a term with lower case matches in any case.
-fn exact_case(text: &str) -> bool {
-    !text.chars().any(char::is_lowercase) || text.contains(['_', '.', '/', ':', '`'])
-}
-
 fn walk(node: &Node, source: &str, names: &[Name], used: &mut HashSet<usize>, marks: &mut Vec<(usize, usize, usize)>) {
     match node {
         Node::Text(text) => {
@@ -212,19 +110,7 @@ fn walk(node: &Node, source: &str, names: &[Name], used: &mut HashSet<usize>, ma
 
 fn mark_text(source: &str, start: usize, end: usize, names: &[Name], used: &mut HashSet<usize>, marks: &mut Vec<(usize, usize, usize)>) {
     let Some(slice) = source.get(start..end) else { return };
-    let wikilinks = wikilink_spans(slice);
-    let mut taken: Vec<(usize, usize)> = Vec::new();
-    for name in names {
-        if used.contains(&name.entry) {
-            continue;
-        }
-        let found = find_word(slice, &name.text, name.exact).find(|&(s, e)| !wikilinks.iter().chain(&taken).any(|&(ws, we)| s < we && ws < e));
-        if let Some((s, e)) = found {
-            used.insert(name.entry);
-            taken.push((s, e));
-            marks.push((start + s, start + e, name.entry));
-        }
-    }
+    marks.extend(first_uses(slice, names, used, &wikilink_spans(slice)).into_iter().map(|(s, e, entry)| (start + s, start + e, entry)));
 }
 
 /// Where `[[...]]` sits in a text: gpui-base turns it into a link after this, so no mark goes inside.
@@ -237,21 +123,6 @@ fn wikilink_spans(text: &str) -> Vec<(usize, usize)> {
         from = close;
     }
     spans
-}
-
-/// Each whole-word occurrence of `word` in `text`, as byte ranges.
-fn find_word<'a>(text: &'a str, word: &'a str, exact: bool) -> impl Iterator<Item = (usize, usize)> + 'a {
-    text.char_indices().filter_map(move |(i, _)| {
-        let candidate = text.get(i..i + word.len())?;
-        let same = if exact { candidate == word } else { candidate.to_lowercase() == word.to_lowercase() };
-        let before = text[..i].chars().next_back().is_none_or(|ch| !is_word(ch));
-        let after = text[i + word.len()..].chars().next().is_none_or(|ch| !is_word(ch));
-        (same && before && after).then_some((i, i + word.len()))
-    })
-}
-
-fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
 }
 
 /// A marked term reads as text with a quiet underline, not as a link.
@@ -277,39 +148,7 @@ pub fn wire(view: TextView, tips: HashMap<String, String>) -> TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::{exact_case, mark, parse, short};
-
-    #[test]
-    fn a_fence_keeps_its_good_entries_and_says_why_it_left_the_others_out() {
-        let body = "- term: gate session\n  aliases: [the gate]\n  def: The one session that runs the full build.\n  avoid: [CI]\n  extra: ignored\n- term: trim\n- term: gate session\n  def: again\n- term: ''\n  def: x\n";
-        let g = parse(body).unwrap();
-        assert_eq!(g.entries.iter().map(|e| e.term.as_str()).collect::<Vec<_>>(), ["gate session"]);
-        assert_eq!(g.entries[0].aliases, ["the gate"]);
-        assert_eq!(g.errors.len(), 3, "{:?}", g.errors);
-        assert!(g.errors[0].starts_with("entry 2:") && g.errors[0].contains("def"), "{:?}", g.errors);
-        assert!(g.errors[1].contains("defined twice"));
-        assert!(g.errors[2].contains("term is empty"));
-        assert!(parse("term: not a list").is_err(), "a body that is not a list is the fence's error");
-        let long = format!("- term: {}\n  def: x\n- term: y\n  def: {}\n", "t".repeat(61), "d".repeat(601));
-        let g = parse(&long).unwrap();
-        assert!(g.entries.is_empty() && g.errors.len() == 2, "{:?}", g.errors);
-    }
-
-    #[test]
-    fn the_short_form_is_the_first_sentence_cut_to_its_limit() {
-        assert_eq!(short("The one session. It also cuts releases."), "The one session.");
-        assert_eq!(short("No stop at v1.2 here"), "No stop at v1.2 here");
-        let long = format!("{} end.", "word ".repeat(60));
-        let s = short(&long);
-        assert_eq!(s.chars().count(), super::SHORT_CHARS);
-        assert!(s.ends_with('\u{2026}'));
-    }
-
-    #[test]
-    fn all_caps_and_code_like_terms_match_only_as_written() {
-        assert!(exact_case("CI") && exact_case("drive.read") && exact_case("just_build"));
-        assert!(!exact_case("gate session") && !exact_case("Chats page"));
-    }
+    use super::mark;
 
     const FENCE: &str = "```glossary\n- term: gate session\n  aliases: [the gate]\n  def: The session that runs the full build. It also releases.\n- term: CI\n  def: Not used here.\n```\n";
 

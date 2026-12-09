@@ -2425,6 +2425,77 @@ fn two_machines_drive_search() {
     assert_eq!(own["hits"][0]["project"], "local/drive/shared", "the remote names itself local: {own}");
 }
 
+/// A glossary on each machine: the box's repo project defines `gate` and shadows its shared one; this machine's shared glossary
+/// defines `wombat`.
+fn glossary_machines() -> Machines {
+    let machines = Machines::new();
+    drive_doc(&machines.local, "shared/glossary.md", "```glossary\n- term: wombat\n  def: A local animal.\n- term: broken\n```\n");
+    drive_doc(&machines.remote, "shared/glossary.md", "```glossary\n- term: gate\n  def: The shared gate.\n```\n");
+    drive_doc(&machines.remote, "hay-kot/ktrlr/glossary.md", "```glossary\n- term: gate session\n  aliases: [gate]\n  def: The one session that runs the full build. It also releases.\n```\n");
+    drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "# Plan\nThe gate session runs after a push.\n");
+    machines.link(json!({}));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // Each daemon builds its index in the background after it starts.
+    while machines.local.json(&["glossary", "list"])["terms"].as_array().unwrap().len() < 3 {
+        assert!(Instant::now() < deadline, "the indexes were not built");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    machines
+}
+
+#[test]
+fn two_machines_glossary_list() {
+    let machines = glossary_machines();
+    let local = &machines.local;
+    let all = local.json(&["glossary", "list"]);
+    let rows: Vec<(&str, &str, &str)> = all["terms"].as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap(), t["machine"].as_str().unwrap(), t["layer"].as_str().unwrap())).collect();
+    assert_eq!(
+        rows,
+        [("local/drive/shared/term/wombat", "local", "shared"), ("box/drive/hay-kot/ktrlr/term/gate-session", REMOTE, "project"), ("box/drive/shared/term/gate", REMOTE, "shared")],
+        "{all}"
+    );
+    assert_eq!(all["errors"][0]["project"], "local/drive/shared", "{all}");
+    assert_eq!(all["machines"].as_array().unwrap().len(), 2, "{all}");
+
+    let scoped = local.json(&["glossary", "list", "--project", "box/drive/hay-kot/ktrlr"]);
+    let terms: Vec<&str> = scoped["terms"].as_array().unwrap().iter().map(|t| t["project"].as_str().unwrap()).collect();
+    assert_eq!(terms, ["box/drive/hay-kot/ktrlr", "box/drive/shared"], "the project, then the box's shared terms: {scoped}");
+    let only_here = local.json(&["glossary", "list", "--machine", "local"]);
+    assert_eq!(only_here["terms"].as_array().unwrap().len(), 1, "{only_here}");
+    assert_eq!(local.run(&["glossary", "list", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_glossary_define() {
+    let machines = glossary_machines();
+    let local = &machines.local;
+    let defined = local.json(&["glossary", "define", "gate", "--project", "box/drive/hay-kot/ktrlr"]);
+    let entries = defined["definitions"][0]["entries"].as_array().unwrap();
+    let found: Vec<(&str, &str)> = entries.iter().map(|e| (e["id"].as_str().unwrap(), e["layer"].as_str().unwrap())).collect();
+    assert_eq!(found, [("box/drive/hay-kot/ktrlr/term/gate-session", "project"), ("box/drive/shared/term/gate", "shared")], "the alias matches and the project wins: {defined}");
+    assert_eq!(entries[0]["def"], "The one session that runs the full build. It also releases.", "{defined}");
+
+    let shared = local.json(&["glossary", "define", "gate", "--machine", REMOTE]);
+    assert_eq!(shared["definitions"][0]["entries"][0]["id"], "box/drive/shared/term/gate", "without a project the machine's shared terms answer: {shared}");
+    let here = local.json(&["glossary", "define", "gate"]);
+    assert!(here["definitions"][0]["entries"].as_array().unwrap().is_empty(), "this machine has no gate: {here}");
+}
+
+#[test]
+fn two_machines_glossary_match() {
+    let machines = glossary_machines();
+    let local = &machines.local;
+    let doc = local.json(&["glossary", "match", "--project", "box/drive/hay-kot/ktrlr", "--doc", "plans/drive.md"]);
+    let terms: Vec<(&str, &str)> = doc["terms"].as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap(), t["found"].as_str().unwrap())).collect();
+    assert_eq!(terms, [("box/drive/hay-kot/ktrlr/term/gate-session", "gate session")], "the box reads its own document: {doc}");
+    assert_eq!(doc["terms"][0]["short"], "The one session that runs the full build.", "{doc}");
+
+    let text = local.json(&["glossary", "match", "--text", "A wombat and a gate.", "--machine", REMOTE]);
+    assert_eq!(text["terms"][0]["id"], "box/drive/shared/term/gate", "{text}");
+    let here = local.json(&["glossary", "match", "--text", "A wombat and a gate."]);
+    assert_eq!(here["terms"][0]["id"], "local/drive/shared/term/wombat", "{here}");
+}
+
 #[test]
 fn two_machines_drive_resolve() {
     let machines = Machines::new();

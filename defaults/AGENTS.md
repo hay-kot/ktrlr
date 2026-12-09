@@ -1202,6 +1202,20 @@ The main ones:
   ```
   ````
 
+  A project-wide glossary is the same fences in a Drive project's
+  `glossary.md` or any Markdown file under its `glossary/` folder; the
+  machine's `shared/glossary.md` (and `shared/glossary/`) holds terms every
+  project of that machine sees. The narrowest definition wins: a document's own
+  fence, then the project's files, then shared. Edit the files to change a term;
+  each daemon indexes its own machine's. Agents look terms up with
+  `ktrl glossary list [--project P] [--source path]` (every machine's projects
+  without `--project`), `ktrl glossary define <term>... --project P [--doc path]`
+  (whole entries, at most 20) and `ktrl glossary match --project P --doc path`
+  or `--text "..."` (the terms a text uses, with short definitions, within
+  `--budget` characters, 1500 by default). Call `match` before you act on a plan
+  that uses a project's words. A term defined twice in one layer has
+  `definitions` above 1: the first by path counts until someone fixes the files.
+
   A right click on a row of the Files tree or the Recent list, or on the Files
   heading (the project folder), opens that item's menu, and so does the "..."
   at the row's end; the reader's top bar has the same menu as More actions

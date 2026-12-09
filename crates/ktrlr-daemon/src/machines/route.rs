@@ -117,6 +117,9 @@ const READS: &[&str] = &[
     "drive.file",
     "drive.search",
     "drive.resolve",
+    "glossary.list",
+    "glossary.define",
+    "glossary.match",
     "file.read",
     "file.bytes",
     "file.list",
@@ -205,7 +208,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
             super::plugin_route::route(inner, caller, method, params)
         }
         _ if method.starts_with("workspace.") || method.starts_with("schedule.") => super::workspace_route::route(inner, caller, method, params),
-        _ if method.starts_with("drive.") => super::drive_route::route(inner, caller, method, params),
+        _ if method.starts_with("drive.") || method.starts_with("glossary.") => super::drive_route::route(inner, caller, method, params),
         _ => Routed::Here(params),
     }
 }

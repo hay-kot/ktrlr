@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 
 pub mod glob;
+pub mod glossary;
 mod paths;
 pub use paths::Paths;
 

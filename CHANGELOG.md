@@ -7,6 +7,7 @@
 #### Features
 
 - A `glossary` fence defines words that one Markdown body uses in a specific sense. It works in Drive documents, review summaries, task descriptions and comments, and inbox items, and draws as a definition list. In a task, review or inbox body, the first use of each term in each section gets a quiet underline that shows the term's definition on hover.
+- [CLI only] A Drive project can keep a glossary: `glossary` fences in its `glossary.md` or under its `glossary/` folder, plus the machine's `shared/glossary.md` for terms every project sees. Agents look terms up with `ktrl glossary list`, `ktrl glossary define` and `ktrl glossary match`, which find the terms a plan or text uses. These work across every linked machine.
 
 ## [0.1.191] - 2026-12-09
 

@@ -222,6 +222,8 @@ const CHILD_TABLES: &[(&str, &str)] = &[
 
 const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
+    ("terms", "the glossary terms of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; terms name their machine at the op"),
+    ("term_errors", "why entries of the daemon's own Drive glossaries were left out (drive-index.db): derived like terms; errors name their machine at the op"),
     ("meta", "the schema and root of that same index file"),
     (
         "workflow_scopes",

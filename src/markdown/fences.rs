@@ -182,7 +182,7 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
         Kind::Calls => serde_yaml::from_str::<Call>(body).map(Fence::Calls),
         Kind::Forge => serde_yaml::from_str::<Forge>(body).map(Fence::Forge),
         Kind::Glossary => {
-            return Some(super::glossary::parse(body).map(Fence::Glossary).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));
+            return Some(ktrlr_proto::glossary::parse(body).map(Fence::Glossary).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));
         }
         Kind::Chart => {
             return Some(super::chart::parse(body).map(Fence::Chart).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));

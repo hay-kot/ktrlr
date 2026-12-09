@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use super::glossary;
 use super::{DriveError, EntryKind, MAX_READ_BYTES, PERSONAL, Root, SHARED, WORKSPACES, file_stem, html_title, kind_of, split_front_matter, title_of, visible_dirs, walk};
 
 /// Bumped when a table changes. `Index::open` refuses a file with another version, and the caller deletes it.
-const SCHEMA: &str = "1";
+const SCHEMA: &str = "2";
 
 /// Marks around a match in a snippet. Control characters cannot occur in a document's text by accident.
 const MATCH_OPEN: char = '\u{1}';
@@ -85,7 +86,19 @@ impl Index {
                      size INTEGER NOT NULL,
                      UNIQUE (project, path)
                  );
-                 CREATE VIRTUAL TABLE docs USING fts5(project UNINDEXED, path UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');",
+                 CREATE VIRTUAL TABLE docs USING fts5(project UNINDEXED, path UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');
+                 CREATE TABLE terms (
+                     file INTEGER NOT NULL,
+                     project TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     line INTEGER NOT NULL,
+                     source INTEGER NOT NULL,
+                     entry TEXT NOT NULL
+                 );
+                 CREATE INDEX terms_by_file ON terms (file);
+                 CREATE INDEX terms_by_project ON terms (project, source);
+                 CREATE TABLE term_errors (file INTEGER NOT NULL, project TEXT NOT NULL, path TEXT NOT NULL, source INTEGER NOT NULL, error TEXT NOT NULL);
+                 CREATE INDEX term_errors_by_file ON term_errors (file);",
             )?;
         }
         let version = meta(&conn, "schema")?;
@@ -106,6 +119,8 @@ impl Index {
             let dropped = tx.query_row("SELECT count(*) FROM files", [], |row| row.get::<_, u32>(0))?;
             tx.execute("DELETE FROM docs", [])?;
             tx.execute("DELETE FROM files", [])?;
+            tx.execute("DELETE FROM terms", [])?;
+            tx.execute("DELETE FROM term_errors", [])?;
             set_meta(&tx, "root", &root_text)?;
             tx.commit()?;
             total.removed += dropped;
@@ -158,6 +173,61 @@ impl Index {
             hits.push(Hit { project, path, kind, title: Some(title), snippet, ranges, modified });
         }
         Ok(hits)
+    }
+
+    /// The terms of `projects`' glossary files, and of `doc`'s own fences when it names a document (`project`, `path`).
+    /// In file order: by project as given, then path, then line.
+    pub fn terms(&self, projects: &[&str], doc: Option<(&str, &str)>) -> Result<Vec<glossary::Term>, DriveError> {
+        let mut statement =
+            self.conn.prepare("SELECT project, path, line, source, entry FROM terms WHERE (source = 1 AND project = ?1) OR (source = 0 AND project = ?2 AND path = ?3) ORDER BY path, line, rowid")?;
+        let (doc_project, doc_path) = doc.unzip();
+        let mut terms = Vec::new();
+        let mut asked: Vec<Option<&str>> = projects.iter().map(|p| Some(*p)).collect();
+        if asked.is_empty() {
+            asked.push(None);
+        }
+        for project in asked {
+            let rows = statement.query_map(params![project, doc_project, doc_path], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, bool>(3)?, row.get::<_, String>(4)?))
+            })?;
+            for row in rows {
+                let (project, path, line, source, entry) = row?;
+                let Ok(entry) = serde_json::from_str(&entry) else { continue };
+                let term = glossary::Term { project, path, line: line as u32, source, entry };
+                if !terms.contains(&term) {
+                    terms.push(term);
+                }
+            }
+        }
+        Ok(terms)
+    }
+
+    /// Every project that has a glossary file.
+    pub fn glossary_projects(&self) -> Result<Vec<String>, DriveError> {
+        let mut statement = self.conn.prepare("SELECT DISTINCT project FROM terms WHERE source = 1 UNION SELECT DISTINCT project FROM term_errors WHERE source = 1 ORDER BY 1")?;
+        Ok(statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+    }
+
+    /// Why entries of `projects`' glossary files, and of `doc`'s fences, were left out.
+    pub fn term_errors(&self, projects: &[&str], doc: Option<(&str, &str)>) -> Result<Vec<glossary::TermError>, DriveError> {
+        let mut statement =
+            self.conn.prepare("SELECT project, path, error FROM term_errors WHERE (source = 1 AND project = ?1) OR (source = 0 AND project = ?2 AND path = ?3) ORDER BY path, rowid")?;
+        let (doc_project, doc_path) = doc.unzip();
+        let mut errors = Vec::new();
+        let mut asked: Vec<Option<&str>> = projects.iter().map(|p| Some(*p)).collect();
+        if asked.is_empty() {
+            asked.push(None);
+        }
+        for project in asked {
+            let rows = statement.query_map(params![project, doc_project, doc_path], |row| Ok(glossary::TermError { project: row.get(0)?, path: row.get(1)?, error: row.get(2)? }))?;
+            for row in rows {
+                let error = row?;
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
+        Ok(errors)
     }
 }
 
@@ -274,7 +344,7 @@ fn sync_candidates(tx: &Transaction, project: &str, found: Vec<Candidate>) -> Re
         let document = std::fs::read(&candidate.full).ok().filter(|bytes| bytes.len() as u64 <= MAX_READ_BYTES).and_then(|bytes| String::from_utf8(bytes).ok()).map(|text| document(&candidate, &text));
         let id = match previous {
             Some((id, ..)) => {
-                tx.execute("DELETE FROM docs WHERE rowid = ?1", [id])?;
+                drop_file(tx, id)?;
                 tx.execute("UPDATE files SET modified = ?2, size = ?3 WHERE id = ?1", params![id, candidate.modified, candidate.size as i64])?;
                 id
             }
@@ -284,17 +354,48 @@ fn sync_candidates(tx: &Transaction, project: &str, found: Vec<Candidate>) -> Re
             }
         };
         if let Some((title, body)) = document {
+            if candidate.kind == EntryKind::Markdown {
+                index_terms(tx, id, project, &candidate.path, &body)?;
+            }
             tx.execute("INSERT INTO docs (rowid, project, path, title, body) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, project, candidate.path, title, body])?;
         }
         synced.indexed += 1;
     }
     let gone: BTreeSet<i64> = known.into_values().map(|(id, ..)| id).collect();
     for id in &gone {
-        tx.execute("DELETE FROM docs WHERE rowid = ?1", [id])?;
+        drop_file(tx, *id)?;
         tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
     }
     synced.removed = gone.len() as u32;
     Ok(synced)
+}
+
+/// Drops what the index read from one file, so it can read it again.
+fn drop_file(tx: &Transaction, id: i64) -> Result<(), DriveError> {
+    tx.execute("DELETE FROM docs WHERE rowid = ?1", [id])?;
+    tx.execute("DELETE FROM terms WHERE file = ?1", [id])?;
+    tx.execute("DELETE FROM term_errors WHERE file = ?1", [id])?;
+    Ok(())
+}
+
+/// The glossary fences of a Markdown body. A glossary file's terms are its project's; any other
+/// document's are its own, and only a call that names it sees them.
+fn index_terms(tx: &Transaction, id: i64, project: &str, path: &str, body: &str) -> Result<(), DriveError> {
+    let source = glossary::is_source(path);
+    for fence in ktrlr_proto::glossary::fences(body) {
+        let parsed = match ktrlr_proto::glossary::parse(&fence.body) {
+            Ok(parsed) => parsed,
+            Err(error) => ktrlr_proto::glossary::Glossary { entries: Vec::new(), errors: vec![error] },
+        };
+        for entry in parsed.entries {
+            let entry = serde_json::to_string(&entry).map_err(|e| DriveError::Invalid(e.to_string()))?;
+            tx.execute("INSERT INTO terms (file, project, path, line, source, entry) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![id, project, path, fence.line as i64, source, entry])?;
+        }
+        for error in parsed.errors {
+            tx.execute("INSERT INTO term_errors (file, project, path, source, error) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, project, path, source, format!("line {}: {error}", fence.line)])?;
+        }
+    }
+    Ok(())
 }
 
 /// The title and the searchable body of a document, as `Root::read` titles it.

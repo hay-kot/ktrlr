@@ -13015,6 +13015,703 @@
       "toolset": "drive"
     },
     {
+      "effect": "read",
+      "guidance": "Look up up to 20 terms or aliases, case aside, in a project's scope: the document's own fence terms (with doc), then the project's glossary files, then its machine's shared ones. Each name gets every entry that defines it, narrowest first, with the whole def, aliases, words to avoid, code names and related terms. The first entry counts; a later one is shadowed or, with the same layer, a conflict. A name nothing defines gets no entries. Without project only the machine's shared terms answer.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "doc": {
+            "description": "A document of `project` whose own fence terms come first.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose shared terms answer when there is no project: local, or a machine's name from machine.list.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "The Drive project whose scope answers: its glossary files, then its machine's shared ones. The call runs on its machine. Default: the shared terms of `machine`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terms": {
+            "description": "The terms or aliases to define, case aside. At most 20.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "terms"
+        ],
+        "title": "GlossaryDefineIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "glossary.define",
+      "output_schema": {
+        "$defs": {
+          "GlossaryDefinition": {
+            "properties": {
+              "entries": {
+                "description": "Every entry that defines it by its term or an alias, narrowest layer first: the first one counts. Empty when nothing defines it.",
+                "items": {
+                  "$ref": "#/$defs/GlossaryTerm"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "The name as asked.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "entries"
+            ],
+            "type": "object"
+          },
+          "GlossaryTerm": {
+            "properties": {
+              "aliases": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "avoid": {
+                "description": "Words not to use for it. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "code": {
+                "description": "Commands, identifiers and paths that name it in code. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "def": {
+                "description": "The whole definition. glossary.define only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "definitions": {
+                "description": "How many entries of its layer define the same term. More than 1 is a conflict to settle in the files: the first by path counts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "found": {
+                "description": "The words as the text writes them, at their first use. glossary.match only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<machine>/drive/<project>/term/<slug>`; a document's own term adds its path: `<machine>/drive/<project>/<path>#term/<slug>`.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/TermLayer"
+              },
+              "line": {
+                "description": "The line its `glossary` fence opens on.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "path": {
+                "description": "The defining file, relative to the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project id of the file that defines it, `<machine>/drive/<project>`. Pass it with `path` to drive.read.",
+                "type": "string"
+              },
+              "see": {
+                "description": "Related terms. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "short": {
+                "description": "The definition's first sentence, at most 160 characters.",
+                "type": "string"
+              },
+              "term": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "project",
+              "path",
+              "line",
+              "layer",
+              "term",
+              "short",
+              "definitions"
+            ],
+            "type": "object"
+          },
+          "TermLayer": {
+            "description": "Where a term counts, narrowest first: a narrower layer's definition wins.",
+            "oneOf": [
+              {
+                "const": "doc",
+                "description": "A `glossary` fence in one document: only that document sees it.",
+                "type": "string"
+              },
+              {
+                "const": "project",
+                "description": "The project's `glossary.md` or a Markdown file under its `glossary/` folder.",
+                "type": "string"
+              },
+              {
+                "const": "shared",
+                "description": "The machine's `shared/glossary.md` and `shared/glossary/`: every project of that machine sees it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "definitions": {
+            "description": "One per name asked, in the order asked.",
+            "items": {
+              "$ref": "#/$defs/GlossaryDefinition"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "definitions"
+        ],
+        "title": "GlossaryDefineOut",
+        "type": "object"
+      },
+      "summary": "Give the full definitions of named glossary terms",
+      "toolset": "glossary"
+    },
+    {
+      "effect": "read",
+      "guidance": "A glossary is Markdown in Drive: `glossary` fences of YAML entries (term, def, aliases, avoid, code, see) in a project's glossary.md or any Markdown file under its glossary/ folder. shared/glossary.md (and shared/glossary/) holds the terms every project of that machine sees. A fence in any other document defines terms for that document alone. Edit the files to change a term: there is no op that writes one, and the daemon reindexes a file when it changes. With project the list holds that project's terms and its machine's shared ones, narrowest layer first, and runs on the project's machine. Without project it lists each project's own terms on every machine; --machine limits that to one. source narrows it to one file of the project; a document that is not a glossary file lists its own fence terms. Each term has its short definition, layer and file. definitions above 1 means the layer defines the term more than once: the first by path counts until someone settles it. errors lists entries the files hold that break a rule (no term or def, term over 60 characters, def over 600, a term twice in one fence).",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "description": "Terms per machine. Default 200, at most 1000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Only this machine: local, or a machine's name from machine.list. Ignored with project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "A Drive project id from drive.projects: its terms and its machine's shared terms, narrowest first, on that project's machine. Default: the terms of every project of every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Only the terms of this file of `project`: a glossary file, or any document for its own fence terms.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "GlossaryListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "glossary.list",
+      "output_schema": {
+        "$defs": {
+          "GlossaryError": {
+            "properties": {
+              "error": {
+                "description": "The fence's line and the entry that was left out, and why.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "project",
+              "path",
+              "error"
+            ],
+            "type": "object"
+          },
+          "GlossaryTerm": {
+            "properties": {
+              "aliases": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "avoid": {
+                "description": "Words not to use for it. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "code": {
+                "description": "Commands, identifiers and paths that name it in code. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "def": {
+                "description": "The whole definition. glossary.define only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "definitions": {
+                "description": "How many entries of its layer define the same term. More than 1 is a conflict to settle in the files: the first by path counts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "found": {
+                "description": "The words as the text writes them, at their first use. glossary.match only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<machine>/drive/<project>/term/<slug>`; a document's own term adds its path: `<machine>/drive/<project>/<path>#term/<slug>`.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/TermLayer"
+              },
+              "line": {
+                "description": "The line its `glossary` fence opens on.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "path": {
+                "description": "The defining file, relative to the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project id of the file that defines it, `<machine>/drive/<project>`. Pass it with `path` to drive.read.",
+                "type": "string"
+              },
+              "see": {
+                "description": "Related terms. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "short": {
+                "description": "The definition's first sentence, at most 160 characters.",
+                "type": "string"
+              },
+              "term": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "project",
+              "path",
+              "line",
+              "layer",
+              "term",
+              "short",
+              "definitions"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "TermLayer": {
+            "description": "Where a term counts, narrowest first: a narrower layer's definition wins.",
+            "oneOf": [
+              {
+                "const": "doc",
+                "description": "A `glossary` fence in one document: only that document sees it.",
+                "type": "string"
+              },
+              {
+                "const": "project",
+                "description": "The project's `glossary.md` or a Markdown file under its `glossary/` folder.",
+                "type": "string"
+              },
+              {
+                "const": "shared",
+                "description": "The machine's `shared/glossary.md` and `shared/glossary/`: every project of that machine sees it.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "errors": {
+            "description": "Entries the files hold but the index left out, and why.",
+            "items": {
+              "$ref": "#/$defs/GlossaryError"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked. Empty for a list of one project.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "terms": {
+            "description": "By machine (this daemon first), then narrowest layer first, then file and line.",
+            "items": {
+              "$ref": "#/$defs/GlossaryTerm"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "True when the limit left terms out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "terms"
+        ],
+        "title": "GlossaryListOut",
+        "type": "object"
+      },
+      "summary": "List the terms a Drive project's glossary defines",
+      "toolset": "glossary"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the terms of a project's scope that appear in the text, or in a Drive document with doc, with their short definitions: call it before you act on a plan or doc that uses the project's words. A term matches as a whole word by its name or an alias. It matches in any case, except an all-caps or code-like name (with `_`, `.`, `/` or `:`), which matches only as written. Code spans and fenced code never match. Terms come in the order the text first uses them, until their names and short definitions fill budget characters; truncated says the budget cut the list. Get the whole definition, words to avoid and code names with glossary.define.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "budget": {
+            "description": "Characters of term names and short definitions to answer with. Default 1500, at most 20000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "doc": {
+            "description": "A document of `project` to find terms in, read on its machine; its own fence terms count too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose shared terms count when there is no project: local, or a machine's name from machine.list.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "The Drive project whose terms count, with its machine's shared ones. The call runs on its machine. Default: the shared terms of `machine`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Text to find terms in. Give this or doc.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "GlossaryMatchIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "glossary.match",
+      "output_schema": {
+        "$defs": {
+          "GlossaryTerm": {
+            "properties": {
+              "aliases": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "avoid": {
+                "description": "Words not to use for it. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "code": {
+                "description": "Commands, identifiers and paths that name it in code. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "def": {
+                "description": "The whole definition. glossary.define only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "definitions": {
+                "description": "How many entries of its layer define the same term. More than 1 is a conflict to settle in the files: the first by path counts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "found": {
+                "description": "The words as the text writes them, at their first use. glossary.match only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<machine>/drive/<project>/term/<slug>`; a document's own term adds its path: `<machine>/drive/<project>/<path>#term/<slug>`.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/TermLayer"
+              },
+              "line": {
+                "description": "The line its `glossary` fence opens on.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "path": {
+                "description": "The defining file, relative to the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project id of the file that defines it, `<machine>/drive/<project>`. Pass it with `path` to drive.read.",
+                "type": "string"
+              },
+              "see": {
+                "description": "Related terms. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "short": {
+                "description": "The definition's first sentence, at most 160 characters.",
+                "type": "string"
+              },
+              "term": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "project",
+              "path",
+              "line",
+              "layer",
+              "term",
+              "short",
+              "definitions"
+            ],
+            "type": "object"
+          },
+          "TermLayer": {
+            "description": "Where a term counts, narrowest first: a narrower layer's definition wins.",
+            "oneOf": [
+              {
+                "const": "doc",
+                "description": "A `glossary` fence in one document: only that document sees it.",
+                "type": "string"
+              },
+              {
+                "const": "project",
+                "description": "The project's `glossary.md` or a Markdown file under its `glossary/` folder.",
+                "type": "string"
+              },
+              {
+                "const": "shared",
+                "description": "The machine's `shared/glossary.md` and `shared/glossary/`: every project of that machine sees it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "terms": {
+            "description": "The terms the text uses, in the order of their first use, each the entry that counts in the scope.",
+            "items": {
+              "$ref": "#/$defs/GlossaryTerm"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "True when the budget left terms out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "terms"
+        ],
+        "title": "GlossaryMatchOut",
+        "type": "object"
+      },
+      "summary": "Find the glossary terms a text or document uses",
+      "toolset": "glossary"
+    },
+    {
       "effect": "write",
       "guidance": "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and other producers can post into it. Answers the id.",
       "input_schema": {

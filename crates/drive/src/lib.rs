@@ -26,7 +26,7 @@ pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 /// How much of a file a listing reads to find its title.
 const TITLE_PEEK_BYTES: u64 = 64 * 1024;
 
-const SHARED: &str = "shared";
+pub const SHARED: &str = "shared";
 pub const PERSONAL: &str = "personal";
 const WORKSPACES: &str = "workspaces";
 
@@ -643,6 +643,7 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
     (None, text)
 }
 
+pub mod glossary;
 mod index;
 mod link;
 pub mod picture;

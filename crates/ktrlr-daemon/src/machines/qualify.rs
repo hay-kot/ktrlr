@@ -266,6 +266,25 @@ pub(crate) fn drive_hit(machine: &str, row: &mut Value) {
     }
 }
 
+/// A term or error row of `glossary.*`: its id, project and machine.
+pub(crate) fn glossary_row(machine: &str, row: &mut Value) {
+    drive_project_id(machine, row, "id");
+    drive_hit(machine, row);
+}
+
+fn glossary_reply(machine: &str, reply: &mut Value) {
+    for key in ["terms", "errors"] {
+        for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            glossary_row(machine, row);
+        }
+    }
+    for definition in reply.get_mut("definitions").and_then(Value::as_array_mut).into_iter().flatten() {
+        for row in definition.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
+            glossary_row(machine, row);
+        }
+    }
+}
+
 /// A schedule row: its workspace id and machine, as a workspace row has them, and the chat and run of its last fire.
 pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
     if let Some(Value::String(id)) = row.get_mut("workspace") {
@@ -606,6 +625,9 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.send_comments",
     "drive.show",
     "drive.uncomment",
+    "glossary.define",
+    "glossary.list",
+    "glossary.match",
     "machine.add",
     "machine.update",
     "notification.list",
@@ -735,6 +757,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         schedule_reply(machine, method, reply);
     } else if method.starts_with("drive.") {
         drive_reply(machine, method, reply);
+    } else if method.starts_with("glossary.") {
+        glossary_reply(machine, reply);
     } else if matches!(method, "tag.edit" | "tag.set") {
         qualify_field(machine, reply, "id");
     } else if method.starts_with("notification.") {
