@@ -93,12 +93,17 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         context: None,
         input: None,
         slot: label(AGENT_SLOT_LABEL).cloned(),
+        conversation: false,
     }
 }
 
 pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let terminals = if session.state == SessionState::Active {
-        let with_context = |t: &Terminal| SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), ..session_terminal(t) };
+        let with_context = |t: &Terminal| {
+            let row = session_terminal(t);
+            let conversation = row.role == Role::Agent && crate::conversation::terminal_has_view(&row.name);
+            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, ..row }
+        };
         state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(with_context).collect()).unwrap_or_default()
     } else {
         Vec::new()

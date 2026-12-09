@@ -11910,15 +11910,10 @@ fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<crate:
     rest
 }
 
-/// Whether the session's agent has a structured mode, as the daemon decides it (`conversation.show` answers an empty agent otherwise):
-/// claude and pi, and codex in a code session.
 /// Why a session's agent cannot move to the conversation view, naming the session and its agent; None when it can.
-/// The daemon's own answer wins: a conversation it showed names its agent. Before that, the agent terminal's name is the
-/// agent's program, the same word the daemon picks its adapter by; a workspace chat's record names no agent at all.
-/// `terminal` names an agent opened beside the session's own (None for the main agent); its terminal name starts with
-/// its program's (`claude-2`).
+/// The daemon decides: a conversation it showed names its agent, and each agent terminal row says whether its
+/// program has the view. `terminal` names an agent opened beside the session's own (None for the main agent).
 fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String> {
-    const SUPPORTED: &str = "The conversation view supports Claude Code, Codex and Pi.";
     if crate::daemon::with_conversation(session, terminal, |c| c.is_some_and(|c| c.view["agent"].as_str().is_some_and(|a| !a.is_empty()))) {
         return None;
     }
@@ -11930,13 +11925,11 @@ fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String>
             None => main_agent_row(terminals),
             Some(n) => terminals.iter().find(|t| t["role"] == "agent" && t["name"] == n),
         };
-        let agent = agent.and_then(|t| t["name"].as_str());
-        let agent = agent.map(program_of_terminal_name);
-        let Some(agent) = agent.map(str::to_lowercase) else { return Some(format!("{name} has no agent running to show as a conversation. Start it first.")) };
-        match agent.as_str() {
-            "claude" | "codex" | "pi" => None,
-            _ => Some(format!("{name} runs {agent}. {SUPPORTED}")),
+        let Some(program) = agent.and_then(|t| t["name"].as_str()) else { return Some(format!("{name} has no agent running to show as a conversation. Start it first.")) };
+        if agent.is_some_and(|t| t["conversation"] == true) {
+            return None;
         }
+        Some(format!("{name} runs {program}, which has no conversation view."))
     })
 }
 
@@ -11950,15 +11943,6 @@ fn extra_conversations<'a>(panes: impl IntoIterator<Item = &'a Node>) -> Vec<(St
             _ => None,
         })
         .collect()
-}
-
-/// The program an agent terminal's name stands for: an agent opened beside another takes its name with a number
-/// (`claude-2`).
-fn program_of_terminal_name(name: &str) -> &str {
-    match name.rsplit_once('-') {
-        Some((program, n)) if !program.is_empty() && n.parse::<u32>().is_ok() => program,
-        _ => name,
-    }
 }
 
 /// The agent terminal at `address` in `session`: Some(None) for the session's main agent, Some(Some(name)) for an
@@ -15260,7 +15244,7 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let session = |id: &str, machine: &str, kind: &str, agent: &str, status: &str| json!({
             "id": id, "machine": machine, "name": format!("name {id}"), "kind": kind, "state": "active", "path": "/ws",
-            "terminals": [{"name": "claude", "role": "agent", "address": agent, "status": status}, {"name": "sh", "role": "shell", "address": format!("{agent}-sh"), "status": null}]});
+            "terminals": [{"name": "claude", "role": "agent", "address": agent, "status": status, "conversation": true}, {"name": "sh", "role": "shell", "address": format!("{agent}-sh"), "status": null}]});
         crate::daemon::set_sessions_for_test(vec![session("s-chat", "local", "chat", "t4r", "done"), session("s-code", "local", "code", "t5c", "done")]);
         crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [session("box/s-9", "box", "chat", "box/t7", "working")], "workspaces": [], "runs": []}));
         let published = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
@@ -15606,7 +15590,7 @@ mod tests {
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let chat = |id: &str, state: &str, agent: &str| json!({"id": id, "name": format!("chat {id}"), "kind": "chat", "workspace": "orc", "state": state, "path": "/ws/orc", "machine": "local",
-            "terminals": [{"name": "claude", "role": "agent", "address": agent}]});
+            "terminals": [{"name": "claude", "role": "agent", "address": agent, "conversation": true}]});
         crate::daemon::set_sessions_for_test(vec![chat("s-a", "active", "ta"), chat("s-b", "active", "tb")]);
         let fake = FakeCalls::new();
         view.update(cx, |this, _| {
@@ -15692,7 +15676,7 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let both = || vec![
             json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "owned": true,
-                "terminals": [{"name": "claude", "role": "agent", "address": "t1"}]}),
+                "terminals": [{"name": "claude", "role": "agent", "address": "t1", "conversation": true}]}),
             json!({"id": "s-2", "name": "other", "state": "active", "path": "/r/o", "repo": "a/app", "owned": false, "terminals": []}),
         ];
         crate::daemon::set_sessions_for_test(both());
@@ -21576,7 +21560,7 @@ export default class Probe extends View { render() { return div().child("probe")
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({
             "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws",
-            "terminals": [{"name": "claude", "role": "agent", "address": "t1"}],
+            "terminals": [{"name": "claude", "role": "agent", "address": "t1", "conversation": true}],
         })]);
         let fake = FakeCalls::new();
         let content = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
@@ -21635,7 +21619,7 @@ export default class Probe extends View { render() { return div().child("probe")
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
         fake.calls.lock().unwrap().clear();
         let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
-        assert_eq!(reply["error"], "app runs aider. The conversation view supports Claude Code, Codex and Pi.", "{reply}");
+        assert_eq!(reply["error"], "app runs aider, which has no conversation view.", "{reply}");
         assert!(fake.calls.lock().unwrap().is_empty());
         view.update(cx, |this, cx| this.publish_model(cx));
         let panes = crate::mods::panes_for_test();
@@ -21645,7 +21629,7 @@ export default class Probe extends View { render() { return div().child("probe")
         // An agent opened beside the main one switches its own pane and names its terminal; closing that pane ends it.
         crate::daemon::set_sessions_for_test(vec![json!({
             "id": "s-2", "name": "two", "kind": "code", "state": "active", "path": "/ws",
-            "terminals": [{"name": "claude", "role": "agent", "address": "t3", "slot": "main"}, {"name": "claude-2", "role": "agent", "address": "t2", "slot": "extra"}],
+            "terminals": [{"name": "claude", "role": "agent", "address": "t3", "slot": "main", "conversation": true}, {"name": "claude-2", "role": "agent", "address": "t2", "slot": "extra", "conversation": true}],
         })]);
         view.update(cx, |this, _| this.model.add_space("s-2", "two", "/ws", crate::model::Tab::new("tc", "b", "pb", "t2")));
         view.update(cx, |this, cx| this.publish_model(cx));
@@ -21666,7 +21650,7 @@ export default class Probe extends View { render() { return div().child("probe")
         // t-bm89gif8: a chat's second agent offers the switch too, also one started before the slot label, and switches only itself.
         crate::daemon::set_sessions_for_test(vec![json!({
             "id": "c-1", "name": "notes", "kind": "chat", "state": "active", "path": "/ws",
-            "terminals": [{"name": "claude", "role": "agent", "address": "t4"}, {"name": "claude-2", "role": "agent", "address": "t5"}],
+            "terminals": [{"name": "claude", "role": "agent", "address": "t4", "conversation": true}, {"name": "claude-2", "role": "agent", "address": "t5", "conversation": true}],
         })]);
         view.update(cx, |this, _| this.model.add_space("c-1", "notes", "/ws", crate::model::Tab::new("td", "c", "pc", "t5")));
         view.update(cx, |this, cx| this.publish_model(cx));

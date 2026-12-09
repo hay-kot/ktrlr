@@ -19,7 +19,7 @@ const OUTPUT_LINES: usize = 3;
 /// saw and says it is not complete.
 pub(crate) fn read(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, lines: usize) -> Result<Option<SessionReadOut>, RpcError> {
     let Some(slot) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
-    let Some(agent) = Agent::of(&slot.session, &slot.command) else { return Ok(None) };
+    let Some(agent) = Agent::of(&slot.command) else { return Ok(None) };
     read_history(inner, &slot, agent);
     let state = inner.state();
     let conversation = state.conversations.by_key.get(&slot.key);

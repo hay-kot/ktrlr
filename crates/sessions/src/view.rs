@@ -91,6 +91,9 @@ pub struct SessionTerminal {
     /// None on a shell, and on an agent started before the label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
+    /// Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.
+    #[serde(default)]
+    pub conversation: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -151,7 +154,7 @@ mod tests {
     use crate::{State, Timestamp};
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
-        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None, input: None, slot: None }
+        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None, input: None, slot: None, conversation: false }
     }
 
     fn session() -> Session {

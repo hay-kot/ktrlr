@@ -120,13 +120,8 @@ impl Agent {
     }
 
     /// The adapter for a session's agent command, if it has one.
-    fn of(session: &Session, command: &str) -> Option<Agent> {
-        match (program(command).as_str(), session.kind) {
-            ("claude", _) => Some(Agent::Claude),
-            ("codex", _) => Some(Agent::Codex),
-            ("pi", _) => Some(Agent::Pi),
-            _ => None,
-        }
+    fn of(command: &str) -> Option<Agent> {
+        Self::named(&program(command))
     }
 
     /// The permission modes `conversation.mode` offers. pi has no permission system.
@@ -830,6 +825,16 @@ fn agent_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcErr
     }
 }
 
+/// Whether the agent terminal named `name` can show as a conversation. Its name is its
+/// program's (`agent_name`), with a number when it was opened beside another (`claude-2`).
+pub(crate) fn terminal_has_view(name: &str) -> bool {
+    let program = match name.rsplit_once('-') {
+        Some((program, n)) if !program.is_empty() && n.parse::<u32>().is_ok() => program,
+        _ => name,
+    };
+    Agent::named(&program.to_lowercase()).is_some()
+}
+
 fn program(command: &str) -> String {
     ::workspaces::command::program(command)
 }
@@ -1067,7 +1072,7 @@ impl OneShot {
 fn show(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<ConversationView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let command = agent_command(inner, &session).unwrap_or_default();
-    let agent = Agent::of(&session, &command);
+    let agent = Agent::of(&command);
     let slot = slot(inner, &session, terminal, command)?;
     if let Some(agent) = agent.filter(|_| AgentView::of(&slot.session.props) == AgentView::Conversation) {
         load(inner, &slot, agent)?;
@@ -1103,7 +1108,7 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
     let command = agent_command(inner, &session)?;
-    let Some(agent) = Agent::of(&session, &command) else {
+    let Some(agent) = Agent::of(&command) else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))).hint("claude and pi sessions and codex coding sessions have one so far"));
     };
     let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
@@ -1295,7 +1300,7 @@ pub(crate) fn carry_transcripts(inner: &Arc<Inner>, chats: &[Session], from: &Pa
     for chat in chats {
         let Some(id) = chat.agent_session_id.clone() else { continue };
         let command = agent_command(inner, chat)?;
-        if let Some(agent) = Agent::of(chat, &command) {
+        if let Some(agent) = Agent::of(&command) {
             held.push((agent, id));
         }
     }
@@ -1346,7 +1351,7 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
-    let agent = Agent::of(&session, &slot.command).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&slot.command))))?;
+    let agent = Agent::of(&slot.command).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&slot.command))))?;
     Ok((slot, agent))
 }
 
@@ -1463,7 +1468,7 @@ fn agent_in_view(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) ->
         return Ok(None);
     }
     let command = agent_command(inner, &session)?;
-    if Agent::of(&session, &command).is_none() {
+    if Agent::of(&command).is_none() {
         return Ok(None);
     }
     let slot = match slot(inner, &session, terminal, command) {
@@ -2054,6 +2059,16 @@ mod tests {
 
     fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {
         Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
+    }
+
+    #[test]
+    fn an_agent_terminal_has_a_conversation_view_by_its_program() {
+        assert!(terminal_has_view("claude"));
+        assert!(terminal_has_view("Claude-2"), "an extra agent's number and the name's case do not matter");
+        assert!(terminal_has_view("pi"));
+        assert!(terminal_has_view("codex"));
+        assert!(!terminal_has_view("aider"));
+        assert!(!terminal_has_view("claude-x"), "only a number marks an extra agent");
     }
 
     fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {

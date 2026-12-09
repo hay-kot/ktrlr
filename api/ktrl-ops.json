@@ -39627,6 +39627,11 @@
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
+              },
               "input": {
                 "anyOf": [
                   {
@@ -40413,6 +40418,11 @@
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
+              },
               "input": {
                 "anyOf": [
                   {
@@ -41065,6 +41075,11 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
               },
               "input": {
                 "anyOf": [
@@ -41844,6 +41859,11 @@
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
+              },
               "input": {
                 "anyOf": [
                   {
@@ -42573,6 +42593,11 @@
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
+              },
               "input": {
                 "anyOf": [
                   {
@@ -43130,6 +43155,11 @@
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
+              },
               "input": {
                 "anyOf": [
                   {
@@ -43686,6 +43716,11 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
               },
               "input": {
                 "anyOf": [
@@ -44280,6 +44315,11 @@
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
+              },
               "input": {
                 "anyOf": [
                   {
@@ -44854,6 +44894,11 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "type": "boolean"
               },
               "input": {
                 "anyOf": [
