@@ -101,14 +101,32 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: just
-        # scripts/test-base runs cargo as `just cargo` (scripts/cargo-calls.test.ts). Only Linux runs it.
-        if: runner.os == 'Linux'
+        # The test package list comes from the justfile (`just --evaluate`), and scripts/test-base runs cargo as
+        # `just cargo` (scripts/cargo-calls.test.ts).
         run: |
-          name="just-$JUST_VERSION-x86_64-unknown-linux-musl"
-          curl -fsSL --retry 3 "https://github.com/casey/just/releases/download/$JUST_VERSION/$name.tar.gz" -o "$RUNNER_TEMP/just.tar.gz"
-          echo "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  $RUNNER_TEMP/just.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/just"
-          tar -xzf "$RUNNER_TEMP/just.tar.gz" -C "$RUNNER_TEMP/just" just
+          case "$RUNNER_OS" in
+            Linux)
+              name="just-$JUST_VERSION-x86_64-unknown-linux-musl.tar.gz"
+              sum=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e ;;
+            macOS)
+              name="just-$JUST_VERSION-aarch64-apple-darwin.tar.gz"
+              sum=6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d ;;
+            Windows)
+              name="just-$JUST_VERSION-x86_64-pc-windows-msvc.zip"
+              sum=9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/casey/just/releases/download/$JUST_VERSION/$name" -o "$RUNNER_TEMP/$name"
+          if [ "$RUNNER_OS" = macOS ]; then
+            echo "$sum  $RUNNER_TEMP/$name" | shasum -a 256 -c -
+          else
+            echo "$sum  $RUNNER_TEMP/$name" | sha256sum -c -
+          fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -y -o"$RUNNER_TEMP/just" "$RUNNER_TEMP/$name" just.exe >/dev/null
+          else
+            tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/just" just
+          fi
           echo "$RUNNER_TEMP/just" >> "$GITHUB_PATH"
       # The whole target/: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
@@ -140,15 +158,18 @@ jobs:
         run: scripts/ci-sources restore
       # Compile the screenshot harness everywhere, even without a desktop.
       # Disable optimized dev dependencies in CI to reduce test compile time.
-      # ktrlr-shell's own tests run on Linux only until their macOS and
-      # Windows failures (which predate running them anywhere) are sorted out.
+      # The crates `just test` runs, from the justfile, so the
+      # just_test_runs_every_workspace_crate guard (tests/architecture.rs)
+      # covers CI too. ktrlr-shell's own tests run on Linux only until their
+      # macOS and Windows failures (which predate running them anywhere) are
+      # sorted out, as in `just test`.
       - name: Pick packages
         run: |
+          pkgs="-p ktrlr $(just --evaluate ktrl_pkgs) $(just --evaluate lib_pkgs)"
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "PKGS=-p ktrlr -p ktrlr-core-client -p ktrlr-shell -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl -p ktrlr-cloud-proto -p ktrlr-cloud-server" >>"$GITHUB_ENV"
-          else
-            echo "PKGS=-p ktrlr -p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl -p ktrlr-cloud-proto -p ktrlr-cloud-server" >>"$GITHUB_ENV"
+            pkgs="$pkgs -p ktrlr-shell"
           fi
+          echo "PKGS=$pkgs" >>"$GITHUB_ENV"
       - name: Build tests
         run: |
           cargo test --locked $PKGS \

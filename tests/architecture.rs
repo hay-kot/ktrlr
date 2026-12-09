@@ -254,6 +254,21 @@ fn just_test_runs_every_workspace_crate() {
     }
 }
 
+/// CI tests what `just test` tests: both workflows take their crate list from the justfile, so the guard above covers them
+/// too, and no list kept by hand in a workflow falls behind (#175).
+#[test]
+fn the_workflows_take_their_test_crates_from_the_justfile() {
+    for workflow in ["ci.yml", "release-platforms.yml"] {
+        let text = read(&root().join(".github/workflows").join(workflow));
+        for list in ["ktrl_pkgs", "lib_pkgs"] {
+            assert!(text.contains(&format!("just --evaluate {list}")), "{workflow} does not take {list} from the justfile");
+        }
+        for (n, line) in text.lines().enumerate() {
+            assert!(line.matches("-p ").count() <= 2, "{workflow}:{}: a crate list kept in the workflow; take it from the justfile: {line}", n + 1);
+        }
+    }
+}
+
 #[test]
 fn every_crate_links_only_the_workspace_crates_its_role_allows() {
     let crates = workspace();
