@@ -444,6 +444,7 @@ button.calls-chip:hover {
   --chart-grid: #7a869838;
   --chart-crosshair: #7a8698b3;
   --chart-selection: #e9edf424;
+  --chart-threshold: #e9edf48c;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -458,6 +459,7 @@ button.calls-chip:hover {
     --chart-grid: #6a768838;
     --chart-crosshair: #6a7688b3;
     --chart-selection: #12172224;
+    --chart-threshold: #1217228c;
   }
 }
 .chart-c1 {
@@ -559,6 +561,57 @@ button.calls-chip:hover {
 .chart-selection {
   fill: var(--chart-selection);
   pointer-events: none;
+}
+.chart-threshold {
+  stroke: var(--chart-threshold);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+  pointer-events: none;
+}
+.chart-bar {
+  fill: var(--c);
+}
+.chart-key-none {
+  background: transparent;
+}
+/* Stat tiles share the fence's one card: no card of their own, a hairline between them (Hayden). */
+.chart-stats {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 10px;
+  padding: 4px 0 10px;
+}
+.chart-stat {
+  flex: 1 1 140px;
+  min-width: 140px;
+  padding: 2px 12px;
+}
+.chart-stat + .chart-stat {
+  border-left: 1px solid var(--line);
+}
+.chart-stat-name {
+  overflow: hidden;
+  color: var(--dim);
+  font: 11.5px/1.5 var(--sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chart-stat-value {
+  color: var(--text);
+  font: 600 16px/1.4 var(--sans);
+}
+.chart-spark {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+}
+.chart-spark path {
+  fill: none;
+  stroke: var(--dim);
+  stroke-width: 1.25;
+}
+.chart-spark circle {
+  fill: var(--amber);
 }
 .chart-hit {
   fill: transparent;

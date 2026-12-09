@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_BODY,
+  MAX_CATEGORIES,
+  axisLabels,
+  bandAt,
+  bandRange,
+  currentValue,
+  formatAxis,
+  labelEvery,
+  slots,
+  valueAxis,
+  valueUnit,
   MAX_VALUES,
   formatNumber,
   formatValue,
@@ -72,7 +82,9 @@ describe("parseChart", () => {
     expect(error(`title: T\ntimes: [0, 1]\n${SERIES}`)).toContain("2 entries");
     const uneven = "series:\n  - name: a\n    values: [1, 2, 3]\n  - name: b\n    values: [1, 2]\n";
     expect(error(`title: T\nstart: 0\nstep: 1\n${uneven}`)).toContain("`b` has 2 values");
-    expect(error(`title: T\nkind: bar\nstart: 0\nstep: 1\n${SERIES}`)).toContain("timeseries");
+    expect(error(`title: T\nkind: pie\nstart: 0\nstep: 1\n${SERIES}`)).toContain(
+      "timeseries, bar, line, histogram, stat",
+    );
     expect(error(`title: T\nfill: stack\nstart: 0\nstep: 1\n${SERIES}`)).toContain("area");
     expect(error("title: [unclosed")).toContain("Invalid YAML");
   });
@@ -291,5 +303,132 @@ describe("interaction math", () => {
     const solo = toggleHidden(none, 1, 3, true);
     expect([...solo].toSorted()).toEqual([0, 2]);
     expect(toggleHidden(solo, 1, 3, true).size).toBe(0);
+  });
+});
+
+describe("chart kinds", () => {
+  test("a bar chart takes categories and reads numbers as their labels", () => {
+    const chart = parseChart(
+      "title: T\nkind: bar\norientation: horizontal\nlayout: stacked\ncategories: [2024, 1.10, api]\nseries:\n  - name: a\n    values: [1, null, 3]\nthresholds:\n  - value: 2\n    label: SLO\n",
+    );
+    expect([chart.kind, chart.horizontal, chart.stacked]).toEqual(["bar", true, true]);
+    expect(chart.categories).toEqual(["2024", "1.1", "api"]);
+    expect(chart.times).toEqual([]);
+    expect(chart.thresholds).toEqual([{ value: 2, label: "SLO" }]);
+    const plain = parseChart(
+      "title: T\nkind: bar\ncategories: [a]\nseries:\n  - name: a\n    values: [1]\n",
+    );
+    expect([plain.horizontal, plain.stacked]).toEqual([false, false]);
+  });
+
+  test("a histogram labels its bins from the edges and counts its values", () => {
+    const chart = parseChart(
+      "title: T\nkind: histogram\nunit: ms\nedges: [0, 50, 100, 250]\nseries:\n  - name: latency\n    values: [12, 30, 4]\n",
+    );
+    expect(chart.categories).toEqual(["0 ms to 50 ms", "50 ms to 100 ms", "100 ms to 250 ms"]);
+    expect(valueUnit(chart)).toEqual({ kind: "none" });
+  });
+
+  test("stat series may differ in length and give their own unit", () => {
+    const chart = parseChart(
+      "title: T\nkind: stat\nunit: ms\nseries:\n  - name: a\n    values: [1, 2, null]\n    unit: percent\n  - name: b\n    values: [9]\n",
+    );
+    expect(chart.series[0]!.unit).toEqual({ kind: "percent" });
+    expect(chart.series[1]!.unit).toBeUndefined();
+    expect(currentValue(chart.series[0]!)).toBe(2);
+  });
+
+  test("every bad kind body says what to fix", () => {
+    const one = "series:\n  - name: a\n    values: [1, 2]\n";
+    expect(error(`title: T\nkind: bar\n${one}`)).toContain(
+      "categories is required for a bar chart",
+    );
+    expect(error(`title: T\nkind: line\n${one}`)).toContain(
+      "categories is required for a line chart",
+    );
+    expect(error(`title: T\nkind: bar\ncategories: [a]\n${one}`)).toContain(
+      "categories has 1 entries",
+    );
+    expect(error(`title: T\nkind: bar\ncategories: [a, {b: 1}]\n${one}`)).toContain(
+      "must be a label",
+    );
+    expect(
+      error(`title: T\nkind: bar\norientation: sideways\ncategories: [a, b]\n${one}`),
+    ).toContain("vertical or horizontal");
+    expect(error(`title: T\nkind: bar\nlayout: pile\ncategories: [a, b]\n${one}`)).toContain(
+      "grouped or stacked",
+    );
+    expect(
+      error(
+        "title: T\nkind: bar\nlayout: stacked\ncategories: [a]\nseries:\n  - name: a\n    values: [-1]\n",
+      ),
+    ).toContain("0 or more");
+    expect(error(`title: T\nkind: bar\nfill: area\ncategories: [a, b]\n${one}`)).toContain(
+      "timeseries and line",
+    );
+    expect(error(`title: T\nkind: histogram\n${one}`)).toContain("edges is required");
+    expect(error(`title: T\nkind: histogram\nedges: [0, 1]\n${one}`)).toContain("one more edge");
+    expect(error(`title: T\nkind: histogram\nedges: [0, 2, 1]\n${one}`)).toContain("ascending");
+    expect(
+      error(`title: T\nkind: histogram\nedges: [0, 1, 2]\n${one}  - name: b\n    values: [1, 2]\n`),
+    ).toContain("one series");
+    expect(error(`title: T\nkind: stat\n${one}thresholds:\n  - value: 1\n`)).toContain(
+      "timeseries, line and bar",
+    );
+    expect(
+      error(
+        "title: T\nkind: stat\nseries:\n  - name: a\n    values: [1]\n  - name: b\n    values: []\n",
+      ),
+    ).toContain("`b` has no values");
+    const five = Array.from({ length: 5 }, (_, i) => `  - value: ${i}\n`).join("");
+    expect(error(`title: T\nkind: bar\ncategories: [a, b]\n${one}thresholds:\n${five}`)).toContain(
+      "limit is 4",
+    );
+    const n = MAX_CATEGORIES + 1;
+    const labels = Array.from({ length: n }, (_, i) => i).join(", ");
+    const values = Array(n).fill("1").join(", ");
+    expect(
+      error(
+        `title: T\nkind: bar\ncategories: [${labels}]\nseries:\n  - name: a\n    values: [${values}]\n`,
+      ),
+    ).toContain("101 categories");
+  });
+
+  test("bands: a point falls in its band, bars cap at 24 px, labels thin out", () => {
+    expect([
+      bandAt(4, 400, 0),
+      bandAt(4, 400, 100),
+      bandAt(4, 400, 399),
+      bandAt(4, 400, 400),
+    ]).toEqual([0, 1, 3, undefined]);
+    expect(slots(200, 1, false)).toEqual([(200 - 24) / 2, 24]);
+    expect(slots(30, 1, true)).toEqual([1, 28]);
+    expect([labelEvery(80, 40, 6), labelEvery(20, 40, 6)]).toEqual([1, 3]);
+  });
+
+  test("bars range from zero, stacks to their tallest total, and thresholds stay in view", () => {
+    const stacked = parseChart(
+      "title: T\nkind: bar\nlayout: stacked\ncategories: [a, b]\nseries:\n  - name: x\n    values: [3, 5]\n  - name: y\n    values: [4, null]\nthresholds:\n  - value: 9\n",
+    );
+    expect(bandRange(stacked)).toEqual([0, 9]);
+    expect(bandRange(stacked, new Set([0, 1]))).toBeUndefined();
+    const line = parseChart(
+      "title: T\nkind: line\ncategories: [a, b]\nseries:\n  - name: x\n    values: [40, 50]\n",
+    );
+    expect(bandRange(line)).toEqual([40, 50]);
+  });
+
+  test("an axis steps in whole units of its top tick", () => {
+    expect(formatAxis({ kind: "s" }, 0, 60, 360)).toBe("0 min");
+    expect(formatAxis({ kind: "s" }, 120, 60, 360)).toBe("2 min");
+    const bytes = valueAxis(0, 1_000_000, true, 5, { kind: "bytes" });
+    expect(axisLabels(bytes, { kind: "bytes" })).toEqual([
+      "0 KiB",
+      "200 KiB",
+      "400 KiB",
+      "600 KiB",
+      "800 KiB",
+      "1000 KiB",
+    ]);
   });
 });

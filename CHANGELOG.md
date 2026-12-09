@@ -22,6 +22,12 @@
 
 - The sidebar button in the page bar now folds Drive's file tree, in the same place as on every other page. The extra button in Drive's top bar is gone.
 
+### Cloud
+
+#### Features
+
+- Ktrlr Cloud draws the new `ktrlr-chart` kinds as the app does: bar, line over categories, histogram and stat tiles, and threshold lines.
+
 ### Platforms
 
 #### Features

@@ -1,6 +1,10 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { BandChart } from "./BandChart";
+import { ChartHead, ChartLegend } from "./ChartParts";
+import { StatTiles } from "./StatTiles";
 import {
   type ChartData,
+  axisLabels,
   formatValue,
   fullTimeLabel,
   localOffset,
@@ -10,10 +14,10 @@ import {
   timeAt,
   timeLabel,
   timeTicks,
-  toggleHidden,
-  unitLabel,
+  thresholdLabelY,
+  valueAxis,
   valueRange,
-  yAxis,
+  withThresholds,
   zoomRange,
 } from "./chart";
 
@@ -25,6 +29,12 @@ const X_TICK_SPACING = 84;
 const DRAG_THRESHOLD = 4;
 
 export function ChartFence(props: { data: ChartData }) {
+  if (props.data.kind === "stat") return <StatTiles data={props.data} />;
+  if (props.data.kind !== "timeseries") return <BandChart data={props.data} />;
+  return <TimeChart data={props.data} />;
+}
+
+function TimeChart(props: { data: ChartData }) {
   const last = () => props.data.times.length - 1;
   const [width, setWidth] = createSignal(640);
   const [view, setView] = createSignal<[number, number]>([0, last()]);
@@ -57,11 +67,13 @@ export function ChartFence(props: { data: ChartData }) {
   let lastRange: [number, number] | undefined;
   const axis = createMemo(() => {
     const [from, to] = view();
-    const range = valueRange(props.data.series, hidden(), from, to) ?? lastRange ?? [0, 1];
+    const found = valueRange(props.data.series, hidden(), from, to);
+    const range = (found && withThresholds(found, props.data.thresholds)) ?? lastRange ?? [0, 1];
     lastRange = range;
     const target = Math.max(2, Math.round(PLOT_HEIGHT / Y_TICK_SPACING));
-    return yAxis(range[0], range[1], props.data.area, target);
+    return valueAxis(range[0], range[1], props.data.area, target, props.data.unit);
   });
+  const tickLabels = createMemo(() => axisLabels(axis(), props.data.unit));
   const yMin = () => axis().ticks[0]!;
   const yMax = () => axis().ticks[axis().ticks.length - 1]!;
   const y = (value: number) => PLOT_HEIGHT - ((value - yMin()) / (yMax() - yMin())) * PLOT_HEIGHT;
@@ -162,9 +174,6 @@ export function ChartFence(props: { data: ChartData }) {
     setHover(next);
   };
 
-  const toggle = (index: number, event: MouseEvent) =>
-    setHidden(toggleHidden(hidden(), index, props.data.series.length, event.altKey));
-
   const visibleRows = () => {
     const [from, to] = view();
     return Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -178,37 +187,7 @@ export function ChartFence(props: { data: ChartData }) {
       aria-label={`Chart: ${props.data.title}`}
       onKeyDown={onKeyDown}
     >
-      <header class="fence-head">
-        <span class="fence-kind">Chart</span>
-        <span class="fence-title">{props.data.title}</span>
-        <Show when={unitLabel(props.data.unit)}>
-          {(unit) => <span class="chart-unit">{unit()}</span>}
-        </Show>
-        <Show when={props.data.asOf}>{(asOf) => <span class="chart-asof">{asOf()}</span>}</Show>
-        <span class="fence-meta chart-actions">
-          <For each={props.data.links}>
-            {(link) => (
-              <a
-                class="chart-button"
-                href={link.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={link.url}
-              >
-                {link.label}
-              </a>
-            )}
-          </For>
-          <button
-            type="button"
-            class="chart-button"
-            aria-pressed={table() ? "true" : "false"}
-            onClick={() => setTable(!table())}
-          >
-            Table
-          </button>
-        </span>
-      </header>
+      <ChartHead data={props.data} table={table()} onTable={() => setTable(!table())} />
       <Show
         when={!table()}
         fallback={
@@ -255,11 +234,11 @@ export function ChartFence(props: { data: ChartData }) {
           >
             <g transform={`translate(${MARGIN.left} ${MARGIN.top})`}>
               <For each={axis().ticks}>
-                {(tick) => (
+                {(tick, n) => (
                   <>
                     <line class="chart-grid" x1="0" x2={plotWidth()} y1={y(tick)} y2={y(tick)} />
                     <text class="chart-tick" x="-8" y={y(tick)} text-anchor="end" dy="0.32em">
-                      {formatValue(props.data.unit, tick, axis().step)}
+                      {tickLabels()[n()]}
                     </text>
                   </>
                 )}
@@ -292,6 +271,29 @@ export function ChartFence(props: { data: ChartData }) {
                       </For>
                     </g>
                   </Show>
+                )}
+              </For>
+              <For each={props.data.thresholds}>
+                {(t) => (
+                  <>
+                    <line
+                      class="chart-threshold"
+                      x1="0"
+                      x2={plotWidth()}
+                      y1={y(t.value)}
+                      y2={y(t.value)}
+                    />
+                    <Show when={t.label}>
+                      <text
+                        class="chart-tick"
+                        x={plotWidth() - 2}
+                        y={thresholdLabelY(y(t.value))}
+                        text-anchor="end"
+                      >
+                        {t.label}
+                      </text>
+                    </Show>
+                  </>
                 )}
               </For>
               <Show when={readout()}>
@@ -368,27 +370,7 @@ export function ChartFence(props: { data: ChartData }) {
           </Show>
         </div>
       </Show>
-      <ul class="chart-legend">
-        <For each={props.data.series}>
-          {(series, i) => (
-            <li>
-              <button
-                type="button"
-                class={`chart-legend-item chart-c${i() + 1}${isVisible(i()) ? "" : " is-hidden"}`}
-                aria-pressed={isVisible(i()) ? "true" : "false"}
-                title="Click to hide or show, Alt-click to show only this series"
-                onClick={(event) => toggle(i(), event)}
-              >
-                <span class="chart-key" />
-                {series.name}
-              </button>
-            </li>
-          )}
-        </For>
-        <Show when={props.data.moreSeries > 0}>
-          <li class="chart-more">{props.data.moreSeries} more series</li>
-        </Show>
-      </ul>
+      <ChartLegend data={props.data} hidden={hidden()} setHidden={setHidden} />
     </section>
   );
 }
