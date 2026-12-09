@@ -15991,7 +15991,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true, "tasks": true, "inbox": true }"#).unwrap();
-        let main = json!({ "id": "rest", "type": "block", "content": { "tab": "active" } });
+        let main = json!({ "id": "rest", "type": "block", "content": { "panes": "active" } });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", sidebar_layout(true, main));
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let panes = view.update_in(cx, |this, window, cx| {
@@ -18694,7 +18694,7 @@ mod tests {
         let block = |id: &str, view: &str| json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "view": view } });
         let layout = json!({ "id":"root", "type":"row", "children":[
             { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "sessions"), block("inbox", "inbox-panel"), block("workflows", "workflows-panel")] },
-            { "id": "main", "type": "block", "size": { "weight": 3 }, "tab": "active" }
+            { "id": "main", "type": "block", "size": { "weight": 3 }, "content": { "panes": "active" } }
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
