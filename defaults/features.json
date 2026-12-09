@@ -7,40 +7,40 @@
       "default": true,
       "adds": {
         "mods": ["files", "changes"],
-        "nodes": ["sessions", "pinned"],
+        "sections": ["sessions", "pinned"],
         "views": [{ "kind": "diff", "title": "Diff", "icon": "diff", "view": "diff", "where": ["sessions"] }],
         "commands": ["sessions.focus", "diff.open", "diff.target", "diff.next_file", "diff.prev_file", "diff.next_hunk", "diff.prev_hunk", "diff.prev_commit", "diff.next_commit", "diff.isolate", "diff.fold", "diff.rail", "diff.split", "diff.search", "diff.overview", "diff.walk", "diff.dismiss", "diff.next_comment", "diff.prev_comment", "diff.stop_walk", "diff.viewed", "diff.hide_viewed"],
         "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]
       },
-      "hides": { "nodes": ["spaces"] }
+      "hides": { "sections": ["spaces"] }
     },
     {
       "id": "tasks",
       "title": "Tasks",
       "about": "A task list you and your agents share: plan work, hand it out, and see what is in progress and done.",
       "default": false,
-      "adds": { "nodes": ["tasks"], "pages": [{ "layout": "tasks", "title": "Tasks", "icon": "tasks" }], "views": [{ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks", "where": ["sessions"] }], "commands": ["tasks.open"] }
+      "adds": { "sections": ["tasks"], "pages": [{ "layout": "tasks", "title": "Tasks", "icon": "tasks" }], "views": [{ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks", "where": ["sessions"] }], "commands": ["tasks.open"] }
     },
     {
       "id": "chats",
       "title": "Chats",
       "about": "Talk with an agent in a workspace folder, with no repository or checkout. Chats group under their workspace in the Chats section at the bottom of Code. Pin a chat to keep it in Code's Pinned section.",
       "default": true,
-      "adds": { "nodes": ["chats", "schedules"], "views": [{ "kind": "workspace", "title": "Workspace", "icon": "chats", "view": "workspace", "where": ["commands"], "own_header": true }], "commands": ["workspace.open", "workspace.new", "workspace.edit", "schedule.edit", "workspace.delete"] }
+      "adds": { "sections": ["chats", "schedules"], "views": [{ "kind": "workspace", "title": "Workspace", "icon": "chats", "view": "workspace", "where": ["commands"], "own_header": true }], "commands": ["workspace.open", "workspace.new", "workspace.edit", "schedule.edit", "workspace.delete"] }
     },
     {
       "id": "runs",
       "title": "Runs",
       "about": "Every background job the daemon runs, such as a session checkout, with its steps and live log. Filter by status or kind and read why one failed.",
       "default": true,
-      "adds": { "nodes": ["runs"], "pages": [{ "layout": "runs", "title": "Runs", "icon": "runs", "single": true }], "views": [{ "kind": "runs", "title": "Runs", "icon": "runs", "view": "runs", "where": ["commands"] }], "commands": ["runs.open", "run.edit"] }
+      "adds": { "sections": ["runs"], "pages": [{ "layout": "runs", "title": "Runs", "icon": "runs", "single": true }], "views": [{ "kind": "runs", "title": "Runs", "icon": "runs", "view": "runs", "where": ["commands"] }], "commands": ["runs.open", "run.edit"] }
     },
     {
       "id": "drive",
       "title": "Drive",
       "about": "Plans, research and notes as files in each repo's .hive folder, searchable and readable in a pane.",
       "default": false,
-      "adds": { "nodes": ["drive"], "pages": [{ "layout": "drive", "title": "Drive", "icon": "drive", "single": true }], "views": [{ "kind": "drive", "title": "Drive", "icon": "drive", "view": "drive", "where": ["sessions"] }, { "kind": "diagram", "title": "Diagram", "icon": "drive", "view": "diagram", "where": ["commands"] }], "commands": ["drive.open", "drive.edit"], "settings": ["drive"] }
+      "adds": { "sections": ["drive"], "pages": [{ "layout": "drive", "title": "Drive", "icon": "drive", "single": true }], "views": [{ "kind": "drive", "title": "Drive", "icon": "drive", "view": "drive", "where": ["sessions"] }, { "kind": "diagram", "title": "Diagram", "icon": "drive", "view": "diagram", "where": ["commands"] }], "commands": ["drive.open", "drive.edit"], "settings": ["drive"] }
     },
     {
       "id": "inbox",
@@ -49,7 +49,7 @@
       "default": false,
       "experimental": true,
       "adds": {
-        "nodes": ["inbox", "workflows"],
+        "sections": ["inbox", "workflows"],
         "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"], "own_header": true, "new": "inbox.new" }, { "kind": "workflow", "title": "Workflow", "icon": "flow", "view": "workflow", "where": ["commands"], "own_header": true, "new": "workflow.new" }],
         "commands": ["inbox.open", "workflow.open", "workflow.new", "workflow.delete", "inbox.new", "inbox.move", "inbox.delete", "inbox_folder.new", "inbox_folder.move", "inbox_folder.delete", "inbox.refresh", "inbox.archive", "inbox.edit", "workflow.edit", "inbox.next", "inbox.prev", "inbox.open_url", "inbox.seen", "inbox.search", "inbox.sort", "inbox.escape", "inbox.details", "inbox.panel", "inbox.go", "inbox.start_session", "inbox.send"]
       }

@@ -20329,6 +20329,11 @@ declare module "gpui-kit" {
    * gpui-shell — not against the file that asked for it, the way a web
    * application's public directory works. It inherits the surrounding text
    * color unless it sets its own.
+   *
+   * In ktrlr the root is `~/.config/ktrlr`. A mod's own files are
+   * `mods/<name>/<file>`; for a plugin's mod, `mods/<name>/` and
+   * `mods/<plugin>:<name>/` read from the plugin's `mods/<name>` folder, unless
+   * `~/.config/ktrlr/mods/<name>` exists. `image` resolves the same way.
    */
   export function svg(path: string): NativeElement;
 
@@ -21404,11 +21409,13 @@ declare module "gpui-base" {
 
   /** A plain scroll area's position. Create in init() and attach with track_scroll. */
   export interface ScrollHandle extends ScrollPosition {
-    /** Reveal the zero-based direct child with the smallest scroll needed.
+    /** Reveal the zero-based direct child. `"nearest"` (the default) scrolls the
+     * least that shows it, so a child already on screen stays put; `"top"` brings
+     * its top to the top of the area, as far as the content lets it scroll.
      * Works on plain overflow_*_scroll and overflow_*_scrollbar elements.
-     * Requests are consumed once, after layout; already visible children stay put.
+     * Requests are consumed once, after layout.
      */
-    scroll_to_item(index: number): void;
+    scroll_to_item(index: number, strategy?: "nearest" | "top"): void;
     /** Releases the handle. Using it afterwards throws. */
     release(): boolean;
   }

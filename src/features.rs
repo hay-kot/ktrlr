@@ -40,8 +40,8 @@ pub struct Feature {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hides {
-    /// Layout node ids.
-    pub nodes: Vec<String>,
+    /// Layout block ids of sidebar sections.
+    pub sections: Vec<String>,
 }
 
 /// What a feature adds to the UI. Each name belongs to at most one feature.
@@ -52,8 +52,8 @@ pub struct Adds {
     pub mods: Vec<String>,
     /// Layouts (the top tabs people switch between).
     pub layouts: Vec<String>,
-    /// Layout node ids, such as sidebar sections.
-    pub nodes: Vec<String>,
+    /// Layout block ids of sidebar sections.
+    pub sections: Vec<String>,
     /// App commands.
     pub commands: Vec<String>,
     /// Settings sections.
@@ -416,7 +416,7 @@ pub fn node_enabled(id: &str) -> bool {
     registry().iter().all(|f| {
         let on = enabled(&f.id);
         let owns = |names: &[String]| names.iter().any(|n| n == id);
-        (on || !owns(&f.adds.nodes)) && (!on || !owns(&f.hides.nodes))
+        (on || !owns(&f.adds.sections)) && (!on || !owns(&f.hides.sections))
     })
 }
 
@@ -592,7 +592,7 @@ mod tests {
             assert!(seen.insert(format!("feature:{}", f.id)), "duplicate feature {}", f.id);
             assert!(!f.title.is_empty() && !f.about.is_empty(), "{} needs onboarding copy", f.id);
             let a = &f.adds;
-            for (kind, names) in [("mod", &a.mods), ("layout", &a.layouts), ("node", &a.nodes), ("command", &a.commands), ("settings", &a.settings)] {
+            for (kind, names) in [("mod", &a.mods), ("layout", &a.layouts), ("section", &a.sections), ("command", &a.commands), ("settings", &a.settings)] {
                 for n in names {
                     assert!(seen.insert(format!("{kind}:{n}")), "{kind} {n} belongs to two features");
                 }
@@ -806,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disabled_feature_owns_its_mods_commands_layouts_and_nodes() {
+    fn a_disabled_feature_owns_its_mods_commands_layouts_and_sections() {
         reset_for_test();
         assert!(mod_enabled("changes") && command_enabled("changes.refresh"));
         install(parse(r#"{ "sessions": false }"#).unwrap());

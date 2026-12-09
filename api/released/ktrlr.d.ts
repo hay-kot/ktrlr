@@ -42,7 +42,9 @@ export function hc(args: string[]): Promise<ExecResult>;
  *  connected, offline, incompatible (another protocol generation: update it), identity_changed
  *  (the name now reaches another daemon: connect with `accept`), needs_login, host_key or
  *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
- *  the machine's ktrl. `error` says why a link is not connected. */
+ *  the machine's ktrl. `error` says why a link is not connected. `outdated`: `machine.update` would
+ *  bring it to this daemon's version (no ktrl, incompatible, or connected with another version);
+ *  false while offline or connecting. */
 export function daemonMachines(): {
   name: string;
   target?: string;
@@ -54,6 +56,7 @@ export function daemonMachines(): {
   last_seen?: string;
   error?: string;
   warning?: string;
+  outdated: boolean;
 }[];
 
 /** The agent workspaces a chat can start in now, on every machine, live from the daemon's
@@ -64,16 +67,23 @@ export function workspaces(): { id: string; machine: string; name: string }[];
 /** The daemon's notification history as the bell shows it: `unread` rows in all, and `changed`, a
  *  counter that moves whenever a row is added or read, so a mod that lists the rows
  *  (`daemonCall("notification.list")`) reloads when it moves. The rows themselves are not here. */
-export function notifications(): { unread: number; changed: number };
+export function notifications(): { unread: number; badge: number; changed: number };
+
+/** `changed` is a counter that moves whenever a `plugin.changed` event arrives from any machine,
+ *  and on every reconnect to the daemon. A page lists plugins through `daemonCall("plugin.list")`
+ *  and `daemonCall("plugin_collection.list")`, and loads them again when `changed` moves. The
+ *  plugins themselves are not here. */
+export function plugins(): { changed: number };
 
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
  *  word for a machine failure (`host_key`, `login_needed`, `auth_failed`, `hc_missing`, ...) when
- *  there is one. */
+ *  there is one. `detail` is the error's structured facts when it has any, such as the `conflicts`
+ *  (paths) of a `branch.sync` that clashed. */
 export function daemonCall(method: string, input?: object): Promise<
   | { ok: true; result: any }
-  | { ok: false; error: { kind: string; message: string; hint: string; reason: string | null } }
+  | { ok: false; error: { kind: string; message: string; hint: string; reason: string | null; detail: any } }
 >;
 
 /** The user's home directory. */
@@ -132,9 +142,13 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
-/** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
- *  file (absolute, or relative to ~/.config/ktrlr). */
+/** Plays "done" or "blocked" (the person's notification sound: their chosen file, or Ktrlr's own),
+ *  or an audio file (absolute, or relative to ~/.config/ktrlr). */
 export function playSound(sound: string): null;
+
+/** Why the chosen notification sound (settings.json `sounds.file`) is not playing, or null: the
+ *  file is missing, or no player could play it. Ktrlr's own sound plays instead. */
+export function soundProblem(): string | null;
 
 /**
  * Runs a command, the same ones keys.json binds (`ktrlr commands` lists them all with their
@@ -198,6 +212,10 @@ export interface TabInfo {
   name: string;
   /** Someone named it (tab.rename, tab.new {name}). The default name "shell" is not a name: show the lead pane's `display` instead. */
   named: boolean;
+  /** The name a tab bar shows, computed by the app: the tab's name when someone gave one, else its lead pane's `display`
+   *  (first agent, else first pane), else its program's name, else "Terminal". An agent's live session title replaces it
+   *  when the tab is unnamed or carries the program's name. Draw this; do not rebuild it from `panes()`. */
+  label: string;
   /** The one its space shows. */
   active: boolean;
   /** Most urgent agent status in it, or null. */
@@ -215,9 +233,9 @@ export interface TabInfo {
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
   working_since: number | null;
-  /** Set when the tab is one view pane (Tasks): its kind, title and icon
-   *  (`mods/page-bar/<icon>.svg`). Open one with `tab.new { view }`. */
-  view?: { kind: string; title: string; icon: string };
+  /** Set when the tab is one view pane (Tasks): its kind, title, icon name and the
+   *  svg to draw (`svg(view.svg)`, see `ViewKind.svg`). Open one with `tab.new { view }`. */
+  view?: { kind: string; title: string; icon: string; svg: string };
 }
 
 export interface SpaceInfo {
@@ -263,18 +281,27 @@ export interface SpaceInfo {
   pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
   sessionState: "active" | "stopped" | null;
+  /** A ktrl daemon session's kind, "code" or "chat"; null for a plain space. */
+  kind: "code" | "chat" | null;
   /** Commands this session's kind does not support, such as "session.recycle" on a chat
    *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
    *  daemon refuse them; menus leave them out. Empty for a plain space. */
   refuses: string[];
   /** A ktrl daemon session's checkout: changed, staged and untracked entries, and commits
-   *  ahead of and behind its upstream (null without one). Null for a chat, a folder outside
+   *  ahead of and behind its upstream (null without one), and lines added and removed in
+   *  tracked files since the branch left the default branch. Null for a chat, a folder outside
    *  git or a plain space. Its session's daemon reads it every few seconds. */
-  git: { dirty: number; ahead: number | null; behind: number | null } | null;
+  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number } | null;
   /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
    *  `checks` null when it has none. Null when the branch has no pull request or the forge
-   *  can't be read. */
-  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null } | null;
+   *  can't be read. `additions` and `deletions` are the pull request's own line counts. */
+  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null; title: string; additions: number; deletions: number } | null;
+  /** A ktrl daemon session's tags (`session.update --tag`); empty for a plain space. */
+  tags: string[];
+  /** What a tab bar's + makes in a space made for one view kind (a workflow's or an inbox's):
+   *  `run(command, {})`, which is that kind's own create flow. Null elsewhere: a terminal in a
+   *  plain space, the new-tab menu in a session. */
+  new: { kind: string; title: string; icon: string; svg: string; command: string } | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
@@ -282,10 +309,16 @@ export interface ViewKind {
   /** `run("tab.new", { view: kind })` or `run("pane.split", { direction, view: kind })`. */
   kind: string;
   title: string;
+  /** The page-bar icon name: the kind's own when the page bar ships it, else "page". */
   icon: string;
-  /** The spaces it opens in: "sessions" (a coding session), "terminals" (any
-   *  other space). Empty: both. "commands": none; only its own commands open it.
-   *  Menus offer it only there, and the app refuses it elsewhere. */
+  /** The svg to draw it with, `svg(kind.svg)`: from the declaring mod's folder
+   *  (`<icon>.svg`, or `icon.svg` when mod.json names none), else the page bar's
+   *  icons, else `icons/ui/`, else the plain page. Every menu, tab and row uses it. */
+  svg: string;
+  /** The spaces it opens in: "code" (a code session), "chats" (a chat), "sessions"
+   *  (both), "terminals" (any other space). Empty: all of them. "commands": none;
+   *  only its own commands open it. Menus offer it only there, and the app refuses
+   *  it elsewhere. */
   where: string[];
 }
 
@@ -377,6 +410,8 @@ export interface PaneInfo {
   view?: string;
   /** A view pane's icon name, as `viewKinds()` gives it. */
   icon?: string | null;
+  /** A view pane's svg, as `viewKinds()` gives it: draw it with `svg(svg)`. */
+  svg?: string | null;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
@@ -384,6 +419,8 @@ export interface PaneInfo {
   name: string | null;
   /** A terminal's name in the sidebar: a rename, else its program when not the shell, else its folder (`~` for home). */
   display?: string;
+  /** What the sessions tree calls a session's terminal (`shell`, `codex`, `shell-2`); null outside a session. */
+  label?: string | null;
   /** A quiet second label when another terminal's `display` reads the same: its parent folder or machine. */
   detail?: string | null;
   /** A terminal's tags (`tag.edit terminal <address>`), in order. */
@@ -404,6 +441,10 @@ export interface PaneInfo {
   movable: boolean;
   /** The terminal is in the Pinned list (`pin.add {terminal}`); false for a mod or view pane. */
   pinned: boolean;
+  /** What `conversation.switch` can do here: "terminal" on a session's agent terminal whose agent has a
+   *  conversation view (switch it to the conversation), "conversation" on the conversation view pane
+   *  (switch it back). Null or absent otherwise. Ignores whether the feature is on. */
+  conversation?: "terminal" | "conversation" | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including
@@ -484,6 +525,12 @@ export function focused(): ({ space: string; tab: string; pane: string | null; t
  *  The outside color must match the tab block's opaque solid background. */
 export function layout(): unknown;
 
+/** The shown page's own foldable sidebar, for a page whose view draws it and has
+ *  no layout node `sidebar` (Drive): `{ hidden }`. Null when the page has none of
+ *  its own. `run("layout.toggle", { id: "sidebar" })` folds it, as it does a
+ *  layout's sidebar node. Live, without reloading the mod. */
+export function pageSidebar(): { hidden: boolean } | null;
+
 /** The active layout's declared defaults with valid choices from settings.json
  *  applied. Only declared keys of supported kinds are returned.
  *  Live, without reloading the mod. */
@@ -499,8 +546,8 @@ export interface FeatureAdds {
   mods: string[];
   /** Layouts (top tabs). */
   layouts: string[];
-  /** Layout node ids, such as sidebar sections. */
-  nodes: string[];
+  /** Layout block ids of sidebar sections. */
+  sections: string[];
   /** App commands. */
   commands: string[];
   /** Settings sections. */
@@ -537,7 +584,7 @@ export interface Page extends PageKind {
   /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
   query: string | null;
   /** The machines a Code tab's `machine:` terms name (`local`: this computer).
-   *  Empty: every machine. `page.scope` sets them. */
+   *  Empty: every machine. `page.machine` sets them. */
   machines: string[];
   /** A Tasks tab's "board"; null: the list. */
   mode: "board" | null;
@@ -558,7 +605,7 @@ export interface SavedView {
   sections?: string[];
 }
 
-/** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
+/** The saved views by page kind; `saved_view.open {kind, id}` opens one as a tab. */
 export function views(): { code: SavedView[]; tasks: SavedView[] };
 
 /** The kinds of page there are now, grouped (each names its `group`): Work
@@ -579,6 +626,8 @@ export interface Feature {
   title: string;
   /** What it is for, in a sentence or two. */
   about: string;
+  /** It will change: Settings > Features shows an Experimental badge next to it. */
+  experimental: boolean;
   enabled: boolean;
   adds: FeatureAdds;
 }
@@ -657,25 +706,103 @@ export function placement(): {
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
  *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
- *  (the bar on the row the keys act on, and what is selected) and info (a plain notice, from ansi4). Use the role, not a base color, so mods and views match.
+ *  (the bar on the row the keys act on, and what is selected), info (a plain notice, from ansi4),
+ *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
+ *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
+ *  under the pointer). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 
+/** Text for a fill: near-black or white, whichever reads better on `color` (a theme color name
+ *  such as "ansi4", or "#rrggbb"). The one contrast rule the app uses, so a mark's letter or a
+ *  tile's label reads on every theme's colors. */
+export function inkOn(color: string): string;
+
+/** `color` (a theme color name or "#rrggbb") washed at one of the shell's tint strengths, as
+ *  "#rrggbbaa": `wash` behind a row or toast, `fill` behind a chip's text, `edge` for a border.
+ *  Use it instead of appending alpha digits to a theme color, which breaks on a color that
+ *  already has alpha. */
+export function tint(color: string, level: "wash" | "fill" | "edge"): string;
+
+/** The window's shell, the same on every page: `bar` is the height of the page bar and of every
+ *  bar right under it (a sidebar's top row, a pane's tab bar), so their lines meet across the
+ *  sidebar divider; `tab` is the size of a page or pane tab. Use it for a bar or a tab a mod draws. */
+export function shell(): {
+  bar: number;
+  tab: { height: number; radius: number };
+  /** A page-bar icon button (BarButton draws it): its square size, corner radius and icon size. */
+  button: { size: number; radius: number; icon: number };
+  /** A bar button's count badge: `top` px down and `left` px in from the button's top-left, so it
+   *  covers the icon's top-right corner and a wider count grows to the right. */
+  badge: { height: number; text: number; top: number; left: number };
+  /** A switch's track (`width` by `height`) and its round knob, inset `pad`; `SwitchFace` draws it. */
+  switch: { width: number; height: number; knob: number; pad: number };
+  /** A settings row in its card, as Settings > Features draws it: least height, padding, the gap
+   *  before the control, the gap under the title, the description's line height and the card's radius. */
+  setting: { rowMin: number; padX: number; padY: number; gap: number; textGap: number; aboutLine: number; radius: number };
+  /** Text sizes, smallest first: `body` for rows, menus and buttons, `field` for what a person types,
+   *  `title` for a dialog's title. Name a step instead of writing a number. */
+  text: { caption: number; detail: number; body: number; field: number; title: number; heading: number };
+  /** Corner radii, smallest first: `controlSm` for a 20 px control (a row button, a menu item), `control`
+   *  for a 28 px one (a button, a field), `dialog` for a dialog or a float. Name a step instead of a number. */
+  radius: { sm: number; controlSm: number; md: number; control: number; lg: number; xl: number; dialog: number };
+  /** Opacity for something that stays in place but steps back: `disabled` for a control that can't
+   *  act now (with a tooltip that says why), `inactive` for an offline machine's or a stale row,
+   *  `held` for a row in hand during a drag. */
+  fade: { disabled: number; inactive: number; held: number };
+  /** The alpha of a status colour washed over a surface: `wash` behind a row or toast, `fill` behind
+   *  a chip's text, `edge` for a border. */
+  tint: { wash: number; fill: number; edge: number };
+  row: { tree: number; indent: number; sectionHeader: number; list: number; listTall: number; menu: number };
+  icon: { row: number; rowButton: number; header: number; headerButton: number; chevron: number };
+  /** Durations in ms: `micro` for hover and focus, `short` for a state change, `spin` for one turn of
+   *  a working spinner, `flash` for how long a mark stays on what a link opened before it fades. */
+  motion: { micro: number; short: number; spin: number; flash: number };
+  /** How each status reads, keyed by its word: the theme token to draw it in, its words, its chip tone
+   *  and (agents) its rank, blocked highest. Use it instead of mapping a status yourself, e.g.
+   *  `theme()[shell().status.agent[a.status].token]`. */
+  status: {
+    agent: Record<"working" | "blocked" | "done" | "idle", { token: string; label: string; tone: string; rank: number }>;
+    level: Record<"needs" | "error" | "warning" | "info" | "success", { token: string; tone: string }>;
+    pr: Record<"open" | "draft" | "merged" | "closed", { token: string; label: string; tone: string }>;
+    ci: Record<"passing" | "failing" | "pending", { token: string; label: string; tone: string }>;
+    check: Record<"passing" | "failing" | "pending" | "skipped", { token: string; label: string }>;
+    review: Record<"approved" | "changes_requested" | "review_required" | "draft" | "commented" | "dismissed" | "requested", { token: string; label: string; tone: string }>;
+    file: Record<"A" | "M" | "D" | "R", { token: string; label: string }>;
+    run: Record<"queued" | "running" | "succeeded" | "failed" | "cancelled", { token: string; label: string; tone: string }>;
+    link: Record<"connected" | "connecting" | "offline", { token: string; label: string }>;
+  };
+};
+
 /** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the
  *  views around it. Each is a leaf: wrap it in a div for clicks or layout.
+ *    BarButton.new("bell", { icon: "mods/me/bell.svg", label: "Notifications", count: 3 })
+ *      the page bar's icon button: the shell's size, hover and tooltip, and its count as a small
+ *      badge over the icon's top-right corner (faded at 0, 99+ past 99). Every counted button in the page
+ *      bar uses it, so they share one size and centre line. Wrap it in a div for the click.
+ *      tone: "danger" draws the icon in the theme's red (something is wrong).
  *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
  *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
  *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
  *      the theme's working), accent (warm), danger (red) or outline; neutral by default
  *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label)
+ *    SwitchFace.new("dark-face", { on: true })   a switch's track and knob: accent when on, ring when
+ *      off, `shell().switch` in size. Every on/off setting is a switch, never a checkbox. gpui-base's
+ *      Switch around it owns the click, Enter, Space and the focus:
+ *        Switch.new("dark").checked(on).on_change((next, cx) => ...).disabled(!can)
+ *          .rounded_full().border_1().border_color("#00000000").focus(el => el.border_color(theme().blocked))
+ *          .child(SwitchFace.new("dark-face", { on }))
+ *      and fade it with `shell().fade.disabled` while it is disabled.
  *    TagInput.new("tags", { tags: ["bug"], shared: "my-mod.tags" })   tags as chips with a field:
  *      Enter, a comma or Tab adds what is typed, Backspace on an empty field picks and then removes
  *      the last chip, a paste of "a, b c" adds three, and suggestions come from the tags on
  *      sessions, chats and tasks. `tags` is read once, when the field first shows; every change
  *      after that is the list in shared(`shared`). */
+export const BarButton: { new: (id: string, props: { icon: string; label: string; count?: number; enabled?: boolean; tone?: "plain" | "danger" }) => import("gpui-kit").NativeElement };
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
-export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
+export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "warm" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
+export const SwitchFace: { new: (id: string, props: { on: boolean }) => import("gpui-kit").NativeElement };
 export const TagInput: { new: (id: string, props: { tags?: string[]; placeholder?: string; shared?: string }) => import("gpui-kit").NativeElement };
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
@@ -694,7 +821,7 @@ export function fonts(): string[];
  *  `checks`: anything is checked at all (not in a build from source); `checking`: looking now
  *  (`app.check_updates` starts a look). */
 export function updates(): {
-  app: { version: string; ready: string | null; updates: boolean };
+  app: { version: string; ready: string | null; updates: boolean; path: string };
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
   daemon: { state: "starting" | "connected" | "failed" | "off"; version: string | null; newer: boolean; replaced: string | null; error: string | null; hint: string | null };
@@ -702,6 +829,10 @@ export function updates(): {
   checks: boolean;
   checking: boolean;
 };
+
+/** Every release's notes this app knows, newest first: its own and the cached feed, never the
+ *  network. `state`: `installed` for the running version, `newer` for a release past it. */
+export function releaseNotes(): Promise<{ version: string; date: string; items: { area: string; section: string; markdown: string; marker: string | null; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean; state: "installed" | "newer" | null }[]>;
 
 /** Record only spotlight versions actually shown expanded, never collapsed headlines. */
 export function presentUpdateNotes(versions: string[]): null;
@@ -748,6 +879,12 @@ export interface OverlaySpec {
   /** px, or up to 1: a share of the window. */
   width?: number;
   height?: number;
+  /** px: the least and the most a share of the window may be. The least still gives way to a
+   *  window smaller than it. A dialog with a `height` keeps it, instead of fitting its content. */
+  minWidth?: number;
+  maxWidth?: number;
+  minHeight?: number;
+  maxHeight?: number;
   /** Window-relative pixels, such as a TextView selection's `position`. */
   at?: "pointer" | { x: number; y: number };
 }

@@ -2914,7 +2914,7 @@ All of it is in `ktrlr.d.ts`. In short:
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does, without commands of features
   that are off), `layouts()` (the layout names), `features()` (each feature:
-  `{ id, title, about, experimental, enabled, adds }`), `featureEnabled(id)` and
+  `{ id, title, about, experimental, enabled, adds }`; `adds` lists its `mods`, `layouts`, `sections` (the sidebar sections it owns, by block id), `commands`, `settings` and `pages`), `featureEnabled(id)` and
   `modEnabled(name)` (false when a feature that is off owns the mod: hide
   your buttons and menu entries for it), `nodeEnabled(id)` (the same for a
   layout node, also false when a feature that is on replaces it).

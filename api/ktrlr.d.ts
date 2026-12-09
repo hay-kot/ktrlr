@@ -554,8 +554,8 @@ export interface FeatureAdds {
   mods: string[];
   /** Layouts (top tabs). */
   layouts: string[];
-  /** Layout node ids, such as sidebar sections. */
-  nodes: string[];
+  /** Layout block ids of sidebar sections. */
+  sections: string[];
   /** App commands. */
   commands: string[];
   /** Settings sections. */

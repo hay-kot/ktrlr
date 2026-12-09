@@ -19,6 +19,12 @@
 
 - A large Mermaid diagram no longer flashes blank when you zoom it or open it full screen. Two big diagrams no longer push each other's pictures out of memory while both are on screen.
 
+### Plugins
+
+#### Improvements
+
+- Breaking: `features()` and `features.list` report what a feature adds as `adds.sections` (was `adds.nodes`). A mod that read `adds.nodes` must read `adds.sections`. The features in the registry are built in and a plugin cannot declare one, so no file of a person or a plugin changes.
+
 ## [0.1.208] - 2026-12-09
 
 ### Sessions
