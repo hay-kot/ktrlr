@@ -284,9 +284,16 @@ fn drop_conn(weak: &Weak<Inner>, name: &str, conn: &Arc<Conn>) {
     }
 }
 
+/// Whether a failure in `now` is worth a warning: a machine that stays offline retries at every backoff, and a warning
+/// per retry would bury the rest of the log, so only a change of state is news. Records `now` as the last one logged.
+fn is_news(logged: &mut Option<LinkState>, now: LinkState) -> bool {
+    logged.replace(now) != Some(now)
+}
+
 /// The thread of one machine's link. It ends when `wake` is stopped or the daemon is gone.
 pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Arc<Progress>, argv_in_use: Arc<Mutex<Option<Vec<String>>>>) {
     let mut failures = 0usize;
+    let mut logged: Option<LinkState> = None;
     let mut show_connecting = true;
     loop {
         if wake.stopped() {
@@ -316,6 +323,12 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                     _ => Some(settings.link.backoff(failures)),
                 };
                 failures += 1;
+                let retry_s = pause.map(|p| p.as_secs_f32());
+                if is_news(&mut logged, failed.state) {
+                    tracing::warn!(machine = %name, state = ?failed.state, attempt = failures, retry_s, "machine link failed: {}", failed.error);
+                } else {
+                    tracing::debug!(machine = %name, state = ?failed.state, attempt = failures, retry_s, "machine link still failing: {}", failed.error);
+                }
                 pause
             }
             Ok(link) => {
@@ -333,7 +346,9 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                 });
                 drop(inner);
                 progress.finished.fetch_add(1, Ordering::SeqCst);
+                tracing::info!(machine = %name, version = %link.version, after_failures = failures, "machine connected");
                 failures = 0;
+                logged = None;
                 let ended = watch(&weak, &name, &link, &wake);
                 drop_conn(&weak, &name, &link.call);
                 match ended {
@@ -343,6 +358,8 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                         continue;
                     }
                     Ended::Lost(why) => {
+                        tracing::warn!(machine = %name, "machine link lost: {why}");
+                        logged = Some(LinkState::Offline);
                         set_failure(&weak, &name, &Failed { state: LinkState::Offline, error: why });
                         Some(settings.link.backoff(0))
                     }
@@ -360,5 +377,20 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
 impl Entry {
     pub(super) fn new(target: Option<String>, via: bool) -> Self {
         Entry { target, via, core_state: None, core_version: None, core_session: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_failure_is_warned_once_per_state() {
+        let mut logged = None;
+        assert!(is_news(&mut logged, LinkState::Offline), "the first failure");
+        assert!(!is_news(&mut logged, LinkState::Offline), "the same failure on the next retry");
+        assert!(is_news(&mut logged, LinkState::NeedsLogin), "a different failure");
+        let mut lost = Some(LinkState::Offline);
+        assert!(!is_news(&mut lost, LinkState::Offline), "offline right after a logged loss");
     }
 }
