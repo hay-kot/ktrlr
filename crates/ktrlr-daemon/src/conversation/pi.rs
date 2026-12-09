@@ -507,6 +507,10 @@ impl FoldApi for Fold {
 pub(crate) struct Adapter;
 
 impl AgentAdapter for Adapter {
+    fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[("login", "Sign in to a provider"), ("logout", "Sign out from a provider"), ("settings", "Open the settings")]
+    }
+
     fn name(&self) -> &'static str {
         "pi"
     }

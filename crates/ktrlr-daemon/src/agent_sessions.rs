@@ -141,7 +141,7 @@ pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> Sessi
     current
 }
 
-fn is_live(t: &Terminal) -> bool {
+pub(crate) fn is_live(t: &Terminal) -> bool {
     t.state.is_empty() || t.state == "live"
 }
 

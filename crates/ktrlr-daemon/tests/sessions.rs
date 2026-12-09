@@ -8441,6 +8441,35 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
 }
 
 #[test]
+fn a_terminal_only_command_is_listed_and_sent_to_the_agent_terminal_once_it_is_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("login");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create_id(&mut conn, json!({"name": "login", "path": folder, "agent": claude.to_string_lossy()}));
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let login = switched["commands"].as_array().unwrap().iter().find(|c| c["name"] == "login").cloned();
+    assert_eq!(login.map(|c| (c["kind"].clone(), c["insert"].clone())), Some((json!("terminal"), json!("/login"))), "{switched}");
+
+    let error = conn.call("conversation.switch", json!({"session": id, "view": "conversation", "send": "/login"})).unwrap_err();
+    assert_eq!(kind(&error), "invalid", "send goes only with the terminal");
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "send": "/login"})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing is sent before the agent reports ready");
+    h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    let deadline = Instant::now() + TIMEOUT;
+    while !h.fake.core.lock().unwrap().sent.contains(&(agent.address.clone(), "/login".to_owned())) {
+        assert!(Instant::now() < deadline, "the command never reached the agent terminal");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();

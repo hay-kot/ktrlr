@@ -27,7 +27,8 @@ pub const VIEW: &str = "conversation";
 
 /// What the view asks the window to do: the window owns the pane, so it switches it back to the terminal.
 pub enum ConversationViewEvent {
-    ToTerminal,
+    /// Back to the agent's terminal, which is sent the text once it is ready: a command only the terminal runs.
+    ToTerminal(Option<String>),
     /// A thumbnail asks for its image full size: the overlay view's props (`conversation_image::props`).
     OpenImage(Value),
     /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
@@ -970,6 +971,11 @@ impl ConversationView {
         if message.is_empty() && self.files.is_empty() {
             return;
         }
+        if let Some(command) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| completions::terminal_command(&c.view["commands"], &message))) {
+            self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            cx.emit(ConversationViewEvent::ToTerminal(Some(command)));
+            return;
+        }
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         if self.files.is_empty() {
             self.call("conversation.send", attach::send_params(&message, &[]), cx);
@@ -1884,7 +1890,7 @@ impl ConversationView {
                     .child(
                         sidebar_icons::header_button("conversation-to-terminal", Icon::Terminal)
                             .tooltip(ui::tip("Terminal View"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal(None)))),
                     ),
             )
     }
@@ -1977,6 +1983,11 @@ impl ConversationView {
     fn accept_completion(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(completion) = self.completion.take() else { return };
         let Some(row) = completion.rows.get(at) else { return };
+        if row.tag == "Terminal" {
+            self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            cx.emit(ConversationViewEvent::ToTerminal(Some(row.insert.clone())));
+            return;
+        }
         let text = self.composer.read(cx).value().to_string();
         let (next, caret) = completions::accept(&text, &completion.trigger.range, row);
         self.composer.update(cx, |s, cx| {

@@ -781,6 +781,22 @@ fn result_text(content: &Value) -> String {
 pub(crate) struct Adapter;
 
 impl AgentAdapter for Adapter {
+    fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("login", "Sign in to your Anthropic account"),
+            ("logout", "Sign out from your Anthropic account"),
+            ("config", "Open the settings"),
+            ("mcp", "Manage MCP servers"),
+            ("permissions", "Manage allow and deny rules for tools"),
+            ("hooks", "Manage hook configurations"),
+            ("agents", "Manage subagents"),
+            ("memory", "Edit memory files"),
+            ("doctor", "Check the installation"),
+            ("ide", "Manage IDE integrations"),
+            ("terminal-setup", "Set up Shift+Enter for newlines"),
+        ]
+    }
+
     fn name(&self) -> &'static str {
         "claude"
     }

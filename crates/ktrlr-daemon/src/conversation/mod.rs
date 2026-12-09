@@ -750,8 +750,20 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         model: settings.model.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_model.clone())),
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
-        commands: conversation.map(|c| c.commands.clone()).unwrap_or_default(),
+        commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
     }
+}
+
+/// `commands` and after them the agent's terminal-only commands it does not list itself.
+fn with_terminal_commands(mut commands: Vec<CommandChoice>, agent: Option<Agent>) -> Vec<CommandChoice> {
+    let Some(agent) = agent else { return commands };
+    for (name, description) in agent.adapter().terminal_commands() {
+        if !commands.iter().any(|c| c.name == *name) {
+            let insert = format!("/{name}");
+            commands.push(CommandChoice { name: (*name).to_owned(), description: (*description).to_owned(), hint: None, kind: "terminal".to_owned(), insert });
+        }
+    }
+    commands
 }
 
 fn publish_changed(state: &mut State, key: &ConvKey) {
@@ -976,10 +988,44 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
         return show(inner, &session.id, terminal.as_deref());
     }
     match input.view {
-        AgentView::Conversation => to_conversation(inner, slot, agent, input.force),
-        AgentView::Terminal => to_terminal(inner, slot, agent, input.force),
-    }?;
+        AgentView::Conversation => to_conversation(inner, slot, agent, input.force)?,
+        AgentView::Terminal => {
+            let address = to_terminal(inner, slot, agent, input.force)?;
+            if let Some(text) = input.send.filter(|text| !text.trim().is_empty()) {
+                send_when_ready(inner, address, text);
+            }
+        }
+    }
     show(inner, &session.id, terminal.as_deref())
+}
+
+/// How long a terminal-only command waits for the agent terminal it was switched to.
+const READY_LIMIT: Duration = Duration::from_secs(30);
+const READY_POLL: Duration = Duration::from_millis(250);
+
+/// Sends `text` to the agent terminal at `address` once its program reports idle, in the background: the switch answers
+/// at once, and the TUI takes a few seconds to draw its prompt. A terminal that never gets there is left alone.
+fn send_when_ready(inner: &Arc<Inner>, address: String, text: String) {
+    let inner = inner.clone();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + READY_LIMIT;
+        while Instant::now() < deadline {
+            match inner.terminals.get(&address) {
+                Ok(t) if t.status.as_ref().is_some_and(|s| s.state == "idle") => {
+                    if let Err(e) = inner.terminals.send(&address, &text, &core_client::types::SendOptions::default()) {
+                        tracing::warn!(terminal = %address, "cannot send {text:?} to the agent terminal: {}", e.message);
+                    }
+                    return;
+                }
+                Ok(t) if !agent_sessions::is_live(&t) => return,
+                Err(e) if e.kind() == ErrorKind::NotFound => return,
+                _ => {}
+            }
+            // A poll, not a watch: a watch's next change may never come, and this thread must end at the deadline.
+            std::thread::sleep(READY_POLL);
+        }
+        tracing::warn!(terminal = %address, "the agent terminal did not get ready to take {text:?}");
+    });
 }
 
 fn created(session: &Session) -> std::time::SystemTime {
@@ -1058,7 +1104,8 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
     Ok(())
 }
 
-fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Result<(), RpcError> {
+/// Answers the address of the agent terminal it started.
+fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Result<String, RpcError> {
     let Slot { key, session, command } = slot;
     {
         let mut state = inner.state();
@@ -1119,12 +1166,12 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
             spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
         }
     }
-    inner.terminals.run(&spec)?;
+    let address = inner.terminals.run(&spec)?;
     let terminals = agent_sessions::live_terminals(inner, &record);
     let mut state = inner.state();
     state.live.terminals.insert(record.id.clone(), terminals);
     publish_changed(&mut state, &key);
-    Ok(())
+    Ok(address)
 }
 
 /// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new

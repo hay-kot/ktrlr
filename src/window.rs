@@ -2023,7 +2023,7 @@ impl AppWindow {
                 let view = cx.new(|cx| crate::conversation_view::ConversationView::from_props(&props, window, cx));
                 let at = pane.clone();
                 let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
-                    crate::conversation_view::ConversationViewEvent::ToTerminal => this.run("conversation.switch", json!({ "pane": at, "view": "terminal" }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::ToTerminal(send) => this.run("conversation.switch", json!({ "pane": at, "view": "terminal", "send": send }), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenImage(props) => this.open_conversation_image(&at, props.clone(), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenDiff => {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
@@ -3030,6 +3030,9 @@ impl AppWindow {
         let mut params = json!({ "session": session, "view": view, "force": force });
         if let Some(agent) = &agent {
             params["terminal"] = json!(agent);
+        }
+        if let Some(send) = args["send"].as_str().filter(|_| view == "terminal") {
+            params["send"] = json!(send);
         }
         cx.spawn_in(window, {
             let (pane, session, agent, view) = (pane.clone(), session.clone(), agent.clone(), view.clone());

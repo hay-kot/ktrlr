@@ -24,6 +24,12 @@ pub(crate) trait AgentAdapter: Sync {
     /// not group.
     fn tool_kind(&self, name: &str) -> Option<ToolKind>;
 
+    /// Commands only the agent's own terminal runs, by name and description: `/` lists them with kind `terminal`, and
+    /// picking one switches to the terminal and sends it there.
+    fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// The permission modes `conversation.mode` offers.
     fn modes(&self) -> &'static [&'static str] {
         &[]

@@ -1922,11 +1922,15 @@ doesn't show.
   as a button in its header. Either switches the same pane in place; the
   resumed agent terminal goes into it. If the agent is still working, the app
   asks before it stops the turn and switches.
-- `conversation.switch {pane?, session?, view?, force?}` does the same from a key or
+- `conversation.switch {pane?, session?, view?, force?, send?}` does the same from a key or
   the palette: `view` conversation (the default) or `terminal`. Without `pane`
   it takes the session's main agent's conversation pane, else its agent pane,
   else another agent's (default: the shown space's session). A working agent is
-  refused unless `force` is true, which stops its turn.
+  refused unless `force` is true, which stops its turn. With `view` terminal,
+  `send` is typed into the agent's terminal once it is ready.
+- The composer's `/` also lists the agent's terminal-only commands (`/login`,
+  `/config`, `/mcp`...), tagged "Terminal". Picking one, or sending one as the
+  whole message, switches the pane to the terminal and runs it there.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
   (absolute paths) to the message being written in a conversation pane
   (default: the focused one, else the only one), as a drop does. Each shows as

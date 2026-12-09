@@ -526,6 +526,16 @@ impl FoldApi for Fold {
 pub(crate) struct Adapter;
 
 impl AgentAdapter for Adapter {
+    fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("logout", "Sign out"),
+            ("mcp", "List the configured MCP tools"),
+            ("approvals", "Choose what codex may do without asking"),
+            ("status", "Show the session's configuration and token usage"),
+            ("init", "Create an AGENTS.md file with instructions for codex"),
+        ]
+    }
+
     fn name(&self) -> &'static str {
         "codex"
     }

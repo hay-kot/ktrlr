@@ -6,6 +6,7 @@
 
 #### Features
 
+- In a conversation, `/` also lists the agent's commands that only its terminal runs, such as `/login`, `/config` and `/mcp`, tagged Terminal. Picking one, or sending it as the whole message, switches the pane to the agent's terminal and runs it there once the agent is ready.
 - An action in `actions.yml` can show in the session status bar as its icon alone, with the label as its tooltip: set `statusbar: {label: false}`.
 
 #### Improvements

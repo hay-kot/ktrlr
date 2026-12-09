@@ -32,7 +32,7 @@ pub struct Row {
     pub label: String,
     /// A dim line after the label: a command's description and argument hint.
     pub detail: String,
-    /// A short tag at the right: "Skill", "Command", "Folder", "Changed".
+    /// A short tag at the right: "Skill", "Command", "Terminal", "Folder", "Changed".
     pub tag: &'static str,
     /// The text an accepted row puts in place of the word.
     pub insert: String,
@@ -81,12 +81,24 @@ pub fn command_rows(commands: &Value, mark: char, query: &str) -> Vec<Row> {
                 Some(hint) => format!("{hint}  {description}"),
                 None => description.to_owned(),
             };
-            let tag = if c["kind"] == "skill" { "Skill" } else { "Command" };
+            let terminal = c["kind"] == "terminal";
+            let detail = if terminal { [detail.as_str(), "Opens the terminal"].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · ") } else { detail };
+            let tag = match c["kind"].as_str() {
+                Some("skill") => "Skill",
+                Some("terminal") => "Terminal",
+                _ => "Command",
+            };
             Some((score, order, Row { label: insert.to_owned(), detail, tag, insert: insert.to_owned(), open: false }))
         })
         .collect();
     scored.sort_by(|(a, x, _), (b, y, _)| b.total_cmp(a).then(x.cmp(y)));
     scored.into_iter().take(MAX_ROWS).map(|(_, _, row)| row).collect()
+}
+
+/// The command `message` runs when it is one only the agent's terminal runs (kind `terminal`), as the view lists it.
+pub fn terminal_command(commands: &Value, message: &str) -> Option<String> {
+    let message = message.trim();
+    commands.as_array()?.iter().find(|c| c["kind"] == "terminal" && c["insert"] == message).map(|_| message.to_owned())
 }
 
 /// The rows of a `conversation.files` answer, in its order. A path with a space is quoted, as claude's own `@` does.
@@ -151,6 +163,19 @@ mod tests {
         assert_eq!((all[0].tag, all[0].detail.as_str()), ("Command", "<instructions>  Clear history"));
         assert_eq!(command_rows(&commands, '/', "rev").iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec!["/review"]);
         assert_eq!(command_rows(&commands, '$', "").len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_only_command_says_it_opens_the_terminal_and_is_found_as_a_whole_message() {
+        let commands = json!([
+            {"name": "login", "description": "Sign in", "kind": "terminal", "insert": "/login"},
+            {"name": "compact", "kind": "command", "insert": "/compact"},
+        ]);
+        let rows = command_rows(&commands, '/', "log");
+        assert_eq!((rows[0].tag, rows[0].detail.as_str()), ("Terminal", "Sign in · Opens the terminal"));
+        assert_eq!(terminal_command(&commands, " /login "), Some("/login".to_owned()));
+        assert_eq!(terminal_command(&commands, "/compact"), None, "a command the conversation runs stays in it");
+        assert_eq!(terminal_command(&commands, "/login now"), None, "only the command alone");
     }
 
     #[test]

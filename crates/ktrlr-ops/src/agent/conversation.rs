@@ -58,7 +58,8 @@ pub struct CommandChoice {
     /// What the command takes after its name (`[PR_NUMBER]`), when the agent says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
-    /// `command` or `skill`.
+    /// `command`, `skill`, or `terminal`: a command only the agent's own terminal runs (`/login`), which a client runs
+    /// by switching to the terminal with it as `send`.
     pub kind: String,
     /// The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).
     pub insert: String,
@@ -385,9 +386,21 @@ pub struct ConversationViewIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub force: bool,
+    /// Text the agent's terminal is sent once it is ready, such as a terminal-only command (`/login`). Only with view
+    /// terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub send: Option<String>,
 }
 
-impl Validate for ConversationViewIn {}
+impl Validate for ConversationViewIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.send.is_some() && self.view != AgentView::Terminal {
+            return Err(RpcError::new(ErrorKind::Invalid, "send goes with view terminal"));
+        }
+        Ok(())
+    }
+}
 
 pub struct ConversationSwitch;
 
@@ -402,6 +415,7 @@ impl Op for ConversationSwitch {
                    To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. \
                    To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. \
                    A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. \
+                   With send, the agent terminal is sent that text once it reports ready (up to 30 s), for commands only the terminal runs: the view's commands of kind terminal. \
                    terminal switches an agent terminal opened beside the main agent, by name; only that terminal closes or starts again. ktrlr starts an extra claude or pi with its own conversation id, and finds an extra codex's thread as the newest one no other agent of the session holds. \
                    Answers the conversation view.",
     };
