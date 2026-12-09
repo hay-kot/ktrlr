@@ -36,19 +36,28 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     if Stream::connect(&paths.socket).is_ok() {
         return Err(RpcError::new(ErrorKind::Unavailable, format!("a daemon already answers on {}", paths.socket.display())).into());
     }
-    let log = crate::init_logging(&crate::Config::default());
-    let mut options = DaemonOptions::new(paths.clone());
-    options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
-    options.machines = Some(std::sync::Arc::new(crate::HcMachines::pinned()));
-    let daemon = Daemon::open(options)?;
-    stop_when_gone(&daemon, paths.socket.clone());
     // The lock proves no daemon of ours is running, so a file that does not
     // answer is left over from a crash.
     match std::fs::remove_file(&paths.socket) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
+    // Bound before the daemon opens, which can take seconds on a loaded machine: a client that connects meanwhile waits in the
+    // backlog for its hello reply. A socket that is missing while daemon.lock is held made the next starter spawn a daemon that
+    // lost the lock and exited.
     let listener = Listener::bind(&paths.socket)?;
+    let log = crate::init_logging(&crate::Config::default());
+    let mut options = DaemonOptions::new(paths.clone());
+    options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
+    options.machines = Some(std::sync::Arc::new(crate::HcMachines::pinned()));
+    let daemon = match Daemon::open(options) {
+        Ok(daemon) => daemon,
+        Err(e) => {
+            let _ = std::fs::remove_file(&paths.socket);
+            return Err(e);
+        }
+    };
+    stop_when_gone(&daemon, paths.socket.clone());
     let served = daemon.serve(listener);
     let _ = std::fs::remove_file(&paths.socket);
     served

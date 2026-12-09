@@ -19,6 +19,12 @@ pub(crate) fn no_daemon_at(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) || (cfg!(windows) && e.kind() == io::ErrorKind::NetworkDown)
 }
 
+/// Whether a daemon holds `daemon.lock` at `path`, starting, serving or stopping. The probe takes the lock for an instant when it is
+/// free, so a daemon started by hand outside `start.lock` at that instant could lose it.
+pub(crate) fn lock_held(path: &Path) -> bool {
+    std::fs::OpenOptions::new().write(true).open(path).is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
 /// Creates `path` and its parents; on Unix only the user may enter the last one.
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();

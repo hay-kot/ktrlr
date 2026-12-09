@@ -26,6 +26,12 @@
 
 - A memories database made by 0.1.113 to 0.1.118 now upgrades on start, keeping its memories, tags and feedback, instead of stopping the daemon. ktrl keeps a copy of the old file under `backups` beside it.
 
+### Machines
+
+#### Fixes
+
+- A machine whose daemon starts slowly on a busy computer now links once that daemon is up, instead of failing with "the ktrl daemon exited at start" and backing off. The daemon answers on its socket before it sets up its plugin folder watch, and a ktrl client that finds another daemon starting or stopping waits for it.
+
 ## [0.1.192] - 2026-12-09
 
 ### Drive

@@ -115,7 +115,9 @@ struct Watching {
     /// config writes, which a reload takes again when it writes the default collection into the file.
     wake: Option<mpsc::Sender<()>>,
     switches: Option<Watch>,
-    folders: Option<(BTreeSet<PathBuf>, RecommendedWatcher)>,
+    /// The folders the newest reload wants watched, and its turn: a watcher built for an older turn is dropped.
+    wanted: Option<(BTreeSet<PathBuf>, u64)>,
+    folders: Option<RecommendedWatcher>,
 }
 
 pub(crate) struct Runtime {
@@ -885,14 +887,41 @@ fn watch_targets(sources: &[Source], registry: &Registry) -> Targets {
 ///
 /// A swap can lose an edit: the reload that leads here read the files before the new watcher started. So the new watcher starts while
 /// the old one still runs, and the swap asks for one more reload, which reads every file again and sees what changed in between.
-fn rewatch(inner: &Inner, targets: Targets) {
-    let mut watching = lock(&inner.plugins.watching);
-    if watching.folders.as_ref().is_some_and(|(dirs, _)| *dirs == targets.dirs) {
-        return;
+/// Watches the plugin folders on a thread of its own. With FSEvents each folder restarts the watcher's stream, which took seconds
+/// on a loaded machine, and the first reload runs while the daemon starts. A rescan once the watch is live catches an edit made
+/// before it.
+fn rewatch(inner: &Arc<Inner>, targets: Targets) {
+    let (wake, turn) = {
+        let mut watching = lock(&inner.plugins.watching);
+        if watching.wanted.as_ref().is_some_and(|(dirs, _)| *dirs == targets.dirs) {
+            return;
+        }
+        let Some(wake) = watching.wake.clone() else { return };
+        let turn = watching.wanted.as_ref().map_or(0, |(_, turn)| turn + 1);
+        // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
+        watching.wanted = Some((targets.dirs.clone(), turn));
+        (wake, turn)
+    };
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("plugins-watch".into()).spawn(move || {
+        let Some(watcher) = folder_watcher(&targets, wake.clone()) else { return };
+        let Some(inner) = reach.upgrade() else { return };
+        let mut watching = lock(&inner.plugins.watching);
+        if watching.wanted.as_ref().is_none_or(|(_, wanted)| *wanted != turn) {
+            return;
+        }
+        let old = watching.folders.replace(watcher);
+        drop(watching);
+        drop(old);
+        let _ = wake.send(());
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start the plugin folder watcher");
     }
-    let Some(wake) = watching.wake.clone() else { return };
-    let rescan = wake.clone();
-    let interesting = targets.interesting;
+}
+
+fn folder_watcher(targets: &Targets, wake: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
+    let interesting = targets.interesting.clone();
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         let matters = event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == INDEX_FILE || name == MANIFEST_FILE) || interesting.contains(path));
@@ -902,18 +931,17 @@ fn rewatch(inner: &Inner, targets: Targets) {
     });
     let mut watcher = match watcher {
         Ok(watcher) => watcher,
-        Err(e) => return tracing::warn!(error = %e, "cannot start the plugin folder watcher"),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot start the plugin folder watcher");
+            return None;
+        }
     };
     for dir in &targets.dirs {
         if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
             tracing::warn!(error = %e, dir = %dir.display(), "cannot watch a plugin folder");
         }
     }
-    // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
-    let old = watching.folders.replace((targets.dirs, watcher));
-    drop(watching);
-    drop(old);
-    let _ = rescan.send(());
+    Some(watcher)
 }
 
 /// Reads everything once and starts the watches and the thread that reloads after them.

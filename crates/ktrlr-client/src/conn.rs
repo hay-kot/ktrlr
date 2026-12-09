@@ -204,6 +204,12 @@ fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(Stream, bool
 
 /// Serialises starters on `start.lock`, so clients that race spawn one
 /// daemon. `true` means this call spawned it.
+///
+/// `start.lock` does not cover a daemon whose starter gave up (the hub kills a
+/// relay that waits too long) or one that is stopping: it holds `daemon.lock`
+/// with no socket yet, or no more, and the daemon this call spawns loses that
+/// lock and exits. Then this call waits for that daemon's socket, and spawns
+/// again if it lets go of the lock without one.
 fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), RpcError> {
     sys::create_private_dir(&paths.run_dir).map_err(|e| unavailable(format!("cannot create {}: {e}", paths.run_dir.display())))?;
     let lock_path = paths.run_dir.join("start.lock");
@@ -214,7 +220,8 @@ fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), Rp
     if let Ok(stream) = Stream::connect(&paths.socket) {
         return Ok((stream, false));
     }
-    let mut child = spawn_daemon(paths, launcher)?;
+    let daemon_lock = paths.run_dir.join("daemon.lock");
+    let mut child = Some(spawn_daemon(paths, launcher)?);
     let deadline = Instant::now() + START_TIMEOUT;
     let log_hint = format!("see {}", paths.log().display());
     loop {
@@ -223,10 +230,15 @@ fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), Rp
             Err(e) if !sys::no_daemon_at(&e) => return Err(io_error(e)),
             Err(_) => {}
         }
-        // A daemon that exits at once (bad socket path, lock held) will never
-        // answer; report it now instead of after the full timeout.
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(unavailable(format!("the ktrl daemon exited at start ({status})")).hint(log_hint));
+        match child.as_mut().map(Child::try_wait) {
+            // A daemon that exits at once with the lock free (a bad socket path, a bad config) will never answer; report it now
+            // instead of after the full timeout.
+            Some(Ok(Some(status))) if !sys::lock_held(&daemon_lock) => {
+                return Err(unavailable(format!("the ktrl daemon exited at start ({status})")).hint(log_hint));
+            }
+            Some(Ok(Some(_))) => child = None,
+            None if !sys::lock_held(&daemon_lock) => child = Some(spawn_daemon(paths, launcher)?),
+            _ => {}
         }
         if Instant::now() >= deadline {
             return Err(unavailable(format!("the ktrl daemon did not answer within {}s", START_TIMEOUT.as_secs())).hint(log_hint));
