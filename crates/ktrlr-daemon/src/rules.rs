@@ -378,7 +378,7 @@ mod tests {
         let two = vec![RuleTerminal { name: "a".into(), command: None }, RuleTerminal { name: "a".into(), command: None }];
         assert!(bad(Rule { terminals: Some(two), ..rule("") }).contains("named twice"));
         assert!(bad(Rule { terminals: Some(vec![RuleTerminal { name: "a b".into(), command: None }]), ..rule("") }).contains("terminals[0]"));
-        let broken = AgentsConfig { profiles: BTreeMap::from([("x".into(), AgentProfile { command: " ".into(), flags: vec![], env: BTreeMap::new() })]), default: None, views: BTreeMap::new() };
+        let broken = AgentsConfig { profiles: BTreeMap::from([("x".into(), AgentProfile { command: " ".into(), flags: vec![], env: BTreeMap::new() })]), default: None, open_in: BTreeMap::new() };
         assert!(validate(&[], &broken).unwrap_err().contains("agents.profiles.x.command"));
         assert!(validate(&[rule("grafana/*"), Rule { copy: vec![".env".into()], ..rule("") }], &agents).is_ok());
     }

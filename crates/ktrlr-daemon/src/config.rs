@@ -527,6 +527,30 @@ pub fn write_keys(home: &Path, entries: &[(&str, serde_json::Value)], apply: imp
     Ok(config)
 }
 
+/// Moves `agents.views` of `daemon.json` in `home`, which v0.1.198 to v0.1.203 wrote, to `agents.open_in`. Its one
+/// value, `conversation`, offered the conversation view; it now opens new agents there, the nearest meaning. An entry
+/// `open_in` already has wins. Answers whether the file changed.
+pub fn move_agent_views(home: &Path) -> Result<bool, String> {
+    let path = home.join(FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let Ok(serde_json::Value::Object(mut file)) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(false) };
+    let Some(serde_json::Value::Object(agents)) = file.get_mut("agents") else { return Ok(false) };
+    let Some(serde_json::Value::Object(views)) = agents.remove("views") else { return Ok(false) };
+    let open_in = agents.entry("open_in").or_insert_with(|| serde_json::Value::Object(Default::default()));
+    if let Some(open_in) = open_in.as_object_mut() {
+        for (program, view) in views {
+            open_in.entry(program).or_insert(view);
+        }
+    }
+    let agents = serde_json::Value::Object(agents.clone());
+    write_key(home, "agents", &agents, |_| {})?;
+    Ok(true)
+}
+
 /// `daemon.json` text with the top-level `key` set to `value`, every other byte as it was. A missing key goes last,
 /// indented like the keys around it.
 pub fn with_key(text: &str, key: &str, value: &serde_json::Value) -> Result<String, String> {

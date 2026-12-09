@@ -103,7 +103,7 @@ pub struct DetectedAgent {
     /// What `agent.wire` can set for this agent and what is set now.
     #[serde(default)]
     pub wiring: AgentWiringInfo,
-    /// The view `agent.view` set for this agent's panes, and why it cannot take the conversation view.
+    /// The view `agent.view` set for this agent's new agents, and why it cannot take the conversation view.
     #[serde(default)]
     pub view: AgentViewInfo,
 }
@@ -111,7 +111,7 @@ pub struct DetectedAgent {
 /// An agent's view setting on one machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct AgentViewInfo {
-    /// What the machine's `agents.views` sets for the agent; `terminal` when it sets nothing.
+    /// What the machine's `agents.open_in` sets for the agent; `terminal` when it sets nothing.
     pub current: AgentView,
     /// Why the agent has no conversation view, in words for a person. None: it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,7 +275,7 @@ pub struct AgentViewIn {
     /// The agent program: claude, codex, pi, gemini, copilot or opencode.
     #[arg(index = 1)]
     pub agent: String,
-    /// conversation offers the conversation view on its panes; terminal offers only the terminal.
+    /// The view a newly started agent of this program opens in: terminal (the default) or conversation.
     #[arg(index = 2)]
     pub view: AgentView,
     /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
@@ -308,10 +308,11 @@ impl Op for AgentViewSet {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Turn the conversation view on or off for an agent",
-        guidance: "Writes agents.views.<agent> in that machine's daemon.json. conversation lets the agent's panes switch to the conversation view \
-                   and keeps a session there when it starts again; terminal (the default) offers only the terminal and brings such a session back to it at its next start. \
-                   Sessions always start in the terminal either way. An agent without a conversation view cannot take conversation: the error says why.",
+        summary: "Set the view new agents of a program open in",
+        guidance: "Writes agents.open_in.<agent> in that machine's daemon.json: the view a newly started agent of that program opens in, in a new session \
+                   (session.create) or a new tab (session.open agent). terminal is the default. With conversation the agent starts in the conversation view \
+                   and never in a terminal, and a create prompt is its first message. An agent already started keeps the view it was left in, and any agent with a \
+                   conversation view can still switch either way. An agent without a conversation view cannot take conversation: the error says why.",
     };
     type In = AgentViewIn;
     type Out = AgentViewOut;

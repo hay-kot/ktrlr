@@ -57,11 +57,10 @@ pub struct AgentsConfig {
     /// The profile (or command line) a session gets when session.create and the rules name none. Default: claude.
     pub default: Option<String>,
     pub profiles: BTreeMap<String, AgentProfile>,
-    /// Per agent program (`claude`, `gemini`): `conversation` offers the conversation view on its panes and keeps a
-    /// session there across a restart. `terminal`, the default, offers only the terminal, and a restart brings a
-    /// session back to it. Sessions always start in the terminal.
+    /// Per agent program (`claude`, `gemini`): the view a newly started agent of it opens in, in a new session or a
+    /// new tab. `terminal`, the default, is never written. A started agent keeps the view it was left in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub views: BTreeMap<String, AgentView>,
+    pub open_in: BTreeMap<String, AgentView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

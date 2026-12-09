@@ -59,7 +59,7 @@ fn wiring_of(wiring: &std::collections::BTreeMap<String, config::AgentWiring>, c
 fn view_of(agents: &AgentsConfig, command: &str) -> AgentViewInfo {
     let program = crate::agent_sessions::agent_name(command).to_lowercase();
     let unavailable = crate::conversation::no_view(&program);
-    AgentViewInfo { current: agents.views.get(&program).copied().unwrap_or_default(), unavailable }
+    AgentViewInfo { current: agents.open_in.get(&program).copied().unwrap_or_default(), unavailable }
 }
 
 fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcError> {
@@ -150,19 +150,15 @@ fn set_view(inner: &Inner, input: AgentViewIn) -> Result<AgentViewOut, RpcError>
     }
     let mut agents = lock(&inner.config).agents.clone();
     match input.view {
-        AgentView::Terminal => drop(agents.views.remove(&agent)),
-        AgentView::Conversation => drop(agents.views.insert(agent.clone(), AgentView::Conversation)),
+        AgentView::Terminal => drop(agents.open_in.remove(&agent)),
+        AgentView::Conversation => drop(agents.open_in.insert(agent.clone(), AgentView::Conversation)),
     }
     let mut value = serde_json::to_value(&agents).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     if value["default"].is_null() {
         value.as_object_mut().expect("agents is an object").remove("default");
     }
-    // The state's copy changes with the file, so a switch right after this answer sees the new setting.
-    config::write_key(&inner.options.paths.config_home, "agents", &value, |c| {
-        *lock(&inner.config) = c.clone();
-        inner.state().agent_views = c.agents.views.clone();
-    })
-    .map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    // The daemon's copy changes with the file, so an agent started right after this answer opens in the new view.
+    config::write_key(&inner.options.paths.config_home, "agents", &value, |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
     Ok(AgentViewOut { machine: LOCAL.to_owned(), agent, view: input.view })
 }
 

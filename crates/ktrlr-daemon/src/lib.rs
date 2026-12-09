@@ -260,8 +260,6 @@ pub struct State {
     pub(crate) memories: ::memories::MemoryStore,
     /// `Config::user`, kept here for handlers that hold the state lock and not the config: the config watcher updates it.
     pub(crate) user: String,
-    /// `agents.views` of the config, kept here like `user` for the session rows' conversation offer.
-    pub(crate) agent_views: std::collections::BTreeMap<String, ktrlr_ops::agent::conversation::AgentView>,
     pub(crate) live: agent_sessions::LiveSessions,
     /// The conversation view's agent processes and items, by session.
     pub(crate) conversations: conversation::Conversations,
@@ -293,7 +291,6 @@ impl State {
             reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"),
             memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"),
             user: config::login_name(),
-            agent_views: Default::default(),
             live: Default::default(),
             conversations: Default::default(),
             asks: Default::default(),
@@ -391,6 +388,11 @@ impl Daemon {
         run_service::fail_leftovers(&mut runs);
         agent_sessions::fail_leftovers(&mut sessions);
         jobs::lift_legacy_switches(&options.paths.config_home, &options.paths.data_home);
+        match config::move_agent_views(&options.paths.config_home) {
+            Ok(true) => tracing::info!("moved agents.views to agents.open_in in daemon.json"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("cannot move agents.views to agents.open_in in daemon.json: {e}"),
+        }
         let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
         let initial = plugins::pin_default_collection(&options.paths.config_home, initial);
         if let Some(on_config) = &options.on_config {
@@ -408,7 +410,6 @@ impl Daemon {
         state.inbox = inbox::InboxState::new(::inbox::InboxStore::open(&options.paths.data_home.join("inbox.db"))?);
         state.config_error = initial_error.clone();
         state.user = initial.user();
-        state.agent_views = initial.agents.views.clone();
         let inner = Inner {
             state: Mutex::new(state),
             router,
@@ -449,13 +450,11 @@ impl Daemon {
                 on_config(&config);
             }
             let user = config.user();
-            let agent_views = config.agents.views.clone();
             *lock(&inner.config) = config;
             let kind = if error.is_some() { "config.invalid" } else { "config.changed" };
             {
                 let mut state = inner.state();
                 state.user = user;
-                state.agent_views = agent_views;
                 state.config_error = error.clone();
                 state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
             }

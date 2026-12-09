@@ -18,8 +18,9 @@ use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::conversation::{AgentView, CONVERSATIONS_PROP};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::sessions::{
-    OpenRole, PruneSkip, PruneState, SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, SessionPrune,
-    SessionPruneOut, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter,
+    OpenRole, OpenedConversation, PruneSkip, PruneState, SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn,
+    SessionOpenOut, SessionPrune, SessionPruneOut, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate,
+    SessionWait, StateFilter,
 };
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -108,7 +109,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let terminals = if session.state == SessionState::Active {
         let with_context = |t: &Terminal| {
             let row = session_terminal(t);
-            let conversation_off = (row.role == Role::Agent).then(|| crate::conversation::view_off(&state.agent_views, &crate::conversation::terminal_program(&row.name))).flatten();
+            let conversation_off = (row.role == Role::Agent).then(|| crate::conversation::no_view(&crate::conversation::terminal_program(&row.name))).flatten();
             let conversation = row.role == Role::Agent && conversation_off.is_none();
             SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, ..row }
         };
@@ -981,7 +982,6 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path))
             .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
-    let session = crate::conversation::view_on_start(inner, session);
     mark(inner, &session, SessionState::Active);
     let active = Session { state: SessionState::Active, ..session };
     let view = start_terminals(inner, &active, None);
@@ -1018,6 +1018,10 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     let terminal = input.terminal.as_str();
     // A second agent is an extra: the main one runs, or shows its conversation and has no terminal.
     let extra_agent = main_agent(&taken).is_some() || AgentView::of(&session.props) == AgentView::Conversation;
+    let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
+    if input.argv.is_empty() && terminal == "agent" && session.kind.allows("session.open:agent") && crate::conversation::opens_in_conversation(inner, agent) {
+        return open_in_conversation(inner, &session, &taken, extra_agent);
+    }
     let mut launch_id = None;
     let (name, role, argv) = if !input.argv.is_empty() {
         let role = input.role.map_or(Role::Shell, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
@@ -1090,7 +1094,26 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     let terminals = live_terminals(inner, &active);
     let mut state = inner.state();
     state.live.terminals.insert(active.id.clone(), terminals);
-    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: address })
+    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None })
+}
+
+/// `session.open` of an agent whose program `agents.open_in` opens in the conversation view: no terminal starts, and the
+/// agent runs as the daemon's own process, as the session's main agent or, beside a running one, as an extra.
+fn open_in_conversation(inner: &Arc<Inner>, session: &Session, taken: &[Terminal], extra_agent: bool) -> Result<SessionOpenOut, RpcError> {
+    let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
+    let name = extra_agent.then(|| unique_name(session, taken, &agent_name(agent)));
+    crate::conversation::place_new(inner, &session.id, name.as_deref(), agent)?;
+    let session = resolve(&inner.state(), &session.id)?;
+    let active = Session { state: SessionState::Active, ..session.clone() };
+    if session.state == SessionState::Stopped {
+        mark(inner, &session, SessionState::Active);
+    }
+    crate::conversation::start_new(inner, &active.id, name.as_deref(), None)?;
+    let terminals = live_terminals(inner, &active);
+    let mut state = inner.state();
+    state.live.terminals.insert(active.id.clone(), terminals);
+    let view = publish(&mut state, &active, "session.updated");
+    Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: name }) })
 }
 
 fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError> {

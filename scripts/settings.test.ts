@@ -303,8 +303,9 @@ test("Config lists the daemon's paths for the picked machine, marks a missing on
   }
 });
 
-test("Agents turns Conversation View on per agent on the picked machine, and an agent without one says why", async () => {
+test("Agents picks the view new agents open in per agent on the picked machine, and an agent without one says why", async () => {
   record = true;
+  featureList = [{ id: "conversation", enabled: true }];
   daemonList = [{ name: "box", link: "connected" }];
   daemonCalls.length = 0;
   disk.toasts = [];
@@ -322,27 +323,39 @@ test("Agents turns Conversation View on per agent on the picked machine, and an 
     expect(daemonCalls).toContainEqual(["agent.detect", { machine: "local", commands: ["claude", "aider", "codex"] }]);
     let tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
     const text = [...renderedItems(tree)].filter((i) => typeof i === "string");
-    expect(text).toContain("Claude Code: Conversation View");
+    expect(text).toContain("Open new Claude Code agents in");
+    expect(text).toContain("The view new sessions and new tabs of this agent open in. Agents already started keep their view.");
     expect(text.some((s) => String(s).startsWith("Codex"))).toBe(false);
-    expect((control(tree, "st-agent-view-local-claude-face") as any).on).toBe(false);
+    expect(text).toContain("Terminal");
+    expect(text).toContain("Conversation");
+    expect(control(tree, "st-agent-view-local-claude-terminal")!.click).toBeUndefined();
+    expect(control(tree, "st-agent-view-local-claude-conversation")!.click).toBeDefined();
+    expect(control(tree, "st-agent-view-local-aider-conversation")!.click, "an agent without an adapter cannot be switched").toBeUndefined();
     expect(control(tree, "st-agent-view-local-aider-slot")!.tip).toBe("aider has no conversation view. Ktrlr has one for claude.");
     expect(text).toContain("aider has no conversation view. Ktrlr has one for claude.");
 
-    await settled((sx: any) => control(tree, "st-agent-view-local-claude")!.click!({}, { ...cx, spawn: sx.spawn }));
+    await settled((sx: any) => control(tree, "st-agent-view-local-claude-conversation")!.click!({}, { ...cx, spawn: sx.spawn }));
     expect(daemonCalls.at(-1)).toEqual(["agent.view", { machine: "local", agent: "claude", view: "conversation" }]);
     tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
-    expect((control(tree, "st-agent-view-local-claude-face") as any).on).toBe(true);
+    expect(control(tree, "st-agent-view-local-claude-conversation")!.click, "the chosen segment is not a button").toBeUndefined();
+    expect(control(tree, "st-agent-view-local-claude-terminal")!.click).toBeDefined();
 
     await settled((sx: any) => control(tree, "st-agents-m-box")!.click!({}, { ...cx, spawn: sx.spawn }));
     expect(daemonCalls.at(-1)).toEqual(["agent.detect", { machine: "box", commands: ["claude", "aider", "codex"] }]);
     tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
-    expect((control(tree, "st-agent-view-box-claude-face") as any).on).toBe(true);
+    expect(control(tree, "st-agent-view-box-claude-conversation")!.click).toBeUndefined();
+    expect(control(tree, "st-agent-view-box-claude-terminal")!.click).toBeDefined();
+    featureList = [{ id: "conversation", enabled: false }];
+    tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
+    expect(control(tree, "st-agent-view-box-claude-slot"), "the rows show only while Conversation View is on").toBeUndefined();
+    expect([...renderedItems(tree)]).toContain("Conversation View is off");
     expect(disk.toasts).toEqual([]);
   } finally {
     record = false;
     daemonList = [];
     delete daemonAnswers["agent.detect"];
     delete daemonAnswers["agent.view"];
+    featureList = [];
   }
 });
 

@@ -37,14 +37,29 @@ impl AppWindow {
 
     /// `session.open`: starts one terminal in the session's checkout. The
     /// window adopts it by its labels, and `pending_space` shows its space.
+    /// An agent that opens in the conversation view has no terminal: its
+    /// conversation opens in a tab of the session's space instead.
     pub(super) fn session_open(&mut self, id: String, terminal: String, window: &mut Window, cx: &mut Context<Self>) {
         let calls = self.session_calls.clone();
         let params = json!({ "session": id, "terminal": terminal });
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle("session.open", params) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
-                    this.pending_space = Some((id, std::time::Instant::now()));
+                Ok(reply) => {
+                    match reply.get("conversation").filter(|c| !c.is_null()) {
+                        Some(conversation) => {
+                            let terminal = conversation["terminal"].as_str();
+                            let folder = reply.pointer("/session/path").and_then(Value::as_str).map(str::to_owned);
+                            match this.open_conversation_tab(&id, terminal, folder, true) {
+                                Ok(_) => {
+                                    this.sync_pane_views(window, cx);
+                                    this.sync(window, cx);
+                                }
+                                Err(e) => this.command_error("session.open", &e, window, cx),
+                            }
+                        }
+                        None => this.pending_space = Some((id, std::time::Instant::now())),
+                    }
                     cx.notify();
                 }
                 Err(e) => {

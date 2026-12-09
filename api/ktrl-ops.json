@@ -425,7 +425,7 @@
             "properties": {
               "current": {
                 "$ref": "#/$defs/AgentView",
-                "description": "What the machine's `agents.views` sets for the agent; `terminal` when it sets nothing."
+                "description": "What the machine's `agents.open_in` sets for the agent; `terminal` when it sets nothing."
               },
               "unavailable": {
                 "description": "Why the agent has no conversation view, in words for a person. None: it has one.",
@@ -501,7 +501,7 @@
                 "default": {
                   "current": "terminal"
                 },
-                "description": "The view `agent.view` set for this agent's panes, and why it cannot take the conversation view."
+                "description": "The view `agent.view` set for this agent's new agents, and why it cannot take the conversation view."
               },
               "wiring": {
                 "$ref": "#/$defs/AgentWiringInfo",
@@ -708,7 +708,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Writes agents.views.<agent> in that machine's daemon.json. conversation lets the agent's panes switch to the conversation view and keeps a session there when it starts again; terminal (the default) offers only the terminal and brings such a session back to it at its next start. Sessions always start in the terminal either way. An agent without a conversation view cannot take conversation: the error says why.",
+      "guidance": "Writes agents.open_in.<agent> in that machine's daemon.json: the view a newly started agent of that program opens in, in a new session (session.create) or a new tab (session.open agent). terminal is the default. With conversation the agent starts in the conversation view and never in a terminal, and a create prompt is its first message. An agent already started keeps the view it was left in, and any agent with a conversation view can still switch either way. An agent without a conversation view cannot take conversation: the error says why.",
       "input_schema": {
         "$defs": {
           "AgentView": {
@@ -733,7 +733,7 @@
           },
           "view": {
             "$ref": "#/$defs/AgentView",
-            "description": "conversation offers the conversation view on its panes; terminal offers only the terminal."
+            "description": "The view a newly started agent of this program opens in: terminal (the default) or conversation."
           }
         },
         "required": [
@@ -776,7 +776,7 @@
         "title": "AgentViewOut",
         "type": "object"
       },
-      "summary": "Turn the conversation view on or off for an agent",
+      "summary": "Set the view new agents of a program open in",
       "toolset": "sessions"
     },
     {
@@ -43238,7 +43238,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -44095,7 +44095,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -44401,7 +44401,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt. terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. Any other terminal is the name of one of the session's launch terminals. With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. tab sets the ktrlr.tab label the app adopts the terminal by, for a terminal that joins an existing tab; size sets its first size in cells. The call answers when the terminal has started, with the session as session.show gives it and the terminal's core address. Works on an active or stopped session; any other state fails with kind conflict, and so does a stopped session whose checkout folder is gone. session.start starts every launch terminal at once instead.",
+      "guidance": "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt, in the view agents.open_in sets for its program: in the conversation view it gets no terminal, and the answer names its conversation instead. terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. Any other terminal is the name of one of the session's launch terminals. With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. tab sets the ktrlr.tab label the app adopts the terminal by, for a terminal that joins an existing tab; size sets its first size in cells. The call answers when the terminal has started, with the session as session.show gives it and the terminal's core address. Works on an active or stopped session; any other state fails with kind conflict, and so does a stopped session whose checkout folder is gone. session.start starts every launch terminal at once instead.",
       "input_schema": {
         "$defs": {
           "OpenRole": {
@@ -44719,6 +44719,19 @@
               }
             ]
           },
+          "OpenedConversation": {
+            "description": "An agent `session.open` started in the conversation view.",
+            "properties": {
+              "terminal": {
+                "description": "The agent's name, as `conversation.show` and `conversation.switch` take it in `terminal`. None: the session's\nmain agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -44826,7 +44839,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -45104,19 +45117,32 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "The terminal `session.open` started, and the session as it is now.",
+        "description": "What `session.open` started, and the session as it is now: a terminal, or an agent in the conversation view.",
         "properties": {
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenedConversation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation the agent opened in, when `agents.open_in` puts its program in the conversation view."
+          },
           "session": {
             "$ref": "#/$defs/SessionView"
           },
           "terminal": {
-            "description": "The started terminal's core address, qualified by its machine as the session's terminals are (`address` in the view).",
-            "type": "string"
+            "description": "The started terminal's core address, qualified by its machine as the session's terminals are (`address` in the view).\nNone when the agent opened in the conversation view (`conversation`).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "session",
-          "terminal"
+          "session"
         ],
         "title": "SessionOpenOut",
         "type": "object"
@@ -45675,7 +45701,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -46475,7 +46501,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -47103,7 +47129,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -47731,7 +47757,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -48395,7 +48421,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {
@@ -49041,7 +49067,7 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
                 "type": "boolean"
               },
               "conversation_off": {

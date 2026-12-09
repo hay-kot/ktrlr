@@ -1242,6 +1242,7 @@ impl AppWindow {
                         this.ask_plugin_roots(window, cx);
                         this.ask_migrations(window, cx);
                         this.settle_sessions(cx);
+                        this.open_pending_conversation(window, cx);
                         this.toast_failed_creates(window, cx);
                         this.toast_config_error(window, cx);
                         this.toast_plugin_problems(window, cx);
@@ -5673,6 +5674,24 @@ impl AppWindow {
         }
     }
 
+    /// A session whose main agent opened in the conversation view has no agent terminal to adopt, and may have no
+    /// terminal at all: once it is active, its space is made with the conversation tab and shown.
+    fn open_pending_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.pending_space.clone() else { return };
+        if self.model.space(&id).is_some() {
+            return;
+        }
+        let opens = crate::daemon::with_sessions(|d| {
+            d.items.get(&id).filter(|s| s["state"] == "active" && s["props"][SESSION_VIEW_PROP] == "conversation").map(|s| s["path"].as_str().unwrap_or_default().to_owned())
+        });
+        let Some(path) = opens else { return };
+        // Not yet reachable (the machine's layout is loading): the next change tries again.
+        if self.open_conversation_tab(&id, None, Some(path), true).is_ok() {
+            self.pending_space = None;
+            self.sync(window, cx);
+        }
+    }
+
     fn start_adoptions(&mut self, machine: String, orphans: Vec<Adoption>, window: &mut Window, cx: &mut Context<Self>) {
         self.checking_adoptions.insert(machine.clone());
         let generation = self.core_generation;
@@ -5895,7 +5914,7 @@ impl AppWindow {
     /// the session's checkout with its labels and env, whatever asked for it
     /// (tab bar, split, chooser, keys, palette): so the sessions tree and the
     /// tab bar list the same terminals.
-    fn spawn(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+    fn spawn(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<Spawned, String> {
         self.require_document(on)?;
         if self.session_item(space).is_some() {
             return self.spawn_in_session(program, space, ctx, on, size);
@@ -5927,10 +5946,18 @@ impl AppWindow {
         if !cwd.is_empty() {
             self.cwds.insert(addr.clone(), cwd.clone());
         }
-        Ok((addr, cwd))
+        Ok(Spawned::Terminal(addr, cwd))
     }
 
-    fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>) -> Result<(String, String), String> {
+    /// `spawn` for a space that is no daemon session, where the answer is always a terminal.
+    fn spawn_terminal(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+        match self.spawn(program, cwd, follow, space, ctx, on, size, window)? {
+            Spawned::Terminal(addr, cwd) => Ok((addr, cwd)),
+            Spawned::Conversation { .. } => Err("a new space opened a conversation, not a terminal".into()),
+        }
+    }
+
+    fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>) -> Result<Spawned, String> {
         let mut params = json!({ "session": session, "terminal": program.name, "tab": crate::mirror::local(ctx, on) });
         if let Some(argv) = program.argv.filter(|a| !a.is_empty()) {
             // session.open takes no env: a launcher's goes in front, as env(1) reads it.
@@ -5946,13 +5973,16 @@ impl AppWindow {
             params["size"] = json!({ "cols": cols, "rows": rows });
         }
         let opened = session_open(params).map_err(|e| format!("cannot start a terminal in the session: {}", e.message))?;
-        let addr = opened["terminal"].as_str().map(|a| crate::mirror::qualify(crate::mirror::local(a, on), on)).ok_or("session.open answered no terminal")?;
         let cwd = opened.pointer("/session/path").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if let Some(conversation) = opened.get("conversation").filter(|c| !c.is_null()) {
+            return Ok(Spawned::Conversation { terminal: conversation["terminal"].as_str().map(str::to_owned), cwd });
+        }
+        let addr = opened["terminal"].as_str().map(|a| crate::mirror::qualify(crate::mirror::local(a, on), on)).ok_or("session.open answered no terminal")?;
         self.born.borrow_mut().insert(addr.clone(), Instant::now());
         if !cwd.is_empty() {
             self.cwds.insert(addr.clone(), cwd.clone());
         }
-        Ok((addr, cwd))
+        Ok(Spawned::Terminal(addr, cwd))
     }
 
     /// The PowerShell form of a remote agent start (`agent_argv`): the program,
@@ -6003,7 +6033,7 @@ impl AppWindow {
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let (program, _) = self.new_terminal_program(argv, None, task, None, on)?;
-        let (addr, folder) = self.spawn(program, folder, follow, &space, &ctx, on, size, window)?;
+        let (addr, folder) = self.spawn_terminal(program, folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus {
@@ -6037,7 +6067,10 @@ impl AppWindow {
         let folder = folder.unwrap_or_else(|| self.folder_for(&space));
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(program, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, folder) = match self.spawn(program, folder, follow, &space, &ctx, on.as_deref(), size, window)? {
+            Spawned::Terminal(addr, folder) => (addr, folder),
+            Spawned::Conversation { terminal, cwd } => return self.open_conversation_tab(&space, terminal.as_deref(), Some(cwd), focus),
+        };
         let tab = Tab::new(&ctx, name.trim(), &pane, &addr);
         // A session with no terminals has no space (closing its last tab dropped it): its first new terminal makes it again.
         match self.session_item(&space).filter(|_| self.model.space(&space).is_none()) {
@@ -6047,6 +6080,49 @@ impl AppWindow {
             }
         }
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+    }
+
+    /// The pane content that shows one agent's conversation: `terminal` names an agent opened beside the session's own.
+    fn conversation_content(&self, session: &str, terminal: Option<&str>) -> Content {
+        let mut props = json!({ "session": session, "machine": self.machine_of(session) });
+        if let Some(terminal) = terminal {
+            props["terminal"] = json!(terminal);
+        }
+        // Built here, not by `view_content`: the kind is `commands`-only, so no menu offers a tab of it.
+        Content::View { view: crate::conversation_view::VIEW.to_owned(), props }
+    }
+
+    /// Shows an agent's conversation in a tab of its session's space, in the place a new agent terminal tab goes. A tab
+    /// that shows it already is shown instead. A session with no space gets one with the tab.
+    fn open_conversation_tab(&mut self, session: &str, terminal: Option<&str>, folder: Option<String>, focus: bool) -> Result<Value, String> {
+        let on = self.machine_of(session);
+        self.require_document(on.as_deref())?;
+        let shows = |props: &Value| props["session"] == session && props["terminal"].as_str() == terminal;
+        let open = self.model.space(session).and_then(|space| {
+            space.tabs.iter().find_map(|t| {
+                let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && shows(props)))?;
+                Some((t.id.clone(), pane.id.clone()))
+            })
+        });
+        if let Some((tab, pane)) = open {
+            if focus {
+                self.model.active = Some(session.to_owned());
+                self.model.select_tab(&tab);
+                self.model.focus_pane(&pane);
+            }
+            return Ok(json!({ "space": session, "tab": tab, "pane": pane, "conversation": { "terminal": terminal } }));
+        }
+        let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
+        let tab = Tab::with_pane(&ctx, "", Node::block(pane.clone(), self.conversation_content(session, terminal)));
+        let folder = folder.filter(|f| !f.is_empty()).unwrap_or_else(|| self.folder_for(session));
+        // A session with no terminals has no space (closing its last tab dropped it): its first tab makes it again.
+        match self.session_item(session).filter(|_| self.model.space(session).is_none()) {
+            Some(name) => self.model.add_space(session, &name, &folder, tab),
+            None => {
+                self.model.place_tab(session, tab, &folder, focus);
+            }
+        }
+        Ok(json!({ "space": session, "tab": ctx, "pane": pane, "conversation": { "terminal": terminal } }))
     }
 
     /// A daemon session's name, None when `id` is no session.
@@ -6134,9 +6210,18 @@ impl AppWindow {
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx).and_then(|_| self.initial_size(&root, &new, window));
-        let (addr, _) = self.spawn(program, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.model.split(&target, axis, &new, &addr);
-        Ok(json!({ "pane": new, "terminal": addr }))
+        match self.spawn(program, cwd, follow, &space, &ctx, on.as_deref(), size, window)? {
+            Spawned::Terminal(addr, _) => {
+                self.model.split(&target, axis, &new, &addr);
+                Ok(json!({ "pane": new, "terminal": addr }))
+            }
+            Spawned::Conversation { terminal, .. } => {
+                let content = self.conversation_content(&space, terminal.as_deref());
+                self.model.split_with(&target, axis, Node::block(new.clone(), content));
+                self.model.focus_pane(&new);
+                Ok(json!({ "pane": new, "conversation": { "terminal": terminal } }))
+            }
+        }
     }
 
     /// What a new terminal runs, its env and its folder: a launcher from
@@ -12170,6 +12255,8 @@ fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
 thread_local! {
     /// What tests asked the daemon's session.open for; the fake answers each.
     static SESSION_OPENS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    /// When set, the fake answers a conversation (this value) and no terminal, as for an agent that opens in the conversation view.
+    static SESSION_OPEN_CONVERSATION: RefCell<Option<Value>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -12178,7 +12265,11 @@ fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
         o.push(params.clone());
         o.len()
     });
-    Ok(json!({ "session": { "id": params["session"], "path": "/r/app" }, "terminal": format!("st{n}") }))
+    let session = json!({ "id": params["session"], "path": "/r/app" });
+    if let Some(conversation) = SESSION_OPEN_CONVERSATION.with_borrow(Clone::clone) {
+        return Ok(json!({ "session": session, "conversation": conversation }));
+    }
+    Ok(json!({ "session": session, "terminal": format!("st{n}") }))
 }
 
 fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
@@ -12419,6 +12510,16 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 
 type Adoption = (String, String, Option<String>);
 
+/// The session prop the daemon sets on a session whose main agent runs in the conversation view.
+const SESSION_VIEW_PROP: &str = "ktrlr.view";
+
+/// What starting an agent or terminal in a space gave: a terminal (address and folder), or, in a session whose agent
+/// opens in the conversation view, no terminal and the agent's conversation (None: the main agent's).
+enum Spawned {
+    Terminal(String, String),
+    Conversation { terminal: Option<String>, cwd: String },
+}
+
 /// What a Drive command answers once its work is done (a snapshot's PNG, a write's reply), or why it was not.
 type DriveReply = crate::drive_view::Reply;
 
@@ -12497,8 +12598,8 @@ fn place_in_conversation_panes(
 }
 
 /// Why a session's agent cannot move to the conversation view, naming the session; None when it can. The daemon
-/// decides: each agent terminal row says whether its pane offers the view and why not (the agent has none, or its
-/// machine's `agents.views` leaves it off), and a conversation it showed names its agent. `terminal` names an agent
+/// decides: each agent terminal row says whether its pane offers the view and why not (the agent has none), and a
+/// conversation it showed names its agent. `terminal` names an agent
 /// opened beside the session's own (None for the main agent).
 fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String> {
     let turned_off = crate::daemon::with_sessions(|d| {
@@ -14427,6 +14528,110 @@ mod tests {
             // A split's terminal goes into the tab it splits, not a tab of its own.
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
+        });
+    }
+
+    #[test]
+    fn an_agent_that_opens_in_the_conversation_view_gets_a_conversation_tab_not_a_terminal() {
+        in_own_process("session_open_conversation");
+    }
+
+    #[gpui::test]
+    fn session_open_conversation(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("session_open_conversation") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let conversations = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| {
+                this.model
+                    .space("s-1")
+                    .map(|p| {
+                        p.tabs
+                            .iter()
+                            .flat_map(|t| t.root.panes())
+                            .filter_map(|n| match n.content() {
+                                Some(super::Content::View { view, props }) if view == crate::conversation_view::VIEW => {
+                                    Some((props["session"].as_str().unwrap().to_owned(), props["terminal"].as_str().map(str::to_owned)))
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        view.update(cx, |this, _| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+        });
+
+        // A new tab, then a split: the session's own agent, then one opened beside it.
+        super::SESSION_OPEN_CONVERSATION.with_borrow_mut(|c| *c = Some(json!({})));
+        view.update_in(cx, |this, window, cx| {
+            let r = this.run_as("tab.new", json!({ "space": "s-1", "argv": ["claude"] }), false, window, cx);
+            assert!(r.get("error").is_none() && r["terminal"].is_null() && r["pane"].is_string(), "{r}");
+        });
+        super::SESSION_OPEN_CONVERSATION.with_borrow_mut(|c| *c = Some(json!({ "terminal": "claude-2" })));
+        view.update_in(cx, |this, window, cx| {
+            let r = this.run_as("pane.split", json!({ "direction": "right", "pane": "pa", "argv": ["claude"] }), false, window, cx);
+            assert!(r.get("error").is_none() && r["conversation"]["terminal"] == "claude-2", "{r}");
+        });
+        let mut shown = conversations(&view, cx);
+        shown.sort();
+        assert_eq!(shown, [("s-1".to_owned(), None), ("s-1".to_owned(), Some("claude-2".to_owned()))]);
+        assert!(view.update(cx, |this, _| this.born.borrow().is_empty()), "no terminal was born");
+
+        // A session with no space: its first conversation tab makes the space and shows it.
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-2", "name": "api", "state": "active", "path": "/r/api", "repo": "a/api", "terminals": []})]);
+        super::SESSION_OPEN_CONVERSATION.with_borrow_mut(|c| *c = None);
+        let fake = FakeCalls::new();
+        fake.answer("session.open", json!({ "session": { "id": "s-2", "path": "/r/api" }, "conversation": {} }));
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        view.update_in(cx, |this, window, cx| this.run("session.open", json!({ "id": "s-2", "terminal": "agent" }), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(this.model.active.as_deref(), Some("s-2"));
+            assert!(this.pending_space.is_none(), "there is no terminal to wait for");
+            let panes = this.model.space("s-2").expect("the session's space").tabs.iter().flat_map(|t| t.root.panes()).map(|n| n.content().cloned()).collect::<Vec<_>>();
+            assert!(matches!(panes.as_slice(), [Some(super::Content::View { view, props })] if view == crate::conversation_view::VIEW && props["session"] == "s-2"), "{panes:?}");
+        });
+    }
+
+    #[test]
+    fn a_session_created_in_the_conversation_view_shows_its_conversation_without_a_terminal() {
+        in_own_process("pending_conversation_space");
+    }
+
+    #[gpui::test]
+    fn pending_conversation_space(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pending_conversation_space") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        let session = |state: &str, props: serde_json::Value| json!({"id": "s-1", "name": "app", "state": state, "path": "/r/app", "repo": "a/app", "props": props, "terminals": []});
+        let tick = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.open_pending_conversation(window, cx));
+            view.update(cx, |this, _| (this.model.space("s-1").is_some(), this.pending_space.is_some()))
+        };
+        view.update(cx, |this, _| this.pending_space = Some(("s-1".to_owned(), std::time::Instant::now())));
+
+        crate::daemon::set_sessions_for_test(vec![session("creating", json!({ "ktrlr.view": "conversation" }))]);
+        assert_eq!(tick(&view, cx), (false, true), "a create that has not finished keeps waiting");
+        crate::daemon::set_sessions_for_test(vec![session("active", json!({}))]);
+        assert_eq!(tick(&view, cx), (false, true), "an agent in the terminal waits for its terminal to be adopted");
+        crate::daemon::set_sessions_for_test(vec![session("active", json!({ "ktrlr.view": "conversation" }))]);
+        assert_eq!(tick(&view, cx), (true, false));
+        view.update(cx, |this, _| {
+            assert_eq!(this.model.active.as_deref(), Some("s-1"));
+            let tab = &this.model.space("s-1").unwrap().tabs[0];
+            assert!(matches!(tab.root.panes()[0].content(), Some(super::Content::View { view, props }) if view == crate::conversation_view::VIEW && props["terminal"].is_null()));
         });
     }
 

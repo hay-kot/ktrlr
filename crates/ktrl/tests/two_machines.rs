@@ -5100,8 +5100,6 @@ impl Conversations {
             scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path(&format!("agent/{program}")).to_string_lossy(), State::Active);
         }
         machines.link(json!({}));
-        let on = machines.local.json(&["agent", "view", program, "conversation", "--machine", REMOTE]);
-        assert_eq!(on["machine"], REMOTE, "{on}");
         Conversations { f: Fixture { machines, folder } }
     }
 

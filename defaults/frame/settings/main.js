@@ -2593,7 +2593,7 @@ export default class Settings extends View {
 
   // Agents ---------------------------------------------------------------
 
-  // Each machine's daemon says which agents it has and what its agents.views sets (agent.detect), so a remote
+  // Each machine's daemon says which agents it has and what its agents.open_in sets (agent.detect), so a remote
   // machine's rows are its own.
   loadAgentViews(machine, cx) {
     const token = (this.agentViews[machine]?.token ?? 0) + 1;
@@ -2630,21 +2630,26 @@ export default class Settings extends View {
     });
   }
 
-  agentViewSwitch(t, machine, row) {
+  // Terminal | Conversation: the view a newly started agent of this program opens in. Agents already started keep theirs.
+  agentViewChoice(t, machine, row) {
     const id = `st-agent-view-${machine}-${row.key}`;
     const pending = row.pending !== undefined;
     const why = row.view?.unavailable ?? null;
-    const on = (pending ? row.pending : row.view?.current) === "conversation";
+    const now = pending ? row.pending : row.view?.current;
     const off = Boolean(why) || pending;
-    const sw = Switch.new(id).checked(on).disabled(off)
-      .on_change((_next, cx) => this.setAgentView(machine, row, on ? "terminal" : "conversation", cx))
-      .flex_none().rounded_full().border_1().border_color("#00000000")
-      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
-      .child(SwitchFace.new(`${id}-face`, { on }));
-    return h_flex().id(`${id}-slot`).flex_none().items_center()
+    const segment = (view, label) => {
+      const on = now === view;
+      return div().id(`${id}-${view}`).px(12).py(4).rounded(RADIUS.md).text_size(TEXT.field)
+        .when(on, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+        .when(!on, (el) => el.text_color(t.muted))
+        .when(!off && !on, (el) => el.cursor_pointer().hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => this.setAgentView(machine, row, view, cx)))
+        .child(label);
+    };
+    return h_flex().id(`${id}-slot`).flex_none().p(2).gap(2).rounded(RADIUS.lg).border_1().border_color(t.border).bg(t.background)
       .when(off, (el) => el.opacity(pending ? FADE.inactive : FADE.disabled))
       .when(Boolean(why), (el) => el.tooltip(why))
-      .child(sw);
+      .child(segment("terminal", "Terminal"))
+      .child(segment("conversation", "Conversation"));
   }
 
   agentsSection(t, cx) {
@@ -2662,13 +2667,16 @@ export default class Settings extends View {
       .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))))
       .child(div().flex_1())
       .child(this.button(t, "st-agents-again", "Read again", (_e, cx) => this.loadAgentViews(machine, cx), loading));
-    const about = (row) => row.view?.unavailable ?? "Lets its panes switch to Conversation View, and keeps a session there when it starts again. Off, a restart brings the session back to its terminal.";
-    const body = !rows.length
+    const about = (row) => row.view?.unavailable ?? "The view new sessions and new tabs of this agent open in. Agents already started keep their view.";
+    const conversationOn = features().some((f) => f.id === "conversation" && f.enabled);
+    const body = !conversationOn
+      ? [this.setupRow(t, "st-agents-off", "Conversation View is off", "Turn it on in Settings > Features to pick the view new agents open in.", [t.dim, "Off"])]
+      : !rows.length
       ? [this.setupRow(t, "st-agents-none", loading ? "Reading..." : "No agents found on this machine", null, [t.dim, loading ? "Reading" : "None"]).opacity(loading ? 0.5 : 1)]
-      : rows.map((row) => this.row(t, `${row.name}: Conversation View`, about(row), this.agentViewSwitch(t, machine, row)));
+      : rows.map((row) => this.row(t, `Open new ${row.name} agents in`, about(row), this.agentViewChoice(t, machine, row)));
     return v_flex().w_full().gap(GROUP_GAP)
       .child(v_flex().w_full().gap(10)
-        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Sessions always start in the terminal. Turn Conversation View on per agent, on each machine."))
+        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("New agents open in the terminal. Pick Conversation per agent, on each machine, to open new sessions and new tabs of that agent in Conversation View."))
         .child(intro))
       .when(Boolean(state?.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
       .child(v_flex().w_full().id("st-agents-rows").opacity(loading && rows.length ? 0.5 : 1).child(this.card(t, body)));

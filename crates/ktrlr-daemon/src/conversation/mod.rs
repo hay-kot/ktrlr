@@ -749,34 +749,36 @@ pub(crate) fn no_view(program: &str) -> Option<String> {
     Agent::named(program).is_none().then(|| format!("{program} has no conversation view. Ktrlr has one for {VIEW_AGENTS}."))
 }
 
-/// Why panes of agent `program` offer no conversation view, in words for a person; None when they offer one.
-/// Terminals are the default: the view is offered only where the machine's `agents.views` turns it on.
-pub(crate) fn view_off(views: &BTreeMap<String, AgentView>, program: &str) -> Option<String> {
-    if let Some(why) = no_view(program) {
-        return Some(why);
-    }
-    (views.get(program).copied().unwrap_or_default() != AgentView::Conversation).then(|| format!("The conversation view is off for {program}. Turn it on in Settings > Agents."))
+/// Whether a newly started agent running `command` opens in the conversation view: this machine's
+/// `agents.open_in` says so for its program, and ktrlr has a view for it.
+pub(crate) fn opens_in_conversation(inner: &Inner, command: &str) -> bool {
+    let program = program(command);
+    Agent::named(&program).is_some() && crate::lock(&inner.config).agents.open_in.get(&program) == Some(&AgentView::Conversation)
 }
 
-/// `session` as it starts again: back in the terminal when it was in the conversation view and its agent's view
-/// setting no longer offers that.
-pub(crate) fn view_on_start(inner: &Arc<Inner>, session: Session) -> Session {
-    if AgentView::of(&session.props) != AgentView::Conversation {
-        return session;
-    }
-    let kept = session.props.get(COMMAND_PROP).and_then(Value::as_str).map(str::to_owned);
-    let Some(command) = kept.or_else(|| agent_command(inner, &session).ok()) else { return session };
-    let off = view_off(&inner.state().agent_views, &program(&command));
-    if off.is_none() {
-        return session;
-    }
-    match update_slot(inner, &ConvKey::main(&session.id), |props, _| drop(props.remove(VIEW_PROP))) {
-        Ok(()) => resolve(&inner.state(), &session.id).unwrap_or(session),
-        Err(e) => {
-            tracing::warn!(session = %session.id, "cannot put the session back in its terminal: {}", e.message);
-            session
+/// Puts a new agent in the conversation view before anything starts it: the session's main agent (`terminal` None),
+/// whose terminal `spawn_terminals` then leaves out, or an extra agent named `terminal` running `command`.
+pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, command: &str) -> Result<(), RpcError> {
+    let key = match terminal {
+        Some(name) => ConvKey::extra(session, name),
+        None => ConvKey::main(session),
+    };
+    update_slot(inner, &key, |props, _| {
+        props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
+        if terminal.is_some() {
+            props.insert(COMMAND_PROP.to_owned(), Value::String(command.to_owned()));
         }
+    })
+}
+
+/// Starts the agent `place_new` placed, now that its session is active, and sends `prompt` as its first message.
+pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, prompt: Option<&str>) -> Result<(), RpcError> {
+    let view = show(inner, session, terminal)?;
+    inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
+    if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
+        send(inner, ConversationSendIn { session: session.to_owned(), terminal: terminal.map(str::to_owned), text: text.to_owned(), attachments: Vec::new() })?;
     }
+    Ok(())
 }
 
 /// The adapter key of an agent command: its terminal name lowercased, so a session row's `conversation` flag
@@ -1071,12 +1073,7 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
         return show(inner, &session.id, terminal.as_deref());
     }
     match input.view {
-        AgentView::Conversation => {
-            if let Some(off) = view_off(&inner.state().agent_views, &program(&slot.command)) {
-                return Err(RpcError::new(ErrorKind::Invalid, off).hint(format!("ktrl agent view {} conversation", program(&slot.command))));
-            }
-            to_conversation(inner, slot, agent, input.force)?
-        }
+        AgentView::Conversation => to_conversation(inner, slot, agent, input.force)?,
         AgentView::Terminal => {
             let address = to_terminal(inner, slot, agent, input.force)?;
             if let Some(text) = input.send.filter(|text| !text.trim().is_empty()) {
@@ -2124,13 +2121,12 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_terminal_offers_the_conversation_view_only_where_its_setting_turns_it_on() {
+    fn an_agent_terminal_offers_the_conversation_view_by_its_program() {
         assert_eq!(terminal_program("Claude-2"), "claude", "an extra agent's number and the name's case do not matter");
         assert_eq!(terminal_program("claude-x"), "claude-x", "only a number marks an extra agent");
-        let views = BTreeMap::from([("claude".to_owned(), AgentView::Conversation), ("aider".to_owned(), AgentView::Conversation)]);
-        assert_eq!(view_off(&views, "claude"), None);
-        assert_eq!(view_off(&views, "codex").as_deref(), Some("The conversation view is off for codex. Turn it on in Settings > Agents."), "terminal is the default");
-        assert!(view_off(&views, "aider").is_some_and(|why| why.starts_with("aider has no conversation view.")), "a setting cannot give an agent a view it has not got");
+        assert_eq!(no_view("claude"), None);
+        assert_eq!(no_view("opencode"), None);
+        assert!(no_view("aider").is_some_and(|why| why.starts_with("aider has no conversation view.")));
     }
 
     fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {

@@ -562,6 +562,13 @@ impl Create {
         self.create_branch(run, &session)?;
         self.copy_files(run, &session)?;
         self.run_setup(run, &session)?;
+        let in_conversation = session.launch.agent.as_deref().is_some_and(|agent| crate::conversation::opens_in_conversation(&self.inner, agent));
+        let session = if in_conversation {
+            crate::conversation::place_new(&self.inner, &session.id, None, "")?;
+            self.load()?
+        } else {
+            session
+        };
         let terminals = self.start_terminals(run, &session)?;
         if run.is_cancelled() {
             if let Err(e) = kill_terminals(&self.inner, &session) {
@@ -570,6 +577,17 @@ impl Create {
             return Err(cancelled());
         }
         update_record(&self.inner, &session.id, Some(terminals), |s| s.state = SessionState::Active)?;
+        if in_conversation {
+            // The session is active and its agent placed: a start that fails shows in the conversation view, which the
+            // person can retry from, so it does not fail the create.
+            in_step(run, "Open conversation", |step| {
+                step.log("agents.open_in opens this agent in the conversation view");
+                if let Err(e) = crate::conversation::start_new(&self.inner, &session.id, None, self.prompt.as_deref()) {
+                    step.log(&format!("the conversation did not start: {}", e.message));
+                }
+                Ok::<(), RpcError>(())
+            })?;
+        }
         Ok(())
     }
 

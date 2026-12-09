@@ -94,8 +94,8 @@ pub struct SessionTerminal {
     /// None on a shell, and on an agent started before the label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
-    /// Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and
-    /// the machine's `agents.views` turns it on. False on a shell.
+    /// Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.
+    /// False on a shell.
     #[serde(default)]
     pub conversation: bool,
     /// Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it

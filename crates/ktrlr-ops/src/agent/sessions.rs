@@ -688,12 +688,26 @@ impl Validate for SessionOpenIn {
     }
 }
 
-/// The terminal `session.open` started, and the session as it is now.
+/// What `session.open` started, and the session as it is now: a terminal, or an agent in the conversation view.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionOpenOut {
     pub session: SessionView,
     /// The started terminal's core address, qualified by its machine as the session's terminals are (`address` in the view).
-    pub terminal: String,
+    /// None when the agent opened in the conversation view (`conversation`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    /// The conversation the agent opened in, when `agents.open_in` puts its program in the conversation view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<OpenedConversation>,
+}
+
+/// An agent `session.open` started in the conversation view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenedConversation {
+    /// The agent's name, as `conversation.show` and `conversation.switch` take it in `terminal`. None: the session's
+    /// main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 pub struct SessionOpen;
@@ -706,7 +720,8 @@ impl Op for SessionOpen {
         toolset: TOOLSET,
         summary: "Start one terminal in a coding session",
         guidance: "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. \
-                   terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt. \
+                   terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt, in the view agents.open_in sets for its program: \
+                   in the conversation view it gets no terminal, and the answer names its conversation instead. \
                    terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. \
                    Any other terminal is the name of one of the session's launch terminals. \
                    With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. \
