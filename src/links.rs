@@ -1164,23 +1164,17 @@ mod tests {
     }
 
     #[test]
-    fn editor_remote_links_keep_their_whole_uri() {
-        for url in ["cursor://vscode-remote/ssh-remote+dev_host/data/1/user/my_project", "vscode://vscode-remote/ssh-remote+dev_host/data/1/user/my_project"] {
-            let text = format!("Open {url} to continue.");
-            let at = text.find(url).unwrap();
-            let range = find(&text, at).unwrap();
+    fn app_scheme_links_keep_their_whole_uri() {
+        for (text, url) in [
+            ("Open {} to continue.", "cursor://vscode-remote/ssh-remote+dev_host/data/1/user/my_project"),
+            ("Open {} to continue.", "vscode://vscode-remote/ssh-remote+dev_host/data/1/user/my_project"),
+            ("Wrote {}, have a look.", "ktrlr://file/box/home/me/notes/plan%20v2.md"),
+        ] {
+            let text = text.replace("{}", url);
+            let range = find(&text, text.find(url).unwrap()).unwrap();
             assert_eq!(&text[range.clone()], url);
             assert_eq!(native_target(&text[range], None), Some(Target::Url(url.into())));
         }
-    }
-
-    #[test]
-    fn ktrlr_file_links_keep_their_whole_uri() {
-        let url = "ktrlr://file/box/home/me/notes/plan%20v2.md";
-        let text = format!("Wrote {url}, have a look.");
-        let range = find(&text, text.find(url).unwrap()).unwrap();
-        assert_eq!(&text[range.clone()], url);
-        assert_eq!(native_target(&text[range], None), Some(Target::Url(url.into())));
     }
 
     #[test]
