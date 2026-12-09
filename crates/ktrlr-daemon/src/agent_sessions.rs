@@ -59,6 +59,8 @@ pub struct LiveSessions {
     pub(crate) input: BTreeMap<String, sessions::input::InputBox>,
     /// Each session's checkout status by session id, as the git status thread last read it.
     pub(crate) git: BTreeMap<String, git::GitStatus>,
+    /// Each session's last status read by session id, so the next one can skip the git runs nothing changed for.
+    pub(crate) git_reads: BTreeMap<String, git::StatusRead>,
     /// Each session's checkout fingerprint by session id, so `diff.changed` goes out only when it moves.
     pub(crate) diff: BTreeMap<String, String>,
     /// Each session's pull request by session id, as the pull request thread last read it.
@@ -254,10 +256,12 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
 
 /// Git has no change feed, so the daemon polls. It polls only its own machine's folders; clients take the result from `session.updated` events and never poll.
 const GIT_STATUS_INTERVAL: Duration = Duration::from_secs(5);
+/// A stopped session's checkout changes only when a person works in it by hand, so the poll checks it less often.
+const STOPPED_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
 
 fn watch_git_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
-        refresh_git_status(inner);
+        read_git_status(inner, STOPPED_GIT_STATUS_INTERVAL);
         inner.nap(GIT_STATUS_INTERVAL);
     }
 }
@@ -273,34 +277,50 @@ fn sessions_for_pass(inner: &Inner, pass: &str) -> Option<Vec<Session>> {
     }
 }
 
+/// Reads every session's checkout status now: a caller that just changed a checkout wants it shown at once.
 pub(crate) fn refresh_git_status(inner: &Arc<Inner>) {
+    read_git_status(inner, Duration::ZERO);
+}
+
+/// Reads the status of every active session's checkout, and of each stopped one last checked `stopped_every` ago or more.
+fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
     let Some(listed) = sessions_for_pass(inner, "git status") else { return };
     let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
+    let previous: BTreeMap<String, git::StatusRead> = {
+        let state = inner.state();
+        tracked.iter().filter_map(|s| Some((s.id.clone(), state.live.git_reads.get(&s.id)?.clone()))).collect()
+    };
+    let now = Instant::now();
+    let due = |s: &Session| s.state != SessionState::Stopped || previous.get(&s.id).is_none_or(|read| now.duration_since(read.checked_at) >= stopped_every);
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
-    let read: Vec<(Session, Option<(git::GitStatus, String)>)> = tracked
+    let read: Vec<(Session, Option<git::StatusRead>)> = tracked
         .into_iter()
         .map(|s| {
-            let status = git::status_with_fingerprint(Path::new(&s.path));
-            (s, status)
+            let read = if due(&s) { git::read_status(Path::new(&s.path), previous.get(&s.id)) } else { previous.get(&s.id).cloned() };
+            (s, read)
         })
         .collect();
     let mut state = inner.state();
     state.live.git.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
+    state.live.git_reads.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
     state.live.diff.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
-    for (listed, status) in read {
+    for (listed, read) in read {
         // Re-read under the lock: a delete or recycle while git ran must not bring the session back in an event.
         let Ok(session) = state.sessions.get(&listed.id) else {
             state.live.git.remove(&listed.id);
+            state.live.git_reads.remove(&listed.id);
             state.live.diff.remove(&listed.id);
             continue;
         };
-        match status {
-            Some((found, fingerprint)) if session.path == listed.path => {
-                state.live.git.insert(session.id.clone(), found);
-                diff_changed(&mut state, &session.id, fingerprint);
+        match read {
+            Some(read) if session.path == listed.path => {
+                state.live.git.insert(session.id.clone(), read.status.clone());
+                diff_changed(&mut state, &session.id, read.fingerprint.clone());
+                state.live.git_reads.insert(session.id.clone(), read);
             }
             _ => {
                 state.live.git.remove(&session.id);
+                state.live.git_reads.remove(&session.id);
                 state.live.diff.remove(&session.id);
             }
         };

@@ -383,9 +383,14 @@ impl<'a> Repo<'a> {
 pub fn with_scratch_index<T>(dir: &Path, read: impl FnOnce(&Path) -> T) -> Result<T, GitError> {
     let out = run_git(dir, &strs(&["rev-parse", "--path-format=absolute", "--git-path", "index"]), None, LIST_TIMEOUT, 4096)?;
     let source = PathBuf::from(String::from_utf8_lossy(&out.bytes).trim());
+    with_index_copy(&source, read)
+}
+
+/// `with_scratch_index` for a caller that already knows where the checkout's index file is.
+pub fn with_index_copy<T>(source: &Path, read: impl FnOnce(&Path) -> T) -> Result<T, GitError> {
     let scratch = ScratchDir::create()?;
     let index = scratch.0.join("index");
-    match fs::copy(&source, &index) {
+    match fs::copy(source, &index) {
         Ok(_) => {}
         // A repository with nothing added has no index, which git reads as an empty one.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

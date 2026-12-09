@@ -1,7 +1,8 @@
 //! The git work behind sessions, through the `git` command so the user's
 //! credentials and config apply. Hive's `platform/git` and recycler do the same.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gitdiff::Git;
 
@@ -192,25 +193,96 @@ pub fn status(path: &Path) -> Option<GitStatus> {
 /// the index (stage and unstage), and each changed file's size and mtime (an edit that keeps
 /// the entry and its line counts).
 pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
+    read_status(path, None).map(|read| (read.status, read.fingerprint))
+}
+
+/// The longest a status read trusts its stamps before it reads everything again. The stamps cover what the reads
+/// depend on; this bounds the cost of a case they miss.
+const FULL_READ_EVERY: Duration = Duration::from_secs(300);
+
+/// One read of a checkout's status, and what the next read needs to tell whether anything moved since.
+#[derive(Clone, Debug)]
+pub struct StatusRead {
+    pub status: GitStatus,
+    /// As `status_with_fingerprint` gives it.
+    pub fingerprint: String,
+    /// When `git status` last ran for this read, whether or not the rest ran again.
+    pub checked_at: Instant,
+    full_at: Instant,
+    stamps: u64,
+    places: Option<Places>,
+    default_branch: String,
+}
+
+#[derive(Clone, Debug)]
+struct Places {
+    index: PathBuf,
+    common: PathBuf,
+}
+
+/// `status_with_fingerprint`, reusing `previous` when nothing it depends on moved. `git status` always runs: it is the
+/// only way to see an edit to a clean file. The default branch, merge base, line counts and base counts take six more
+/// git runs and a copy of the index, and run again only when the status output, a listed file, the index or a ref
+/// they read changed (Hayden's daemon ran about 23 git processes a second for 22 checkouts before, t-p0m4rzgi).
+pub fn read_status(path: &Path, previous: Option<&StatusRead>) -> Option<StatusRead> {
     let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
     let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
-    let mut status = parse_status(&porcelain);
+    let now = Instant::now();
+    if let Some(previous) = previous
+        && let Some(places) = &previous.places
+        && now.duration_since(previous.full_at) < FULL_READ_EVERY
+        && stamps(path, &porcelain, places, &previous.default_branch) == previous.stamps
+    {
+        return Some(StatusRead { checked_at: now, ..previous.clone() });
+    }
+    let places = places(path);
     let repo = gitdiff::Repo::new(path);
     let default = repo.default_branch().unwrap_or_else(|| "main".into());
-    let counted = counts_and_base(path, &repo, &default);
+    // Before the reads below, so a change that lands while they run shows in the next read's stamps.
+    let stamped = places.as_ref().map_or(0, |places| stamps(path, &porcelain, places, &default));
+    let mut status = parse_status(&porcelain);
+    let counted = counts_and_base(path, &repo, &default, places.as_ref().map(|p| p.index.as_path()));
     if let Some(((additions, deletions), _)) = &counted {
         (status.additions, status.deletions) = (*additions, *deletions);
     }
     if let Some((behind, ahead)) = repo.base_counts(&default) {
-        (status.base, status.behind_base, status.ahead_base) = (Some(default), behind, ahead);
+        (status.base, status.behind_base, status.ahead_base) = (Some(default.clone()), behind, ahead);
     }
     let detached = porcelain.lines().any(|line| line == "# branch.head (detached)");
     status.next = Some(next_step(&status, !detached));
     let base = counted.map(|(_, base)| base).unwrap_or_default();
-    Some((status, fingerprint(path, &porcelain, &base)))
+    let fingerprint = fingerprint(path, &porcelain, &base, places.as_ref().map(|p| p.index.as_path()));
+    Some(StatusRead { status, fingerprint, checked_at: now, full_at: now, stamps: stamped, places, default_branch: default })
 }
 
-fn fingerprint(path: &Path, porcelain: &str, base: &str) -> String {
+/// Where the checkout's index and its repository's shared refs live. A linked worktree keeps its index apart from the
+/// main `.git`, which holds the refs.
+fn places(path: &Path) -> Option<Places> {
+    let out = Git::new().dir(path).run(&["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-common-dir"]).ok()?;
+    let text = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
+    let mut lines = text.lines();
+    Some(Places { index: PathBuf::from(lines.next()?), common: PathBuf::from(lines.next()?) })
+}
+
+/// A hash of everything a full status read depends on beyond `git status` itself: each listed file (an edit that keeps
+/// its status line still moves the line counts), the index, and the refs the default branch, merge base and base
+/// counts come from. HEAD and the upstream counts are in the porcelain output.
+fn stamps(path: &Path, porcelain: &str, places: &Places, default_branch: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    porcelain.hash(&mut hasher);
+    let stamp = |file: &Path, hasher: &mut std::collections::hash_map::DefaultHasher| std::fs::metadata(file).ok().map(|meta| (meta.len(), meta.modified().ok())).hash(hasher);
+    for entry in porcelain_paths(porcelain) {
+        stamp(&path.join(entry), &mut hasher);
+    }
+    stamp(&places.index, &mut hasher);
+    for reference in ["packed-refs".to_owned(), "refs/remotes/origin/HEAD".to_owned(), format!("refs/remotes/origin/{default_branch}"), format!("refs/heads/{default_branch}")] {
+        stamp(&places.common.join(reference), &mut hasher);
+    }
+    hasher.finish()
+}
+
+fn fingerprint(path: &Path, porcelain: &str, base: &str, index: Option<&Path>) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     porcelain.hash(&mut hasher);
@@ -221,7 +293,7 @@ fn fingerprint(path: &Path, porcelain: &str, base: &str) -> String {
             meta.modified().ok().hash(hasher);
         }
     };
-    if let Some(index) = gitdiff::Repo::new(path).index_path() {
+    if let Some(index) = index.map(Path::to_path_buf).or_else(|| gitdiff::Repo::new(path).index_path()) {
         stamp(&index, &mut hasher);
     }
     for entry in porcelain_paths(porcelain) {
@@ -257,13 +329,14 @@ fn porcelain_paths(porcelain: &str) -> impl Iterator<Item = &str> {
 pub fn line_counts(path: &Path) -> Option<(u32, u32)> {
     let repo = gitdiff::Repo::new(path);
     let branch = repo.default_branch().unwrap_or_else(|| "main".into());
-    counts_and_base(path, &repo, &branch).map(|(counts, _)| counts)
+    counts_and_base(path, &repo, &branch, None).map(|(counts, _)| counts)
 }
 
 /// `line_counts` against `branch`, and the commit it counted from.
-fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str) -> Option<((u32, u32), String)> {
+/// `index` is where the checkout's index file is, when the caller already knows.
+fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str, index: Option<&Path>) -> Option<((u32, u32), String)> {
     let base = repo.merge_base(branch).unwrap_or_else(|| "HEAD".into());
-    let stat = gitdiff::with_scratch_index(path, |index| {
+    let shortstat = |index: &Path| {
         let out = Git::new()
             .dir(path)
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -271,7 +344,11 @@ fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str) -> Optio
             .run(&["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", "--end-of-options", &base, "--"])
             .ok()?;
         out.success.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    })
+    };
+    let stat = match index {
+        Some(index) => gitdiff::with_index_copy(index, shortstat),
+        None => gitdiff::with_scratch_index(path, shortstat),
+    }
     .ok()??;
     Some((parse_shortstat(&stat), base))
 }
@@ -778,6 +855,55 @@ mod tests {
         assert_eq!(step(0, None, None, 0, 0), NextStep::UpToDate);
         let detached = GitStatus { ahead_base: 2, ..GitStatus::default() };
         assert_eq!(next_step(&detached, false), NextStep::UpToDate, "a detached HEAD has no branch to push");
+    }
+
+    /// Each step changes what a status read depends on in one way: a reused read must still answer what a fresh one does.
+    #[test]
+    fn a_read_that_reuses_the_last_one_answers_as_a_fresh_read_does() {
+        let (_root, bare, checkout) = origin_and_clone();
+        let seed = bare.parent().unwrap().join("seed");
+        let commit = |dir: &Path, message: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        let mut last = read_status(&checkout, None).unwrap();
+        let mut step = |what: &str| {
+            last = read_status(&checkout, Some(&last)).unwrap();
+            let fresh = read_status(&checkout, None).unwrap();
+            assert_eq!((&last.status, &last.fingerprint), (&fresh.status, &fresh.fingerprint), "after {what}");
+        };
+
+        step("nothing");
+        run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+        step("a new branch");
+        std::fs::write(checkout.join("a.txt"), "one\n").unwrap();
+        step("an untracked file");
+        run(&checkout, &["add", "a.txt"]);
+        step("staging it");
+        commit(&checkout, "work");
+        step("a commit");
+        std::fs::write(checkout.join("a.txt"), "one\ntwo\n").unwrap();
+        step("an edit to a clean file");
+        std::fs::write(checkout.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        step("another edit that keeps the status line");
+        run(&checkout, &["push", "-q", "-u", "origin", "feat/x"]);
+        step("a push");
+        commit(&seed, "main moved");
+        run(&seed, &["push", "-q", &bare.to_string_lossy(), "main"]);
+        run(&checkout, &["fetch", "-q", "origin"]);
+        step("a fetch that moves origin's main");
+        run(&checkout, &["pack-refs", "--all"]);
+        step("packing the refs");
+    }
+
+    #[test]
+    fn a_read_with_nothing_moved_runs_only_git_status() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        std::fs::write(checkout.join("a.txt"), "one\n").unwrap();
+        let first = read_status(&checkout, None).unwrap();
+        let again = read_status(&checkout, Some(&first)).unwrap();
+        assert_eq!(again.full_at, first.full_at, "the rest of the read is reused");
+        assert!(again.checked_at > first.checked_at);
+        std::fs::write(checkout.join("b.txt"), "two\n").unwrap();
+        let moved = read_status(&checkout, Some(&again)).unwrap();
+        assert!(moved.full_at > first.full_at, "a new file is a new status line");
     }
 
     #[test]
