@@ -1706,9 +1706,9 @@ test("Up and Down walk only the pages the filter shows", async () => {
     Object.assign(view, { setup: {}, config: {}, configMachine: "local" });
     const cx = { ...plainCx, stop_propagation: () => {} };
     view.section = "look";
-    view.setNavQuery("al", cx);
+    view.setNavQuery("ns", cx);
     const shown = view.navIds();
-    expect(shown, "Alerts by its title, All plugins by its title").toEqual(["alerts", "plugins"]);
+    expect(shown, "Notifications by its title, All plugins by its title").toEqual(["alerts", "plugins"]);
     view.step(1, cx);
     expect(view.section, "from a hidden page, Down goes to the first shown one").toBe(shown[0]);
     view.step(100, cx);

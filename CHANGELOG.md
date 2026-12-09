@@ -14,6 +14,12 @@
 
 - A new `open` action type opens a page from a menu or the status bar, with no shell: `url: "{{ session.pr.url or session.repo.web_url }}"` opens the branch's pull request, or else the repository. The page opens on the computer that clicked, and only an http, https or mailto address opens.
 
+### Settings
+
+#### Improvements
+
+- The Settings section Alerts is now titled Notifications, and its Notifications group has no heading of its own. `app.settings` still takes `alerts` as the section id.
+
 ### Machines
 
 #### Features

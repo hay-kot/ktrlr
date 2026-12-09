@@ -63,7 +63,7 @@ const SECTIONS = [
   { id: "setup", title: "Setup", icon: "check", group: "app" },
   { id: "look", title: "Look", icon: "palette", group: "app" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard", group: "app" }] : []),
-  { id: "alerts", title: "Alerts", icon: "bell", group: "app" },
+  { id: "alerts", title: "Notifications", icon: "bell", group: "app" },
   { id: "machines", title: "Machines", icon: "server", group: "machines" },
   // Titled Paths, id kept: callers open it as `config`, and the page lists what each machine's daemon reports.
   { id: "config", title: "Paths", icon: "icons/ui/files.svg", group: "machines" },
@@ -419,7 +419,7 @@ export default class Settings extends View {
 
   group(t, title, rows, caption) {
     return v_flex().w_full()
-      .child(this.heading(t, title))
+      .when(Boolean(title), (el) => el.child(this.heading(t, title)))
       .child(this.card(t, rows))
       .when(Boolean(caption), (el) => el.child(this.caption(t, caption)));
   }
@@ -3004,7 +3004,7 @@ export default class Settings extends View {
     return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
   }
 
-  // Alerts ---------------------------------------------------------------
+  // Notifications ---------------------------------------------------------------
 
   // Changes `notifications` and nothing else in it; drops the old `notify_on`
   // the first save carries over.
@@ -3076,7 +3076,7 @@ export default class Settings extends View {
       this.row(t, "Muted tags", "Sessions, chats and terminals with one of these tags never notify.",
         div().w(CONTROL_COLUMN).when(this.loaded, (el) => el.child(TagInput.new("st-n-tags", { tags: n.mute_tags, placeholder: "Add a tag", shared: "settings.mute_tags" })))),
     ];
-    return this.group(t, "Notifications", rows, "Every notification stays in the history whatever you pick here. Mute one session or agent from its right-click menu.");
+    return this.group(t, null, rows, "Every notification stays in the history whatever you pick here. Mute one session or agent from its right-click menu.");
   }
 
   // One sound for every notification: Ktrlr's own, none, or a file the app copies into its home.
