@@ -489,9 +489,9 @@ impl FoldApi for Fold {
         }
     }
 
-    fn interrupt(&mut self) -> Option<Value> {
-        let (thread, turn) = (self.thread.clone()?, self.turn.clone()?);
-        Some(self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other))
+    fn interrupt(&mut self) -> Vec<Value> {
+        let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else { return Vec::new() };
+        vec![self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other)]
     }
 
     /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
@@ -638,7 +638,7 @@ impl AgentAdapter for Adapter {
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
         let (session, command) = (&slot.session, slot.command.as_str());
         let resume = session.agent_session_id.clone().filter(|id| super::has_transcript(inner, session, Agent::Codex, id));
-        let command = self.with_settings(&super::codex_command(inner, session, command)?, settings, true);
+        let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
         Ok((line(&command), Box::new(Fold::new(resume, &session.path, &command))))
     }
 }
@@ -1121,7 +1121,7 @@ mod tests {
         run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th", "turns": []}}}));
         fold.send("go", &Attachments::default());
         run(&mut fold, &mut items, json!({"id": 3, "result": {"turn": {"id": "tu"}}}));
-        assert_eq!(fold.interrupt().unwrap()["params"], json!({"threadId": "th", "turnId": "tu"}));
+        assert_eq!(fold.interrupt()[0]["params"], json!({"threadId": "th", "turnId": "tu"}));
         run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "userMessage", "id": "u", "content": []}}}));
         assert!(items.items.is_empty(), "the person's live message is already held");
         run(&mut fold, &mut items, json!({"method": "item/agentMessage/delta", "params": {"itemId": "m", "delta": "Hel"}}));

@@ -10293,3 +10293,74 @@ fn an_agents_ask_waits_for_the_persons_answer_and_raises_a_needs_row_that_the_an
     let ended = conn.call("ask.wait", json!({"id": second["id"], "wait": 0})).unwrap();
     assert_eq!((ended["status"].as_str(), ended["note"].as_str()), (Some("cancelled"), Some("the session stopped")));
 }
+
+/// A fake ACP agent: answers the handshake, and each prompt with a thought, a message and one tool call that asks for
+/// permission. It logs its arguments to `$0.args` and every line it reads to `$0.lines` before it answers.
+const STUB_ACP: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+send() { printf '%s\n' "$1"; }
+update() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-s1\",\"update\":$1}}"; }
+prompt=""
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  case "$line" in
+    *'"method":"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}' ;;
+    *'"method":"session/new"'*) send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-s1"}}' ;;
+    *'"method":"session/prompt"'*)
+      prompt=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      update '{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning"}}'
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"On it"}}'
+      update '{"sessionUpdate":"tool_call","toolCallId":"c1","title":"touch a","kind":"execute","status":"pending","rawInput":{"command":"touch a"}}'
+      send '{"jsonrpc":"2.0","id":100,"method":"session/request_permission","params":{"sessionId":"acp-s1","toolCall":{"toolCallId":"c1"},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+    *'"id":100'*'"optionId":"ok"'*)
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"made a"}}]}'
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}'
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+#[test]
+fn an_acp_agent_runs_in_the_conversation_view_and_asks_through_conversation_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("acpconv");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gemini = bin.join("gemini");
+    std::fs::write(&gemini, STUB_ACP).unwrap();
+    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = format!("{} --model fast", gemini.to_string_lossy());
+    let view = create(&mut conn, json!({"name": "acp", "path": folder, "agent": agent})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!(switched["agent"], "gemini", "{switched}");
+    let idle = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+    assert!(idle["items"].as_array().unwrap().is_empty(), "{idle}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let tool = asking["items"].as_array().unwrap().iter().find(|i| i["kind"] == "tool").unwrap().clone();
+    assert_eq!(
+        (tool["tool"]["name"].as_str(), tool["tool"]["kind"].as_str(), tool["tool"]["input"]["command"].as_str(), tool["tool"]["request"].as_str()),
+        (Some("execute"), Some("shell"), Some("touch a"), Some("100"))
+    );
+
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "done"));
+    let items: Vec<(String, String)> = done["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().to_owned(), i["text"].as_str().unwrap_or_default().to_owned())).collect();
+    assert_eq!(
+        items,
+        [("user".into(), "make a file".into()), ("thinking".into(), "Planning".into()), ("assistant".into(), "On it".into()), ("tool".into(), String::new()), ("assistant".into(), "done".into())]
+    );
+    let tool = done["items"].as_array().unwrap().iter().find(|i| i["kind"] == "tool").unwrap();
+    assert_eq!((tool["tool"]["status"].as_str(), tool["tool"]["output"].as_str()), (Some("done"), Some("made a")));
+
+    let args = std::fs::read_to_string(bin.join("gemini.args")).unwrap();
+    assert_eq!(args.trim(), "--acp --model fast", "ACP mode, the person's flags kept");
+    let lines = std::fs::read_to_string(bin.join("gemini.lines")).unwrap();
+    assert!(lines.lines().all(|l| l.contains(r#""jsonrpc":"2.0""#)), "{lines}");
+    assert!(lines.contains(r#""method":"session/prompt""#) && lines.contains(r#""optionId":"ok""#), "{lines}");
+}

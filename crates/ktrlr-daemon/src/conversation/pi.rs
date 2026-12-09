@@ -484,9 +484,9 @@ impl FoldApi for Fold {
         vec![prompt]
     }
 
-    fn interrupt(&mut self) -> Option<Value> {
+    fn interrupt(&mut self) -> Vec<Value> {
         self.requests += 1;
-        Some(json!({ "id": format!("abort-{}", self.requests), "type": "abort" }))
+        vec![json!({ "id": format!("abort-{}", self.requests), "type": "abort" })]
     }
 
     /// pi never asks, so nothing is held to answer; the runtime refuses an answer before it gets here.
@@ -786,7 +786,7 @@ mod tests {
         assert_eq!(fold.send("second", &Attachments::default())[0]["streamingBehavior"], "followUp");
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
         assert!(fold.send("third", &Attachments::default())[0].get("streamingBehavior").is_none());
-        assert_eq!(fold.interrupt().unwrap()["type"], "abort");
+        assert_eq!(fold.interrupt()[0]["type"], "abort");
     }
 
     #[test]

@@ -1892,7 +1892,12 @@ conversation id, so moving back to the terminal resumes it there (`claude
 thread id itself: a session or chat that has none gets the one codex names on
 the first message, and a chat resumes that thread when it starts again. codex keeps the session's `--ask-for-approval` and `--sandbox` flags.
 pi runs its tools without asking, so a pi conversation has no Allow and
-Decline, and an extension's dialogs are cancelled. Only one of the two runs at
+Decline, and an extension's dialogs are cancelled. gemini, copilot and
+opencode run through ACP, the Agent Client Protocol (`gemini --acp`,
+`copilot --acp`, `opencode acp`): the agent names the conversation id, a tool
+that asks shows the agent's own allow and reject, and an agent that cannot
+reload a conversation starts a new one with a note that the earlier turns are
+in its terminal. Only one of the two runs at
 a time. The switch moves the session's own agent (its terminal carries
 `ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
 <session> agent`) keeps running in its terminal and does not hold the switch.

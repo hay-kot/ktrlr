@@ -6,6 +6,7 @@
 
 #### Features
 
+- gemini, copilot and opencode sessions get the conversation view through ACP, the Agent Client Protocol: messages, thinking, tool calls with their output, and Allow and Decline from the agent's own options. A conversation that the agent cannot reload starts anew with a note. Modes, models and history come next.
 - Any agent can ask the person a question with options and wait for the answer: the `ask_create` MCP tool, or `ktrl ask create "..." --option A --option B` from a shell, which waits until the person answers. The ask lives on the session's machine, raises a needs row in the bell, and `ktrl ask answer`, `ask cancel`, `ask wait` and `ask list` work across machines. The person answers it from a card in the conversation, a strip over the agent's terminal, or the options under its row in the bell.
 - Agents in a session now get a `ktrlr-render` skill that teaches the fences ktrlr draws in their replies and Markdown files: `ktrlr-chart`, `mermaid`, `ktrlr-tree`, `ktrlr-calls`, `ktrlr-forge` and `glossary`, each with one example. claude and pi get it with their skills; the `ktrl` MCP server's instructions name the fences for codex.
 - A conversation in a wide pane (1180 pt with the default column width) docks a rail beside it for the plan, the changes and the subagents. The column keeps its width. The rail resizes from its edge, and a header button hides it. The button stays in its place, faded, in a narrower pane. The sections fill in over the next releases.

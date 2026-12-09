@@ -132,8 +132,8 @@ pub(crate) trait Fold: Send {
     /// the agent takes with the allow; only an agent that `sets_mode_live` is given one.
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value;
 
-    /// The record that interrupts the running turn, if one can be.
-    fn interrupt(&mut self) -> Option<Value>;
+    /// The records that interrupt the running turn; none when there is nothing to interrupt.
+    fn interrupt(&mut self) -> Vec<Value>;
 
     /// What the agent said about its models since the last call.
     fn take_news(&mut self) -> ModelNews;

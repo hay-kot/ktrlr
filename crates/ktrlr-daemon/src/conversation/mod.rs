@@ -10,6 +10,7 @@
 //! machine's core. Each CLI has an adapter: claude (`claude.rs`), codex (`codex.rs`, coding sessions only: a chat's
 //! workspace command is a template codex has no resume form for) and pi (`pi.rs`).
 
+pub(crate) mod acp;
 pub(crate) mod adapter;
 pub(crate) mod attachments;
 pub(crate) mod claude;
@@ -135,6 +136,8 @@ pub(crate) enum Agent {
     Claude,
     Codex,
     Pi,
+    /// An agent without a native adapter that speaks ACP.
+    Acp(&'static acp::Program),
 }
 
 impl Agent {
@@ -153,6 +156,7 @@ impl Agent {
             Agent::Claude => &claude::Adapter,
             Agent::Codex => &codex::Adapter,
             Agent::Pi => &pi::Adapter,
+            Agent::Acp(program) => program,
         }
     }
 }
@@ -327,7 +331,7 @@ impl Agent {
             "claude" => Some(Agent::Claude),
             "codex" => Some(Agent::Codex),
             "pi" => Some(Agent::Pi),
-            _ => None,
+            _ => acp::named(program).map(Agent::Acp),
         }
     }
 }
@@ -680,9 +684,10 @@ impl Conversations {
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static REQUESTS: AtomicU64 = AtomicU64::new(1);
 
-/// The codex command a structured codex starts from: a code session's agent with ktrlr's MCP wiring, or a chat's
-/// workspace command rendered fresh, since `codex app-server` takes its thread over the protocol, not the line.
-fn codex_command(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<String, RpcError> {
+/// The command an agent that takes its conversation over its protocol (codex's app-server, ACP) starts from: a code
+/// session's agent with ktrlr's MCP wiring, or a chat's workspace command rendered fresh, since the conversation id
+/// goes over the protocol, not the line.
+fn protocol_command(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<String, RpcError> {
     match session.kind {
         Kind::Code => Ok(agent_sessions::wired(inner, command)),
         Kind::Chat => Ok(crate::chats::agent_line(inner, session, session.agent_session_id.as_deref().unwrap_or_default(), false)?.0),
@@ -845,7 +850,7 @@ const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
-    let command = Agent::Codex.adapter().with_settings(&codex_command(inner, session, command).map_err(|e| e.message)?, &settings_of(session), true);
+    let command = Agent::Codex.adapter().with_settings(&protocol_command(inner, session, command).map_err(|e| e.message)?, &settings_of(session), true);
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -980,7 +985,7 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
     let command = agent_command(inner, &session)?;
     let Some(agent) = Agent::of(&command) else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command)))
-            .hint("claude and pi sessions and codex coding sessions have one so far"));
+            .hint("claude, codex and pi sessions, and gemini, copilot and opencode through ACP, have one so far"));
     };
     let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
     let terminal = slot.key.terminal.clone();
@@ -1446,10 +1451,12 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
     let pending = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
-        conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)).zip(conversation.driver.as_mut().and_then(|d| d.interrupt()))
+        conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)).zip(conversation.driver.as_mut().map(|d| d.interrupt()))
     };
-    if let Some((stdin, record)) = pending {
-        write_record(&stdin, &record)?;
+    if let Some((stdin, records)) = pending {
+        for record in &records {
+            write_record(&stdin, record)?;
+        }
     }
     Ok(view_of(&inner.state(), &slot.key, &slot.session, agent.as_str(), false))
 }
@@ -2044,7 +2051,7 @@ mod tests {
             match agent {
                 Agent::Claude => Some(Box::new(claude::Store(claude_dir.clone()))),
                 Agent::Pi => Some(Box::new(pi::Store(pi_dir.clone()))),
-                Agent::Codex => None,
+                Agent::Codex | Agent::Acp(_) => None,
             }
         };
         carry_files(&held, stores, &from, &to).unwrap();

@@ -938,8 +938,8 @@ impl FoldApi for Fold {
         answer(request, held, allow, message, answers, mode)
     }
 
-    fn interrupt(&mut self) -> Option<Value> {
-        Some(interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed))))
+    fn interrupt(&mut self) -> Vec<Value> {
+        vec![interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
     }
 
     fn take_news(&mut self) -> ModelNews {
