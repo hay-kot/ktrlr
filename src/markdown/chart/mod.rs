@@ -3,6 +3,7 @@
 //! (`.hive/design-docs/2026-12-08-native-graph-views.md`, "Proposal 1"). `parse` and the checks
 //! here are plain functions; `scale` and `unit` hold the tick and number math, `render` draws.
 
+mod interact;
 mod render;
 pub mod scale;
 pub mod unit;
@@ -33,8 +34,8 @@ pub struct Chart {
     pub times: Vec<f64>,
     /// The first `MAX_SERIES` series, in the document's order: a series' colour is its position.
     pub series: Vec<Series>,
-    /// Series past `MAX_SERIES` that are not drawn.
-    pub more_series: usize,
+    /// Series past `MAX_SERIES`: not drawn, but the table view lists them.
+    pub folded: Vec<Series>,
     pub links: Vec<Link>,
 }
 
@@ -129,9 +130,9 @@ pub fn parse(body: &str) -> Result<Chart, String> {
             return Err(format!("link `{}` must be an http or https URL", link.label));
         }
     }
-    let more_series = series.len().saturating_sub(MAX_SERIES);
-    let series = series.into_iter().take(MAX_SERIES).map(|s| Series { name: s.name, values: s.values.into_iter().map(|v| v.filter(|v| v.is_finite())).collect() }).collect();
-    Ok(Chart { title, unit: Unit::parse(raw.unit.as_deref().unwrap_or("")), as_of: raw.as_of.as_deref().map(as_of_label), area, times, series, more_series, links: raw.links })
+    let mut series: Vec<Series> = series.into_iter().map(|s| Series { name: s.name, values: s.values.into_iter().map(|v| v.filter(|v| v.is_finite())).collect() }).collect();
+    let folded = series.split_off(series.len().min(MAX_SERIES));
+    Ok(Chart { title, unit: Unit::parse(raw.unit.as_deref().unwrap_or("")), as_of: raw.as_of.as_deref().map(as_of_label), area, times, series, folded, links: raw.links })
 }
 
 /// Only web pages open from a chart: a link comes from an agent's text.
@@ -153,9 +154,11 @@ pub fn as_of_label(raw: &str) -> String {
 }
 
 impl Chart {
-    /// The smallest and largest value drawn, or `None` when every value is a gap.
-    pub fn value_range(&self) -> Option<(f64, f64)> {
-        let mut values = self.series.iter().flat_map(|s| s.values.iter().flatten().copied());
+    /// The smallest and largest value of the series `hidden` does not mark (a missing entry is shown), or `None` when
+    /// every value of them is a gap.
+    pub fn visible_range(&self, hidden: &[bool]) -> Option<(f64, f64)> {
+        let shown = self.series.iter().enumerate().filter(|(i, _)| !hidden.get(*i).copied().unwrap_or(false));
+        let mut values = shown.flat_map(|(_, s)| s.values.iter().flatten().copied());
         let first = values.next()?;
         Some(values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v))))
     }
@@ -198,7 +201,7 @@ mod tests {
         assert!(chart.as_of.as_deref().is_some_and(|label| label.starts_with("As of ") && label.len() == "As of 21:40".len()));
         assert_eq!(chart.links, [Link { label: "Grafana".into(), url: "https://example.grafana.net/d/abc".into() }]);
         assert!(!chart.area);
-        assert_eq!(chart.more_series, 0);
+        assert!(chart.folded.is_empty());
     }
 
     #[test]
@@ -248,7 +251,8 @@ mod tests {
     fn more_than_eight_series_draw_eight_and_count_the_rest() {
         let series: String = (0..11).map(|i| format!("  - name: s{i}\n    values: [1, 2]\n")).collect();
         let chart = parse(&format!("title: T\nstart: 0\nstep: 1\nseries:\n{series}")).unwrap();
-        assert_eq!((chart.series.len(), chart.more_series), (8, 3));
+        assert_eq!((chart.series.len(), chart.folded.len()), (8, 3));
+        assert_eq!(chart.folded[2].name, "s10");
         assert_eq!(chart.series[7].name, "s7", "colours follow the document's order");
     }
 
@@ -280,6 +284,8 @@ mod tests {
     #[test]
     fn the_value_range_skips_gaps_and_non_numbers() {
         let chart = parse("title: T\nstart: 0\nstep: 1\nseries:\n  - name: a\n    values: [3, null, .nan, -1]\n  - name: b\n    values: [10, 2, 2, 2]\n").unwrap();
-        assert_eq!(chart.value_range(), Some((-1.0, 10.0)));
+        assert_eq!(chart.visible_range(&[]), Some((-1.0, 10.0)));
+        assert_eq!(chart.visible_range(&[false, true]), Some((-1.0, 3.0)));
+        assert_eq!(chart.visible_range(&[true, true]), None);
     }
 }

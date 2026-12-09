@@ -104,9 +104,24 @@ pub fn time_label(seconds: f64, interval: f64, offset: f64) -> String {
     format!("{:02}:{:02}", (into_day / 3600.0) as u32, (into_day % 3600.0 / 60.0) as u32)
 }
 
+/// A moment on the clock `offset` seconds ahead of UTC, for a tooltip or a table row: "Dec 8 21:40:05".
+pub fn stamp(seconds: f64, offset: f64) -> String {
+    let local = seconds + offset;
+    let (_, month, day) = civil_date(local);
+    let into_day = local.rem_euclid(86400.0) as u32;
+    format!("{} {day} {:02}:{:02}:{:02}", MONTHS[month as usize - 1], into_day / 3600, into_day % 3600 / 60, into_day % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stamp_reads_the_offset_clock() {
+        assert_eq!(stamp(0.0, 0.0), "Jan 1 00:00:00");
+        assert_eq!(stamp(2.0 * 86400.0 + 3661.0, 3600.0), "Jan 3 02:01:01");
+        assert_eq!(stamp(0.0, -60.0), "Dec 31 23:59:00");
+    }
 
     #[test]
     fn a_nice_step_is_one_two_five_or_ten_times_a_power_of_ten() {

@@ -17,6 +17,7 @@
 #### Features
 
 - The Drive reader marks the glossary terms a document uses: the first use in each section gets a dotted underline that shows the definition on hover. A `glossary` fence with `use: auto` or `use: [term, ...]` draws a "Terms in this document" block. `ktrl drive read --terms` adds the terms to a read.
+- A chart now answers the pointer and keyboard: hover shows a crosshair with every series' value, a click on a legend entry hides or shows its series (Alt-click shows only that one), after a click on the chart the arrow keys, Home and End move the crosshair, and a Table button lists the values.
 
 ## [0.1.192] - 2026-12-09
 

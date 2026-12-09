@@ -1154,8 +1154,12 @@ The main ones:
   `null` is a gap; all the same length) and `links` (`label` and an `http` or
   `https` `url`, shown as buttons that open the source). Limits: 1,500 values a
   series (widen the step), 256 KiB a body, 8 series drawn (the rest show as "N
-  more series"). A series keeps its colour by its position. Axis times show on
-  the reader's clock. Example:
+  more series"; the table view lists them all). A series keeps its colour by its
+  position. Axis times show on the reader's clock. Hover shows a crosshair and a
+  tooltip with every series' value; a legend click hides a series and Alt-click
+  shows only it; after a click on the chart, Left, Right, Home and End move the
+  crosshair and Esc clears it; the Table button swaps the plot for the values.
+  Example:
 
   ````
   ```ktrlr-chart

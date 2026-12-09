@@ -312,7 +312,7 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
                 Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
-                Some(Fence::Chart(chart)) => super::chart::render(chart, key, density),
+                Some(Fence::Chart(chart)) => super::chart::render(chart, key, density, window, cx),
                 Some(Fence::Glossary(glossary)) => render_glossary(glossary),
                 Some(Fence::GlossaryUse(wanted)) => render_glossary_use(&terms.listed(wanted)),
                 Some(Fence::Mermaid { source, index }) => {

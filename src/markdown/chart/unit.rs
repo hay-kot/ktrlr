@@ -36,6 +36,12 @@ impl Unit {
         }
     }
 
+    /// `value` to about three significant digits, for a tooltip or a table cell.
+    pub fn format_value(&self, value: f64) -> String {
+        let magnitude = if value == 0.0 || !value.is_finite() { 0.0 } else { value.abs().log10().floor() };
+        self.format(value, 10f64.powf(magnitude - 2.0).max(1e-6))
+    }
+
     /// `value` as an axis label. `step` is the gap between ticks: it sets how many decimals a
     /// label needs, so 0.5 steps show "1.5" and whole steps show "2".
     pub fn format(&self, value: f64, step: f64) -> String {
@@ -110,6 +116,17 @@ mod tests {
         assert_eq!(number(40.0, 10.0), "40");
         assert_eq!(number(-0.0, 1.0), "0");
         assert_eq!(number(12.5, 2.5), "12.5", "a step of 2.5 needs a decimal");
+    }
+
+    #[test]
+    fn a_value_keeps_about_three_significant_digits() {
+        assert_eq!(Unit::None.format_value(42.1), "42.1");
+        assert_eq!(Unit::None.format_value(42.123), "42.1");
+        assert_eq!(Unit::None.format_value(4.2123), "4.21");
+        assert_eq!(Unit::None.format_value(0.0), "0");
+        assert_eq!(Unit::None.format_value(1234.5), "1.23k");
+        assert_eq!(Unit::Custom("req/s".into()).format_value(7.0), "7 req/s");
+        assert_eq!(Unit::Percent.format_value(0.123456), "0.123%");
     }
 
     #[test]
