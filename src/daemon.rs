@@ -739,6 +739,8 @@ impl ReviewSummaries {
 
 struct Shared {
     status: Status,
+    /// The pending asks of every machine, by the app's ask id.
+    asks: BTreeMap<String, Value>,
     reviews: ReviewSummaries,
     /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
     review_changes: HashMap<String, u64>,
@@ -858,6 +860,7 @@ impl Shared {
     fn new() -> Self {
         Shared {
             status: Status { state: "starting", ..Status::default() },
+            asks: BTreeMap::new(),
             reviews: ReviewSummaries::default(),
             review_changes: HashMap::new(),
             tasks: Tasks::default(),
@@ -925,6 +928,15 @@ impl Shared {
         }
     }
 
+    fn apply_ask(&mut self, ask: Value) {
+        let Some(id) = ask["id"].as_str().map(str::to_owned) else { return };
+        if ask["status"] == "pending" {
+            self.asks.insert(id, ask);
+        } else {
+            self.asks.remove(&id);
+        }
+    }
+
     fn note_drive_moves(&mut self, data: &Value) {
         let Some(project) = data["project"].as_str() else { return };
         for entry in data["moves"].as_array().into_iter().flatten() {
@@ -948,6 +960,8 @@ impl Shared {
         own_ids(&mut data);
         if kind.starts_with("session.") {
             self.sessions.apply(&machine, seq, data);
+        } else if kind == "ask.changed" {
+            self.apply_ask(data);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
             let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(&conversation_key(session, data["terminal"].as_str()))) else { return false };
             match kind.as_str() {
@@ -1614,6 +1628,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-stale".into()).spawn(refresh_stale_loop) {
         tracing::warn!("cannot start the offline sessions thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-asks".into()).spawn(ask_loop) {
+        tracing::warn!("cannot start the asks thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-group-kv".into()).spawn(group_kv_loop) {
         tracing::warn!("cannot start the group colours thread: {e}");
     }
@@ -1689,6 +1706,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     });
     request_stale_refresh();
     request_group_kv();
+    request_asks();
     // Rows appended while the stream was down count as news; the first connect only learns where the history ends.
     request_notification_fetch();
     loop {
@@ -1829,6 +1847,40 @@ fn refresh_stale_loop() {
 
 /// Wakes the thread that reads every connected machine's group colours and session orders.
 static GROUP_KV_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+static ASK_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_asks() {
+    let _ = ASK_REFRESH.0.try_send(());
+}
+
+/// The snapshot carries no asks, so the pending ones of every machine are listed when the stream starts; `ask.changed`
+/// keeps them current after that. Its own connection keeps a slow machine from holding up `call`.
+fn ask_loop() {
+    while ASK_REFRESH.1.recv_blocking().is_ok() {
+        let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("ask.list", json!({})));
+        match listed {
+            Ok(mut reply) => {
+                own_ids(&mut reply);
+                change(|s| s.asks = reply["asks"].as_array().into_iter().flatten().filter_map(|ask| Some((ask["id"].as_str()?.to_owned(), ask.clone()))).collect());
+            }
+            Err(e) => tracing::info!("ask.list: {}", e.message),
+        }
+    }
+}
+
+/// The pending asks of `session` (the app's id), oldest first.
+pub fn asks_of(session: &str) -> Vec<Value> {
+    let mut asks: Vec<Value> = shared().asks.values().filter(|ask| ask["session"].as_str() == Some(session)).cloned().collect();
+    // The daemon writes `created_at` in one fixed RFC 3339 shape, so the text sorts as the time.
+    asks.sort_by(|a, b| a["created_at"].as_str().cmp(&b["created_at"].as_str()));
+    asks
+}
+
+/// Whether `ask` (the app's id) is still pending.
+pub fn ask_pending(id: &str) -> bool {
+    shared().asks.contains_key(id)
+}
 
 fn request_group_kv() {
     let _ = GROUP_KV_REFRESH.0.try_send(());

@@ -167,6 +167,9 @@ pub struct ConversationView {
     chip_menu: Option<ChipMenu>,
     menu_list: ui::MenuList,
     anchors: ui::Anchors,
+    /// The session's pending asks (`ask.create`), drawn in the tail row of the main agent's conversation.
+    asks: Entity<crate::ask_card::AskCards>,
+    _asks: Subscription,
     _watch: Task<()>,
     _composer: Subscription,
     _keys: Subscription,
@@ -728,7 +731,16 @@ impl ConversationView {
                 }
             }
         });
+        let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner::Session(session.clone()), crate::ask_card::Shape::All, cx));
+        // The cards sit in the list's last row, which the list measured with the asks it had then.
+        let asks_changed = cx.subscribe(&asks, |this, _, _: &crate::ask_card::AskCardsEvent, cx| {
+            let tail = this.seen_items.len();
+            this.list.remeasure_items(tail..tail + 1);
+            cx.notify();
+        });
         let mut view = ConversationView {
+            asks,
+            _asks: asks_changed,
             session,
             terminal,
             composer,
@@ -2324,8 +2336,9 @@ impl ConversationView {
     /// the transcript and the composer keeps room for it (Hayden, t-ab80b7bk: a band there hid what scrolled under it).
     fn tail_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.view.clone())).unwrap_or_default();
+        let asks = (self.terminal.is_none() && !self.asks.read(cx).is_empty()).then(|| div().px(self.lane_padding()).pt(z(space::BLOCK)).child(self.asks.clone()));
         if !live(&view) {
-            return div().id("conversation-tail").h(z(space::TURN)).into_any_element();
+            return div().id("conversation-tail").when_some(asks, |d, asks| d.child(asks)).pb(z(space::TURN)).into_any_element();
         }
         let words = view["activity"].as_str().unwrap_or_default().to_owned();
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
@@ -2357,7 +2370,7 @@ impl ConversationView {
                         .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
                 )
             });
-        div().id("conversation-tail").px(self.lane_padding() + z(8.0)).pt(z(space::BLOCK)).pb(z(space::BLOCK)).child(line).into_any_element()
+        div().id("conversation-tail").when_some(asks, |d, asks| d.child(asks)).child(div().px(self.lane_padding() + z(8.0)).pt(z(space::BLOCK)).pb(z(space::BLOCK)).child(line)).into_any_element()
     }
 
     /// The round button that scrolls back to the latest message, over the transcript's bottom edge while the person

@@ -24,6 +24,7 @@ const source = (await readFile(new URL("../defaults/mods/notifications/main.js",
   .replace(/^import .*;\n/gm, "").replace("export default class Notifications", "class Notifications");
 const theme = new Proxy({}, { get: (_, key) => `#${String(key)}` });
 const stored: Record<string, unknown> = {};
+let daemonCall = async (_method: string, _params: unknown): Promise<any> => ({ ok: true, result: { notifications: [] } });
 let scrollState = { offset: 0, viewport: 300, content: 300 };
 const scrollHandle = {
   offset: () => ({ x: 0, y: scrollState.offset }), viewport_size: () => ({ width: 360, height: scrollState.viewport }),
@@ -36,7 +37,7 @@ const globals = {
   Background: { linear_gradient: (angle: number, from: string, to: string) => ({ angle, from, to }) },
   shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
-  notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: async () => ({ ok: true, result: { notifications: [] } }),
+  notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: (method: string, params: unknown) => daemonCall(method, params),
   run() {}, theme: () => theme, closeOverlay() {}, props: () => ({}), shared: (k: string) => stored[k], setShared: (k: string, v: unknown) => { stored[k] = v; },
 };
 const Notifications = new Function(...Object.keys(globals), `${source}\nreturn Notifications;`)(...Object.values(globals));
@@ -115,4 +116,26 @@ test("the list fades into the popup's bottom edge only while more rows wait belo
   expect(fade.nodes[0].background).toEqual({ angle: 180, from: "#popove00", to: "#popover" });
   scrollState = { offset: 600, viewport: 300, content: 900 };
   expect(find(draw([finishedRow]), "notif-fade")).toBeUndefined();
+});
+
+test("an unread ask row offers its options in place, and a click answers a pick-one ask", () => {
+  const calls: any[] = [];
+  daemonCall = async (method: string, params: unknown) => { calls.push([method, params]); return { ok: true, result: {} }; };
+  const askRow = { id: "3", at: "2026-12-08T12:00:00Z", event: "raised", level: "needs", title: "fix asks: Storage", body: "How?", source: "ask", machine: "box", session: "s-1", read_at: null };
+  const view = new Notifications();
+  view.init({}, { spawn() {} });
+  view.rows = [askRow];
+  view.asks = [
+    { id: "box/ask-2", machine: "box", session: "box/s-1", question: "Other?", options: [{ label: "No" }] },
+    { id: "box/ask-1", machine: "box", session: "box/s-1", question: "How?", options: [{ label: "Join table" }, { label: "JSON column" }] },
+  ];
+  const tree = view.render({ notify() {} });
+  const choices = find(tree, "ask-box/ask-1");
+  expect(choices.nodes.map((n: any) => n.calls.id[0])).toEqual(["ask-box/ask-1-0", "ask-box/ask-1-1", "ask-box/ask-1-skip"]);
+  let spawned: any;
+  choices.nodes[1].calls.on_click[0](null, { stop_propagation() {}, spawn: (f: any) => { spawned = f; }, notify() {} });
+  spawned({ spawn() {}, notify() {} });
+  expect(calls[0]).toEqual(["ask.answer", { id: "box/ask-1", answer: ["JSON column"] }]);
+  view.rows = [{ ...askRow, read_at: "2026-12-08T12:01:00Z" }];
+  expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
 });

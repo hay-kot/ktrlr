@@ -6,7 +6,7 @@
 
 #### Features
 
-- Any agent can ask the person a question with options and wait for the answer: the `ask_create` MCP tool, or `ktrl ask create "..." --option A --option B` from a shell, which waits until the person answers. The ask lives on the session's machine, raises a needs row in the bell, and `ktrl ask answer`, `ask cancel`, `ask wait` and `ask list` work across machines. [UI coming]
+- Any agent can ask the person a question with options and wait for the answer: the `ask_create` MCP tool, or `ktrl ask create "..." --option A --option B` from a shell, which waits until the person answers. The ask lives on the session's machine, raises a needs row in the bell, and `ktrl ask answer`, `ask cancel`, `ask wait` and `ask list` work across machines. The person answers it from a card in the conversation, a strip over the agent's terminal, or the options under its row in the bell.
 - Agents in a session now get a `ktrlr-render` skill that teaches the fences ktrlr draws in their replies and Markdown files: `ktrlr-chart`, `mermaid`, `ktrlr-tree`, `ktrlr-calls`, `ktrlr-forge` and `glossary`, each with one example. claude and pi get it with their skills; the `ktrl` MCP server's instructions name the fences for codex.
 - A claude plan in a conversation is now a Plan card: the plan in Markdown, then Approve, Approve and accept edits, or Keep planning with a note for the agent. `conversation.answer` takes a `mode` to approve and change the permission mode in one step.
 - In a conversation, `/` also lists the agent's commands that only its terminal runs, such as `/login`, `/config` and `/mcp`, tagged Terminal. Picking one, or sending it as the whole message, switches the pane to the agent's terminal and runs it there once the agent is ready.

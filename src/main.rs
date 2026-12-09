@@ -7,6 +7,7 @@ mod active_app;
 mod address;
 mod agent_toast;
 mod app_log;
+mod ask_card;
 mod badge;
 mod bench;
 mod build_info;

@@ -80,11 +80,23 @@ function fold(rows) {
   return entries;
 }
 
+// The pending ask (ask.list) behind an unread `ask` row: the same machine and session, the same question when
+// that session has several. Ids from the daemon may carry the machine (`box/s-1`, `local/s-1`); rows carry it apart.
+function askOf(n, asks) {
+  if (n.source !== "ask" || n.read_at || !n.session) return null;
+  const bare = id => String(id ?? "").split("/").pop();
+  const mine = asks.filter(a => (a.machine ?? "local") === (n.machine ?? "local") && bare(a.session) === bare(n.session));
+  return mine.find(a => a.question === n.body) ?? mine[0] ?? null;
+}
+
 const GLYPH = { agent: "terminal", task: "terminal", mod: "bell", system: "bell" };
 
 export default class Notifications extends View {
   init(_props, cx) {
     this.rows = null;
+    this.asks = [];
+    // Labels picked so far on a pick-several ask, by its id.
+    this.askPicks = new Map();
     const saved = shared(FILTER_KEY);
     this.filter = FILTERS.some(f => f.key === saved) ? saved : "all";
     this.unreadOnly = shared(UNREAD_ONLY_KEY) === true;
@@ -104,6 +116,9 @@ export default class Notifications extends View {
       if (request !== this.requests) return;
       if (reply.ok) this.rows = reply.result.notifications ?? [];
       else if (this.rows === null) this.rows = [];
+      const asks = await daemonCall("ask.list", {});
+      if (request !== this.requests) return;
+      if (asks.ok) this.asks = asks.result.asks ?? [];
       cx.notify();
     });
   }
@@ -119,6 +134,42 @@ export default class Notifications extends View {
   dismiss(entry, cx) {
     daemonCall("notification.read", { ids: entry.rows.map(m => m.id) });
     this.load(cx);
+  }
+  answer(ask, answer, cx) {
+    this.askPicks.delete(ask.id);
+    cx.spawn(async (cx) => {
+      await daemonCall("ask.answer", { id: ask.id, answer });
+      this.load(cx);
+    });
+  }
+  skip(ask, cx) {
+    cx.spawn(async (cx) => {
+      await daemonCall("ask.cancel", { id: ask.id });
+      this.load(cx);
+    });
+  }
+  // The ask's options under its row, answered in place: one click answers a pick-one ask; a pick-several ask
+  // toggles its options and sends them with Answer. Typing an answer is for the conversation or the terminal strip.
+  askChoices(t, ask) {
+    const multi = ask.multi === true;
+    const picks = this.askPicks.get(ask.id) ?? [];
+    const pill = (id, label, on, onClick) => div().id(id).h(22).px(8).flex().items_center().flex_none().rounded(RADIUS.md)
+      .border_1().border_color(t.border).text_size(TEXT.detail).cursor_pointer()
+      .text_color(on ? t.foreground : t.muted).when(on, el => el.bg(t.selected))
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .child(label);
+    const options = (ask.options ?? []).map((o, i) => pill(`ask-${ask.id}-${i}`, o.label, picks.includes(o.label), cx => {
+      if (!multi) return this.answer(ask, [o.label], cx);
+      this.askPicks.set(ask.id, picks.includes(o.label) ? picks.filter(p => p !== o.label) : [...picks, o.label]);
+      cx.notify();
+    }));
+    return h_flex().id(`ask-${ask.id}`).pt(4).gap(4).flex_wrap()
+      .children(options)
+      .when(multi, el => el.child(div().opacity(picks.length > 0 ? 1 : shell().fade.disabled)
+        .child(pill(`ask-${ask.id}-answer`, "Answer", false, cx => { if (picks.length > 0) this.answer(ask, picks, cx); }))))
+      .child(pill(`ask-${ask.id}-skip`, "Skip", false, cx => this.skip(ask, cx)));
   }
   hover(id) {
     return (hovered, cx) => {
@@ -185,6 +236,7 @@ export default class Notifications extends View {
     const count = entry.rows.length;
     const id = entry.rows.map(m => m.id).join("-");
     const hovered = this.hovered === id;
+    const ask = askOf(n, this.asks);
     // Over the time, not beside it: both end on the row's inset. Faded in, so hovering never shifts the row; a keyboard focus shows it too.
     const dismiss = div().id(`notif-dismiss-${id}`).size(18).absolute().top(0).right(0).flex().items_center().justify_center().rounded(RADIUS.controlSm)
       .text_color(t.dim).opacity(hovered ? 1 : 0)
@@ -207,7 +259,8 @@ export default class Notifications extends View {
           .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(titleColor).when(unread, el => el.font_medium()).child(n.title))
           .when(count > 1, el => el.child(div().flex_none().px(5).rounded(RADIUS.control).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
           .child(when))
-        .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail))));
+        .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail)))
+        .when(Boolean(ask), el => el.child(this.askChoices(t, ask))));
   }
   dayHeader(t, label) {
     return div().id(`notif-day-${label}`).h(24).px(INSET).pt(8).flex_none().text_size(TEXT.caption).text_color(t.dim).child(label);

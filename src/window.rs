@@ -496,6 +496,8 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
 struct Term {
     view: Entity<TerminalView>,
     address: String,
+    /// The pending asks of the session whose main agent this is, as a strip over the terminal's bottom edge.
+    asks: Entity<crate::ask_card::AskCards>,
     focus: FocusHandle,
     _sub: Subscription,
 }
@@ -4343,7 +4345,8 @@ impl AppWindow {
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
             let focus = view.read(cx).focus_handle().clone();
-            if let Some(previous) = self.terms.insert(id, Term { view, address, focus, _sub: sub }) {
+            let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner::AgentTerminal(address.clone()), crate::ask_card::Shape::Oldest, cx));
+            if let Some(previous) = self.terms.insert(id, Term { view, address, asks, focus, _sub: sub }) {
                 self.publish_selection(&previous.address, window, cx);
             }
         }
@@ -10918,6 +10921,7 @@ impl AppWindow {
                     let id = n.id.clone();
                     div()
                         .size_full()
+                        .relative()
                         .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                             // Overlay terminals keep their own focus; chrome blocks share the pane focus API.
                             if this.focused_pane.as_deref() != Some(id.as_str()) && (this.model.tab_of(&id).is_some() || terminal_block(this.shown_chrome(), Some(&id)).is_some()) {
@@ -10930,6 +10934,7 @@ impl AppWindow {
                             }
                         }))
                         .child(shown_terminal(&t.view, cx))
+                        .child(ask_strip(&t.asks, cx))
                         .into_any_element()
                 }
                 None => div().into_any_element(),
@@ -11747,6 +11752,27 @@ impl AppWindow {
 pub(crate) fn cached<V: Render>(view: &Entity<V>) -> AnyElement {
     view.clone().cached(StyleRefinement::default().size_full()).into_any_element()
 }
+
+/// An agent's pending ask over the bottom of its terminal: it floats, so the terminal keeps its size and the agent's
+/// screen does not reflow when an ask comes or goes.
+fn ask_strip(asks: &Entity<crate::ask_card::AskCards>, cx: &App) -> AnyElement {
+    if asks.read(cx).is_empty() {
+        return div().into_any_element();
+    }
+    div()
+        .absolute()
+        .bottom(settings::z(12.0))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .px(settings::z(12.0))
+        .child(div().w_full().max_w(settings::z(ASK_STRIP_WIDTH)).child(asks.clone()))
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .into_any_element()
+}
+
+const ASK_STRIP_WIDTH: f32 = 560.0;
 
 pub(crate) fn shown_terminal(view: &Entity<TerminalView>, cx: &App) -> AnyElement {
     view.read(cx).mark_shown();
