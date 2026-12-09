@@ -13,10 +13,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 const TOOLSET: &str = "machines";
 pub const MAX_USER_LEN: usize = 64;
 
-fn local_name() -> String {
-    LOCAL.to_owned()
-}
-
 /// Why `name` cannot be a user name, or Ok.
 pub fn check_user(name: &str) -> Result<(), String> {
     let name = name.trim();
@@ -35,7 +31,7 @@ pub fn check_user(name: &str) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct UserShowIn {
     /// The machine whose daemon to ask. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -76,7 +72,7 @@ pub struct UserSetIn {
     #[arg(index = 1)]
     pub user: String,
     /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }

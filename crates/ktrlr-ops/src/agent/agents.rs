@@ -12,10 +12,6 @@ use super::sessions::TOOLSET;
 use crate::core::machines::LOCAL;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
-fn local() -> String {
-    LOCAL.to_owned()
-}
-
 fn check_program(command: &str) -> Result<(), RpcError> {
     let command = command.trim();
     if command.is_empty() || command.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
@@ -30,7 +26,7 @@ pub struct AgentDetectIn {
     #[arg(index = 1, num_args = 1.., required = true)]
     pub commands: Vec<String>,
     /// The machine to look on. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -151,7 +147,7 @@ pub struct AgentSetIn {
     #[arg(long)]
     pub default: bool,
     /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -220,7 +216,7 @@ pub struct AgentWireIn {
     #[arg(long)]
     pub skills: Option<bool>,
     /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }

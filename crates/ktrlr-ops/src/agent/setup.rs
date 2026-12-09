@@ -13,13 +13,9 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SetupCheckIn {
     /// The machine to check. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
-}
-
-fn local() -> String {
-    LOCAL.to_owned()
 }
 
 impl Validate for SetupCheckIn {

@@ -72,7 +72,7 @@ pub struct AgentProfile {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct RulesResolveIn {
     /// The machine whose rules to apply. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// A git remote, or `owner/repo`.
@@ -83,10 +83,6 @@ pub struct RulesResolveIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub path: Option<String>,
-}
-
-fn local() -> String {
-    LOCAL.to_owned()
 }
 
 impl Validate for RulesResolveIn {

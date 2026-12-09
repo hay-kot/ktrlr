@@ -10,10 +10,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "pieces";
 
-fn local() -> String {
-    ktrlr_kernel::LOCAL_MACHINE.to_owned()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum PieceKind {
@@ -35,7 +31,7 @@ impl PieceKind {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PieceRenameIn {
     /// The machine that holds the piece. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// What the piece is.

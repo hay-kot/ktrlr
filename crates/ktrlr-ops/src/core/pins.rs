@@ -14,10 +14,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 // The sessions toolset, so `ktrl mcp --tools sessions` still selects these ops beside the session ops.
 const TOOLSET: &str = "sessions";
 
-fn local() -> String {
-    ktrlr_kernel::LOCAL_MACHINE.to_owned()
-}
-
 /// What a pin points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -41,7 +37,7 @@ impl From<PinKind> for ktrlr_kernel::pins::PinKind {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PinTarget {
     /// The machine the target is on. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// Whether the target is a terminal or a session (a chat is a session).

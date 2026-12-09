@@ -1039,13 +1039,9 @@ pub struct SessionPruneIn {
     #[arg(long)]
     pub dry_run: bool,
     /// The machine whose sessions to prune. Default: local.
-    #[serde(default = "local_machine")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = crate::core::machines::LOCAL)]
     pub machine: String,
-}
-
-fn local_machine() -> String {
-    crate::core::machines::LOCAL.to_owned()
 }
 
 impl Validate for SessionPruneIn {

@@ -20,10 +20,6 @@ const DEFAULT_LIMIT: u32 = 200;
 const MAX_TITLE: usize = 200;
 const MAX_BODY: usize = 4000;
 
-fn local() -> String {
-    ktrlr_kernel::LOCAL_MACHINE.to_owned()
-}
-
 /// `needs` asks the person to act; `info` only tells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -113,7 +109,7 @@ pub fn resolve_target(machine: &str, session: &Option<String>, terminal: &Option
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct NotificationRaiseIn {
     /// The machine of the target. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// One line that says what happened.
@@ -254,7 +250,7 @@ impl Op for NotificationList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct NotificationReadIn {
     /// The machine of the target, for session, terminal and task. Default: local.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// Mark these rows.

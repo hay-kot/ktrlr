@@ -13,10 +13,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "plugins";
 
-fn local() -> String {
-    LOCAL.to_owned()
-}
-
 fn check(machine: &str, plugin: &str) -> Result<(), RpcError> {
     if machine.trim().is_empty() {
         return Err(invalid("give the machine's name"));
@@ -101,7 +97,7 @@ impl Op for PluginBindingList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct BindingSetIn {
     /// The machine whose binding changes. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The plugin's id, as plugin.list shows it.
@@ -146,7 +142,7 @@ impl Op for PluginBindingSet {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct BindingUnsetIn {
     /// The machine whose binding goes. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The plugin's id, as plugin_binding.list shows it. It may be a plugin that no longer loads.
@@ -263,7 +259,7 @@ impl Op for PluginInputList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InputSetIn {
     /// The machine whose value changes. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The plugin's id, as plugin.list shows it.

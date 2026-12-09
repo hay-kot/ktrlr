@@ -20,10 +20,6 @@ pub const MAX_KEY_LEN: usize = 256;
 pub const DEFAULT_LIST_LIMIT: usize = 500;
 pub const MAX_LIST_LIMIT: usize = 5000;
 
-fn local_name() -> String {
-    LOCAL.to_owned()
-}
-
 /// Lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit, up to 64 characters.
 pub fn valid_namespace(ns: &str) -> bool {
     let mut chars = ns.chars();
@@ -66,7 +62,7 @@ pub struct KvKeyIn {
     #[arg(index = 2)]
     pub key: String,
     /// The machine whose daemon keeps it. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -111,7 +107,7 @@ pub struct KvSetIn {
     #[arg(long)]
     pub version: Option<u64>,
     /// The machine whose daemon keeps it. Default: local.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -157,7 +153,7 @@ pub struct KvDeleteIn {
     #[arg(long)]
     pub version: Option<u64>,
     /// The machine whose daemon keeps it. Default: local.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -198,7 +194,7 @@ pub struct KvListIn {
     #[arg(long)]
     pub limit: Option<usize>,
     /// The machine whose daemon keeps them. Default: local.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }

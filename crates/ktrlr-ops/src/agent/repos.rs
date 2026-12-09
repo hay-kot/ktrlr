@@ -47,17 +47,13 @@ impl Op for RepoList {
     type Out = RepoListOut;
 }
 
-fn local_name() -> String {
-    LOCAL.to_owned()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct RepoInfoIn {
     /// A folder on the machine.
     #[arg(index = 1)]
     pub path: String,
     /// The machine the folder is on. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -135,7 +131,7 @@ pub struct RepoStatusIn {
     #[arg(index = 1)]
     pub path: String,
     /// The machine the folder is on. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// Also count added and deleted lines of each tracked entry.
@@ -227,7 +223,7 @@ pub struct RepoDiffIn {
     #[arg(index = 2)]
     pub file: String,
     /// The machine the folder is on. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// Show the whole file as added lines, for an untracked file, instead of asking git.
@@ -302,7 +298,7 @@ pub struct RepoCommitIn {
     #[arg(long)]
     pub message: String,
     /// The machine the folder is on. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -347,7 +343,7 @@ pub struct RepoSuggestFoldersIn {
     #[arg(index = 1)]
     pub paths: Vec<String>,
     /// The machine to look on. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -409,7 +405,7 @@ pub struct RepoSetFoldersIn {
     #[arg(index = 1)]
     pub folders: Vec<String>,
     /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }

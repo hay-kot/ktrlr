@@ -507,13 +507,9 @@ pub struct TaskPruneIn {
     #[arg(long)]
     pub dry_run: bool,
     /// The machine whose items to prune. Default: local.
-    #[serde(default = "local_machine")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = super::machines::LOCAL)]
     pub machine: String,
-}
-
-fn local_machine() -> String {
-    super::machines::LOCAL.to_owned()
 }
 
 impl Validate for TaskPruneIn {

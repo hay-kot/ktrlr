@@ -13,10 +13,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "plugins";
 
-fn local() -> String {
-    LOCAL.to_owned()
-}
-
 fn check_machine(machine: &str) -> Result<(), RpcError> {
     if machine.trim().is_empty() {
         return Err(invalid("give the machine's name"));
@@ -243,7 +239,7 @@ impl Op for PluginCollectionList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PluginRef {
     /// The machine that holds the plugin. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The plugin's id, as plugin.list shows it.
@@ -373,7 +369,7 @@ impl Op for PluginDisable {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PluginAddIn {
     /// The machine whose own collection gets the entry. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The plugin's folder on that machine, outside the collection. `~` expands there.
@@ -419,7 +415,7 @@ impl Op for PluginAdd {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PluginNewIn {
     /// The machine whose own collection gets the plugin. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The plugin's id and folder name: `[a-z0-9-]`, no `--`.
@@ -461,7 +457,7 @@ impl Op for PluginNew {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct CollectionAddIn {
     /// The machine that loads the collection. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The collection's folder on that machine. `~` expands there. It holds a ktrlr-plugins.yaml.
@@ -498,7 +494,7 @@ impl Op for PluginCollectionAdd {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct CollectionRemoveIn {
     /// The machine that loads the collection. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The collection's name or folder, as plugin_collection.list shows it.
@@ -616,7 +612,7 @@ impl Op for PluginJobList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct JobSetIn {
     /// The machine whose switch changes. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The job's id, as plugin_job.list shows it: `workflow:<id>` or `schedule:<workspace key>#<schedule id>`.
@@ -660,7 +656,7 @@ impl Op for PluginJobSet {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ModRootsIn {
     /// The machine whose plugins' mods and layouts the app loads. Only local: a headless machine's mods do not load anywhere.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -712,7 +708,7 @@ impl Op for PluginModRoots {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct MigrationIn {
     /// The machine to ask. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -777,7 +773,7 @@ impl Op for PluginMigration {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PieceMoveIn {
     /// The machine that holds the piece. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// What the piece is.

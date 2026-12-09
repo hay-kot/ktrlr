@@ -17,6 +17,11 @@ const TOOLSET: &str = "machines";
 /// The name of the daemon's own machine in every list.
 pub const LOCAL: &str = "local";
 
+/// The serde default of every `machine` field that means this machine.
+pub(crate) fn local() -> String {
+    LOCAL.to_owned()
+}
+
 /// A machine name as core takes it: no spaces or slashes, because `box/t7` splits at the slash.
 pub fn valid_machine_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -349,13 +354,9 @@ pub struct MachineWhichIn {
     #[arg(index = 1)]
     pub command: String,
     /// The machine to look on. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
-}
-
-fn local_name() -> String {
-    LOCAL.to_owned()
 }
 
 impl Validate for MachineWhichIn {

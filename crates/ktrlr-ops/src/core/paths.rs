@@ -13,13 +13,9 @@ const TOOLSET: &str = "machines";
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DaemonPathsIn {
     /// The machine to ask. Default: local, the daemon's own machine.
-    #[serde(default = "local_name")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
-}
-
-fn local_name() -> String {
-    LOCAL.to_owned()
 }
 
 impl Validate for DaemonPathsIn {

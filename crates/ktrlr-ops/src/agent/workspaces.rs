@@ -181,14 +181,10 @@ impl Op for WorkspaceShow {
     type Out = WorkspaceDetail;
 }
 
-fn local() -> String {
-    LOCAL.to_owned()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct WorkspaceLibraryIn {
     /// The machine whose library to read. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -281,7 +277,7 @@ fn check_schedules(schedules: &[ScheduleIn]) -> Result<(), RpcError> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct WorkspaceCreateIn {
     /// The machine that gets the workspace. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The folder name under the machine's workspace root. One plain name: no slash, no leading dot.

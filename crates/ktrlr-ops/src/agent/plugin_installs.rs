@@ -14,10 +14,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "plugins";
 
-fn local() -> String {
-    LOCAL.to_owned()
-}
-
 fn check(machine: &str, what: &str, value: &str) -> Result<(), RpcError> {
     if machine.trim().is_empty() {
         return Err(invalid("give the machine's name"));
@@ -64,7 +60,7 @@ pub struct PluginAdds {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InstallIn {
     /// The machine that installs it. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// `<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.
@@ -197,7 +193,7 @@ impl Op for PluginSourceList {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SourceRef {
     /// The machine whose trust changes. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.
@@ -310,7 +306,7 @@ impl Op for PluginCatalog {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct VersionsIn {
     /// The machine that asks the source. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// An installed plugin's id, or `<plugin>@<source>`.
@@ -355,7 +351,7 @@ impl Op for PluginVersions {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct CheckUpdatesIn {
     /// The machine whose installed plugins to check. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
 }
@@ -414,7 +410,7 @@ impl Op for PluginCheckUpdates {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct UpdateIn {
     /// The machine that holds the plugin. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The installed plugin's id.
@@ -476,7 +472,7 @@ impl Op for PluginUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PinIn {
     /// The machine that holds the plugin. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The installed plugin's id.
@@ -516,7 +512,7 @@ impl Op for PluginPin {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct RemoveIn {
     /// The machine that holds the plugin. Default: local, the daemon's own machine.
-    #[serde(default = "local")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// The installed plugin's id.

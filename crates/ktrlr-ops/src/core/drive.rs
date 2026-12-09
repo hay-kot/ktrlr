@@ -237,17 +237,13 @@ impl Op for DriveRead {
     type Out = DriveReadOut;
 }
 
-fn local_machine() -> String {
-    crate::core::machines::LOCAL.to_owned()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct FileReadIn {
     /// The file's absolute path on that machine.
     #[arg(index = 1)]
     pub path: String,
     /// The machine that holds the file: local, or a machine's name from machine.list. Default: local.
-    #[serde(default = "local_machine")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = crate::core::machines::LOCAL)]
     pub machine: String,
 }
@@ -307,7 +303,7 @@ pub struct FileListIn {
     #[arg(index = 1)]
     pub path: String,
     /// The machine that holds the folder: local, or a machine's name from machine.list. Default: local.
-    #[serde(default = "local_machine")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = crate::core::machines::LOCAL)]
     pub machine: String,
 }
@@ -363,7 +359,7 @@ pub struct FileBytesIn {
     #[arg(index = 1)]
     pub path: String,
     /// The machine that holds the file: local, or a machine's name from machine.list. Default: local.
-    #[serde(default = "local_machine")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = crate::core::machines::LOCAL)]
     pub machine: String,
 }
@@ -414,7 +410,7 @@ pub struct FileWatchIn {
     #[arg(index = 1)]
     pub path: String,
     /// The machine that holds the file: local, or a machine's name from machine.list. Default: local.
-    #[serde(default = "local_machine")]
+    #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = crate::core::machines::LOCAL)]
     pub machine: String,
 }
