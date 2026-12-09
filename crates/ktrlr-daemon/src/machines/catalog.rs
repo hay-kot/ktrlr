@@ -40,13 +40,20 @@ impl MachineCatalog for HcMachines {
         let mut command = Command::new(&self.hc);
         command.args(args).env("HC_SESSION", core_client::pin::session_name());
         let output = capture_command(command, input, timeout)?;
-        Ok(HcOutput { code: output.code, stdout: lossy(output.stdout), stderr: lossy(output.stderr) })
+        let mut stderr = lossy(output.stderr);
+        // A killed hc writes nothing, and its error would read "hc failed with no message"; the signal says who to suspect.
+        if let (Some(signal), true) = (output.signal, stderr.trim().is_empty()) {
+            stderr = format!("hc ended on signal {signal}");
+        }
+        Ok(HcOutput { code: output.code, stdout: lossy(output.stdout), stderr })
     }
 }
 
 /// What a finished command wrote, as bytes.
 pub(crate) struct Captured {
     pub code: i32,
+    /// The signal that ended the command, on Unix; `code` is then -1.
+    pub signal: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -112,7 +119,17 @@ fn capture(mut command: Command, input: Option<&[u8]>, timeout: Duration, max_st
     if let Some(writer) = writer {
         let _ = writer.join();
     }
-    Ok(Captured { code: status.code().unwrap_or(-1), stdout: out.finish().0, stderr: err.finish().0 })
+    Ok(Captured { code: status.code().unwrap_or(-1), signal: ending_signal(&status), stdout: out.finish().0, stderr: err.finish().0 })
+}
+
+#[cfg(unix)]
+fn ending_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+#[cfg(not(unix))]
+fn ending_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
 }
 
 fn lossy(bytes: Vec<u8>) -> String {
@@ -282,6 +299,18 @@ pub(crate) fn transport_command(argv: &[String]) -> Option<std::process::Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_hc_killed_by_a_signal_says_which_signal_ended_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let hc = dir.path().join("hc");
+        std::fs::write(&hc, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        std::fs::set_permissions(&hc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let output = HcMachines { hc }.hc(&["machine", "add"], None, Duration::from_secs(60)).unwrap();
+        assert_eq!(output.code, -1);
+        assert_eq!(hc_error(&output).message, "hc: hc ended on signal 9");
+    }
 
     #[test]
     fn the_host_of_a_target_drops_the_user_and_port() {

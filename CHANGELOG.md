@@ -17,6 +17,12 @@
 - The page bar's sidebar button (and Hide sidebar in its right-click menu) now always folds the sidebar its icon shows. With a Drive pane focused on the Code page, it folded Drive's file tree and left the page sidebar open. Cmd+B and View > Toggle Sidebar still act on the focused pane's own sidebar first. `layout.toggle|show|hide` take `page: true` to skip that step.
 - A document written to Drive right after `drive.root` moved Drive to another folder now always shows up. Before, a write in the moment before the daemon had looked at the new folder could go unreported until the next change to that file.
 
+### Machines
+
+#### Improvements
+
+- When the core's `hc` command is killed during a machine add, rename or remove, the error now names the signal ("hc ended on signal 9") instead of "hc failed with no message".
+
 ### Settings
 
 #### Features
