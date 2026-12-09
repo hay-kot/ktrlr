@@ -3162,7 +3162,7 @@ impl AppWindow {
         };
         let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(self.person.editor_line, line, &found.path));
         // Unlike an agent's argv, no shell of ours waits after the editor: it ends as an editor's tab would.
-        let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell" };
+        let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell", agent: None };
         let opened = match &found.owner {
             EditTarget::Session { .. } => self.split_program(target, Axis::Row, program, Some(found.folder), window)?,
             // A workflow's space belongs to no machine: the editor runs where the file is.
@@ -5905,6 +5905,9 @@ impl AppWindow {
             let argv: Vec<String> = if program.env.is_empty() { argv } else { ["env".to_owned()].into_iter().chain(env).chain(argv).collect() };
             params["argv"] = json!(argv);
             params["role"] = json!(program.role);
+            if let Some(agent) = &program.agent {
+                params["agent"] = json!(agent);
+            }
         }
         if let Some((cols, rows)) = size {
             params["size"] = json!({ "cols": cols, "rows": rows });
@@ -6112,7 +6115,8 @@ impl AppWindow {
             let Some(program) = argv.as_ref().and_then(|a| a.first()).map(|p| program_name(p)) else {
                 return Ok((Program::shell(), folder));
             };
-            return Ok((Program { argv: Self::agent_argv(argv.clone(), task, on).or(argv), env: BTreeMap::new(), name: program, role: "agent" }, folder));
+            let agent = argv.as_deref().map(command_line);
+            return Ok((Program { argv: Self::agent_argv(argv.clone(), task, on).or(argv), env: BTreeMap::new(), name: program, role: "agent", agent }, folder));
         };
         if argv.is_some() {
             return Err("give argv or launcher, not both".into());
@@ -6127,7 +6131,7 @@ impl AppWindow {
         };
         let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
         let argv = Some(crate::launchers::argv(&l.command, &shell(), login, cd.as_deref()));
-        Ok((Program { argv, env: l.env.clone(), name: program_name(id), role: "shell" }, folder))
+        Ok((Program { argv, env: l.env.clone(), name: program_name(id), role: "shell", agent: None }, folder))
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -12045,12 +12049,21 @@ struct Program {
     env: BTreeMap<String, String>,
     name: String,
     role: &'static str,
+    /// An agent's own command line, without the shell `argv` wraps it in: `session.open` keeps it, so the pane's
+    /// conversation view runs this agent and not the session's.
+    agent: Option<String>,
 }
 
 impl Program {
     fn shell() -> Program {
-        Program { argv: None, env: BTreeMap::new(), name: "shell".into(), role: "shell" }
+        Program { argv: None, env: BTreeMap::new(), name: "shell".into(), role: "shell", agent: None }
     }
+}
+
+/// `argv` as one POSIX command line, each word quoted when the shell would split or expand it.
+fn command_line(argv: &[String]) -> String {
+    let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=@%+,".contains(c));
+    argv.iter().map(|w| if plain(w) { w.clone() } else { format!("'{}'", w.replace('\'', r"'\''")) }).collect::<Vec<_>>().join(" ")
 }
 
 /// A terminal's name from what it runs: the program's file name (`claude`).
@@ -14321,11 +14334,20 @@ mod tests {
             assert!(answered.iter().all(|a| shown.contains(a)), "the tab bar shows what the daemon started: {shown:?}");
             let names: Vec<(&str, &str)> = asked.iter().map(|p| (p["terminal"].as_str().unwrap(), p["role"].as_str().unwrap_or("-"))).collect();
             assert_eq!(names, [("shell", "-"), ("claude", "agent"), ("shell", "-"), ("codex", "agent")]);
+            let agents: Vec<Option<&str>> = asked.iter().map(|p| p["agent"].as_str()).collect();
+            assert_eq!(agents, [None, Some("/usr/local/bin/claude"), None, Some("codex")], "an agent tab names its own agent, so its conversation view runs it");
             assert!(asked.iter().all(|p| p["session"] == "s-1"));
             // A split's terminal goes into the tab it splits, not a tab of its own.
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
         });
+    }
+
+    #[test]
+    fn a_command_line_quotes_only_the_words_a_shell_would_change() {
+        let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!(super::command_line(&words(&["claude", "--model", "opus"])), "claude --model opus");
+        assert_eq!(super::command_line(&words(&["/my apps/claude", "it's"])), r"'/my apps/claude' 'it'\''s'");
     }
 
     #[test]

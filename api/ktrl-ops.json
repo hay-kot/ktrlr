@@ -43763,6 +43763,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "agent": {
+            "description": "With argv and role agent: the agent's own command line that argv runs (`claude --model opus`, without the\nshell around it). Its conversation view runs that agent, not the session's. Without it, the terminal's name\nnames the program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "argv": {
             "description": "Run this command and its arguments instead of the agent or the shell.",
             "items": {

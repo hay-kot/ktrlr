@@ -14,6 +14,10 @@
 - Breaking: the command `page.scope` is now `page.machine`, with the same arguments. A keys.json or keys.macos.json in the app home that used the old name is rewritten on start (backup in backups/), and a call with the old name answers with the new one.
 - Breaking: the saved-view commands `view.list`, `view.open`, `view.apply`, `view.menu`, `view.save`, `view.icon` and `view.delete` are now `saved_view.list`, `saved_view.open`, `saved_view.apply`, `saved_view.menu`, `saved_view.save`, `saved_view.icon` and `saved_view.delete`. A keys.json or keys.macos.json in the app home that used an old name is rewritten on start (backup in backups/), and a call with an old name answers with the new one. The command palette lists them under Saved view.
 
+#### Fixes
+
+- Switching a tab that runs another agent than its session, such as a claude tab in a pi session, to Conversation View now shows that agent. It started the session's agent instead. Back in the terminal, the tab runs the same agent again, and a tab whose agent has no conversation view says so.
+
 ### Platforms
 
 #### Fixes

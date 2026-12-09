@@ -43,7 +43,7 @@ use ktrlr_ops::agent::conversation::{
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Map, Value, json};
-use sessions::view::{AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
+use sessions::view::{AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
 use sessions::{Kind, Session, State as SessionState};
 
 use self::adapter::{AgentAdapter, Fold};
@@ -540,8 +540,12 @@ impl ConvKey {
     }
 }
 
+/// The command a conversation's agent runs, kept once it moves to the conversation view: an agent opened in a tab of
+/// its own (`claude` in a pi session) is not the session's agent, and with its terminal gone nothing else names it.
+const COMMAND_PROP: &str = "ktrlr.agent_command";
+
 /// An extra agent's fields in its `props.conversations` entry, with the main agent's prop each stands for.
-const SLOT_FIELDS: [(&str, &str); 4] = [("view", VIEW_PROP), ("mode", MODE_PROP), ("model", MODEL_PROP), ("effort", EFFORT_PROP)];
+const SLOT_FIELDS: [(&str, &str); 5] = [("view", VIEW_PROP), ("mode", MODE_PROP), ("model", MODEL_PROP), ("effort", EFFORT_PROP), ("command", COMMAND_PROP)];
 const SLOT_ID_FIELD: &str = "agent_session_id";
 
 fn extra_entry<'a>(props: &'a Map<String, Value>, name: &str) -> Option<&'a Map<String, Value>> {
@@ -605,8 +609,21 @@ pub(crate) struct Slot {
     key: ConvKey,
     /// `as_slot` of the session record.
     session: Session,
-    /// The session's agent command: an extra agent runs the same one (`session.open agent`).
+    /// The command this conversation's agent runs (`slot_command`).
     command: String,
+}
+
+/// What a conversation's agent runs. A live terminal says: its `ktrlr.agent_command` label (a tab opened with its own
+/// command, `claude` in a pi session), else its name's program. Without one, the command kept when it moved to the
+/// conversation view. Else, or whenever that is the session's own program, the session's `command`, so its flags stay.
+fn slot_command(command: String, running: Option<&Terminal>, kept: Option<&str>) -> String {
+    let theirs = |line: &str| program(line) != program(&command);
+    let Some(terminal) = running else { return kept.filter(|line| theirs(line)).map_or(command, str::to_owned) };
+    let named = terminal.labels.get(TERMINAL_LABEL).map(|name| terminal_program(name));
+    match terminal.labels.get(AGENT_COMMAND_LABEL).cloned().or(named) {
+        Some(line) if theirs(&line) => line,
+        _ => command,
+    }
 }
 
 /// The conversation `terminal` names in `session`. None, `agent` or the main agent terminal's name is the main
@@ -614,10 +631,10 @@ pub(crate) struct Slot {
 /// `props.conversations` holds its conversation. A main agent in the conversation view has no terminal, and its
 /// program's name still names it: `session.open` gives no other terminal that name.
 fn slot(inner: &Arc<Inner>, session: &Session, terminal: Option<&str>, command: String) -> Result<Slot, RpcError> {
+    let live = agent_sessions::live_terminals(inner, session);
     let key = match terminal.filter(|t| *t != "agent") {
         None => ConvKey::main(&session.id),
         Some(name) => {
-            let live = agent_sessions::live_terminals(inner, session);
             let main = agent_sessions::main_agent(&live);
             if main.is_some_and(|t| t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name)) {
                 ConvKey::main(&session.id)
@@ -631,7 +648,9 @@ fn slot(inner: &Arc<Inner>, session: &Session, terminal: Option<&str>, command: 
             }
         }
     };
-    Ok(Slot { session: as_slot(session, &key), key, command })
+    let seen = as_slot(session, &key);
+    let command = slot_command(command, slot_terminal(&live, &key), seen.props.get(COMMAND_PROP).and_then(Value::as_str));
+    Ok(Slot { session: seen, key, command })
 }
 
 /// The live terminal that runs conversation `key`'s agent.
@@ -738,7 +757,8 @@ pub(crate) fn view_on_start(inner: &Arc<Inner>, session: Session) -> Session {
     if AgentView::of(&session.props) != AgentView::Conversation {
         return session;
     }
-    let Ok(command) = agent_command(inner, &session) else { return session };
+    let kept = session.props.get(COMMAND_PROP).and_then(Value::as_str).map(str::to_owned);
+    let Some(command) = kept.or_else(|| agent_command(inner, &session).ok()) else { return session };
     let off = view_off(&inner.state().agent_views, &program(&command));
     if off.is_none() {
         return session;
@@ -969,8 +989,8 @@ impl OneShot {
 fn show(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<ConversationView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let command = agent_command(inner, &session).unwrap_or_default();
-    let agent = Agent::of(&command);
     let slot = slot(inner, &session, terminal, command)?;
+    let agent = Agent::of(&slot.command);
     if let Some(agent) = agent.filter(|_| AgentView::of(&slot.session.props) == AgentView::Conversation) {
         // A stopped session's agent starts with the session, not with a look at it: the view shows its history.
         if session.state == SessionState::Active {
@@ -1023,11 +1043,11 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
     let command = agent_command(inner, &session)?;
-    let Some(agent) = Agent::of(&command) else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command)))
-            .hint("claude, codex and pi sessions, and gemini, copilot and opencode through ACP, have one so far"));
-    };
     let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
+    let Some(agent) = Agent::of(&slot.command) else {
+        let shown = slot.key.terminal.as_ref().map_or_else(|| format!("session {}", session.id), |name| format!("terminal {name} of session {}", session.id));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{shown} runs {}, which has no conversation view", program(&slot.command))).hint(format!("Ktrlr has one for {VIEW_AGENTS}")));
+    };
     let terminal = slot.key.terminal.clone();
     if AgentView::of(&slot.session.props) == input.view {
         return show(inner, &session.id, terminal.as_deref());
@@ -1123,6 +1143,7 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
     update_slot(inner, key, |props, agent_session_id| {
         props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
+        props.insert(COMMAND_PROP.to_owned(), Value::String(command.clone()));
         for (prop, value) in [(MODE_PROP, &mode), (MODEL_PROP, &model), (EFFORT_PROP, &effort)] {
             if let Some(value) = value {
                 props.insert(prop.to_owned(), Value::String(value.clone()));
@@ -1210,6 +1231,9 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     };
     let name = key.terminal.clone().unwrap_or_else(|| agent_name(&command));
     let mut spec = run_spec(inner, &record, None, &name, Role::Agent, argv);
+    if session.kind == Kind::Code {
+        spec.labels.insert(AGENT_COMMAND_LABEL.to_owned(), command.clone());
+    }
     if key.terminal.is_some() {
         spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
         if let Some(id) = &session.agent_session_id {
@@ -1422,14 +1446,14 @@ fn agent_in_view(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) ->
         return Ok(None);
     }
     let command = agent_command(inner, &session)?;
-    if Agent::of(&command).is_none() {
-        return Ok(None);
-    }
     let slot = match slot(inner, &session, terminal, command) {
         Ok(slot) => slot,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    if Agent::of(&slot.command).is_none() {
+        return Ok(None);
+    }
     Ok((AgentView::of(&slot.session.props) == AgentView::Conversation).then_some(slot))
 }
 

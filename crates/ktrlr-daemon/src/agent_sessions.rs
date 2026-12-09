@@ -27,8 +27,8 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::Value;
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::view::{
-    AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL,
-    shown_status,
+    AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL,
+    TERMINAL_LABEL, shown_status,
 };
 use sessions::{Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
@@ -1046,6 +1046,9 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     }
     if let Some(id) = launch_id.filter(|_| role == Role::Agent) {
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id);
+    }
+    if let Some(agent) = input.agent.as_deref().map(str::trim).filter(|a| role == Role::Agent && !input.argv.is_empty() && !a.is_empty()) {
+        spec.labels.insert(AGENT_COMMAND_LABEL.to_owned(), agent.to_owned());
     }
     if let Some(tab) = &input.tab {
         spec.labels.insert("ktrlr.tab".into(), tab.clone());

@@ -10500,3 +10500,35 @@ fn an_agents_view_setting_decides_whether_its_panes_offer_the_conversation_and_w
     assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "terminal", "turned off, a restart brings the session back to its terminal");
     assert!(agent_row(&mut conn)["address"].is_string(), "the agent runs in a terminal again");
 }
+
+#[test]
+fn switching_a_tab_that_runs_another_agent_than_the_session_shows_that_agent_and_not_the_sessions() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    conversation_views_on(&mut conn);
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = claude.to_string_lossy().into_owned();
+    let id = create_id(&mut conn, json!({"name": "mixed", "path": h.folder("mixed"), "agent": "pi"}));
+    let wrapped = |line: &str| json!(["/bin/sh", "-c", format!("{line}; exec sh -i")]);
+    conn.call("session.open", json!({"session": id, "terminal": "claude", "argv": wrapped(&claude), "role": "agent", "agent": claude})).unwrap();
+    conn.call("session.open", json!({"session": id, "terminal": "aider", "argv": wrapped("aider"), "role": "agent", "agent": "aider"})).unwrap();
+
+    let shown = conn.call("conversation.switch", json!({"session": id, "terminal": "claude", "view": "conversation"})).unwrap();
+    assert_eq!(shown["agent"], "claude", "the tab's own agent, not the session's pi: {shown}");
+    conn.call("conversation.send", json!({"session": id, "terminal": "claude", "text": "hello"})).unwrap();
+    wait_until("claude to start", || std::fs::read_to_string(format!("{claude}.args")).is_ok_and(|a| a.contains("--input-format stream-json")));
+    assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "pi" && t.labels["ktrlr.role"] == "agent" && t.state != "ended"), "the session's pi keeps running");
+
+    let back = conn.call("conversation.switch", json!({"session": id, "terminal": "claude", "view": "terminal", "force": true})).unwrap();
+    assert_eq!(back["view"], "terminal", "{back}");
+    let terminal = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == "claude" && t.state != "ended").last().unwrap();
+    assert!(terminal.argv.join(" ").contains(&claude), "the terminal resumes claude: {:?}", terminal.argv);
+
+    let refused = conn.call("conversation.switch", json!({"session": id, "terminal": "aider", "view": "conversation"})).unwrap_err();
+    assert!(refused.to_string().contains("terminal aider of session") && refused.to_string().contains("runs aider, which has no conversation view"), "{refused}");
+}

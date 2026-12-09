@@ -1917,6 +1917,11 @@ agent without a conversation view says so in Settings and in `agent detect`
 (`view.unavailable`). The switch moves the session's own agent (its terminal carries
 `ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
 <session> agent`) keeps running in its terminal and does not hold the switch.
+An agent tab can run another agent than its session's (a claude tab in a pi
+session: `session.open` with `argv`, `role` agent and `agent`, the agent's own
+command line, which the app sends): its conversation view runs that agent,
+keeps its command in the session, and its terminal comes back with it. Without
+`agent`, the terminal's name names the program.
 
 Each agent terminal of a coding session has its own conversation. Every daemon
 `conversation.*` op that names a session also takes `terminal`, the agent
@@ -3398,7 +3403,8 @@ unavailable (exit 5) with the reason and both paths.
   same conversation, while `agents.views` keeps the view on for it (extra agent terminals do not come back). A session whose last terminal ends on its own (every tab closed)
   becomes `stopped` too, never failed or deleted. `ktrl session open <session>
   agent|shell|<name>` starts one terminal in it, and a stopped session becomes
-  active. A session with no open tab shows an empty view in the app with Start
+  active; with `--argv` it runs that command, and `--role agent --agent '<line>'`
+  marks it as that agent. A session with no open tab shows an empty view in the app with Start
   agent, New terminal, Tasks and Recycle. `ktrl session risk <session>` lists what a recycle or delete
   would lose: `dirty` (uncommitted and untracked files), `unpushed` (commits
   no remote has) and `branch`; a chat has no checkout and answers empty lists

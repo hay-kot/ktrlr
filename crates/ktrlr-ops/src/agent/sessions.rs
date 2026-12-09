@@ -657,6 +657,12 @@ pub struct SessionOpenIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub role: Option<OpenRole>,
+    /// With argv and role agent: the agent's own command line that argv runs (`claude --model opus`, without the
+    /// shell around it). Its conversation view runs that agent, not the session's. Without it, the terminal's name
+    /// names the program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
     /// The `ktrlr.tab` label to give the terminal, which decides the app tab that adopts it. Default: `<session id>:<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]

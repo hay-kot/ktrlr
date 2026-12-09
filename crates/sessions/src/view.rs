@@ -26,6 +26,9 @@ pub const EXTRA_AGENT_SLOT: &str = "extra";
 /// On an extra claude or pi agent terminal: the conversation id ktrlr started it with, so its conversation view
 /// resumes that conversation and not another agent's in the same folder.
 pub const AGENT_SESSION_LABEL: &str = "ktrlr.agent_session";
+/// On an agent terminal that runs another command than its session's agent (a `claude` tab in a pi session): that
+/// command line, which its conversation view runs.
+pub const AGENT_COMMAND_LABEL: &str = "ktrlr.agent_command";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -171,6 +174,7 @@ mod tests {
             input: None,
             slot: None,
             conversation: false,
+            conversation_off: None,
         }
     }
 
