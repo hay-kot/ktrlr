@@ -739,10 +739,7 @@ fn attribute(text: &str, name: &str) -> Option<String> {
 /// The first line of `text`, at most 200 characters.
 fn one_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
-    match line.char_indices().nth(200) {
-        Some((at, _)) => format!("{}\u{2026}", &line[..at]),
-        None => line.to_owned(),
-    }
+    super::clip_words(line, 200)
 }
 
 /// The fields of a tool's input that are already whole in its partial JSON, for a row that names what the tool is

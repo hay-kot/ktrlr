@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::cloud_client::Client;
 use crate::cloud_uploads::Upload;
+use crate::conversation::clip_words;
 use crate::{Inner, lock};
 
 /// How often the poller looks at the clock and the config, so a changed `cloud.pull_minutes` and a stop apply soon.
@@ -91,10 +92,7 @@ fn item(path: &str, news: &[CloudNews]) -> (String, String) {
                 Some(agent) => format!("{} ({agent})", n.author),
                 None => n.author.clone(),
             };
-            let mut text: String = n.text.chars().take(QUOTE_CHARS).collect();
-            if n.text.chars().count() > QUOTE_CHARS {
-                text.push('…');
-            }
+            let text = clip_words(&n.text, QUOTE_CHARS);
             format!("**{who}**: {}", text.replace('\n', " "))
         })
         .collect::<Vec<_>>()
