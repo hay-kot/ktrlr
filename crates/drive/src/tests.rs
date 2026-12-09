@@ -202,6 +202,12 @@ fn a_range_never_splits_a_character() {
     }
     let inside = root.read_range("shared", "wide.md", 2, 4).unwrap();
     assert_eq!((inside.offset, inside.text.as_str()), (3, "€"), "an offset inside é starts at the next character");
+    for offset in 0..text.len() as u64 {
+        for length in 1..=3 {
+            let page = root.read_range("shared", "wide.md", offset, length).unwrap_or_else(|e| panic!("offset {offset}, length {length}: {e:?}"));
+            assert!(text.is_char_boundary(page.offset as usize) && text[page.offset as usize..].starts_with(&page.text), "offset {offset}, length {length}");
+        }
+    }
 }
 
 #[test]

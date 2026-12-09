@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 
+### Drive
+
+#### Fixes
+
+- `ktrl drive read --offset` with a small `--length` no longer fails with "not UTF-8 text" when the offset falls inside a wide character such as an emoji.
+
 ### Plugins
 
 #### Fixes

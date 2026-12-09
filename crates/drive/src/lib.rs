@@ -396,7 +396,8 @@ pub struct Page {
     pub modified: String,
 }
 
-/// The longest UTF-8 character, in bytes: a page reads this much past its window so it can finish the last one.
+/// The longest UTF-8 character, in bytes. A page reads twice this past its window: a start inside a character skips up to three
+/// bytes of it, and what is left must still hold the whole character the window ends in.
 const MAX_CHAR_BYTES: u64 = 4;
 
 /// A page ends after the last newline in its window, so the next one starts on a line, unless the window holds none. Then it
@@ -418,7 +419,7 @@ fn page(full: &Path, shown: &str, meta: &fs::Metadata, offset: u64, length: u64)
     let lead = offset.min(size);
     file.seek(SeekFrom::Start(lead)).map_err(|e| io_error(full, e))?;
     let mut bytes = Vec::new();
-    file.take(length + MAX_CHAR_BYTES).read_to_end(&mut bytes).map_err(|e| io_error(full, e))?;
+    file.take(length + 2 * MAX_CHAR_BYTES).read_to_end(&mut bytes).map_err(|e| io_error(full, e))?;
     let skip = bytes.iter().take(MAX_CHAR_BYTES as usize).take_while(|b| is_continuation(**b)).count();
     let start = lead + skip as u64;
     let window = &bytes[skip..];
