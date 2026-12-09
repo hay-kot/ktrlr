@@ -572,7 +572,12 @@ pub fn drive_handlers(router: &mut Router) {
     });
 
     router.bind_free::<DriveRead>(|inner, _, input| {
-        let doc = root(inner).read(local_project(&input.project)?, &input.path).map_err(error)?;
+        let project = local_project(&input.project)?;
+        let doc = root(inner).read(project, &input.path).map_err(error)?;
+        let terms = match input.terms && doc.kind == ktrlr_drive::EntryKind::Markdown {
+            true => Some(crate::drive_glossary::document_terms(inner, project, &input.path, &doc.body)?),
+            false => None,
+        };
         let (width, height) = doc.pixels.unzip();
         Ok(DriveReadOut {
             project: input.project,
@@ -584,6 +589,7 @@ pub fn drive_handlers(router: &mut Router) {
             modified: doc.modified,
             width,
             height,
+            terms,
         })
     });
 

@@ -622,6 +622,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.discard_comments",
     "drive.cloud_threads",
     "drive.projects",
+    "drive.read",
     "drive.resolve",
     "drive.search",
     "drive.send_comments",
@@ -1024,7 +1025,11 @@ pub(crate) fn review_summary(machine: &str, row: &mut Value) {
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => {
+        "drive.read" => {
+            drive_project_id(machine, reply, "project");
+            glossary_reply(machine, reply);
+        }
+        "drive.list" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => {
             drive_project_id(machine, reply, "project")
         }
         "drive.show" | "drive.send_comments" => {

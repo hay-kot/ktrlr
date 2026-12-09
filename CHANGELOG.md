@@ -12,6 +12,12 @@
 
 - Deleting a worktree session after switching its branch now removes only the branch the session was made on, not the one it is on.
 
+### Drive
+
+#### Features
+
+- The Drive reader marks the glossary terms a document uses: the first use in each section gets a dotted underline that shows the definition on hover. A `glossary` fence with `use: auto` or `use: [term, ...]` draws a "Terms in this document" block. `ktrl drive read --terms` adds the terms to a read.
+
 ## [0.1.192] - 2026-12-09
 
 ### Drive

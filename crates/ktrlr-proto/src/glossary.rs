@@ -33,9 +33,37 @@ pub struct Glossary {
     pub errors: Vec<String>,
 }
 
+/// What a `use:` fence lists under "Terms in this document".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// `use: auto`: every term the document uses.
+    Auto,
+    /// `use: [gate session, trim]`: these terms, in this order.
+    Named(Vec<String>),
+}
+
+/// A fence body that is a mapping with `use` asks for a terms block instead of defining terms:
+/// None for any other body.
+pub fn parse_use(body: &str) -> Option<Result<Use, String>> {
+    let serde_yaml::Value::Mapping(map) = serde_yaml::from_str(body).ok()? else { return None };
+    let value = map.get("use")?;
+    Some(match value {
+        serde_yaml::Value::String(word) if word.trim() == "auto" => Ok(Use::Auto),
+        serde_yaml::Value::Sequence(names) => {
+            let names: Option<Vec<String>> = names.iter().map(|n| n.as_str().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())).collect();
+            names.filter(|n| !n.is_empty()).map(Use::Named).ok_or_else(|| "use lists the terms by name: use: [gate session, trim]".to_owned())
+        }
+        _ => Err("use is auto or a list of terms: use: auto".to_owned()),
+    })
+}
+
 /// A fence body: a YAML list of entries. A body that is not a list is an error for the whole
-/// fence; an entry that breaks a rule is left out with its error, and the rest still count.
+/// fence; an entry that breaks a rule is left out with its error, and the rest still count. A
+/// `use:` body defines nothing.
 pub fn parse(body: &str) -> Result<Glossary, String> {
+    if parse_use(body).is_some() {
+        return Ok(Glossary::default());
+    }
     let items: Vec<serde_yaml::Value> = serde_yaml::from_str(body).map_err(|e| e.to_string())?;
     let mut glossary = Glossary::default();
     let mut seen = std::collections::HashSet::new();
@@ -287,6 +315,17 @@ mod tests {
         let long = format!("- term: {}\n  def: x\n- term: y\n  def: {}\n", "t".repeat(61), "d".repeat(601));
         let g = parse(&long).unwrap();
         assert!(g.entries.is_empty() && g.errors.len() == 2, "{:?}", g.errors);
+    }
+
+    #[test]
+    fn a_use_body_asks_for_a_terms_block_and_defines_nothing() {
+        use super::{Use, parse_use};
+        assert_eq!(parse_use("use: auto"), Some(Ok(Use::Auto)));
+        assert_eq!(parse_use("use: [gate session, trim]"), Some(Ok(Use::Named(vec!["gate session".into(), "trim".into()]))));
+        assert!(matches!(parse_use("use: 3"), Some(Err(_))));
+        assert!(matches!(parse_use("use: []"), Some(Err(_))));
+        assert_eq!(parse_use("- term: x\n  def: y\n"), None);
+        assert_eq!(parse("use: auto"), Ok(Default::default()), "the index and the marks skip it");
     }
 
     #[test]

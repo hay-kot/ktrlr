@@ -214,6 +214,55 @@ pub struct Found {
     pub indexing: bool,
 }
 
+/// A glossary term a document uses, as `glossary.match` answers it: the entry that counts there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Term {
+    pub term: String,
+    pub aliases: Vec<String>,
+    /// The definition's first sentence.
+    pub short: String,
+    /// More than 1 when its layer defines it more than once.
+    pub definitions: u32,
+}
+
+impl Term {
+    fn from_json(v: &Value) -> Option<Term> {
+        Some(Term {
+            term: v["term"].as_str()?.to_owned(),
+            aliases: v["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
+            short: v["short"].as_str().unwrap_or_default().to_owned(),
+            definitions: v["definitions"].as_u64().unwrap_or(1) as u32,
+        })
+    }
+
+    /// What the reader shows over a use of the term.
+    pub fn tip(&self) -> String {
+        match self.definitions {
+            0 | 1 => format!("{}: {}", self.term, self.short),
+            n => format!("{}: {} ({n} definitions)", self.term, self.short),
+        }
+    }
+}
+
+/// The names a document's `use: [...]` glossary fences list, each once, at most `glossary.define`'s 20.
+pub fn named_terms(body: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for fence in ktrlr_proto::glossary::fences(body) {
+        if let Some(Ok(ktrlr_proto::glossary::Use::Named(listed))) = ktrlr_proto::glossary::parse_use(&fence.body) {
+            for name in listed {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names.truncate(20);
+    names
+}
+
+/// The most of a document's terms the reader asks for, in `glossary.match`'s characters.
+const TERMS_BUDGET: u32 = 20_000;
+
 /// What `drive.resolve` answers: each asked link with the document it points at, or `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {
@@ -565,6 +614,16 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, from, names, paths);
         Err(ReadError::Other(no_daemon().message))
     }
+    /// The glossary terms a document of `project` uses (`glossary.match`), in the order it first uses them.
+    fn terms(&self, project: &str, path: &str) -> Result<Vec<Term>, ReadError> {
+        let _ = (project, path);
+        Err(ReadError::Other(no_daemon().message))
+    }
+    /// The entry that counts for each of `names` in a document's scope (`glossary.define`), for the ones something defines.
+    fn define(&self, project: &str, path: &str, names: &[String]) -> Result<Vec<Term>, ReadError> {
+        let _ = (project, path, names);
+        Err(ReadError::Other(no_daemon().message))
+    }
     /// The memories of a project's scope (`memory.list`), from the machine the query names or every machine.
     fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
         let _ = query;
@@ -772,6 +831,16 @@ impl Backend for DaemonBackend {
     fn resolve(&self, project: &str, from: &str, names: &[String], paths: &[String]) -> Result<Resolved, ReadError> {
         let reply = crate::daemon::call("drive.resolve", json!({ "project": project, "from": from, "names": names, "paths": paths })).map_err(|e| ReadError::Other(e.message))?;
         Ok(Resolved::from_json(&reply))
+    }
+
+    fn terms(&self, project: &str, path: &str) -> Result<Vec<Term>, ReadError> {
+        let reply = crate::daemon::call("glossary.match", json!({ "project": project, "doc": path, "budget": TERMS_BUDGET })).map_err(|e| ReadError::Other(e.message))?;
+        Ok(reply["terms"].as_array().into_iter().flatten().filter_map(Term::from_json).collect())
+    }
+
+    fn define(&self, project: &str, path: &str, names: &[String]) -> Result<Vec<Term>, ReadError> {
+        let reply = crate::daemon::call("glossary.define", json!({ "project": project, "doc": path, "terms": names })).map_err(|e| ReadError::Other(e.message))?;
+        Ok(reply["definitions"].as_array().into_iter().flatten().filter_map(|d| Term::from_json(&d["entries"][0])).collect())
     }
 
     fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {

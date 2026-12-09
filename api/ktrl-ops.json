@@ -11521,6 +11521,10 @@
           "project": {
             "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
             "type": "string"
+          },
+          "terms": {
+            "description": "Also answer with the glossary terms a Markdown document uses, as glossary.match gives them.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -11548,6 +11552,120 @@
               {
                 "const": "image",
                 "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
+          },
+          "GlossaryTerm": {
+            "properties": {
+              "aliases": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "avoid": {
+                "description": "Words not to use for it. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "code": {
+                "description": "Commands, identifiers and paths that name it in code. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "def": {
+                "description": "The whole definition. glossary.define only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "definitions": {
+                "description": "How many entries of its layer define the same term. More than 1 is a conflict to settle in the files: the first by path counts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "found": {
+                "description": "The words as the text writes them, at their first use. glossary.match only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<machine>/drive/<project>/term/<slug>`; a document's own term adds its path: `<machine>/drive/<project>/<path>#term/<slug>`.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/TermLayer"
+              },
+              "line": {
+                "description": "The line its `glossary` fence opens on.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "path": {
+                "description": "The defining file, relative to the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project id of the file that defines it, `<machine>/drive/<project>`. Pass it with `path` to drive.read.",
+                "type": "string"
+              },
+              "see": {
+                "description": "Related terms. glossary.define only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "short": {
+                "description": "The definition's first sentence, at most 160 characters.",
+                "type": "string"
+              },
+              "term": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "project",
+              "path",
+              "line",
+              "layer",
+              "term",
+              "short",
+              "definitions"
+            ],
+            "type": "object"
+          },
+          "TermLayer": {
+            "description": "Where a term counts, narrowest first: a narrower layer's definition wins.",
+            "oneOf": [
+              {
+                "const": "doc",
+                "description": "A `glossary` fence in one document: only that document sees it.",
+                "type": "string"
+              },
+              {
+                "const": "project",
+                "description": "The project's `glossary.md` or a Markdown file under its `glossary/` folder.",
+                "type": "string"
+              },
+              {
+                "const": "shared",
+                "description": "The machine's `shared/glossary.md` and `shared/glossary/`: every project of that machine sees it.",
                 "type": "string"
               }
             ]
@@ -11583,6 +11701,16 @@
           },
           "project": {
             "type": "string"
+          },
+          "terms": {
+            "description": "With terms: the glossary terms the document uses, in the order it first uses them, each with its short definition. Absent without terms and for a document that is not Markdown.",
+            "items": {
+              "$ref": "#/$defs/GlossaryTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "title": {
             "type": [

@@ -63,7 +63,7 @@ pub(super) enum InlineFlowItem {
         highlights: Arc<[(Range<usize>, InlineHighlight)]>,
         /// Range highlight backgrounds, in this item's byte space. They are
         /// only painted, so unlike `highlights` they take no part in layout.
-        backgrounds: Vec<(Range<usize>, Hsla)>,
+        backgrounds: Vec<(Range<usize>, super::range_highlight::RangePaint)>,
         /// The start of a pending reveal, when it is in this item.
         reveal: Option<RevealAt>,
     },
@@ -688,7 +688,7 @@ impl Element for InlineFlow {
                         backgrounds,
                         source_range.start,
                         source_range.end,
-                        |range, color| (range, *color),
+                        |range, paint| (range, paint.clone()),
                     ))
                     .reveal(
                         reveal

@@ -5,7 +5,7 @@
 //! the daemon. The app only reads the fences of the text it draws, as it does for `ktrlr-tree`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{AppContext as _, HighlightStyle, SharedString, UnderlineStyle, px};
 use gpui_base::TextView;
@@ -16,6 +16,43 @@ use crate::settings::color as c;
 use crate::ui;
 
 pub use ktrlr_proto::glossary::Glossary;
+
+/// A term a document's `use:` fence can list: its name, aliases and short definition.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    pub term: String,
+    pub aliases: Vec<String>,
+    pub short: String,
+}
+
+/// The terms a view knows for the document it shows, for its `use:` fences: the ones the
+/// document uses, then any it names that it does not use. Empty where no daemon answers, such
+/// as a task body: the fence then says it has none.
+#[derive(Clone, Default)]
+pub struct Known(Arc<Mutex<Vec<Listed>>>);
+
+impl Known {
+    pub fn set(&self, terms: Vec<Listed>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = terms;
+    }
+
+    /// What a `use:` fence lists: every known term for `auto`, else each named one in order,
+    /// matched by its term or an alias in any case, or None where nothing defines it.
+    pub fn listed(&self, wanted: &ktrlr_proto::glossary::Use) -> Vec<(String, Option<Listed>)> {
+        let known = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match wanted {
+            ktrlr_proto::glossary::Use::Auto => known.iter().map(|t| (t.term.clone(), Some(t.clone()))).collect(),
+            ktrlr_proto::glossary::Use::Named(names) => names
+                .iter()
+                .map(|name| {
+                    let lower = name.to_lowercase();
+                    let found = known.iter().find(|t| t.term.to_lowercase() == lower || t.aliases.iter().any(|a| a.to_lowercase() == lower)).cloned();
+                    (name.clone(), found)
+                })
+                .collect(),
+        }
+    }
+}
 
 /// The URL scheme of a marked term: `ktrlr-term:<index>`, the entry's index among the body's terms.
 const SCHEME: &str = "ktrlr-term:";
@@ -48,19 +85,9 @@ pub fn mark(markdown: &str) -> Option<Marked> {
     if entries.is_empty() {
         return None;
     }
-    let names = names(&entries);
-    let mut marks: Vec<(usize, usize, usize)> = Vec::new();
-    let mut used: HashSet<usize> = HashSet::new();
-    for node in &root.children {
-        if matches!(node, Node::Heading(_)) {
-            used.clear();
-            continue;
-        }
-        walk(node, markdown, &names, &mut used, &mut marks);
-    }
+    let marks = source_marks(markdown, &entries);
     let mut source = String::with_capacity(markdown.len() + marks.len() * 24);
     let mut at = 0;
-    marks.sort_by_key(|m| m.0);
     for (start, end, entry) in &marks {
         source.push_str(&markdown[at..*start]);
         source.push('[');
@@ -75,6 +102,25 @@ pub fn mark(markdown: &str) -> Option<Marked> {
     Some(Marked { source, tips })
 }
 
+/// Where the first use of each of `entries` in each section (between headings) of `markdown`
+/// sits, as byte ranges with the entry's index, in source order. Text in code, links, headings,
+/// HTML and wikilinks is skipped, so a range is always plain text of the source.
+pub fn source_marks(markdown: &str, entries: &[Entry]) -> Vec<(usize, usize, usize)> {
+    let Ok(Node::Root(root)) = markdown::to_mdast(markdown, &parse_options()) else { return Vec::new() };
+    let names = names(entries);
+    let mut marks: Vec<(usize, usize, usize)> = Vec::new();
+    let mut used: HashSet<usize> = HashSet::new();
+    for node in &root.children {
+        if matches!(node, Node::Heading(_)) {
+            used.clear();
+            continue;
+        }
+        walk(node, markdown, &names, &mut used, &mut marks);
+    }
+    marks.sort_by_key(|m| m.0);
+    marks
+}
+
 /// The renderer's own parse options (`MarkdownExtensions::parse_options`), so positions and node
 /// kinds here are the ones it draws from.
 fn parse_options() -> markdown::ParseOptions {
@@ -84,7 +130,7 @@ fn parse_options() -> markdown::ParseOptions {
     options
 }
 
-fn url(entry: usize) -> String {
+pub fn url(entry: usize) -> String {
     format!("{SCHEME}{entry}")
 }
 

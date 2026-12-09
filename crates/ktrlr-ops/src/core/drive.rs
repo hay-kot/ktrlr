@@ -151,6 +151,10 @@ pub struct DriveReadIn {
     /// The document's path relative to the project, from drive.list. No `..`, no leading `/`, no symlinks.
     #[arg(index = 2)]
     pub path: String,
+    /// Also answer with the glossary terms a Markdown document uses, as glossary.match gives them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub terms: bool,
 }
 
 impl Validate for DriveReadIn {}
@@ -175,6 +179,9 @@ pub struct DriveReadOut {
     /// An image's height in its own pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// With terms: the glossary terms the document uses, in the order it first uses them, each with its short definition. Absent without terms and for a document that is not Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<Vec<crate::core::glossary::GlossaryTerm>>,
 }
 
 pub struct DriveRead;

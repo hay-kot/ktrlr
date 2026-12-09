@@ -2517,6 +2517,11 @@ fn two_machines_glossary_match() {
     assert_eq!(text["terms"][0]["id"], "box/drive/shared/term/gate", "{text}");
     let here = local.json(&["glossary", "match", "--text", "A wombat and a gate."]);
     assert_eq!(here["terms"][0]["id"], "local/drive/shared/term/wombat", "{here}");
+
+    let read = local.json(&["drive", "read", "box/drive/hay-kot/ktrlr", "plans/drive.md", "--terms"]);
+    assert_eq!(read["terms"][0]["id"], "box/drive/hay-kot/ktrlr/term/gate-session", "drive.read adds the terms, qualified: {read}");
+    let plain = local.json(&["drive", "read", "box/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert!(plain.get("terms").is_none(), "only when asked: {plain}");
 }
 
 #[test]

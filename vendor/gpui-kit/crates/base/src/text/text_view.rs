@@ -4207,6 +4207,88 @@ mod tests {
         );
     }
 
+    /// HERDR: a range highlight with a tooltip shows the view's link tooltip
+    /// for its URL over plain text, and its underline paints as dots.
+    #[gpui::test]
+    fn a_range_highlight_tooltip_shows_over_plain_text(cx: &mut TestAppContext) {
+        struct Tip(SharedString);
+        impl Render for Tip {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .debug_selector(|| "range-tip".into())
+                    .child(self.0.clone())
+            }
+        }
+        struct Root {
+            view: Entity<TextViewState>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(
+                    TextView::new(&self.view)
+                        .w(px(400.))
+                        .link_tooltip(|url, _, cx| {
+                            let url = url.clone();
+                            cx.new(|_| Tip(url)).into()
+                        }),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            view: cx.new(|cx| TextViewState::markdown("gate session runs", cx)),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dot: gpui::Hsla = gpui::rgb(0x123456).into();
+        root.update(cx, |root, cx| {
+            root.view.update(cx, |state, cx| {
+                let highlight = crate::text::RangeHighlight::new(0..12, gpui::transparent_black())
+                    .underline(dot)
+                    .tooltip("term:gate");
+                state.set_range_highlights([highlight], cx).unwrap();
+            });
+        });
+        cx.run_until_parked();
+        let dots = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let background: gpui::Background = dot.into();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == background)
+                .count()
+        });
+        assert!(dots > 3, "the underline is a row of dots, got {dots}");
+        let bounds = root.read_with(cx, |root, cx| {
+            root.view.read(cx).selection_adapter.text_bounds()[0]
+        });
+        cx.update(|window, cx| {
+            window.simulate_mouse_move(point(bounds.left() + px(4.), bounds.center().y), cx)
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        assert!(
+            cx.debug_bounds("range-tip").is_some(),
+            "hovering the range shows its tooltip"
+        );
+        cx.update(|window, cx| {
+            window.simulate_mouse_move(point(bounds.right() - px(2.), bounds.center().y), cx)
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        assert!(
+            cx.debug_bounds("range-tip").is_none(),
+            "text past the range shows none"
+        );
+    }
+
     #[gpui::test]
     fn link_tooltip_follows_the_pointer_and_clears_on_exit(cx: &mut TestAppContext) {
         struct Preview;

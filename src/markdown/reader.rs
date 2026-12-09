@@ -79,6 +79,8 @@ pub struct Options {
     pub images: Option<super::ImageResolver>,
     pub on_select: Option<OnSelect>,
     pub links: Option<super::doc_links::Wiring>,
+    /// The terms the document's `use:` glossary fences list.
+    pub terms: Option<super::glossary::Known>,
 }
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
@@ -95,17 +97,18 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
     };
     let view = match options.links {
         Some(wiring) => {
-            let tips = wiring.links.clone();
-            view.link(super::doc_links::hook(wiring.links.clone()))
-                .on_link_click(wiring.on_click())
-                .link_tooltip(move |url, _, cx| cx.new(|_| ui::Tip(super::doc_links::tooltip_text(&tips, url).into())).into())
+            let (tips, terms) = (wiring.links.clone(), wiring.terms.clone());
+            view.link(super::doc_links::hook(wiring.links.clone())).on_link_click(wiring.on_click()).link_tooltip(move |url, _, cx| {
+                let text = terms.get(url).unwrap_or_else(|| super::doc_links::tooltip_text(&tips, url));
+                cx.new(|_| ui::Tip(text.into())).into()
+            })
         }
         None => view,
     };
     super::code_header::with_headers(
         view.scrollable(true)
             .selectable(true)
-            .markdown_extensions(super::fences::extensions(options.column, options.full_screen, super::fences::Density::Full))
+            .markdown_extensions(super::fences::extensions_with(options.column, options.full_screen, super::fences::Density::Full, options.terms.unwrap_or_default()))
             .shared_code_block_highlighter(super::highlight::fences()),
     )
 }

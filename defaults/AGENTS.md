@@ -1216,6 +1216,12 @@ The main ones:
   `--budget` characters, 1500 by default). Call `match` before you act on a plan
   that uses a project's words. A term defined twice in one layer has
   `definitions` above 1: the first by path counts until someone fixes the files.
+  `ktrl drive read P path --terms` adds the terms the document uses to the read.
+  The Drive reader marks the first use of each term in each section with a
+  dotted underline and shows its definition on hover. A fence whose body is
+  `use: auto` draws "Terms in this document" (every term it uses), and
+  `use: [gate session, trim]` lists those terms, so a shared document carries
+  its definitions.
 
   A right click on a row of the Files tree or the Recent list, or on the Files
   heading (the project folder), opens that item's menu, and so does the "..."

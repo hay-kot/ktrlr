@@ -221,7 +221,7 @@ pub(super) struct Comments {
     /// Sent reviews show, read-only, under the draft. Off for each document opened: once sent, a review is history.
     pub(super) history: bool,
     /// The marks must be set again even for the text they were set for.
-    dirty: bool,
+    pub(super) dirty: bool,
     /// The rendered text the marks were last set for.
     painted: Option<RenderedText>,
     scroll: ScrollHandle,
@@ -229,6 +229,8 @@ pub(super) struct Comments {
     /// What was set last, for tests: the reader's state does not expose its highlights.
     #[cfg(test)]
     marks: (Vec<Range<usize>>, Vec<Range<usize>>),
+    #[cfg(test)]
+    term_marks: Vec<Range<usize>>,
 }
 
 impl Comments {
@@ -253,6 +255,8 @@ impl Comments {
             width: SideWidth::load(COLUMN),
             #[cfg(test)]
             marks: Default::default(),
+            #[cfg(test)]
+            term_marks: Vec::new(),
         }
     }
 
@@ -456,6 +460,24 @@ impl DriveView {
         }
     }
 
+    /// The first use of each glossary term in each section, as a dotted underline with its
+    /// definition on hover. The marks paint over the source as it is, so comments and search keep
+    /// their offsets.
+    fn term_marks(&self, body: &str, prefix: usize, rendered: &RenderedText) -> Vec<RangeHighlight> {
+        if self.terms.is_empty() {
+            return Vec::new();
+        }
+        let entries: Vec<ktrlr_proto::glossary::Entry> =
+            self.terms.iter().map(|t| ktrlr_proto::glossary::Entry { term: t.term.clone(), aliases: t.aliases.clone(), def: t.short.clone(), ..Default::default() }).collect();
+        crate::markdown::glossary::source_marks(body, &entries)
+            .into_iter()
+            .filter_map(|(start, end, entry)| {
+                let range = rendered.range_for_source(prefix + start..prefix + end)?;
+                Some(RangeHighlight::new(range, gpui::transparent_black()).underline(c("dim")).tooltip(crate::markdown::glossary::url(entry)))
+            })
+            .collect()
+    }
+
     /// Sets the reader's highlights: the commented quotes and the words a search opened the document with. This is the
     /// only place that sets them, so neither clobbers the other. The reader's rendered text follows its last landed
     /// parse, so this waits until that parse is of the text this view holds.
@@ -494,10 +516,12 @@ impl DriveView {
         });
         let (marks, strong): (Vec<Range<usize>>, Vec<bool>) = drafts.chain(cloud).filter_map(|(at, strong)| Some((rendered.range_for_source(prefix + at.start..prefix + at.end)?, strong))).unzip();
         let first_find = finds.first().cloned().filter(|_| self.find.as_ref().is_some_and(|f| !f.applied));
-        let highlights = marks
-            .iter()
-            .zip(&strong)
-            .map(|(r, strong)| RangeHighlight::new(r.clone(), c(if *strong { "comment_mark_active" } else { "comment_mark" })))
+        let terms = self.term_marks(&doc.body, prefix, &rendered);
+        #[cfg(test)]
+        let term_ranges: Vec<Range<usize>> = terms.iter().map(RangeHighlight::range).collect();
+        let highlights = terms
+            .into_iter()
+            .chain(marks.iter().zip(&strong).map(|(r, strong)| RangeHighlight::new(r.clone(), c(if *strong { "comment_mark_active" } else { "comment_mark" }))))
             .chain(finds.iter().map(|r| RangeHighlight::new(r.clone(), c("search_match"))));
         let set = state.update(cx, |state, cx| {
             state.set_range_highlights(highlights, cx).ok()?;
@@ -514,6 +538,7 @@ impl DriveView {
         #[cfg(test)]
         {
             self.comments.marks = (marks, finds.clone());
+            self.comments.term_marks = term_ranges;
         }
         if let Some(find) = &mut self.find
             && find.is_for(&path)
@@ -524,6 +549,11 @@ impl DriveView {
                 find.painted = finds;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn term_marks_painted(&self) -> Vec<Range<usize>> {
+        self.comments.term_marks.clone()
     }
 
     #[cfg(test)]

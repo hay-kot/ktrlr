@@ -386,7 +386,7 @@ pub(super) struct Inline {
     paragraph_rows: Option<ParagraphRows>,
     selection_source: Option<(Arc<Mutex<InlineState>>, Range<usize>)>,
     /// Range highlight backgrounds, painted behind the text.
-    range_backgrounds: Vec<(Range<usize>, Hsla)>,
+    range_backgrounds: Vec<(Range<usize>, super::range_highlight::RangePaint)>,
     /// The start of a pending reveal, when it is in this text.
     reveal: Option<RevealAt>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -697,7 +697,7 @@ impl Inline {
                         .into_iter()
                         .filter_map(|(range, color)| {
                             let (lo, hi) = (range.start.max(start), range.end.min(end));
-                            (lo < hi).then(|| (lo - start..hi - start, color))
+                            (lo < hi).then(|| (lo - start..hi - start, color.into()))
                         }),
                 );
             return;
@@ -706,7 +706,7 @@ impl Inline {
             return;
         };
         sink.report(key, self.styled_text.layout());
-        self.range_backgrounds.extend(sink.backgrounds(key));
+        self.range_backgrounds.extend(sink.backgrounds(key).into_iter().map(|(range, color)| (range, color.into())));
     }
 
     /// Hands the shaped text to the next frame (see [`RetainedLayout`]).
@@ -827,7 +827,7 @@ impl Inline {
 
     /// Paint `backgrounds` behind the text. They are not part of the text
     /// runs, so changing them does not shape the text again.
-    pub(super) fn range_backgrounds(mut self, backgrounds: Vec<(Range<usize>, Hsla)>) -> Self {
+    pub(super) fn range_backgrounds(mut self, backgrounds: Vec<(Range<usize>, super::range_highlight::RangePaint)>) -> Self {
         self.range_backgrounds = backgrounds;
         self
     }
@@ -903,6 +903,33 @@ impl Inline {
         None
     }
 
+    /// HERDR: the tooltip URL of the range highlight under `position`, for a
+    /// range that carries one ([`RangeHighlight::tooltip`](super::RangeHighlight::tooltip)).
+    fn tip_for_position(
+        layout: &TextLayout,
+        paints: &[(Range<usize>, super::range_highlight::RangePaint)],
+        position: Point<Pixels>,
+    ) -> Option<SharedString> {
+        let offset = layout.index_for_position(position).ok()?;
+        paints
+            .iter()
+            .find(|(range, paint)| paint.tooltip.is_some() && range.contains(&offset))
+            .and_then(|(_, paint)| paint.tooltip.clone())
+    }
+
+    /// HERDR: the URL whose tooltip shows at `position`: a link's, else a
+    /// range highlight's.
+    fn tooltip_url_for_position(
+        layout: &TextLayout,
+        links: &Vec<(Range<usize>, LinkMark)>,
+        paints: &[(Range<usize>, super::range_highlight::RangePaint)],
+        position: Point<Pixels>,
+    ) -> Option<SharedString> {
+        Self::link_for_position(layout, links, position)
+            .map(|link| link.url)
+            .or_else(|| Self::tip_for_position(layout, paints, position))
+    }
+
     fn prepaint_link_tooltip(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut App) {
         let Some(view) = GlobalState::global(cx).text_view_state() else {
             return;
@@ -910,7 +937,8 @@ impl Inline {
         let Some(builder) = view.read(cx).link_tooltip.clone() else {
             return;
         };
-        self.link_tooltip = !self.links.is_empty();
+        self.link_tooltip = !self.links.is_empty()
+            || self.range_backgrounds.iter().any(|(_, paint)| paint.tooltip.is_some());
         // Hit testing is unavailable during prepaint, as with native GPUI tooltips.
         let position = window.mouse_position();
         if !self.link_tooltip
@@ -920,11 +948,15 @@ impl Inline {
         {
             return;
         }
-        let Some(link) = Self::link_for_position(self.styled_text.layout(), &self.links, position)
-        else {
+        let Some(url) = Self::tooltip_url_for_position(
+            self.styled_text.layout(),
+            &self.links,
+            &self.range_backgrounds,
+            position,
+        ) else {
             return;
         };
-        let target = ((state_key(&self.state), hitbox.bounds), link.url.clone());
+        let target = ((state_key(&self.state), hitbox.bounds), url.clone());
         if view.read(cx).link_tooltip_target.as_ref() != Some(&target) {
             return;
         }
@@ -932,14 +964,14 @@ impl Inline {
             .read(cx)
             .hovered_link_tooltip
             .as_ref()
-            .filter(|(url, _)| *url == link.url)
+            .filter(|(hovered, _)| *hovered == url)
             .map(|(_, tooltip)| tooltip.clone());
         let tooltip = match cached {
             Some(tooltip) => tooltip,
             None => {
-                let tooltip = builder(&link.url, window, cx);
+                let tooltip = builder(&url, window, cx);
                 view.update(cx, |state, _| {
-                    state.hovered_link_tooltip = Some((link.url.clone(), tooltip.clone()));
+                    state.hovered_link_tooltip = Some((url.clone(), tooltip.clone()));
                 });
                 tooltip
             }
@@ -947,6 +979,7 @@ impl Inline {
         let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
         let layout = self.styled_text.layout().clone();
         let links = self.links.clone();
+        let paints = self.range_backgrounds.clone();
         window.set_tooltip(AnyTooltip {
             view: tooltip,
             mouse_position: position,
@@ -954,7 +987,7 @@ impl Inline {
                 let position = window.mouse_position();
                 !window.last_input_was_keyboard()
                     && bounds.contains(&position)
-                    && Self::link_for_position(&layout, &links, position).is_some()
+                    && Self::tooltip_url_for_position(&layout, &links, &paints, position).is_some()
             }),
         });
     }
@@ -1150,15 +1183,32 @@ impl Inline {
         );
         let origin = text_layout.bounds().origin;
         let line_height = text_layout.line_height();
-        for (range, color) in &self.range_backgrounds {
+        // HERDR: the dotted underline sits just under the glyphs, which are
+        // centered in the line box, so it does not drift with the line height.
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let under = (line_height + font_size) / 2. + px(1.);
+        for (range, paint) in &self.range_backgrounds {
             for (row, left, right) in range_boxes(&glyphs, range.clone()) {
-                window.paint_quad(gpui::fill(
-                    Bounds::from_corners(
-                        point(origin.x + left, origin.y + line_height * row as f32),
-                        point(origin.x + right, origin.y + line_height * (row + 1) as f32),
-                    ),
-                    *color,
-                ));
+                let top = origin.y + line_height * row as f32;
+                if !paint.background.is_transparent() {
+                    window.paint_quad(gpui::fill(
+                        Bounds::from_corners(
+                            point(origin.x + left, top),
+                            point(origin.x + right, origin.y + line_height * (row + 1) as f32),
+                        ),
+                        paint.background,
+                    ));
+                }
+                if let Some(color) = paint.underline {
+                    let mut x = origin.x + left;
+                    while x < origin.x + right {
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(point(x, top + under), size(px(1.), px(1.))),
+                            color,
+                        ));
+                        x += px(3.);
+                    }
+                }
             }
         }
     }
@@ -1320,12 +1370,29 @@ impl Element for Inline {
             && let Some(view) = GlobalState::global(cx).text_view_state()
         {
             let key = (state_key(&self.state), hitbox.bounds);
-            let target = hovered_link.as_ref().and_then(|range| {
-                self.links
-                    .iter()
-                    .find(|(candidate, _)| candidate == range)
-                    .map(|(_, link)| (key, link.url.clone()))
-            });
+            let target = hovered_link
+                .as_ref()
+                .and_then(|range| {
+                    self.links
+                        .iter()
+                        .find(|(candidate, _)| candidate == range)
+                        .map(|(_, link)| (key, link.url.clone()))
+                })
+                .or_else(|| {
+                    // HERDR: a range highlight's tooltip, under the same rule:
+                    // only text under the pointer reads where it is.
+                    hitbox
+                        .is_hovered(window)
+                        .then(|| {
+                            Self::tip_for_position(
+                                &text_layout,
+                                &self.range_backgrounds,
+                                window.mouse_position(),
+                            )
+                        })
+                        .flatten()
+                        .map(|url| (key, url))
+                });
             let changed = view.update(cx, |state, _| {
                 let owns_target = state
                     .link_tooltip_target

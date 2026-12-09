@@ -133,6 +133,11 @@ pub struct DriveView {
     markdown_watch: Option<Subscription>,
     /// Where the shown document's links point, as `drive.resolve` answered.
     links: doc_links::Links,
+    /// The glossary terms the shown document uses (`glossary.match`), and the tip over each mark.
+    terms: Vec<data::Term>,
+    term_tips: doc_links::Tips,
+    /// What the document's `use:` glossary fences list: its used terms, then the named ones it does not use.
+    listed_terms: crate::markdown::glossary::Known,
     search: search::Search,
     find: Option<search::Find>,
     comments: comments::Comments,
@@ -331,6 +336,9 @@ impl DriveView {
             markdown: None,
             markdown_watch: None,
             links: doc_links::Links::default(),
+            terms: Vec::new(),
+            term_tips: doc_links::Tips::default(),
+            listed_terms: crate::markdown::glossary::Known::default(),
             search,
             find: None,
             comments: comments::Comments::new(),
@@ -1229,6 +1237,7 @@ impl DriveView {
                 }
                 self.ask_for_diagrams(&doc.body, cx);
                 self.resolve_links(&doc, window, cx);
+                self.ask_terms(&doc, window, cx);
             }
         }
         let markdown = doc.kind == Kind::Markdown;
@@ -1273,13 +1282,65 @@ impl DriveView {
         );
     }
 
+    /// Asks which glossary terms the document uses, so the reader marks them. A linked file is no
+    /// Drive document and has no project glossary.
+    fn ask_terms(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {
+        let same = matches!(&self.document, Some(Load::Ready(shown)) if shown.project == doc.project && shown.path == doc.path);
+        if !same {
+            self.set_terms(Vec::new(), Vec::new(), cx);
+        }
+        if self.file.is_some() {
+            return;
+        }
+        let (project, path) = (doc.project.clone(), doc.path.clone());
+        let asked = (project.clone(), path.clone());
+        let names = data::named_terms(&doc.body);
+        self.load(
+            window,
+            cx,
+            move |b| {
+                let used = b.terms(&project, &path)?;
+                // A failed define only leaves the named terms undefined in the block.
+                let named = if names.is_empty() { Vec::new() } else { b.define(&project, &path, &names).unwrap_or_default() };
+                Ok((used, named))
+            },
+            move |this, result: Result<(Vec<data::Term>, Vec<data::Term>), ReadError>, _, cx| {
+                if this.path.as_deref() != Some(asked.1.as_str()) || this.project.as_deref() != Some(asked.0.as_str()) {
+                    return;
+                }
+                // A failed ask keeps the marks there are: the next read asks again.
+                let Ok((used, named)) = result else { return };
+                this.set_terms(used, named, cx);
+            },
+        );
+    }
+
+    fn set_terms(&mut self, terms: Vec<data::Term>, named: Vec<data::Term>, cx: &mut Context<Self>) {
+        let listed = |t: &data::Term| crate::markdown::glossary::Listed { term: t.term.clone(), aliases: t.aliases.clone(), short: t.short.clone() };
+        let mut all: Vec<_> = terms.iter().map(listed).collect();
+        all.extend(named.iter().filter(|n| !terms.iter().any(|t| t.term == n.term)).map(listed));
+        self.listed_terms.set(all);
+        if let Some(state) = &self.markdown {
+            state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
+        }
+        if self.terms == terms {
+            cx.notify();
+            return;
+        }
+        self.term_tips.set(terms.iter().enumerate().map(|(n, t)| (crate::markdown::glossary::url(n), t.tip())).collect());
+        self.terms = terms;
+        self.comments.dirty = true;
+        self.paint_marks(cx);
+        cx.notify();
+    }
+
     /// What the reader needs to draw and follow the shown document's links.
     fn link_wiring(&self, cx: &mut Context<Self>) -> doc_links::Wiring {
         let this = cx.weak_entity();
         let open: doc_links::Open = Arc::new(move |project, path, window, cx| {
             this.update(cx, |this, cx| this.open(Some(project), Some(path), window, cx)).ok();
         });
-        doc_links::Wiring { links: self.links.clone(), open }
+        doc_links::Wiring { links: self.links.clone(), open, terms: self.term_tips.clone() }
     }
 
     /// Reads the linked file of a file view again, and asks its machine to tell when it changes.
@@ -1914,7 +1975,14 @@ impl DriveView {
                 reader::column(
                     state,
                     self.pane_width.clone(),
-                    reader::Options { column: self.column_width.clone(), full_screen: Some(full_screen), images: Some(images), on_select: Some(on_select), links: Some(self.link_wiring(cx)) },
+                    reader::Options {
+                        column: self.column_width.clone(),
+                        full_screen: Some(full_screen),
+                        images: Some(images),
+                        on_select: Some(on_select),
+                        links: Some(self.link_wiring(cx)),
+                        terms: Some(self.listed_terms.clone()),
+                    },
                     cx,
                 )
                 .into_any_element()
@@ -3183,6 +3251,9 @@ mod tests {
         send_error: Mutex<Option<super::data::SendCommentsError>>,
         /// `drive.comments` fails, as it does before the daemon answers.
         comments_fail: std::sync::atomic::AtomicBool,
+        /// What `glossary.match` answers for any document, and what `glossary.define` knows.
+        terms: Mutex<Vec<super::data::Term>>,
+        defined: Mutex<Vec<super::data::Term>>,
     }
 
     impl Shelf {
@@ -3224,6 +3295,14 @@ mod tests {
         }
 
         /// `[[b]]` and `b.md` point at plans/b.md; every other link points nowhere.
+        fn terms(&self, _: &str, _: &str) -> Result<Vec<super::data::Term>, ReadError> {
+            Ok(self.terms.lock().unwrap().clone())
+        }
+
+        fn define(&self, _: &str, _: &str, names: &[String]) -> Result<Vec<super::data::Term>, ReadError> {
+            Ok(self.defined.lock().unwrap().iter().filter(|t| names.iter().any(|n| n.eq_ignore_ascii_case(&t.term))).cloned().collect())
+        }
+
         fn resolve(&self, project: &str, _: &str, names: &[String], paths: &[String]) -> Result<super::data::Resolved, ReadError> {
             let answer = |link: &String, hit: &str| (link.clone(), (link == hit).then(|| super::doc_links::Target { project: project.to_owned(), path: "plans/b.md".into() }));
             Ok(super::data::Resolved { names: names.iter().map(|n| answer(n, "b")).collect(), paths: paths.iter().map(|p| answer(p, "b.md")).collect() })
@@ -5458,6 +5537,48 @@ mod tests {
         cx.update(|window, cx| follow(&"wiki:b".into(), &gpui::ClickEvent::default(), window, cx));
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert_eq!(v.path.as_deref(), Some("plans/b.md"), "the link opened its document"));
+    }
+
+    /// t-pwjeg34t: the reader marks the first use of each glossary term in each section as glossary.match names it, over
+    /// the source as it is, so a comment's quote still marks beside it.
+    #[gpui::test]
+    fn the_reader_marks_each_terms_first_use_per_section_beside_the_comment_marks(cx: &mut gpui::TestAppContext) {
+        let body = "# Plan\n\nThe gate session runs. The gate session again.\n\n## Next\n\nA `gate session` in code, then the Gate Session.\n";
+        let (shelf, view, cx) = commented(cx, body, vec![remark("one", "runs", false)], vec![]);
+        *shelf.terms.lock().unwrap() = vec![super::data::Term { term: "gate session".into(), aliases: vec![], short: "The one session.".into(), definitions: 2 }];
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        draw(cx);
+        draw(cx);
+        let state = view.read_with(cx, |v, _| v.markdown.clone().expect("a document"));
+        let rendered = state.read_with(cx, |s, _| s.rendered_text());
+        let marked: Vec<String> = view.read_with(cx, |v, _| v.term_marks_painted()).into_iter().map(|r| rendered.as_str()[r].to_owned()).collect();
+        assert_eq!(marked, ["gate session", "Gate Session"], "the first use in each section, not in code");
+        let quotes: Vec<String> = view.read_with(cx, |v, _| v.comment_marks().0).into_iter().map(|r| rendered.as_str()[r].to_owned()).collect();
+        assert_eq!(quotes, ["runs"], "the comment's quote still marks");
+        let wiring = view.update(cx, |v, cx| v.link_wiring(cx));
+        assert_eq!(wiring.terms.get("ktrlr-term:0").as_deref(), Some("gate session: The one session. (2 definitions)"));
+    }
+
+    /// t-pwjeg34t: a `use:` glossary fence lists the terms the document uses, or the ones it names, once the daemon
+    /// answers; a name nothing defines says so.
+    #[gpui::test]
+    fn a_use_fence_lists_the_documents_terms_once_they_land(cx: &mut gpui::TestAppContext) {
+        let body = "# Plan\n\nThe gate session runs.\n\n```glossary\nuse: auto\n```\n\n```glossary\nuse: [trim, nowhere]\n```\n";
+        let (shelf, view, cx) = commented(cx, body, vec![], vec![]);
+        assert!(drawn(cx, "fence-glossary-use"), "the block draws before the terms land");
+        let term = |name: &str, short: &str| super::data::Term { term: name.into(), aliases: vec![], short: short.into(), definitions: 1 };
+        *shelf.terms.lock().unwrap() = vec![term("gate session", "The one session.")];
+        *shelf.defined.lock().unwrap() = vec![term("trim", "Drops stale output.")];
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        draw(cx);
+        draw(cx);
+        for selector in ["fence-glossary-use-0-defined", "fence-glossary-use-1-missing"] {
+            assert!(drawn(cx, selector), "{selector}");
+        }
+        let listed = view.read_with(cx, |v, _| v.listed_terms.listed(&ktrlr_proto::glossary::Use::Named(vec!["trim".into(), "nowhere".into()])));
+        assert_eq!(listed.iter().map(|(n, t)| (n.as_str(), t.as_ref().map(|t| t.short.as_str()))).collect::<Vec<_>>(), [("trim", Some("Drops stale output.")), ("nowhere", None)]);
+        let auto = view.read_with(cx, |v, _| v.listed_terms.listed(&ktrlr_proto::glossary::Use::Auto));
+        assert_eq!(auto.len(), 2, "the used term, then the named one: {auto:?}");
     }
 
     /// t-snnd9xut: the wheel scrolled the document only over its text column. The margins beside it

@@ -160,6 +160,8 @@ pub enum Fence {
     Chart(super::chart::Chart),
     /// Terms the body defines for itself (`super::glossary`).
     Glossary(super::glossary::Glossary),
+    /// A `use:` glossary fence: the "Terms in this document" block.
+    GlossaryUse(ktrlr_proto::glossary::Use),
     /// Mermaid text. `index` is the fence's order among the document's Mermaid fences.
     Mermaid {
         source: String,
@@ -182,6 +184,11 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
         Kind::Calls => serde_yaml::from_str::<Call>(body).map(Fence::Calls),
         Kind::Forge => serde_yaml::from_str::<Forge>(body).map(Fence::Forge),
         Kind::Glossary => {
+            match ktrlr_proto::glossary::parse_use(body) {
+                Some(Ok(wanted)) => return Some(Fence::GlossaryUse(wanted)),
+                Some(Err(error)) => return Some(Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }),
+                None => {}
+            }
             return Some(ktrlr_proto::glossary::parse(body).map(Fence::Glossary).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));
         }
         Kind::Chart => {
@@ -273,6 +280,11 @@ const COMPACT_TREE_ROWS: usize = 8;
 /// sizes a diagram card. `full_screen` shows a diagram full screen; without it the cards'
 /// full-screen control is disabled.
 pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density) -> MarkdownExtensions {
+    extensions_with(column, full_screen, density, super::glossary::Known::default())
+}
+
+/// `extensions`, with the terms a `use:` glossary fence lists.
+pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density, terms: super::glossary::Known) -> MarkdownExtensions {
     super::alerts::extensions(MarkdownExtensions::default().wikilinks(true))
         .block_parser(|node, cx| {
             let Md::Code(code) = node else { return None };
@@ -302,6 +314,7 @@ pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, dens
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
                 Some(Fence::Chart(chart)) => super::chart::render(chart, key, density),
                 Some(Fence::Glossary(glossary)) => render_glossary(glossary),
+                Some(Fence::GlossaryUse(wanted)) => render_glossary_use(&terms.listed(wanted)),
                 Some(Fence::Mermaid { source, index }) => {
                     let full_screen = match &full_screen {
                         Some(open) => {
@@ -690,6 +703,36 @@ fn render_glossary(glossary: &super::glossary::Glossary) -> AnyElement {
                 .children((!entry.code.is_empty()).then(|| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).font_family(mono()).child(format!("Code: {}", entry.code.join(", ")))))
                 .children(quiet("See", &entry.see))
         }))
+        .into_any_element()
+}
+
+/// "Terms in this document": each listed term with its short definition, so a shared document
+/// carries the words it uses. A name nothing defines says so.
+fn render_glossary_use(listed: &[(String, Option<super::glossary::Listed>)]) -> AnyElement {
+    let rows = listed.iter().enumerate().map(|(n, (name, found))| {
+        let (term, short, color) = match found {
+            Some(t) => (t.term.clone(), t.short.clone(), c("foreground")),
+            None => (name.clone(), "No glossary defines it.".to_owned(), c("dim")),
+        };
+        let defined = found.is_some();
+        div()
+            .debug_selector(move || format!("fence-glossary-use-{n}-{}", if defined { "defined" } else { "missing" }))
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x(z(8.0))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(term))
+            .child(div().text_color(color).child(short))
+    });
+    frame()
+        .debug_selector(|| "fence-glossary-use".into())
+        .px(z(12.0))
+        .flex()
+        .flex_col()
+        .gap(z(6.0))
+        .child(ui::section_label("Terms in this document"))
+        .children(listed.is_empty().then(|| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("No glossary terms in this document.")))
+        .children(rows)
         .into_any_element()
 }
 

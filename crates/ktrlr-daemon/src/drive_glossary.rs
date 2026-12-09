@@ -63,6 +63,29 @@ pub(crate) fn handlers(router: &mut Router) {
     });
 }
 
+/// The terms a document uses that `drive.read` adds with `terms`, within glossary.match's default budget.
+pub(crate) fn document_terms(inner: &Inner, project: &str, path: &str, body: &str) -> Result<Vec<GlossaryTerm>, RpcError> {
+    let (mut terms, _) = indexed(inner, &glossary::scope_projects(project), None)?;
+    terms.extend(own_terms(project, path, body, 0));
+    let scoped = glossary::scoped(terms);
+    let (found, _) = glossary::matches(body, &scoped, MATCH_BUDGET_DEFAULT as usize);
+    Ok(found.into_iter().map(|m| GlossaryTerm { found: Some(m.found), ..row(m.scoped, false) }).collect())
+}
+
+/// A document's own fence terms, unless it is a glossary file, whose terms the index already holds as its project's.
+fn own_terms(project: &str, path: &str, body: &str, body_offset: u32) -> Vec<Term> {
+    if glossary::is_source(path) {
+        return Vec::new();
+    }
+    let mut terms = Vec::new();
+    for fence in ktrlr_proto::glossary::fences(body) {
+        let line = fence.line as u32 + body_offset;
+        let entries = ktrlr_proto::glossary::parse(&fence.body).map(|g| g.entries).unwrap_or_default();
+        terms.extend(entries.into_iter().map(|entry| Term { project: project.to_owned(), path: path.to_owned(), line, source: false, entry }));
+    }
+    terms
+}
+
 /// The terms and errors the index holds for `projects`' glossary files and `doc`'s own fences.
 fn indexed(inner: &Inner, projects: &[&str], doc: Option<(&str, &str)>) -> Result<(Vec<Term>, Vec<TermError>), RpcError> {
     inner.drive_index.read(|index| Ok((index.terms(projects, doc)?, index.term_errors(projects, doc)?))).map_err(error)
@@ -86,13 +109,7 @@ fn scope(inner: &Inner, project: Option<&str>, machine: Option<&str>, doc: Optio
         if document.kind != EntryKind::Markdown {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{path} is not a Markdown document")));
         }
-        if !glossary::is_source(path) {
-            for fence in ktrlr_proto::glossary::fences(&document.body) {
-                let line = fence.line as u32 + document.body_offset;
-                let entries = ktrlr_proto::glossary::parse(&fence.body).map(|g| g.entries).unwrap_or_default();
-                terms.extend(entries.into_iter().map(|entry| Term { project: project.to_owned(), path: path.to_owned(), line, source: false, entry }));
-            }
-        }
+        terms.extend(own_terms(project, path, &document.body, document.body_offset));
         body = Some(document.body);
     }
     Ok((glossary::scoped(terms), body))

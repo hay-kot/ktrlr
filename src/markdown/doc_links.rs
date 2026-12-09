@@ -146,6 +146,22 @@ pub type Open = Arc<dyn Fn(String, String, &mut Window, &mut App) + Send + Sync>
 pub struct Wiring {
     pub links: Links,
     pub open: Open,
+    /// The tip over each marked glossary term, by its `ktrlr-term:` URL.
+    pub terms: Tips,
+}
+
+/// Tooltip texts by URL, set when an answer lands and read while the pointer rests on one.
+#[derive(Clone, Default)]
+pub struct Tips(Arc<Mutex<HashMap<String, String>>>);
+
+impl Tips {
+    pub fn set(&self, tips: HashMap<String, String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = tips;
+    }
+
+    pub fn get(&self, url: &str) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
+    }
 }
 
 impl Wiring {

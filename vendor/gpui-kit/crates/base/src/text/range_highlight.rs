@@ -178,7 +178,7 @@ impl Eq for RenderedText {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeHighlight {
     range: Range<usize>,
-    background: Hsla,
+    paint: RangePaint,
 }
 
 impl RangeHighlight {
@@ -186,8 +186,23 @@ impl RangeHighlight {
     pub fn new(range: Range<usize>, background: impl Into<Hsla>) -> Self {
         Self {
             range,
-            background: background.into(),
+            paint: RangePaint::from(background.into()),
         }
+    }
+
+    /// HERDR: a dotted line under the range's text, in `color`, as well as
+    /// (or, with a transparent background, instead of) its background.
+    pub fn underline(mut self, color: impl Into<Hsla>) -> Self {
+        self.paint.underline = Some(color.into());
+        self
+    }
+
+    /// HERDR: the view's link tooltip shows over the range's text, built for
+    /// `url` as for a link. The range stays plain text: it takes no click
+    /// and keeps the text cursor.
+    pub fn tooltip(mut self, url: impl Into<SharedString>) -> Self {
+        self.paint.tooltip = Some(url.into());
+        self
     }
 
     pub fn range(&self) -> Range<usize> {
@@ -195,7 +210,25 @@ impl RangeHighlight {
     }
 
     pub fn background(&self) -> Hsla {
-        self.background
+        self.paint.background
+    }
+}
+
+/// HERDR: how a range highlight paints one leaf's piece of its range.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RangePaint {
+    pub(crate) background: Hsla,
+    pub(crate) underline: Option<Hsla>,
+    pub(crate) tooltip: Option<SharedString>,
+}
+
+impl From<Hsla> for RangePaint {
+    fn from(background: Hsla) -> Self {
+        Self {
+            background,
+            underline: None,
+            tooltip: None,
+        }
     }
 }
 
@@ -641,7 +674,7 @@ fn paragraph_source_end(paragraph: &Paragraph) -> Option<usize> {
 pub(crate) struct RangeHighlightFrame {
     /// Sorted by key. A leaf's backgrounds keep the order the application
     /// gave them in, so a later one paints over an earlier one.
-    leaves: Vec<(TextLeafKey, Vec<(Range<usize>, Hsla)>)>,
+    leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)>,
 }
 
 impl RangeHighlightFrame {
@@ -659,13 +692,13 @@ impl RangeHighlightFrame {
             pieces.extend(
                 leaf_ranges
                     .into_iter()
-                    .map(|(key, range)| (key, range, highlight.background)),
+                    .map(|(key, range)| (key, range, highlight.paint.clone())),
             );
         }
 
         // Stable, so each leaf keeps the application's order.
         pieces.sort_by_key(|(key, _, _)| *key);
-        let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, Hsla)>)> = Vec::new();
+        let mut leaves: Vec<(TextLeafKey, Vec<(Range<usize>, RangePaint)>)> = Vec::new();
         for (key, range, background) in pieces {
             match leaves.last_mut() {
                 Some((last, backgrounds)) if *last == key => backgrounds.push((range, background)),
@@ -676,7 +709,7 @@ impl RangeHighlightFrame {
     }
 
     /// The backgrounds of leaf `key`, in its rendered byte space.
-    pub(crate) fn backgrounds(&self, key: TextLeafKey) -> &[(Range<usize>, Hsla)] {
+    pub(crate) fn backgrounds(&self, key: TextLeafKey) -> &[(Range<usize>, RangePaint)] {
         self.leaves
             .binary_search_by_key(&key, |(leaf, _)| *leaf)
             .map_or(&[], |ix| self.leaves[ix].1.as_slice())
@@ -694,7 +727,7 @@ impl RangeHighlightFrame {
                 let clipped = backgrounds
                     .iter()
                     .filter(|(range, _)| range.start < unchanged)
-                    .map(|(range, background)| (range.start..range.end.min(unchanged), *background))
+                    .map(|(range, background)| (range.start..range.end.min(unchanged), background.clone()))
                     .collect::<Vec<_>>();
                 (!clipped.is_empty()).then_some((new_key, clipped))
             })
@@ -943,7 +976,7 @@ mod tests {
                 leaves: remap
                     .old_leaves
                     .iter()
-                    .map(|(key, _)| (*key, vec![(0..1, hsla(0.15, 1., 0.5, 0.4))]))
+                    .map(|(key, _)| (*key, vec![(0..1, hsla(0.15, 1., 0.5, 0.4).into())]))
                     .collect(),
             };
             assert_eq!(frame.leaves.len(), (rows + 1) * columns);
@@ -952,7 +985,7 @@ mod tests {
             for column in 0..columns {
                 assert_eq!(
                     kept.backgrounds(TextLeafKey::table_cell(0, column)),
-                    &[(0..1, hsla(0.15, 1., 0.5, 0.4))],
+                    &[(0..1, super::RangePaint::from(hsla(0.15, 1., 0.5, 0.4)))],
                 );
             }
         }
