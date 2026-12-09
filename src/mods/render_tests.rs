@@ -686,7 +686,7 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
     for entry in &entries {
         for populated in [false, true] {
             let mut values = fixture(populated, props(), updates("current", "current"));
-            if matches!(entry.as_str(), "mods/sheet-side" | "mods/sheet-tabs") {
+            if matches!(entry.as_str(), "mods/sidebar" | "mods/sheet-tabs") {
                 values.insert("checking".into(), json!(true));
             }
             describe_with_values(cx, &staged, entry, values, None).unwrap_or_else(|e| panic!("{entry}/{}: {e:#}", if populated { "populated" } else { "empty" }));
@@ -703,7 +703,7 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
 fn showing_spaces_never_assigns_them_a_color(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for (entry, props, setup) in [("frame/palette", props(), Some("this.scope = 'goto'; cx.notify();")), ("frame/palette", props(), None), ("mods/sheet-side", json!({"part":"spaces"}), None)] {
+    for (entry, props, setup) in [("frame/palette", props(), Some("this.scope = 'goto'; cx.notify();")), ("frame/palette", props(), None), ("mods/sidebar", json!({"part":"spaces"}), None)] {
         let mut values = fixture(true, props, updates("current", "current"));
         values.insert("checking".into(), json!(true));
         let (tree, _, shared) = describe_with_shared(cx, &staged, entry, values, setup).unwrap();
@@ -726,7 +726,7 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     ] {
         let mut values = fixture(true, props, updates("current", "current"));
         values.insert("checking".into(), json!(true));
-        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        let tree = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
         assert!(tree.contains(expected), "{tree}");
     }
 }
@@ -739,7 +739,7 @@ fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &
     let staged = Staged::new();
     let mut values = fixture(true, json!({"menu":"sections"}), updates("current", "current"));
     values.insert("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/code.json")).unwrap());
-    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+    let tree = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
     let rows: Vec<&str> = tree.lines().filter(|l| l.contains(":id[Str(\"menu-item-")).collect();
     assert!(rows.len() > 1, "{tree}");
     for row in rows {
@@ -760,12 +760,12 @@ fn the_machine_picker_shows_the_tabs_machine_scope(cx: &mut TestAppContext) {
         let page = json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "active": true, "query": "", "machines": machines, "view": null }]);
         let mut values = fixture(true, json!({"part":"foot"}), updates("current", "current"));
         values.insert("pages".into(), page.clone());
-        let foot = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        let foot = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
         assert!(foot.contains(&format!("text \"{label}\"")), "{label}: {foot}");
 
         let mut values = fixture(true, json!({"menu":"machines"}), updates("current", "current"));
         values.insert("pages".into(), page);
-        let menu = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        let menu = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
         for item in ["All machines", "This computer", "Add machine", "Manage machines"] {
             assert!(menu.contains(&format!("\"{item}\"")), "{item} missing: {menu}");
         }
@@ -1191,7 +1191,7 @@ fn a_daemon_sessions_menu_edits_name_and_tags_in_one_item(cx: &mut TestAppContex
     for (state, wanted, gone) in [(json!("active"), "Edit...", ["Rename", "Tags..."]), (serde_json::Value::Null, "Rename", ["Edit...", "Tags..."])] {
         let mut values = fixture(true, json!({"menu":"space","space":"s1","state":state}), updates("current", "current"));
         values.insert("checking".into(), json!(true));
-        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        let tree = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
         assert!(tree.contains(wanted), "{state}: {tree}");
         for item in gone {
             assert!(!tree.contains(&format!("\"{item}\"")), "{state}: {item} left: {tree}");
@@ -1204,7 +1204,7 @@ fn a_daemon_sessions_menu_edits_name_and_tags_in_one_item(cx: &mut TestAppContex
 fn the_agents_list_shows_each_agent_and_its_status(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    let tree = describe_with_values(cx, &staged, "mods/sheet-side", fixture(true, json!({"part":"agents"}), updates("current", "current")), None).unwrap();
+    let tree = describe_with_values(cx, &staged, "mods/sidebar", fixture(true, json!({"part":"agents"}), updates("current", "current")), None).unwrap();
     for expected in ["Build", "Remote task"] {
         assert!(tree.contains(expected), "{expected} missing: {tree}");
     }
@@ -1227,7 +1227,7 @@ fn needs_you_lists_blocked_and_unseen_done_agents_only(cx: &mut TestAppContext) 
         values.insert("spaces".into(), json!([{"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":null,"active":true,"status":"working","tabs":agents.iter().map(|a| json!({"id":a["tab"],"index":1,"name":a["tab_name"],"named":true,"active":false,"status":a["status"],"panes":1,"zoomed":false})).collect::<Vec<_>>()}]));
         values.insert("agents".into(), json!(agents));
         values.insert("terminals".into(), json!(terminals));
-        describe_with_effects(cx, &staged, "mods/sheet-side", values, None).unwrap()
+        describe_with_effects(cx, &staged, "mods/sidebar", values, None).unwrap()
     };
     let last = |effects: &[(String, Vec<Value>)], name: &str| effects.iter().rev().find(|(n, _)| n == name).map(|(_, args)| args.clone());
 
@@ -1267,7 +1267,7 @@ fn a_described_mod_leaves_no_folder_behind(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let path = staged.0.clone();
-    describe(cx, &staged, "mods/sheet-side", true, json!({"part":"agents"}), updates("current", "current"), None).unwrap();
+    describe(cx, &staged, "mods/sidebar", true, json!({"part":"agents"}), updates("current", "current"), None).unwrap();
     drop(staged);
     cx.run_until_parked();
     assert!(!path.exists(), "left behind: {:?}", std::fs::read_dir(&path).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
@@ -1838,7 +1838,7 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     let git = "this.spaces.git[JSON.stringify([null, '/fixture/project'])] = { name: 'ktrlr', branch: 'feature/rate-limiting', ahead: 0, behind: 0, repo: JSON.stringify([null, '/fixture/project/.git']), linked: false };
         this.spaces.git[JSON.stringify([null, '/fixture/portal'])] = { name: 'ktrlr', branch: 'portal-rewrite', ahead: 0, behind: 0, repo: JSON.stringify([null, '/fixture/project/.git']), linked: true };
         this.spaces.git[JSON.stringify(['remote', '/remote/project'])] = { name: 'remote', branch: 'main', ahead: 0, behind: 0, repo: JSON.stringify(['remote', '/remote/project/.git']), linked: false };";
-    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, Some(git)).unwrap();
+    let tree = describe_with_values(cx, &staged, "mods/sidebar", values, Some(git)).unwrap();
     let lines: Vec<&str> = tree.lines().collect();
     let text = lines.iter().position(|l| l.contains(&format!("text {name:?}"))).unwrap();
     let label = lines[text - 1];
@@ -1866,7 +1866,7 @@ fn rebuilt_machine_offers_connect_only_for_identity_mismatch(cx: &mut TestAppCon
         ("connected", "a different core answers there (\"new-id\")", false),
     ] {
         let setup = format!("this.spaces.machines = [{{name:'cloud', state:{}, why:{}, target:'host'}}]; this.spaces.folded.add('cloud');", json!(state), json!(why));
-        let tree = describe(cx, &staged, "mods/sheet-side", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
+        let tree = describe(cx, &staged, "mods/sidebar", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("machine-connect-cloud"), offered, "{state}/{why}: {tree}");
         assert_eq!(tree.contains("rebuilt ·"), offered, "{tree}");
         assert_eq!(tree.contains("This machine was rebuilt or replaced. Click to connect to the new one."), offered, "{tree}");
@@ -1888,7 +1888,7 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
             assert!(tree.contains("sudo loginctl enable-linger -- -alice"), "{tree}");
         }
         let setup = format!("this.spaces.machines = [{{name:'cloud', target:'host', state:'connected', keeps_running_after_logout:{state}}}];");
-        let tree = describe(cx, &staged, "mods/sheet-side", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
+        let tree = describe(cx, &staged, "mods/sidebar", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("machine-logout-cloud"), state == "false", "{tree}");
     }
 }
@@ -2579,9 +2579,9 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
         json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":true,"status":null,"tabs":[tab("p1"), tab("p2")]}]),
     );
     values.insert("panes".into(), json!([pane("p1", "api", Some("/srv/a/very/long/parent/path"), true), pane("p2", "~", None, false)]));
-    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+    let tree = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
     let line = |id: &str| tree.lines().find(|l| l.contains(&format!("\"{id}\""))).unwrap_or_else(|| panic!("{id} missing: {tree}")).to_owned();
-    assert!(!line("sheet-terminals").contains(".px["), "the list is full bleed: {tree}");
+    assert!(!line("sidebar-terminals").contains(".px["), "the list is full bleed: {tree}");
     for id in ["plain-p1", "plain-p2"] {
         let row = line(id);
         for want in [".h[Number(30.0)]", ".mt[Number(4.0)]", ".pl[Number(14.0)]", ".pr[Number(12.0)]"] {
@@ -2668,12 +2668,12 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
             values.insert("terminals".into(), json!([]));
             values.insert("panes".into(), json!([]));
         }
-        describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap()
+        describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap()
     };
     let line = |tree: &str, id: &str| tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}"))).map(str::to_owned).unwrap_or_else(|| panic!("{id} missing: {tree}"));
     let attr = |line: &str, name: &str| line.split(&format!(" .{name}[")).nth(1).and_then(|r| r.split(']').next()).map(str::to_owned);
     let row = line(&tree(cx, "agents", false), "agent-");
-    for (part, id) in [("agents", "sheet-agents-empty"), ("terminals", "sheet-terminals-empty")] {
+    for (part, id) in [("agents", "sidebar-agents-empty"), ("terminals", "sidebar-terminals-empty")] {
         let hint = line(&tree(cx, part, true), id);
         for name in ["mt", "pl", "pr"] {
             assert_eq!(attr(&hint, name), attr(&row, name), "{id} .{name} matches a row: {hint} / {row}");

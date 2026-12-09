@@ -30,7 +30,7 @@ async function harness() {
       after(ms: number, fn: (context: unknown) => void) { after.set(ms, [...(after.get(ms) ?? []), fn]); },
     },
   };
-  const AgentList = await load("sheet-side", "agents.js", "AgentList", globals);
+  const AgentList = await load("sidebar", "agents.js", "AgentList", globals);
   const Tabs = await load("sheet-tabs", "main.js", "Tabs", globals);
   return {
     data, actions, cx,

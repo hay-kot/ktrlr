@@ -233,7 +233,7 @@
           },
           "window_drag": true,
           "content": {
-            "mod": "sheet-side",
+            "mod": "sidebar",
             "props": {
               "part": "top"
             }
@@ -268,7 +268,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "sheet-side",
+                "mod": "sidebar",
                 "props": {
                   "part": "terminals"
                 }
@@ -283,7 +283,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "sheet-side",
+                "mod": "sidebar",
                 "props": {
                   "part": "spaces"
                 }
@@ -298,7 +298,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "sheet-side",
+                "mod": "sidebar",
                 "props": {
                   "part": "agents"
                 }
@@ -313,7 +313,7 @@
             "px": 32
           },
           "content": {
-            "mod": "sheet-side",
+            "mod": "sidebar",
             "props": {
               "part": "foot"
             }
@@ -387,7 +387,7 @@
                       "lone": true,
                       "header": {
                         "content": {
-                          "mod": "sheet-pane"
+                          "mod": "pane-header"
                         },
                         "program_background": true,
                         "height": 32

@@ -10,11 +10,11 @@ async function source(path: string) {
   return (await readFile(new URL(`../defaults/mods/${path}`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "");
 }
 
-// The sheet-side session menu, built without a window.
+// The sidebar session menu, built without a window.
 async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] = [], actions: unknown[] = []) {
   const ran: unknown[] = [];
   const asked: unknown[] = [];
-  const text = (await source("sheet-side/menus.js")).replace(/^export /gm, "");
+  const text = (await source("sidebar/menus.js")).replace(/^export /gm, "");
   const bindings: Record<string, unknown> = {
     div: () => ({}), svg: () => ({}), shell: () => shellStub(), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: {},
     agents: () => [], closeOverlay() {}, shared: () => null, daemonCall: async (...args: unknown[]) => { asked.push(args); return { ok: true, result: { actions } }; }, keys: () => [], machines: () => [], props: () => ({}),

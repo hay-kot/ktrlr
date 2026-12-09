@@ -2,7 +2,7 @@ import { test, expect, spyOn } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 
-const source = (await readFile(new URL("../defaults/mods/sheet-side/spaces.js", import.meta.url), "utf8"))
+const source = (await readFile(new URL("../defaults/mods/sidebar/spaces.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 
 type Space = { id: string; name: string; folder: string; machine?: string | null; active?: boolean };

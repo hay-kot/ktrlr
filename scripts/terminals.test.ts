@@ -45,7 +45,7 @@ class FakeInput {
 const cx = { notify() {}, stop_propagation() {} };
 
 async function source(file: string, exported: string) {
-  const text = await readFile(new URL(`../defaults/mods/sheet-side/${file}`, import.meta.url), "utf8");
+  const text = await readFile(new URL(`../defaults/mods/sidebar/${file}`, import.meta.url), "utf8");
   return text.replace(/^import .*;\n/gm, "").replace(/^export (function|const) /gm, "$1 ").replace(`export class ${exported}`, `return class ${exported}`);
 }
 

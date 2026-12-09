@@ -40,7 +40,7 @@ const clicks = async () => (await read("layouts/.state/main.json")).nodes;
 const panelChoices = async () => JSON.parse((await store("sheet-tabs")).panels);
 
 async function sidebarStorePath(key: string) {
-  const dir = "data/sheet-side";
+  const dir = "data/sidebar";
   for (const name of await readdir(home + "/" + dir)) {
     const path = dir + "/" + name;
     if (name.endsWith(".json") && key in await read(path)) return path;

@@ -709,7 +709,7 @@ mod tests {
         let lists = root.find("sidebar-lists").expect("the Code page's sidebar sections");
         let agents = lists.children().iter().find(|n| n.id == "agents").expect("an Agents section");
         assert!(!agents.hidden);
-        assert!(matches!(agents.content(), Some(Content::Mod { name, props }) if name == "sheet-side" && props["part"] == "agents"));
+        assert!(matches!(agents.content(), Some(Content::Mod { name, props }) if name == "sidebar" && props["part"] == "agents"));
     }
 
     #[test]

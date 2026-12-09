@@ -23,13 +23,13 @@ const cx = { timer: { every() {} } };
 
 async function agentList(values: Record<string, string>) {
   const data = new Map(Object.entries(values));
-  const AgentList = await load("sheet-side/agents.js", "AgentList", {}, data);
+  const AgentList = await load("sidebar/agents.js", "AgentList", {}, data);
   return { view: new AgentList(cx, true), data };
 }
 
 async function spaceList(values: Record<string, string>) {
   const data = new Map(Object.entries(values));
-  const SpaceList = await load("sheet-side/spaces.js", "SpaceList", { checking: () => true }, data);
+  const SpaceList = await load("sidebar/spaces.js", "SpaceList", { checking: () => true }, data);
   return { view: new SpaceList(cx, true), data };
 }
 

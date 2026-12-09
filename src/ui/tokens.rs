@@ -112,7 +112,7 @@ pub mod size {
     pub use super::super::sidebar_icons::{CHEVRON, HEADER_BUTTON, HEADER_ICON, ROW_BUTTON, ROW_ICON};
     pub use super::super::tree::{ROW_HEIGHT as ROW, STEP as INDENT};
 
-    /// A sidebar section's header band (`ui::section_header`, sheet-side's `HEADER_HEIGHT`).
+    /// A sidebar section's header band (`ui::section_header`, sidebar's `HEADER_HEIGHT`).
     pub const SECTION_HEADER: f32 = 34.0;
     /// The slot for a section header's count, right-aligned: two digits. It stays when there is no count.
     pub const SECTION_COUNT_SLOT: f32 = 20.0;

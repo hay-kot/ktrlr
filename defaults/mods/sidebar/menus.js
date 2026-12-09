@@ -210,7 +210,7 @@ export class SidebarMenu {
       : this.options.menu === "items" ? this.commandItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
-    return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(TEXT.field)
+    return v_flex().id("sidebar-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(TEXT.field)
       // As tall as its rows up to the room the window has; past that it scrolls (t-3yezmrda).
       .when(Boolean(this.scroll), el => el.overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {

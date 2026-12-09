@@ -1258,10 +1258,10 @@ fn every_theme_has_the_chart_tokens() {
     }
 }
 
-/// The sheet-side mod's Color row (PALETTE in spaces.js) offers the swatches in SWATCHES's order.
+/// The sidebar mod's Color row (PALETTE in spaces.js) offers the swatches in SWATCHES's order.
 #[test]
 fn the_color_row_offers_the_swatches_in_order() {
-    let js = include_str!("../defaults/mods/sheet-side/spaces.js");
+    let js = include_str!("../defaults/mods/sidebar/spaces.js");
     let palette = &js[js.find("export const PALETTE = [").expect("spaces.js has PALETTE")..];
     let palette = &palette[..palette.find("];").unwrap()];
     let tokens: Vec<&str> = palette.split('"').filter(|part| part.starts_with("swatch_")).collect();

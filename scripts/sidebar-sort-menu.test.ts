@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 
-const source = (await readFile(new URL("../defaults/mods/sheet-side/sort-menu.js", import.meta.url), "utf8"))
+const source = (await readFile(new URL("../defaults/mods/sidebar/sort-menu.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 
 function element() {

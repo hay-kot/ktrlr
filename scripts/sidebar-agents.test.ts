@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
-const source = (await readFile(new URL("../defaults/mods/sheet-side/agents.js", import.meta.url), "utf8"))
+const source = (await readFile(new URL("../defaults/mods/sidebar/agents.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 
 // Lightweight element descriptions: execute conditional builders and retain text,

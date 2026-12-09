@@ -81,6 +81,6 @@ export const toggleSection = id => run("layout.toggle", { id });
 
 // From a section's header (`section`: its id) the menu also moves that section.
 export function openSectionsMenu(section) {
-  openOverlay({ mod: "sheet-side", kind: "popup", width: 220,
+  openOverlay({ mod: "sidebar", kind: "popup", width: 220,
     props: { menu: "sections", ...(section ? { section } : {}) } });
 }

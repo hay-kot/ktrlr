@@ -33,16 +33,19 @@ pub const COMMANDS: &[(&str, &str)] = &[
 type Rule = fn(&mut Value) -> Vec<String>;
 
 /// Rules for `layouts/*.json`, and for a layout file read from outside the home.
-const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar, pane_area_is_panes, page_bar_slot_is_bar];
+const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar, pane_area_is_panes, page_bar_slot_is_bar, sheet_mods_are_plain_mods];
 
 /// Rules for `layouts/.state/*.json`, the clicks keyed by node id.
-const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks, pane_area_in_clicked_file, page_bar_slot_in_clicked_file];
+const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks, pane_area_in_clicked_file, page_bar_slot_in_clicked_file, sheet_mods_in_clicked_file];
 
 /// Rules for `keys.json` and `keys.macos.json` in the home.
 const KEYS_RULES: &[Rule] = &[renamed_commands_in_keys];
 
 /// Rules for `mods/*/mod.json` in the home, and for a manifest read from outside it.
 const MANIFEST_RULES: &[Rule] = &[page_bar_slot_in_manifest];
+
+/// Shipped mods that changed name: old, new. Their `data/<name>` folders move with them.
+const MODS: &[(&str, &str)] = &[("sheet-side", "sidebar"), ("sheet-pane", "pane-header")];
 
 const KEYS_FILES: &[&str] = &["keys.json", "keys.macos.json"];
 
@@ -108,7 +111,16 @@ fn migrate_home_with(home: &Path, layout_rules: &[Rule], state_rules: &[Rule], k
             }
         }
     }
+    changed.extend(move_mod_data_folders(home));
     changed
+}
+
+/// Moves `data/<old mod>` to `data/<new mod>`. Nothing is rewritten, so there is no backup, and a new folder that exists wins.
+fn move_mod_data_folders(home: &Path) -> Vec<String> {
+    MODS.iter()
+        .filter(|(old, new)| home.join("data").join(old).exists() && !home.join("data").join(new).exists() && crate::mods::move_mod_data(home, old, new))
+        .map(|(old, new)| format!("data/{old}: moved to data/{new}"))
+        .collect()
 }
 
 /// Applies `rules` to the JSON file at `path`. A change copies the old file to `backup` first, and a copy that fails
@@ -312,6 +324,42 @@ fn page_bar_slot_in_manifest(manifest: &mut Value) -> Vec<String> {
             vec![STATUS_IS_BAR.to_owned()]
         }
         _ => Vec::new(),
+    }
+}
+
+/// A block's `{"mod": "sheet-side"}` is `{"mod": "sidebar"}` and `sheet-pane` is `pane-header`. Only a block's `content` object
+/// changes, so a `props` value or a `mod` anywhere else stays.
+fn sheet_mods_are_plain_mods(layout: &mut Value) -> Vec<String> {
+    let mut notes = Vec::new();
+    rename_mods(layout, None, &mut notes);
+    notes.sort();
+    notes.dedup();
+    notes
+}
+
+fn rename_mods(value: &mut Value, key: Option<&str>, notes: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if key == Some("content")
+                && let Some(name) = map.get("mod").and_then(Value::as_str)
+                && let Some((old, new)) = MODS.iter().find(|(old, _)| *old == name)
+            {
+                notes.push(is_now(old, new));
+                map.insert("mod".into(), (*new).into());
+            }
+            for (child_key, child) in map.iter_mut() {
+                rename_mods(child, Some(child_key), notes);
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|child| rename_mods(child, None, notes)),
+        _ => {}
+    }
+}
+
+fn sheet_mods_in_clicked_file(state: &mut Value) -> Vec<String> {
+    match state.get_mut("file") {
+        Some(file) => sheet_mods_are_plain_mods(file),
+        None => Vec::new(),
     }
 }
 
@@ -680,5 +728,58 @@ mod tests {
         assert_eq!(manifest["slot"], "bar");
         assert_eq!(manifest["slot_size"], 60);
         assert!(migrate_manifest_in_memory(&mut manifest).is_empty());
+    }
+
+    const OLD_SHEET_LAYOUT: &str = r#"{"id":"root","type":"column","children":[
+      {"id":"side","type":"block","content":{"mod":"sheet-side","props":{"part":"agents","mod":"sheet-side"}}},
+      {"id":"head","type":"block","content":{"mod":"sheet-pane"}},
+      {"id":"tabs","type":"block","content":{"mod":"sheet-tabs"}}]}"#;
+
+    fn plain_sheet_layout() -> Value {
+        json!({"id":"root","type":"column","children":[
+          {"id":"side","type":"block","content":{"mod":"sidebar","props":{"part":"agents","mod":"sheet-side"}}},
+          {"id":"head","type":"block","content":{"mod":"pane-header"}},
+          {"id":"tabs","type":"block","content":{"mod":"sheet-tabs"}}]})
+    }
+
+    #[test]
+    fn the_sheet_mods_are_sidebar_and_pane_header_in_a_home_layout_a_snapshot_and_the_data_folders() {
+        let home = scratch("sheet-mods");
+        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
+        std::fs::create_dir_all(home.join("data/sheet-side")).unwrap();
+        std::fs::create_dir_all(home.join("data/sheet-pane")).unwrap();
+        std::fs::create_dir_all(home.join("data/pane-header")).unwrap();
+        std::fs::write(home.join("data/sheet-side/pins.json"), "[1]").unwrap();
+        std::fs::write(home.join("data/sheet-pane/x.json"), "old").unwrap();
+        std::fs::write(home.join("data/pane-header/x.json"), "new").unwrap();
+        std::fs::write(home.join("layouts/mine.json"), OLD_SHEET_LAYOUT).unwrap();
+        let state = format!(r#"{{"nodes":{{"side":{{"size":{{"px":3}}}}}},"file":{OLD_SHEET_LAYOUT}}}"#);
+        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), &state).unwrap();
+        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+
+        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at);
+        assert_eq!(changed.len(), 3, "{changed:?}");
+        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
+        assert_eq!(read("layouts/mine.json"), plain_sheet_layout());
+        assert_eq!(read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"side":{"size":{"px":3}}},"file":plain_sheet_layout()}));
+        let backups = home.join("backups/20261209T120000Z-renames/layouts");
+        assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_SHEET_LAYOUT);
+        assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), state);
+        assert_eq!(std::fs::read_to_string(home.join("data/sidebar/pins.json")).unwrap(), "[1]");
+        assert!(!home.join("data/sheet-side").exists());
+        assert_eq!(std::fs::read_to_string(home.join("data/pane-header/x.json")).unwrap(), "new", "a new folder that exists wins");
+
+        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at + 60).is_empty());
+        assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_layout_with_the_sheet_mods_loads_and_names_the_new_mods() {
+        let (node, notes) = crate::layout::parse_file("/plugins/a/layouts/board.json", OLD_SHEET_LAYOUT).unwrap();
+        assert_eq!(notes, ["/plugins/a/layouts/board.json: `sheet-pane` is now `pane-header`", "/plugins/a/layouts/board.json: `sheet-side` is now `sidebar`"]);
+        assert!(matches!(node.find("side").unwrap().content(), Some(crate::layout::Content::Mod { name, .. }) if name == "sidebar"));
+        assert!(matches!(node.find("head").unwrap().content(), Some(crate::layout::Content::Mod { name, .. }) if name == "pane-header"));
+        assert!(matches!(node.find("tabs").unwrap().content(), Some(crate::layout::Content::Mod { name, .. }) if name == "sheet-tabs"));
     }
 }

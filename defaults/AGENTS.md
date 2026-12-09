@@ -225,11 +225,11 @@ Name the plugin's mods in it in full (`{ "mod": "orchestration:board" }`). Switc
 off while its layout shows moves the window to the first page. The window opens on the Code page. `main` is the older
 window with the spaces sidebar, still shipped. Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
-`sheet-side` groups spaces by machine and shows agents and their helpers.
+`sidebar` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. Shared `"workspace.panels"` (a list of `files`,
 `changes`) limits which panels it offers; unset offers both. The Changes panel only lists the
-changes and their diffs: committing is in the branch picker. `sheet-pane` draws pane headers. There is no
+changes and their diffs: committing is in the branch picker. `pane-header` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by session). Under a code session's panes,
 `session-status` draws Hive's status bar: the machine for a session on another
@@ -266,9 +266,9 @@ only when expanded. For either panel, put `bare` in the layout block's
 panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
 
-Personal layouts can use the shipped `sheet-side` (a sidebar section,
+Personal layouts can use the shipped `sidebar` (a sidebar section,
 chosen with `"props": { "part": "spaces" }`, `"agents"` or `"terminals"`),
-`sheet-tabs` and `sheet-pane` mods.
+`sheet-tabs` and `pane-header` mods.
 
 **Ktrlr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
@@ -324,7 +324,7 @@ A layout is a tree of nodes. Four types:
   front, like `box/s-k3j9x0ab`: pass it to `session.*` commands as it is shown.
   When the machine's link is down its rows stay, dimmed, from the hub's last
   copy (the tooltip says when it was last seen); Start, the + button and the
-  row menu stay visible, faded, and do nothing until the link is back. `sheet-side`
+  row menu stay visible, faded, and do nothing until the link is back. `sidebar`
   with `props: {part: "terminals"}` lists the terminals of every other space
   (`spaces()[i].session` false: the plain terminals space, and spaces that
   `space.new` made) under Terminals, with a + for a new one.
@@ -628,7 +628,7 @@ The tab block says how each pane of the shown tab is wrapped:
 { "panes": "active",
   "pane": { "gap": 6, "radius": 6, "background": "surface",
             "border": { "width": 1, "color": "border" }, "focus": { "width": 1, "color": "accent" },
-            "header": { "content": { "mod": "sheet-pane" }, "height": 30, "position": "top", "reveal": "always" },
+            "header": { "content": { "mod": "pane-header" }, "height": 30, "position": "top", "reveal": "always" },
             "lone": false } }
 ```
 
@@ -729,8 +729,8 @@ A small layout using the retained sidebar and tab mods:
     { "id": "sidebar", "type": "column", "size": { "px": 240 }, "min": 40, "max": 480,
       "divider": { "width": 1, "color": "border" },
       "children": [
-        { "id": "spaces", "type": "block", "content": { "mod": "sheet-side", "props": { "part": "spaces" } } },
-        { "id": "agents", "type": "block", "content": { "mod": "sheet-side", "props": { "part": "agents" } } } ] },
+        { "id": "spaces", "type": "block", "content": { "mod": "sidebar", "props": { "part": "spaces" } } },
+        { "id": "agents", "type": "block", "content": { "mod": "sidebar", "props": { "part": "agents" } } } ] },
     { "id": "work", "type": "column",
       "children": [
         { "id": "tabs", "type": "block", "size": { "px": 30 }, "content": { "mod": "sheet-tabs" } },
@@ -2593,7 +2593,7 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   invalid on first load.
   `modDir()` is the mod's own folder (`~/.config/ktrlr/mods/<name>`), for a
   config file beside its code; read it with `readTextFile`.
-- Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
+- Read the default layout's `sidebar`, `sheet-tabs` and `pane-header`
   as examples of sidebar, tab and pane header mods.
   Other examples include `menu`, `prompt`, `help`, `toast` and `peek`. The
   default sidebar nests worktree spaces under their repo's and shows each

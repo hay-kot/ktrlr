@@ -178,7 +178,7 @@ pub struct Adopted {
 }
 
 /// Moves a mod's data folder to its new name. False: the move failed, and the caller keeps the old name.
-fn move_mod_data(home: &Path, old: &str, new: &str) -> bool {
+pub(crate) fn move_mod_data(home: &Path, old: &str, new: &str) -> bool {
     let (old_data, new_data) = (home.join("data").join(data_name(old)), home.join("data").join(data_name(new)));
     if !old_data.exists() {
         return true;

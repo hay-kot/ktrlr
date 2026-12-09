@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { loadUi } from "./ktrlr-ui";
 
 async function load(file: string, names: string[], bindings: Record<string, unknown>) {
-  const url = new URL("../defaults/mods/sheet-side/" + file, import.meta.url);
+  const url = new URL("../defaults/mods/sidebar/" + file, import.meta.url);
   const source = (await readFile(url, "utf8")).replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
   return new Function(...Object.keys(bindings), source + "\nreturn {" + names.join(",") + "}")(...Object.values(bindings));
 }
@@ -72,7 +72,7 @@ test("a hidden section shows unchecked, and toggling it is a layout click", asyn
   s.toggleSection("agents");
   expect(s.actions).toEqual([["layout.toggle", { id: "agents" }]]);
   s.openSectionsMenu();
-  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, props: { menu: "sections" } }]);
+  expect(s.overlays).toEqual([{ mod: "sidebar", kind: "popup", width: 220, props: { menu: "sections" } }]);
 });
 
 test("a section moves past the next shown one, and the move is a layout click", async () => {
@@ -92,7 +92,7 @@ test("a section moves past the next shown one, and the move is a layout click", 
   s.moveSection("terminals", 0);
   expect(s.actions).toEqual([["layout.move", { id: "terminals", to: 0 }]]);
   s.openSectionsMenu("terminals");
-  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, props: { menu: "sections", section: "terminals" } }]);
+  expect(s.overlays).toEqual([{ mod: "sidebar", kind: "popup", width: 220, props: { menu: "sections", section: "terminals" } }]);
 });
 
 test("a folded section reads as folded, and folding is a layout click", async () => {
@@ -128,7 +128,7 @@ test("auto height is a checked item on a section's own menu and a layout click",
   s.toggleAuto("agents");
   expect(s.actions).toEqual([["layout.auto", { id: "agents" }]]);
   s.openSectionsMenu("agents");
-  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, props: { menu: "sections", section: "agents" } }]);
+  expect(s.overlays).toEqual([{ mod: "sidebar", kind: "popup", width: 220, props: { menu: "sections", section: "agents" } }]);
   expect(s.canAuto("spaces")).toBe(false);
 });
 

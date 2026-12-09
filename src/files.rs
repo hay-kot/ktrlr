@@ -985,13 +985,13 @@ mod tests {
     #[test]
     fn only_what_people_edit_counts() {
         assert!(watched(Path::new("settings.json")));
-        assert!(watched(Path::new("mods/sheet-side/main.js")));
+        assert!(watched(Path::new("mods/sidebar/main.js")));
         assert!(watched(Path::new("layouts/main.json")));
         assert!(watched(Path::new("features.json")));
         assert!(!watched(Path::new("view.json")));
         assert!(!watched(Path::new("shared.json")));
         assert!(!watched(Path::new("data/x")));
-        assert_eq!(mod_of(Path::new("mods/sheet-side/main.js")).as_deref(), Some("sheet-side"));
+        assert_eq!(mod_of(Path::new("mods/sidebar/main.js")).as_deref(), Some("sidebar"));
     }
 
     #[test]

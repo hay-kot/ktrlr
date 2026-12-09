@@ -13,7 +13,7 @@ use crate::settings::{color as c, z};
 
 /// The page bar, and every bar under it that starts a column.
 pub const BAR: f32 = 40.0;
-/// A page's sidebar by default: the Code sidebar (`code.json`, `DEFAULT_SIDEBAR_WIDTH` in sheet-side), Drive's tree
+/// A page's sidebar by default: the Code sidebar (`code.json`, `DEFAULT_SIDEBAR_WIDTH` in sidebar), Drive's tree
 /// and the Runs list, so the divider sits in one place as you change pages.
 pub const SIDEBAR: f32 = 268.0;
 /// Every bar along the window's bottom edge (the sidebar footer, a session's status bar), so their top lines meet
@@ -153,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn the_code_sidebar_and_the_sheet_side_default_are_the_shell_sidebar() {
+    fn the_code_sidebar_and_the_sidebar_mod_default_are_the_shell_sidebar() {
         let code: Value = serde_json::from_str(include_str!("../../defaults/layouts/code.json")).unwrap();
         fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
             if node.get("id").and_then(Value::as_str) == Some(id) {

@@ -160,7 +160,7 @@ export class AgentList {
         cx.notify();
       })
       .on_click(() => run("pane.focus", a.pane ? { pane: a.pane } : { terminal: a.address }))
-      .on_mouse_down("right", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 190, height: 106,
+      .on_mouse_down("right", () => openOverlay({ mod: "sidebar", kind: "popup", width: 190, height: 106,
         props: { menu: "agent", terminal: a.address } }))
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))

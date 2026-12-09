@@ -163,7 +163,7 @@ pub fn mono() -> SharedString {
 /// A sidebar section's header band (Hive's sidebar): the title, the section's `actions`, then its
 /// count and the fold chevron at the far right. The count and the chevron have fixed slots, so the
 /// last action (the +) sits at one x in every header, with or without a count; extra buttons go to its left. The band is `tokens::size::SECTION_HEADER` tall, in
-/// `section_header` over a `border` line. sheet-side's `heading` draws the same in a mod. Clicks,
+/// `section_header` over a `border` line. sidebar's `heading` draws the same in a mod. Clicks,
 /// right-click and drag belong to the caller.
 pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, actions: Vec<AnyElement>, count: Option<usize>, folded: bool) -> Stateful<Div> {
     let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
@@ -354,7 +354,7 @@ pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -
 }
 
 /// An empty sidebar list's one line, in the place and box of its first row: the session tree's sections, the
-/// sheet-side mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
+/// sidebar mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
 pub fn empty_hint(text: impl Into<SharedString>) -> Div {
     div()
         .mt(z(tree::SESSIONS.gap_above()))
@@ -404,7 +404,7 @@ pub fn inline_edit(input: &Entity<InputState>, cx: &App) -> Div {
 
 /// A list row in hand during a drag: the row itself, lifted, with a `drag`
 /// border. Every list drag looks like this; the Terminals section draws its
-/// held row the same way (`defaults/mods/sheet-side/terminals.js`).
+/// held row the same way (`defaults/mods/sidebar/terminals.js`).
 pub fn lifted_row<E: Styled>(row: E) -> E {
     row.opacity(tokens::fade::HELD).border_1().border_color(c(crate::settings::DRAG)).bg(c("chrome"))
 }

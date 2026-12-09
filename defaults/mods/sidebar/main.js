@@ -56,7 +56,7 @@ export default class SheetSide extends View {
 
   search(t, mac, width) {
     const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
-    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(RADIUS.control)
+    return h_flex().id("sidebar-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(RADIUS.control)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
       .child(image("frame/welcome/ktrlr.png").size(16).rounded(RADIUS.sm).flex_none())
@@ -66,7 +66,7 @@ export default class SheetSide extends View {
 
   top(t, narrow, mac, width) {
     const label = narrow ? "Expand sidebar" : sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
-    const toggle = this.button(t, "sheet-sidebar-toggle", "sidebar", label,
+    const toggle = this.button(t, "sidebar-toggle", "sidebar", label,
       toggleSidebar);
     const hasLights = mac && !window()?.fullscreen;
     if (narrow) {
@@ -76,7 +76,7 @@ export default class SheetSide extends View {
     }
 
     // The sidebar's one Sections button sits at the top, as the Code sidebar's filter bar has it (Hayden, t-vup1auor).
-    const sections = this.button(t, "sheet-sections", "layers", "Sidebar sections", () => openSectionsMenu());
+    const sections = this.button(t, "sidebar-sections", "layers", "Sidebar sections", () => openSectionsMenu());
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
     if (hasLights) return h_flex().size_full().pt(11).pr(8).gap(3).items_center().justify_end().child(sections).child(toggle);
@@ -98,7 +98,7 @@ export default class SheetSide extends View {
 
   // Every section's header: right-click picks which sections the sidebar shows.
   // A section's header folds it on click (the chevron says which way); Spaces has no section to fold.
-  heading(t, title, id = "sheet-heading", section = null, count = 0, ...buttons) {
+  heading(t, title, id = "sidebar-heading", section = null, count = 0, ...buttons) {
     const folded = section ? isCollapsed(section) : false;
     // Same band as the Rust sections' `tree_heading`: keep HEADER_HEIGHT equal to `SECTION_HEADER` in src/window/section_size.rs.
     return h_flex().id(id).h(HEADER_HEIGHT).flex_none().px(16).items_center().justify_between()
@@ -118,17 +118,17 @@ export default class SheetSide extends View {
     const scope = scopeOf();
     const label = scopeLabel(scope);
     const scopeIcon = scope.length === 1 && scope[0] === "local" ? "monitor" : "server";
-    const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
+    const openMachines = () => openOverlay({ mod: "sidebar", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
-    const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
+    const settings = this.button(t, "sidebar-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
-      .child(this.button(t, "sheet-machines", scopeIcon, label, openMachines).w(22))
+      .child(this.button(t, "sidebar-machines", scopeIcon, label, openMachines).w(22))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(RADIUS.control)
+      .child(h_flex().id("sidebar-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(RADIUS.control)
         .text_size(TEXT.body).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(scopeIcon, CHROME_ICON))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", CHEVRON)))
@@ -161,10 +161,10 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
-      .child(this.heading(t, narrow ? "" : "Sessions", "sheet-spaces-heading", "spaces", 0,
-        this.headerButton(t, "sheet-new-space", "plus", "New terminal", () => run("space.new")))
+      .child(this.heading(t, narrow ? "" : "Sessions", "sidebar-spaces-heading", "spaces", 0,
+        this.headerButton(t, "sidebar-new-space", "plus", "New terminal", () => run("space.new")))
         .when(narrow, el => el.justify_center().px(0)))
-      .child(v_flex().id("sheet-spaces").flex_1().min_h(0)
+      .child(v_flex().id("sidebar-spaces").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
           if (this.spaces.activeAt < 0) return;
@@ -179,15 +179,15 @@ export default class SheetSide extends View {
     const count = plainTerminals().length;
     const title = "Terminals";
     return v_flex().size_full().min_h(0).text_size(TEXT.field)
-      .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
-        .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals", count,
-          this.headerButton(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
-        .when(!narrow && count === 0, el => el.child(emptyHint(t, "sheet-terminals-empty", "Terminals outside sessions show here."))))
-      .child(v_flex().id("sheet-terminals").flex_1().min_h(0)
+      .child(v_flex().id("sidebar-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
+        .when(!narrow, el => el.child(this.heading(t, title, "sidebar-terminals-heading", "terminals", count,
+          this.headerButton(t, "sidebar-new-terminal", "plus", "New terminal", newPlainTerminal))))
+        .when(!narrow && count === 0, el => el.child(emptyHint(t, "sidebar-terminals-empty", "Terminals outside sessions show here."))))
+      .child(v_flex().id("sidebar-terminals").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.terminals.up(cx))
-        .child(this.rowList("sheet-terminals-rows", this.terminals.rows(t, narrow))));
+        .child(this.rowList("sidebar-terminals-rows", this.terminals.rows(t, narrow))));
   }
 
   // A section's rows, as the Rust sections lay theirs out (`rows_end` in src/window/section_size.rs):
@@ -200,20 +200,20 @@ export default class SheetSide extends View {
 
   agentList(t, narrow) {
     const grouped = groupedBySpace();
-    const sort = this.headerButton(t, "sheet-agent-sort", grouped ? "layers" : "clock",
+    const sort = this.headerButton(t, "sidebar-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by session" : "Priority"}`,
-      () => openOverlay({ mod: "sheet-side", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+      () => openOverlay({ mod: "sidebar", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     const rows = this.agents.rows(t, narrow);
     return v_flex().size_full().min_h(0).text_size(TEXT.field)
-      .child(v_flex().id("sheet-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
-        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents", this.agentCount(), sort)))
-        .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(emptyHint(t, "sheet-agents-empty", "Agents show up here once they report their status.")
+      .child(v_flex().id("sidebar-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
+        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sidebar-agents-heading", "agents", this.agentCount(), sort)))
+        .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(emptyHint(t, "sidebar-agents-empty", "Agents show up here once they report their status.")
           .tooltip("Older versions and agents inside tmux may not report it."))))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0)
+      .child(v_flex().id("sidebar-agents").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
-        .child(this.rowList("sheet-agents-rows", rows, narrow ? 36 : undefined)))
+        .child(this.rowList("sidebar-agents-rows", rows, narrow ? 36 : undefined)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
-        .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
+        .child(div().id("sidebar-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));
   }
 

@@ -20,6 +20,12 @@
 
 - The default dark and light themes no longer show a brown or peach highlight on the keyboard row of menus, the command palette, selects and question cards. The row is now a neutral grey that stays clear of the hover colour. A theme that sets `selected` itself keeps its colour.
 
+### Plugins
+
+#### Improvements
+
+- Breaking: the shipped mods sheet-side and sheet-pane are now sidebar and pane-header, and their element ids start with sidebar- and pane-header-. A layout in the app home that names the old mods is rewritten on start (backup in backups/), and their data folders move. A plugin's layout still loads and its layout notes name the new mod. An unedited installed copy of an old mod is removed on start; an edited one stays where it is.
+
 ## [0.1.209] - 2026-12-09
 
 ### Sessions

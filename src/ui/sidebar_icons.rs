@@ -2,8 +2,8 @@
 //! one size for header actions, one for everything on a row, one fold chevron,
 //! and one colour rule. Icons are `dim` at rest and `foreground` with the hover
 //! fill. No icon is brighter than its neighbours, except to show a state (a
-//! filter that is on, an agent's status). The sheet-side mod reads these sizes from
-//! `shell().icon` (`defaults/mods/sheet-side/icons.js`), and
+//! filter that is on, an agent's status). The sidebar mod reads these sizes from
+//! `shell().icon` (`defaults/mods/sidebar/icons.js`), and
 //! `sidebar_icons_follow_one_spec` checks that it keeps no copy and that the sidebar code uses them.
 
 use crate::ui::tokens;
@@ -54,22 +54,22 @@ pub fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    const SHEET_SIDE_SPEC: &str = include_str!("../../defaults/mods/sheet-side/icons.js");
+    const SIDEBAR_SPEC: &str = include_str!("../../defaults/mods/sidebar/icons.js");
 
-    /// The sidebar's code, Rust and the sheet-side mod's sections, whose icon sizes come from the spec.
+    /// The sidebar's code, Rust and the sidebar mod's sections, whose icon sizes come from the spec.
     const SIDEBAR_SOURCES: &[(&str, &str)] = &[
         ("src/window/session_tree.rs", include_str!("../window/session_tree.rs")),
         ("src/drive_view/mod.rs", include_str!("../drive_view/mod.rs")),
-        ("defaults/mods/sheet-side/main.js", include_str!("../../defaults/mods/sheet-side/main.js")),
-        ("defaults/mods/sheet-side/terminals.js", include_str!("../../defaults/mods/sheet-side/terminals.js")),
-        ("defaults/mods/sheet-side/agents.js", include_str!("../../defaults/mods/sheet-side/agents.js")),
-        ("defaults/mods/sheet-side/spaces.js", include_str!("../../defaults/mods/sheet-side/spaces.js")),
+        ("defaults/mods/sidebar/main.js", include_str!("../../defaults/mods/sidebar/main.js")),
+        ("defaults/mods/sidebar/terminals.js", include_str!("../../defaults/mods/sidebar/terminals.js")),
+        ("defaults/mods/sidebar/agents.js", include_str!("../../defaults/mods/sidebar/agents.js")),
+        ("defaults/mods/sidebar/spaces.js", include_str!("../../defaults/mods/sidebar/spaces.js")),
     ];
 
     /// Where icons.js takes a Rust size from: the `shell().icon` key `tokens::spec` fills.
     fn js_source(name: &str) -> Option<String> {
         let re = regex::Regex::new(&format!(r"export const {name} = icon\.([A-Za-z]+);")).unwrap();
-        re.captures(SHEET_SIDE_SPEC).map(|caps| caps[1].to_owned())
+        re.captures(SIDEBAR_SPEC).map(|caps| caps[1].to_owned())
     }
 
     /// Icon calls that size themselves with a number instead of a spec constant.
@@ -87,7 +87,7 @@ mod tests {
             assert!(spec["icon"][&key].is_number(), "icons.js {name} reads shell().icon.{key}, which tokens::spec does not give");
         }
         let found: Vec<String> = SIDEBAR_SOURCES.iter().flat_map(|(file, source)| literal_icon_sizes(source).into_iter().map(move |line| format!("{file}: {line}"))).collect();
-        assert!(found.is_empty(), "sidebar icons take their size from sidebar_icons.rs or sheet-side/icons.js, not a number:\n{}", found.join("\n"));
+        assert!(found.is_empty(), "sidebar icons take their size from sidebar_icons.rs or sidebar/icons.js, not a number:\n{}", found.join("\n"));
     }
 
     #[test]

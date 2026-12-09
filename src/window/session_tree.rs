@@ -35,7 +35,7 @@ pub(super) const RUNS_SECTION_VIEW: &str = "runs-panel";
 pub(super) const DRIVE_SECTION_VIEW: &str = "drive-panel";
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
-/// The sidebar column whose titled children are its sections (sheet-side's sections.js).
+/// The sidebar column whose titled children are its sections (sidebar's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
 /// Hayden's D1 (`design-docs/sidebar-hierarchy-v5-2026-12-07.html`, t-8bishrsw): a session's name sits this far in from
@@ -46,10 +46,10 @@ const SESSION_SQUARE: f32 = 8.0;
 /// The gap between the parts of a terminal row; group and session rows take the tree's.
 const TERMINAL_GAP: f32 = 6.0;
 
-/// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
+/// A popup of commands the sidebar menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 pub(super) fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
-    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
+    json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
 }
 /// What Pinned says while nothing is pinned, so the feature can be found.
 const PINNED_EMPTY: &str = "Pin sessions and terminals here.";
@@ -834,7 +834,7 @@ impl AppWindow {
             .into_any_element()
     }
 
-    /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
+    /// The shape of every section header: the title, its count, then its buttons (sidebar's `heading`).
     fn tree_heading(&self, block: &str, count: usize, kind: Section, cx: &mut Context<Self>) -> impl IntoElement {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
@@ -948,11 +948,11 @@ impl AppWindow {
             .on_click(cx.listener(|this, _, window, cx| this.run("sessions.sort", json!({}), window, cx)))
     }
 
-    /// The sidebar's section picker, the same popup the sheet-side headers open.
+    /// The sidebar's section picker, the same popup the sidebar headers open.
     /// `section`: the header it opened from, which the menu can also move.
     fn open_sections_menu(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         // No height: a popup is as tall as its rows, up to the window's room.
-        let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "props": { "menu": "sections", "section": section } });
+        let spec = json!({ "mod": "sidebar", "kind": "popup", "width": 220, "props": { "menu": "sections", "section": section } });
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -1135,7 +1135,7 @@ impl AppWindow {
                 });
                 let setup_failed = item.is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(&item, runs)).is_some());
                 Some(
-                    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }),
+                    json!({ "mod": "sidebar", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }),
                 )
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
@@ -1452,7 +1452,7 @@ impl AppWindow {
     }
 
     /// A machine or tag heading: a quiet label, with the count, what needs the person and a chevron only while it
-    /// is folded. Its box is a row's (`session_row`, sheet-side/rows.js): square, full bleed, the same height and inset.
+    /// is folded. Its box is a row's (`session_row`, sidebar/rows.js): square, full bleed, the same height and inset.
     ///
     /// A repo or workspace group is Hayden's D1 label (t-8bishrsw): the name as typed, in one muted tone, semibold, a
     /// step under the session names, with no tile, colour or count, on a shorter row (`row_window::GROUP_ROW`), and room
@@ -1846,7 +1846,7 @@ fn age_badge(row: &Row) -> Option<Stateful<Div>> {
 }
 
 /// What an empty section says, where its first row would be: `session_row`'s gap, height and inset, quiet
-/// text that wraps (so not a flex row: the padding around one 18 px line makes the row's 30 px). `emptyHint` in defaults/mods/sheet-side/rows.js draws the mod sections' copy; keep the two in step.
+/// text that wraps (so not a flex row: the padding around one 18 px line makes the row's 30 px). `emptyHint` in defaults/mods/sidebar/rows.js draws the mod sections' copy; keep the two in step.
 fn machine_label(machine: String) -> Div {
     div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(machine)
 }
