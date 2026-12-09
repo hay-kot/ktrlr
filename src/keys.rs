@@ -79,6 +79,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.110-keys.macos.json"),
     include_str!("keys/shipped/v0.1.128-keys.macos.json"),
     include_str!("keys/shipped/v0.1.130-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.207-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]
@@ -392,6 +393,26 @@ mod tests {
             ("   ", "", ""),
         ] {
             assert_eq!(shortcut_label(keys), if cfg!(target_os = "macos") { mac } else { linux }, "{keys}");
+        }
+    }
+
+    /// d67ec647 changed the macOS defaults without keeping the old file, so untouched keys.json files never got
+    /// Cmd+Shift+T. A change to a defaults file fails here until the file it replaces is in `src/keys/shipped/` and
+    /// listed, and the fingerprint is updated.
+    #[test]
+    fn changed_default_keys_keep_the_file_they_replace() {
+        fn fnv1a(text: &str) -> u64 {
+            text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+        }
+        let pinned =
+            [("defaults/keys.json", include_str!("../defaults/keys.json"), 0x450b_f78b_814d_0d45), ("defaults/keys.macos.json", include_str!("../defaults/keys.macos.json"), 0xd77b_a73b_6b44_8617)];
+        for (name, text, fingerprint) in pinned {
+            assert_eq!(
+                fnv1a(text),
+                fingerprint,
+                "{name} changed: copy the version it replaces into src/keys/shipped/ (`git show HEAD:{name}`), list it in SHIPPED_KEYS or SHIPPED_MACOS_KEYS, then set this fingerprint to {:#x}",
+                fnv1a(text)
+            );
         }
     }
 

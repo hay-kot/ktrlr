@@ -10,6 +10,10 @@
 - `tab.menu {id?}` opens a tab's right-click menu from a key, the palette or a script, as `pane.menu` does for a pane.
 - [CLI only] `ktrl session switch <session> --to <agent>` moves a coding session between claude and pi and keeps its conversation: the text and every tool call and result are written into the new agent's own transcript, and the old transcript stays. Thinking does not carry over.
 
+#### Fixes
+
+- Cmd+Shift+T (Reopen closed tab) now works on a Mac whose keys.json was never edited, and the tab menu shows its key. The new default did not reach keys files from before it.
+
 ### Drive
 
 #### Fixes
