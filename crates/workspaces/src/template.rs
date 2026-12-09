@@ -422,15 +422,8 @@ impl Template {
     }
 }
 
-/// Hive derives the agent from the basename of the command's first word,
-/// lowercased.
-fn agent_for(command: &str) -> String {
-    let word = command.trim().split(' ').next().unwrap_or_default();
-    word.rsplit('/').next().unwrap_or_default().to_lowercase()
-}
-
 fn agent_reopens_by_session_id(command: &str) -> bool {
-    agent_for(command) == "pi"
+    crate::command::program(command) == "pi"
 }
 
 /// A starter command the workspace editor offers. Picking one copies the
@@ -606,6 +599,7 @@ mod tests {
         assert!(parse("pi --session-id {{ .SessionID }}").unwrap().supports_resume());
         assert!(!parse("pi").unwrap().supports_resume());
         assert!(parse("/usr/bin/Pi --session-id {{ .SessionID }}").unwrap().supports_resume());
+        assert!(parse("PI_HOME=/x pi --session-id {{ .SessionID }}").unwrap().supports_resume(), "an env prefix still names pi");
     }
 
     #[test]

@@ -190,7 +190,7 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
 /// claude asks whether to trust a folder it has not seen, and the chat's prompt waits behind that question. A failed
 /// write only brings the question back, so it is logged and the chat starts anyway.
 fn trust_folder(inner: &Inner, command: &str, dir: &Path) {
-    if agent_of(command) != "claude" {
+    if ::workspaces::command::program(command) != "claude" {
         return;
     }
     let Some(file) = crate::claude_trust::config_file(inner.options.claude_config_dir.as_deref()) else { return };
@@ -199,16 +199,10 @@ fn trust_folder(inner: &Inner, command: &str, dir: &Path) {
     }
 }
 
-/// The agent a command runs: the lowercased file name of its first word, as Hive derives it.
-fn agent_of(command: &str) -> String {
-    let word = command.split_whitespace().next().unwrap_or_default();
-    word.rsplit('/').next().unwrap_or_default().to_lowercase()
-}
-
 /// Whether the agent holds a conversation under `id`. True when it cannot tell: a wrong "absent" abandons a real conversation without a word, while a wrong "present" only brings back the resume error the agent would show anyway.
 /// Only claude has a probe. It writes `<config>/projects/<project>/<id>.jsonl` on the first message, never at launch.
 fn has_conversation(command: &str, id: &str, claude_config_dir: Option<&Path>, codex_home: Option<&Path>) -> bool {
-    match agent_of(command).as_str() {
+    match ::workspaces::command::program(command).as_str() {
         "claude" => claude_conversation_exists(claude_config_dir, id),
         // A chat mints its id before codex starts, and codex picks its own: the id is codex's only once it holds the thread.
         "codex" => codex_home.is_none_or(|home| crate::conversation::codex::has_thread(home, id)),
@@ -239,10 +233,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_agent_is_the_lowercased_file_name_of_the_commands_first_word() {
-        assert_eq!(agent_of("/usr/local/bin/Claude --x"), "claude");
-        assert_eq!(agent_of("  codex"), "codex");
-        assert_eq!(agent_of(""), "");
+    fn claude_behind_an_env_prefix_is_still_probed_for_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("projects/-work-a")).unwrap();
+        assert!(!has_conversation("FOO=1 /usr/local/bin/Claude --x", "missing", Some(dir.path()), None));
     }
 
     #[test]

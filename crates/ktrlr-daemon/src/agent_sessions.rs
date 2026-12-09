@@ -542,40 +542,9 @@ fn posix_command_argv(shell: &str, command: &str) -> Vec<String> {
     }
 }
 
-/// The first word of a command line that is not a `NAME=value` assignment. A quoted value (`K='a b' pi`) is one word.
-fn program_word(command: &str) -> Option<&str> {
-    let mut rest = command.trim_start();
-    while !rest.is_empty() {
-        let mut quote = None;
-        let end = rest
-            .char_indices()
-            .find(|(_, c)| match quote {
-                Some(q) => {
-                    if *c == q {
-                        quote = None;
-                    }
-                    false
-                }
-                None if *c == '\'' || *c == '"' => {
-                    quote = Some(*c);
-                    false
-                }
-                None => c.is_whitespace(),
-            })
-            .map_or(rest.len(), |(i, _)| i);
-        let (word, tail) = rest.split_at(end);
-        let assignment = word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        if !assignment {
-            return Some(word);
-        }
-        rest = tail.trim_start();
-    }
-    None
-}
-
 /// The terminal name an agent command goes by: its program's file name.
 pub(crate) fn agent_name(agent: &str) -> String {
-    let program = program_word(agent).unwrap_or(DEFAULT_AGENT);
+    let program = ::workspaces::command::program_word(agent).unwrap_or(DEFAULT_AGENT);
     let base = Path::new(program).file_name().and_then(|s| s.to_str()).unwrap_or(program);
     let name: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     if name.is_empty() { "agent".into() } else { name }

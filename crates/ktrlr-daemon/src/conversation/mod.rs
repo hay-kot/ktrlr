@@ -831,7 +831,7 @@ fn agent_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcErr
 }
 
 fn program(command: &str) -> String {
-    agent_name(command).to_lowercase()
+    ::workspaces::command::program(command)
 }
 
 fn claude_config_dir(inner: &Inner) -> Option<PathBuf> {

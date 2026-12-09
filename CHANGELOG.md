@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A chat whose workspace command starts with an environment variable (`FOO=1 claude`) now gets the same claude setup as a plain `claude`: its folder is marked trusted, and a lost conversation is not resumed. A pi command with such a prefix also keeps its resume.
+
 ## [0.1.184] - 2026-12-09
 
 ### Plugins
