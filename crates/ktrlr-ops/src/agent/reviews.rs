@@ -2,9 +2,10 @@
 //! reads it inline in the diff pane, dismisses what they disagree with and sends the rest back. Each machine keeps the
 //! reviews of its own sessions.
 
+use crate::invalid;
 use clap::{Args, ValueEnum};
 use gitdiff::Side;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use reviews::{CommentKind, Review, ReviewState, ReviewStatus, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,10 +26,6 @@ pub const MAX_SUMMARY: usize = 8000;
 pub const MAX_QUOTED_ROWS: usize = 200;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// One comment of an agent's review.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -767,6 +764,8 @@ impl Op for ReviewReply {
 
 #[cfg(test)]
 mod tests {
+    use ktrlr_proto::ErrorKind;
+
     use super::*;
 
     #[test]

@@ -2,9 +2,10 @@
 //! herdr-core's (`hc machine ls`); these ops add the daemon's own link to each
 //! one and keep core and the daemon changing together.
 
+use crate::invalid;
 use clap::Args;
 use ktrlr_kernel::Timestamp;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,6 @@ const TOOLSET: &str = "machines";
 
 /// The name of the daemon's own machine in every list.
 pub const LOCAL: &str = "local";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// A machine name as core takes it: no spaces or slashes, because `box/t7` splits at the slash.
 pub fn valid_machine_name(name: &str) -> bool {

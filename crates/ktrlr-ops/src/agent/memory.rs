@@ -1,15 +1,12 @@
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::machines::MachineStatus;
 use crate::core::memory::{MemoryRow, TOOLSET, UsedBy};
 use crate::{Effect, Layer, Op, Spec, Validate};
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 pub const DEFAULT_RECALL_LIMIT: usize = 10;
 pub const MAX_RECALL_LIMIT: usize = 100;

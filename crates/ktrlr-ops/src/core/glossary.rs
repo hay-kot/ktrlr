@@ -1,10 +1,11 @@
+use crate::invalid;
 use clap::{Args, ValueEnum};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::machines::MachineStatus;
 use crate::core::tasks::is_false;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -15,10 +16,6 @@ pub const LIST_LIMIT_MAX: u32 = 1000;
 pub const DEFINE_MAX: usize = 20;
 pub const MATCH_BUDGET_DEFAULT: u32 = 1500;
 pub const MATCH_BUDGET_MAX: u32 = 20_000;
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// Where a term counts, narrowest first: a narrower layer's definition wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]

@@ -1,8 +1,9 @@
 //! Runs: background work the daemon does, with steps and a line log. Any
 //! client that starts or watches such work wants these, so they are core ops.
 
+use crate::invalid;
 use clap::{Args, ValueEnum};
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use runs::{LogLine, Run, RunDetail, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,10 +17,6 @@ pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 pub const DEFAULT_LOG_LIMIT: usize = 1000;
 pub const MAX_LOG_LIMIT: usize = 10_000;
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]

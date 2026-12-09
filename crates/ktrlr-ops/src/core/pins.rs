@@ -2,9 +2,10 @@
 //! The daemon the client talks to keeps them for targets on any machine, so every
 //! client of that daemon shows the same list.
 
+use crate::invalid;
 use clap::{Args, ValueEnum};
 use ktrlr_kernel::pins::{Pin, PinKey};
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,6 @@ const TOOLSET: &str = "sessions";
 
 fn local() -> String {
     ktrlr_kernel::LOCAL_MACHINE.to_owned()
-}
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
 }
 
 /// What a pin points at.

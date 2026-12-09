@@ -2,8 +2,9 @@
 //! with compare-and-set. Any client can use them: a script, an orchestrator,
 //! a mod that wants data to outlive the app or to share it with other clients.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,10 +19,6 @@ pub const MAX_VALUE_BYTES: usize = 1 << 20;
 pub const MAX_KEY_LEN: usize = 256;
 pub const DEFAULT_LIST_LIMIT: usize = 500;
 pub const MAX_LIST_LIMIT: usize = 5000;
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 fn local_name() -> String {
     LOCAL.to_owned()

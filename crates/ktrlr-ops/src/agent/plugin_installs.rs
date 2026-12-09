@@ -2,8 +2,9 @@
 //! `<plugin>-v<semver>` tag, a ref or the default branch into the machine's `plugins.installed` folder. Each machine trusts sources for
 //! itself, so an install on a machine that has not trusted the source waits for the person there.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,6 @@ const TOOLSET: &str = "plugins";
 
 fn local() -> String {
     LOCAL.to_owned()
-}
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
 }
 
 fn check(machine: &str, what: &str, value: &str) -> Result<(), RpcError> {

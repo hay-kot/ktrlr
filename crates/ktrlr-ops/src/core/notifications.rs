@@ -2,6 +2,7 @@
 //! The daemon the client talks to keeps one list for targets on any machine, so every
 //! client of that daemon shows the same history and the same unread count.
 
+use crate::invalid;
 use clap::{Args, ValueEnum};
 use ktrlr_kernel::notifications::{Notification, NotificationTarget};
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -21,10 +22,6 @@ const MAX_BODY: usize = 4000;
 
 fn local() -> String {
     ktrlr_kernel::LOCAL_MACHINE.to_owned()
-}
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
 }
 
 /// `needs` asks the person to act; `info` only tells.

@@ -2,8 +2,9 @@
 //! other records, feedback and history. ktrlr ships the primitive and no policy: every caller may use every op, and a
 //! workflow builds review rules on top of `status`, links, authorship, revisions and the `memories` events.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, MemoryUse, Revision, Timestamp, Usage, Visibility};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,10 +19,6 @@ pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 /// `machine` on the ops that read: every machine.
 pub const ALL_MACHINES: &str = "all";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// A link as an op takes it. On the command line: `REL:KIND:TARGET`, and for a Drive document `REL:drive:PROJECT@PATH`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

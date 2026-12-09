@@ -2,8 +2,9 @@
 //! agent command, MCP servers and skills a chat there gets. Each machine's
 //! daemon reads its own workspace root, so every row names its machine.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,6 @@ const TOOLSET: &str = "workspaces";
 
 /// The word between the machine and the key in a workspace id.
 const KIND: &str = "workspace";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// A workspace's address: `<machine>/workspace/<key>`. The key is the folder
 /// name under the machine's root, or for an external workspace the absolute
@@ -449,6 +446,8 @@ impl Op for WorkspaceDelete {
 
 #[cfg(test)]
 mod tests {
+    use ktrlr_proto::ErrorKind;
+
     use super::*;
 
     #[test]

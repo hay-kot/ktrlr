@@ -1,8 +1,9 @@
 //! Bindings and inputs of plugins: what the inbox and Drive keys and the inputs of a plugin's `plugin.yaml` mean on each machine. Each
 //! machine keeps its own, so a plugin folder two machines share never holds an inbox id, a path or a per-machine value.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,10 +15,6 @@ const TOOLSET: &str = "plugins";
 
 fn local() -> String {
     LOCAL.to_owned()
-}
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
 }
 
 fn check(machine: &str, plugin: &str) -> Result<(), RpcError> {

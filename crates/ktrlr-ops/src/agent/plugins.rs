@@ -1,8 +1,9 @@
 //! Plugins: bundles of workspaces, workflows and the rest, listed in the collections a machine loads. A collection is a folder with a
 //! `ktrlr-plugins.yaml`. Each machine reads its own collections, so every row names its machine.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,10 +15,6 @@ const TOOLSET: &str = "plugins";
 
 fn local() -> String {
     LOCAL.to_owned()
-}
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
 }
 
 fn check_machine(machine: &str) -> Result<(), RpcError> {

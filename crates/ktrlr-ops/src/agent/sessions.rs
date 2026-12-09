@@ -1,5 +1,6 @@
+use crate::invalid;
 use clap::{Args, ValueEnum};
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -13,10 +14,6 @@ use crate::core::terminals::{SendText, SentOut};
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 pub(super) const TOOLSET: &str = "sessions";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// A terminal name inside a session: letters, digits, `-` and `_`.
 pub fn valid_terminal_name(name: &str) -> bool {

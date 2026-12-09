@@ -2,11 +2,12 @@
 //! runs its own workflows from its own config home, with its own logins. A workflow's id is generated (`wf-3k9x0abq`) and its title is
 //! the name people see. Ids on the wire name their machine: `box/wf-3k9x0abq`; a bare id is this machine's.
 
+use crate::invalid;
 use std::collections::BTreeMap;
 
 use clap::Args;
 use ktrlr_kernel::Timestamp;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -15,10 +16,6 @@ use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "workflow";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 fn check_machine(machine: &Option<String>) -> Result<(), RpcError> {
     match machine {

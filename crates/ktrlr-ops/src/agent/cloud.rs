@@ -5,18 +5,15 @@
 //! `drive.file`, so that machine needs no token and no way out to the internet (decision 6). The server keeps each
 //! document's source as `(machine, project, path)`.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "cloud";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// The account a token belongs to, as the server tells it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

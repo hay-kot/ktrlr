@@ -2,9 +2,10 @@
 //! `ssh -N -L` to the machine's ssh target, from the desktop: machines never
 //! reach each other. A forward lives as long as the hub's daemon.
 
+use crate::invalid;
 use clap::Args;
 use ktrlr_kernel::Timestamp;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -12,10 +13,6 @@ use super::machines::LOCAL;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "machines";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 fn check_remote(machine: &str) -> Result<(), RpcError> {
     if machine.trim().is_empty() {

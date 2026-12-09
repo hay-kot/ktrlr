@@ -3,8 +3,9 @@
 //! Tags follow one rule set (`ktrlr_kernel::tags`): trimmed, compared case-insensitively, the first
 //! spelling kept, at most 40 characters, no commas.
 
+use crate::invalid;
 use clap::{Args, ValueEnum};
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +14,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 // The sessions toolset, so `ktrl mcp --tools sessions` still selects these ops beside the session ops.
 const TOOLSET: &str = "sessions";
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 /// The kind of item a tag sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]

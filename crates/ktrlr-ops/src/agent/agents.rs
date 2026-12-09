@@ -1,8 +1,9 @@
 //! The coding agents a machine can run: which are installed there, and the
 //! profiles in that machine's `daemon.json` that sessions start them with.
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +14,6 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 fn local() -> String {
     LOCAL.to_owned()
-}
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
 }
 
 fn check_program(command: &str) -> Result<(), RpcError> {

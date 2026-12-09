@@ -4,8 +4,9 @@
 //! between machines. A client reads them all like sessions: `inbox.list` merges the machines, and every other op goes to the machine
 //! its id names (`machine` input, else `local`).
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,10 +18,6 @@ const TOOLSET: &str = "inbox";
 
 pub const DEFAULT_ITEM_LIMIT: usize = 100;
 pub const MAX_ITEM_LIMIT: usize = 500;
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 fn check_machine(machine: &Option<String>) -> Result<(), RpcError> {
     match machine {

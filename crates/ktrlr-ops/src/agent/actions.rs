@@ -1,8 +1,9 @@
 //! Actions: the commands and session launches of `actions.yml` in a machine's config home, run on an inbox item or a session. Each machine
 //! reads its own file: the app lists item actions from the machine where the person clicks, and session actions from the session's machine. Every run is a run of kind `action` (`run.*` shows it).
 
+use crate::invalid;
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -14,10 +15,6 @@ const TOOLSET: &str = "actions";
 
 /// What an action can be started from: an inbox item, a session's row menu, or the session status bar (which acts on its session).
 pub const TARGETS: &[&str] = &["item", "session", "statusbar"];
-
-fn invalid(message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, message)
-}
 
 fn check_machine(machine: &Option<String>, name: &str) -> Result<(), RpcError> {
     match machine {
