@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tag=${1:?usage: scripts/release-assets <tag>}
-want=(changelog.md install.sh latest.json ktrlr-macos-aarch64.tar.gz
+want=(changelog.md install.sh install.ps1 latest.json ktrlr-macos-aarch64.tar.gz
   ktrl-linux-x86_64 ktrl-linux-aarch64 ktrlr-linux-x86_64.tar.gz ktrlr-linux-aarch64.tar.gz)
 
 have=$(gh release view "$tag" --json assets -q '.assets[].name')

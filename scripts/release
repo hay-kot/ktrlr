@@ -18,7 +18,8 @@
 #    ad hoc signed) from that pushed commit, then tags it v<version> and
 #    pushes the tag.
 # 4. Writes dist/release/v<version>/: the tarball, latest.json (the updater's
-#    manifest), changelog.md (the version's CHANGELOG.md entry) and install.sh.
+#    manifest), changelog.md (the version's CHANGELOG.md entry), install.sh and
+#    install.ps1.
 # 5. Creates the GitHub release with those files, or uploads them again with
 #    --clobber when the release exists but is incomplete.
 # 6. Publishing starts .github/workflows/release-platforms.yml on GitHub,
@@ -64,7 +65,7 @@ repo=${KTRLR_RELEASE_REPO:-hay-kot/ktrlr}
 base="https://github.com/$repo/releases"
 target=macos-aarch64
 tarball="ktrlr-$target.tar.gz"
-assets=("$tarball" latest.json changelog.md install.sh)
+assets=("$tarball" latest.json changelog.md install.sh install.ps1)
 
 say() { printf 'release: %s\n' "$*"; }
 fail() { printf 'release: %s\n' "$*" >&2; exit 1; }
@@ -215,6 +216,7 @@ else
   scripts/package
   cp "dist/$tarball" "$out/$tarball"
   cp distribution/install.sh "$out/install.sh"
+  cp distribution/install.ps1 "$out/install.ps1"
   cat > "$out/latest.json" <<JSON
 {"version":"$version","targets":{"$target":{"url":"$base/download/$tag/$tarball","sha256":"$(sha256 "$out/$tarball")"}}}
 JSON

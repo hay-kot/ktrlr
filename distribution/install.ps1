@@ -1,12 +1,13 @@
-# Installs the Ktrlr app on Windows, and herdr-core if there's none yet:
+# Installs the latest Ktrlr release on Windows:
 #
-#   powershell -c "irm https://releases.herdr.dev/app/install.ps1 | iex"
+#   powershell -c "irm https://github.com/hay-kot/ktrlr/releases/latest/download/install.ps1 | iex"
 #
 # The app into %LOCALAPPDATA%\Programs\ktrlr (added to your PATH for
-# `ktrlr`), Ktrlr in the Start menu. The core, with its own installer,
-# only if none is there yet; the app keeps it current after that. Running it
+# `ktrlr`), Ktrlr in the Start menu. The app installs its pinned herdr-core
+# itself on first start and keeps itself current after that. Running this
 # again updates the app (an open one keeps running until it quits). No admin
-# needed. HERDR_RELEASES_URL points elsewhere (tests).
+# needed. The build is unsigned, so SmartScreen may ask before the first
+# start. KTRLR_RELEASES_URL points elsewhere (tests).
 
 # Its own scope: under `irm | iex` it would otherwise set the caller's variables.
 & {
@@ -16,10 +17,10 @@ $ProgressPreference = "SilentlyContinue"
 # throw, not exit: under `irm | iex`, exit would close the person's window.
 function Fail($why) { throw "ktrlr: $why" }
 
-$releases = if ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://releases.herdr.dev" }
+$releases = if ($env:KTRLR_RELEASES_URL) { $env:KTRLR_RELEASES_URL.TrimEnd("/") } else { "https://github.com/hay-kot/ktrlr/releases" }
 $dir = Join-Path $env:LOCALAPPDATA "Programs\ktrlr"
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }
+if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only); build from source: https://github.com/hay-kot/ktrlr#build-from-source" }
 $target = "windows-x86_64"
 # Windows' own tar: Git Bash's, often first on PATH, takes C:\ for a remote host.
 $tar = Join-Path $env:SystemRoot "System32\tar.exe"
@@ -30,22 +31,14 @@ if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue) -or -not (Test-Pat
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "ktrlr-install-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-    curl.exe -fsSL "$releases/app/latest.json" -o "$tmp\latest.json"
+    curl.exe -fsSL "$releases/latest/download/latest.json" -o "$tmp\latest.json"
     if ($LASTEXITCODE) { Fail "cannot reach $releases" }
     $m = Get-Content -Raw "$tmp\latest.json" | ConvertFrom-Json
     $t = $m.targets.$target
-    if (-not $t.url -or -not $t.sha256) { Fail "no build for $target yet" }
-
-    # Tells the release server's download counter a new install from a
-    # reinstall; the file is the same either way. Only plain URLs on the
-    # release server in use are marked: one with a query or fragment (a
-    # mirror's signed URL) is fetched exactly as the manifest gives it.
-    $src = if (Test-Path $dir) { "reinstall" } else { "install" }
-    $plain = $t.url.StartsWith("$releases/", [StringComparison]::Ordinal) -and $t.url.IndexOfAny([char[]]"?#") -lt 0
-    $download = if ($plain) { "$($t.url)?src=$src" } else { $t.url }
+    if (-not $t.url -or -not $t.sha256) { Fail "no build for $target yet; build from source: https://github.com/hay-kot/ktrlr#build-from-source" }
 
     Write-Host "Installing Ktrlr $($m.version) for $target..."
-    curl.exe -fsSL $download -o "$tmp\app.tar.gz"
+    curl.exe -fsSL $t.url -o "$tmp\app.tar.gz"
     if ($LASTEXITCODE) { Fail "download failed: $($t.url)" }
     # .NET, not Get-FileHash: that one fails when PowerShell 7 starts 5.1.
     $stream = [IO.File]::OpenRead("$tmp\app.tar.gz")
@@ -83,18 +76,6 @@ try {
     }
     $key.Close()
     if (($env:Path -split ";") -notcontains $dir) { $env:Path += ";$dir" }
-
-    # The core: installed only if there's none yet. One that's already there
-    # is left alone; the app updates it.
-    $core = Join-Path $env:LOCALAPPDATA "Programs\herdr-core\herdr-core.exe"
-    if (-not (Test-Path $core) -and -not (Get-Command herdr-core -ErrorAction SilentlyContinue)) {
-        try {
-            $env:HERDR_RELEASES_URL = $releases
-            Invoke-RestMethod "$releases/core/install.ps1" | Invoke-Expression
-        } catch {
-            Write-Host "herdr-core didn't install; Ktrlr will offer it when it opens."
-        }
-    }
 
     Write-Host "Ktrlr is installed. Open it from the Start menu, or run: ktrlr"
 } finally {

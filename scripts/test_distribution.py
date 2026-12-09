@@ -5,6 +5,7 @@ Run: uv run --no-project python -m unittest discover -s scripts -p test_distribu
 
 import hashlib
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -256,6 +257,26 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
                 self.assertIn("unexpected download", result.stderr)
                 self.assertNotIn("Intel Macs", result.stderr)
 
+    def test_windows_installer_downloads_from_the_github_release_like_install_sh(self):
+        ps1 = (ROOT / "distribution/install.ps1").read_text()
+        sh = (ROOT / "distribution/install.sh").read_text()
+        self.assertNotIn("herdr.dev", ps1, "nothing talks to herdr's servers; the app fetches its own core")
+        self.assertNotIn("HERDR_RELEASES_URL", ps1)
+        ps1_default = re.search(r'\$env:KTRLR_RELEASES_URL\.TrimEnd\("/"\) \} else \{ "([^"]+)" \}', ps1)
+        sh_default = re.search(r"releases=\$\{KTRLR_RELEASES_URL:-([^}]+)\}", sh)
+        self.assertIsNotNone(ps1_default)
+        self.assertEqual(ps1_default.group(1), sh_default.group(1))
+        self.assertIn('"$releases/latest/download/latest.json"', ps1)
+        self.assertIn('"$releases/latest/download/latest.json"', sh)
+        release = (ROOT / "scripts/release").read_text()
+        repo = re.search(r"repo=\$\{KTRLR_RELEASE_REPO:-([^}]+)\}", release).group(1)
+        self.assertEqual(ps1_default.group(1), f"https://github.com/{repo}/releases", "the release the gate publishes")
+        self.assertIn(f"irm {ps1_default.group(1)}/latest/download/install.ps1 | iex", ps1)
+        self.assertIn('$target = "windows-x86_64"', ps1, "the target scripts/package names ktrlr-windows-x86_64.tar.gz")
+        self.assertIn('cp distribution/install.ps1 "$out/install.ps1"', release)
+        self.assertRegex(release, r"assets=\([^)]*\binstall\.ps1\b")
+        self.assertRegex((ROOT / "scripts/release-assets").read_text(), r"want=\([^)]*\binstall\.ps1\b")
+
     def test_packages_keep_full_notices_on_every_platform(self):
         checkout = self.bin / "checkout"
         for path in [
@@ -289,6 +310,9 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
                             archive.extractfile(f"{prefix}/{name}").read(),
                             (ROOT / name).read_bytes(),
                         )
+                    if target.startswith("windows"):
+                        self.assertEqual(archive.extractfile("ktrlr/ktrlr.exe").read(), b"test binary",
+                                         "install.ps1 takes the app from ktrlr\\ktrlr.exe")
                     if target.startswith("linux"):
                         self.assertEqual(
                             archive.extractfile("ktrlr/icons/16x16/apps/ktrlr.png").read(),

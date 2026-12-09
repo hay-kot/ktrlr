@@ -27,6 +27,12 @@
 
 - Fixing a plugin's MCP server in its plugin.yaml now always clears the problem on the workspaces that use it. Before, the old problem could stay until some other edit.
 
+### Platforms
+
+#### Fixes
+
+- The Windows installer (`install.ps1`) now downloads Ktrlr from its GitHub release, like `install.sh`, and leaves herdr-core to the app, which installs its pinned core on first start. Before, it fetched both from Herdr's release server. Each release now carries `install.ps1`.
+
 ## [0.1.188] - 2026-12-09
 
 ### Sessions
