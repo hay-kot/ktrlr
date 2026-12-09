@@ -24,17 +24,30 @@ pub fn tinted(png: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// Shows the tinted icon in a dev build. Runs on the main thread after the app starts.
+/// Shows the tinted icon in a dev build. Tinting decodes and encodes the PNG, which took the main thread about
+/// 150 ms in an unoptimized build before the window could open, so it runs on a background thread and the icon goes
+/// in when it is ready.
 #[cfg(target_os = "macos")]
-pub fn apply() {
-    use objc2::{AllocAnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::NSData;
+pub fn apply(cx: &mut gpui::App) {
     if crate::build_info::dev().is_none() {
         return;
     }
-    let (Some(mtm), Some(png)) = (MainThreadMarker::new(), tinted(ICON)) else { return };
-    let data = NSData::with_bytes(&png);
+    let png = cx.background_executor().spawn(async { tinted(ICON) });
+    cx.spawn(async move |_| {
+        if let Some(png) = png.await {
+            set(&png);
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+fn set(png: &[u8]) {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let data = NSData::with_bytes(png);
     if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
         // SAFETY: on the main thread, as AppKit requires; the image stays alive while AppKit holds it.
         unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
