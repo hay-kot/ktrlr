@@ -154,6 +154,7 @@ Statuses and sizes have one owner. `src/status.rs` gives each status (agent, not
 
 - Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.
 - Delete obsolete code instead of keeping shims. ktrlr has no installed users to stay compatible with yet.
+- Tests run while other sessions build, so a test waits on a condition it can see, never on a sleep or a short deadline (345fead6, c1d8ad7c: four races failed the gate under load). A fake program reads all its inputs before it logs a call. Unenforced: the races have no shape in common that a lint can match.
 - Tests that change process environment run in a child process (see `setup_can_replace_an_unusable_core_before_reconnecting` in `src/core_bin.rs`).
 - When dependencies or bundled assets change, update their licenses (`licenses/README.md`) and run `just notices`.
 - Every daemon config key reloads live: the watcher applies an edit with no restart, a bad edit keeps the last good config and writes `<name>.error`, and the daemon sends a `config` event. A new key comes with a test that edits the file under a running daemon and sees the change (see `daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config` in `crates/ktrlr-daemon/tests/sessions.rs`).
