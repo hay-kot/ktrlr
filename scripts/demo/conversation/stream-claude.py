@@ -12,7 +12,8 @@ the skill's Markdown as claude streams it (a `user` record with `isSynthetic`). 
 `/release-notes` gets only the answer, as claude streams nothing for the skill it loads.
 
 A message that contains "ask" gets a question instead: an AskUserQuestion call that waits on the
-person's answer (a can_use_tool control request), then a short reply that names the answer.
+person's answer (a can_use_tool control request), then a short reply that names the answer. A
+message that contains "questions" asks three at once (`MORE_QUESTIONS`), the last one multi-select.
 
 A message that contains "plan" gets a turn that first writes a todo list (a TodoWrite call) and runs
 one subagent (a Task call), each with its result, then answers. The conversation rail's Plan and
@@ -176,14 +177,27 @@ QUESTIONS = [{"question": "Which store should the limiter use?", "header": "Stor
     {"label": "Redis", "description": "Shared across instances; needs the Redis client."},
 ]}]
 
+MORE_QUESTIONS = QUESTIONS + [
+    {"question": "How long is one limit window?", "header": "Window", "multiSelect": False, "options": [
+        {"label": "1 minute", "description": "Short bursts recover fast."},
+        {"label": "15 minutes", "description": "Smooths load from scripted clients."},
+        {"label": "1 hour", "description": "Strict; suits the login route."},
+    ]},
+    {"question": "Which routes get a limit?", "header": "Routes", "multiSelect": True, "options": [
+        {"label": "Login", "description": "POST /login and /reset."},
+        {"label": "Search", "description": "GET /search."},
+        {"label": "Uploads", "description": "POST /files."},
+    ]},
+]
 
-def ask(session_id):
+
+def ask(session_id, questions=QUESTIONS):
     """Starts a question turn; answers it with `answered` once the control response arrives."""
     message = f"msg_{uuid.uuid4().hex[:12]}"
     tool = f"toolu_{uuid.uuid4().hex[:12]}"
     event({"type": "message_start", "message": {"id": message}})
-    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": tool, "name": "AskUserQuestion", "input": {"questions": QUESTIONS}}]}})
-    out({"type": "control_request", "request_id": f"ask-{tool}", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": QUESTIONS}, "tool_use_id": tool}})
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": tool, "name": "AskUserQuestion", "input": {"questions": questions}}]}})
+    out({"type": "control_request", "request_id": f"ask-{tool}", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": questions}, "tool_use_id": tool}})
     return tool
 
 
@@ -241,6 +255,8 @@ def main():
                 long_turn(session_id)
             elif "plan" in content.lower():
                 plan_turn(session_id)
+            elif "questions" in content.lower():
+                asking = ask(session_id, MORE_QUESTIONS)
             elif "ask" in content.lower():
                 asking = ask(session_id)
             else:

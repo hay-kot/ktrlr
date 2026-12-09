@@ -17,6 +17,12 @@
 - Long right-click menus are no longer cut off. A menu is as tall as its rows up to the window and scrolls past that, so the pane menu keeps its Close pane row, and it widens for a long row such as "Split right with Agent..." before it cuts the label short. The sidebar's session and Sections menus and the + page menu do the same.
 - "Split right with Diff" and the other Split right with rows no longer show Split right's Cmd+D: a key hint shows only on the row that does what the key does.
 
+### Chats
+
+#### Improvements
+
+- When an agent asks several questions at once, the conversation view shows them one at a time, with a step row ("Question 1 of 3"), Back and Next. Answers stay while you move between questions, and Answer on the last one sends them all together. With the reply box empty, number keys pick an option, Enter goes to the next question or answers, and Shift+Tab goes back. A single question looks as before. A picked option now uses the theme's own colours instead of a brown fill.
+
 ### Drive
 
 #### Fixes
