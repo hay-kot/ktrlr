@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.197] - 2026-12-09
+
 ### Sessions
 
 #### Features
@@ -14,8 +16,8 @@
 - In a conversation, `/` also lists the agent's commands that only its terminal runs, such as `/login`, `/config` and `/mcp`, tagged Terminal. Picking one, or sending it as the whole message, switches the pane to the agent's terminal and runs it there once the agent is ready.
 - An action in `actions.yml` can show in the session status bar as its icon alone, with the label as its tooltip: set `statusbar: {label: false}`.
 - The session status bar shows the next git step at its right: Commit opens Changes, Push pushes the branch, and Catch up and Up to date show faded with the reason.
-- [CLI only] `ktrl branch push <session>` pushes a session's branch on its own machine, to its upstream or to the same name on origin. It never forces.
-- [Backend only] A session's `git` now says how far its branch is behind and ahead of origin's default branch, and names the next git step: commit, catch up, push or up to date.
+- [CLI only] `ktrl branch push <session>` pushes a session's branch on its own machine, to its upstream or to the same name on origin. It never forces. Try it: `ktrl branch push <session>`
+- [Backend only] A session's `git` now says how far its branch is behind and ahead of origin's default branch, and names the next git step: commit, catch up, push or up to date. Try it: `ktrl session show <session>`
 
 #### Improvements
 
