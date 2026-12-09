@@ -284,3 +284,14 @@ fn an_unclosed_details_draws_without_panicking(cx: &mut TestAppContext) {
     let seen = render("<details>", cx);
     assert!(seen.drawn.contains("Details"));
 }
+
+/// Glossary phase 0: a marked term draws as its own words, carried by a `ktrlr-term:` link the
+/// body's link hook styles.
+#[gpui::test]
+fn a_glossary_term_draws_as_its_words_with_a_term_link(cx: &mut TestAppContext) {
+    let source = "The gate session runs.\n\n```glossary\n- term: gate session\n  def: The session that runs the full build.\n```\n";
+    let marked = super::glossary::mark(source).expect("the body defines a term");
+    let seen = render(&marked.source, cx);
+    assert!(seen.seen.links.values().any(|url| url == "ktrlr-term:0"), "{:?}", seen.seen.links);
+    assert!(seen.drawn.starts_with("The gate session runs.\n"), "{:?}", seen.drawn);
+}

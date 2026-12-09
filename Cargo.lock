@@ -4709,6 +4709,7 @@ dependencies = [
  "ktrlr-proto",
  "ktrlr-shell",
  "libc",
+ "markdown",
  "merman",
  "notify",
  "objc2 0.6.4",

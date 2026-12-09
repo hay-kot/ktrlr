@@ -12,6 +12,7 @@ pub mod doc_links;
 pub mod fences;
 #[cfg(test)]
 mod gfm_tests;
+pub mod glossary;
 pub mod highlight;
 pub mod mermaid;
 pub mod reader;

@@ -1178,6 +1178,30 @@ The main ones:
   `metric` labels make the `name`, the first `values` pair's timestamp is
   `start`, the query's step is `step`, and the second item of each pair, turned
   from a string into a number, is a value (`null` where a step has no sample).
+  A top-level `glossary` fence (or `ktrlr-glossary`) defines words that one
+  body uses in a specific sense. It works in any Markdown ktrlr draws: a Drive
+  document, a review summary (`review.put`), a task's description or comment,
+  an inbox item. It draws as a definition list. In a task, review or inbox body
+  the first use of each term in each section shows a quiet underline, with the
+  term's first sentence on hover. The terms belong to that body only. The body
+  is a YAML list; per entry `term` (required, 60 characters, unique in the
+  fence) and `def` (required, 600 characters; its first sentence is the short
+  form), and optional `aliases` (matched like the term), `avoid`, `code` and
+  `see`. A term with lower case matches in any case; an all-caps or code-like
+  term (`CI`, `drive.read`) matches only as written. Text in code, links and
+  headings is never marked. An entry that breaks a rule shows its error and the
+  rest still count. Define words a reader would get wrong, not product words
+  such as Drive or Inbox:
+
+  ````
+  ```glossary
+  - term: gate session
+    aliases: [the gate]
+    def: The one session that runs the full build and tests on main after a push.
+    avoid: [CI]
+  ```
+  ````
+
   A right click on a row of the Files tree or the Recent list, or on the Files
   heading (the project folder), opens that item's menu, and so does the "..."
   at the row's end; the reader's top bar has the same menu as More actions
@@ -2679,7 +2703,7 @@ keyboard with `focus()` and give it back with `blur()`. Ktrlr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
 the state. Text: `TextView.markdown(id, text)` renders Markdown as task
 comments do: highlighted code blocks with a copy button, `[[wikilinks]]`,
-`mermaid` diagrams and the `ktrlr-tree`, `ktrlr-forge`, `ktrlr-calls` and `ktrlr-chart` fences (`hive-*` also works for the first three).
+`mermaid` diagrams and the `ktrlr-tree`, `ktrlr-forge`, `ktrlr-calls`, `ktrlr-chart` and `glossary` fences (`hive-*` also works for the first three).
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled

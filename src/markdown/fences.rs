@@ -31,6 +31,7 @@ pub enum Kind {
     Forge,
     Chart,
     Mermaid,
+    Glossary,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             "ktrlr-forge" | "hive-forge" => Some(Kind::Forge),
             "ktrlr-chart" => Some(Kind::Chart),
             "mermaid" => Some(Kind::Mermaid),
+            "glossary" | "ktrlr-glossary" => Some(Kind::Glossary),
             _ => None,
         }
     }
@@ -156,6 +158,8 @@ pub enum Fence {
     Calls(Call),
     Forge(Forge),
     Chart(super::chart::Chart),
+    /// Terms the body defines for itself (`super::glossary`).
+    Glossary(super::glossary::Glossary),
     /// Mermaid text. `index` is the fence's order among the document's Mermaid fences.
     Mermaid {
         source: String,
@@ -177,6 +181,9 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
         Kind::Tree => serde_yaml::from_str::<Tree>(body).map(Fence::Tree),
         Kind::Calls => serde_yaml::from_str::<Call>(body).map(Fence::Calls),
         Kind::Forge => serde_yaml::from_str::<Forge>(body).map(Fence::Forge),
+        Kind::Glossary => {
+            return Some(super::glossary::parse(body).map(Fence::Glossary).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));
+        }
         Kind::Chart => {
             return Some(super::chart::parse(body).map(Fence::Chart).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));
         }
@@ -294,6 +301,7 @@ pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, dens
                 Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
                 Some(Fence::Chart(chart)) => super::chart::render(chart, key, density),
+                Some(Fence::Glossary(glossary)) => render_glossary(glossary),
                 Some(Fence::Mermaid { source, index }) => {
                     let full_screen = match &full_screen {
                         Some(open) => {
@@ -652,6 +660,39 @@ fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
 
 // ---- invalid ----
 
+/// A glossary fence as a definition list: each term with its aliases, its definition, and the
+/// words to avoid and code names under it. Entries the fence left out show their errors first.
+fn render_glossary(glossary: &super::glossary::Glossary) -> AnyElement {
+    let quiet = |label: &str, words: &[String]| (!words.is_empty()).then(|| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{label}: {}", words.join(", "))));
+    frame()
+        .debug_selector(|| "fence-glossary".into())
+        .px(z(12.0))
+        .flex()
+        .flex_col()
+        .gap(z(10.0))
+        .children(glossary.errors.iter().map(|error| div().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(format!("glossary: {error}"))))
+        .children(glossary.entries.iter().map(|entry| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(z(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(z(8.0))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(entry.term.clone()))
+                        .when(!entry.aliases.is_empty(), |d| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("also {}", entry.aliases.join(", "))))),
+                )
+                .child(div().text_color(c("foreground")).child(entry.def.clone()))
+                .children(quiet("Avoid", &entry.avoid))
+                .children((!entry.code.is_empty()).then(|| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).font_family(mono()).child(format!("Code: {}", entry.code.join(", ")))))
+                .children(quiet("See", &entry.see))
+        }))
+        .into_any_element()
+}
+
 fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
     card::code_block(&format!("{lang}: {error}"), source, None).debug_selector(|| "fence-invalid".into()).into_any_element()
 }
@@ -682,9 +723,20 @@ mod tests {
 
     #[test]
     fn both_names_of_each_fence_parse_and_others_do_not() {
-        for (lang, kind) in [("ktrlr-tree", Kind::Tree), ("hive-tree", Kind::Tree), ("hive-calls", Kind::Calls), ("ktrlr-forge", Kind::Forge), ("ktrlr-chart", Kind::Chart)] {
+        for (lang, kind) in [
+            ("ktrlr-tree", Kind::Tree),
+            ("hive-tree", Kind::Tree),
+            ("hive-calls", Kind::Calls),
+            ("ktrlr-forge", Kind::Forge),
+            ("ktrlr-chart", Kind::Chart),
+            ("glossary", Kind::Glossary),
+            ("ktrlr-glossary", Kind::Glossary),
+        ] {
             assert_eq!(Kind::of(lang), Some(kind));
         }
+        assert_eq!(Kind::of("hive-glossary"), None, "no hive- name: Hive is a clean break");
+        assert!(matches!(parse("glossary", "- term: trim\n  def: Drops stale build output."), Some(Fence::Glossary(g)) if g.entries.len() == 1));
+        assert!(matches!(parse("glossary", "term: not a list"), Some(Fence::Invalid { .. })), "a body that is not a list shows its error");
         assert_eq!(Kind::of("hive-graph"), None, "an unknown name stays a code block");
         assert_eq!(parse("yaml", "a: 1"), None);
     }

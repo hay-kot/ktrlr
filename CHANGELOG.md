@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Features
+
+- A `glossary` fence defines words that one Markdown body uses in a specific sense. It works in Drive documents, review summaries, task descriptions and comments, and inbox items, and draws as a definition list. In a task, review or inbox body, the first use of each term in each section gets a quiet underline that shows the term's definition on hover.
+
 ## [0.1.191] - 2026-12-09
 
 ### Sessions
