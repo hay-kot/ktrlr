@@ -1,0 +1,275 @@
+import { describe, expect, test } from "bun:test";
+import {
+  MAX_BODY,
+  MAX_VALUES,
+  formatNumber,
+  formatValue,
+  isWebUrl,
+  nearestIndex,
+  niceStep,
+  parseChart,
+  parseUnit,
+  runs,
+  stepIndex,
+  timeAt,
+  timeInterval,
+  timeLabel,
+  timeTicks,
+  toggleHidden,
+  valueRange,
+  yAxis,
+  zoomRange,
+} from "./chart";
+
+const STEPPED =
+  "title: Request rate\nunit: req/s\nstart: 1796744400\nstep: 60\nseries:\n  - name: checkout\n    values: [42.1, 43.0, null, 44.2]\n  - name: search\n    values: [28.3, 27.9, 29.1, 28.8]\nlinks:\n  - label: Grafana\n    url: https://example.grafana.net/d/abc\n";
+const SERIES = "series:\n  - name: a\n    values: [1, 2, 3]\n";
+
+function longBody(n: number): string {
+  return `title: T\nstart: 0\nstep: 1\nseries:\n  - name: a\n    values: [${Array(n).fill("1").join(", ")}]\n`;
+}
+
+function error(body: string): string {
+  try {
+    parseChart(body);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  throw new Error("the body parsed");
+}
+
+describe("parseChart", () => {
+  test("a start and step body builds the times", () => {
+    const chart = parseChart(STEPPED);
+    expect(chart.title).toBe("Request rate");
+    expect(chart.times).toEqual([1796744400, 1796744460, 1796744520, 1796744580]);
+    expect(chart.series[0]!.values).toEqual([42.1, 43, null, 44.2]);
+    expect(chart.unit).toEqual({ kind: "custom", text: "req/s" });
+    expect(chart.links).toEqual([{ label: "Grafana", url: "https://example.grafana.net/d/abc" }]);
+    expect(chart.area).toBe(false);
+    expect(chart.moreSeries).toBe(0);
+  });
+
+  test("a times body keeps uneven times and ignores unknown keys", () => {
+    const chart = parseChart(
+      "title: T\nkind: timeseries\nfill: area\nextra: 1\ntimes: [100, 160, 400]\n" + SERIES,
+    );
+    expect(chart.times).toEqual([100, 160, 400]);
+    expect(chart.area).toBe(true);
+  });
+
+  test("a bad body says what to fix", () => {
+    expect(error(`start: 0\nstep: 1\n${SERIES}`)).toContain("title");
+    expect(error("title: T\nstart: 0\nstep: 1\n")).toContain("series");
+    expect(error("title: T\nstart: 0\nstep: 1\nseries: []\n")).toContain("series");
+    expect(error(`title: T\n${SERIES}`)).toContain("start and step");
+    expect(error(`title: T\nstart: 0\n${SERIES}`)).toContain("start and step");
+    expect(error(`title: T\nstart: 0\nstep: 1\ntimes: [0, 1, 2]\n${SERIES}`)).toContain("not both");
+    expect(error(`title: T\nstart: 0\nstep: 0\n${SERIES}`)).toContain("step");
+    expect(error(`title: T\nstart: 0\nstep: -5\n${SERIES}`)).toContain("step");
+    expect(error(`title: T\ntimes: [0, 2, 1]\n${SERIES}`)).toContain("ascending");
+    expect(error(`title: T\ntimes: [0, 1, 1]\n${SERIES}`)).toContain("ascending");
+    expect(error(`title: T\ntimes: [0, 1]\n${SERIES}`)).toContain("2 entries");
+    const uneven = "series:\n  - name: a\n    values: [1, 2, 3]\n  - name: b\n    values: [1, 2]\n";
+    expect(error(`title: T\nstart: 0\nstep: 1\n${uneven}`)).toContain("`b` has 2 values");
+    expect(error(`title: T\nkind: bar\nstart: 0\nstep: 1\n${SERIES}`)).toContain("timeseries");
+    expect(error(`title: T\nfill: stack\nstart: 0\nstep: 1\n${SERIES}`)).toContain("area");
+    expect(error("title: [unclosed")).toContain("Invalid YAML");
+  });
+
+  test("a series past the value limit says to widen the step", () => {
+    const message = error(longBody(MAX_VALUES + 1));
+    expect(message).toContain("1501");
+    expect(message).toContain("widen the step");
+    expect(parseChart(longBody(MAX_VALUES)).times).toHaveLength(MAX_VALUES);
+  });
+
+  test("a body over 256 KiB is refused", () => {
+    expect(error(`title: T\n# ${"x".repeat(MAX_BODY)}\n`)).toContain("256 KiB");
+  });
+
+  test("more than eight series draw eight and count the rest", () => {
+    const series = Array.from({ length: 11 }, (_, i) => `  - name: s${i}\n    values: [1, 2]\n`);
+    const chart = parseChart(`title: T\nstart: 0\nstep: 1\nseries:\n${series.join("")}`);
+    expect(chart.series).toHaveLength(8);
+    expect(chart.moreSeries).toBe(3);
+    expect(chart.series[7]!.name).toBe("s7");
+  });
+
+  test("only web links are accepted", () => {
+    for (const url of ["https://a.example/d?x=1", "http://a.example", "HTTPS://A.example"]) {
+      expect(isWebUrl(url)).toBe(true);
+    }
+    for (const url of [
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "ftp://a.example",
+      "https://",
+      "https://a b",
+      "//a.example",
+    ]) {
+      expect(isWebUrl(url)).toBe(false);
+    }
+    const body = `title: T\nstart: 0\nstep: 1\nseries:\n  - name: a\n    values: [1]\nlinks:\n  - label: Bad\n    url: file:///etc/passwd\n`;
+    expect(error(body)).toContain("http or https");
+  });
+
+  test("as_of with a zone shows the clock as written", () => {
+    const chart = parseChart(`as_of: 2026-12-08T21:40:05+01:00\n${STEPPED}`);
+    expect(chart.asOf).toBe("As of 21:40");
+    expect(parseChart(`as_of: yesterday\n${STEPPED}`).asOf).toBe("As of yesterday");
+  });
+
+  test("a gap breaks a line into runs and the range skips gaps and non-numbers", () => {
+    expect(runs([1, 2, null, 3, null, null, 1, 1])).toEqual([[0, 1], [3], [6, 7]]);
+    expect(runs([null, null])).toEqual([]);
+    const chart = parseChart(
+      "title: T\nstart: 0\nstep: 1\nseries:\n  - name: a\n    values: [3, null, .nan, -1]\n  - name: b\n    values: [10, 2, 2, 2]\n",
+    );
+    expect(valueRange(chart.series)).toEqual([-1, 10]);
+  });
+});
+
+describe("axes", () => {
+  test("a nice step is one, two, five or ten times a power of ten", () => {
+    expect(niceStep(0.8)).toBe(1);
+    expect(niceStep(1.4)).toBe(2);
+    expect(niceStep(3)).toBe(5);
+    expect(niceStep(7)).toBe(10);
+    expect(niceStep(0.03)).toBe(0.05);
+    expect(niceStep(250)).toBe(500);
+    expect(niceStep(0)).toBe(1);
+  });
+
+  test("y ticks cover the data at a nice step", () => {
+    const far = yAxis(27.9, 44.2, false, 5);
+    expect([far.ticks[0], far.ticks.at(-1), far.step]).toEqual([25, 45, 5]);
+    expect(yAxis(3, 44.2, false, 5).ticks).toEqual([0, 10, 20, 30, 40, 50]);
+    const high = yAxis(98, 100, false, 5);
+    expect(high.ticks[0]!).toBeGreaterThan(90);
+    expect(high.ticks.at(-1)!).toBeGreaterThanOrEqual(100);
+    const signed = yAxis(-3, 4, false, 5);
+    expect(signed.ticks[0]!).toBeLessThanOrEqual(-3);
+    expect(signed.ticks.at(-1)!).toBeGreaterThanOrEqual(4);
+    expect(signed.ticks).toContain(0);
+    expect(yAxis(7, 9, true, 4).ticks[0]).toBe(0);
+  });
+
+  test("a flat series still gets a range", () => {
+    const zero = yAxis(0, 0, false, 5);
+    expect(zero.ticks.at(-1)!).toBeGreaterThan(zero.ticks[0]!);
+    const flat = yAxis(5, 5, false, 5);
+    expect(flat.ticks[0]!).toBeLessThan(5);
+    expect(flat.ticks.at(-1)!).toBeGreaterThan(5);
+  });
+
+  test("the time spacing follows the span", () => {
+    expect(timeInterval(3 * 3600, 6)).toBe(1800);
+    expect(timeInterval(6 * 3600, 6)).toBe(3600);
+    expect(timeInterval(24 * 3600, 6)).toBe(21600);
+    expect(timeInterval(10 * 60, 6)).toBe(300);
+    expect(timeInterval(3 * 86400, 6)).toBe(43200);
+    expect(timeInterval(400 * 86400, 6)).toBe(604800);
+  });
+
+  test("time ticks sit on multiples of the spacing on the local clock", () => {
+    const start = 1_796_744_400 + 7 * 60;
+    const plain = timeTicks(start, start + 3 * 3600, 6, 0);
+    expect(plain.interval).toBe(1800);
+    expect(plain.ticks.every((t) => t % 1800 === 0 && t >= start)).toBe(true);
+    expect(plain.ticks).toHaveLength(6);
+    const ahead = 5.5 * 3600;
+    const shifted = timeTicks(1_796_744_400, 1_796_744_400 + 6 * 3600, 6, ahead);
+    expect(shifted.ticks.every((t) => (t + ahead) % 3600 === 0)).toBe(true);
+  });
+
+  test("labels are HH:MM, or MMM D for whole days and midnight", () => {
+    expect(timeLabel(1_796_744_400 + 40 * 60, 900, 0)).toBe("16:20");
+    expect(timeLabel(1_796_774_400, 3600, 0)).toBe("Dec 9");
+    expect(timeLabel(1_796_744_400, 86400, 0)).toBe("Dec 8");
+    expect(timeLabel(1_796_744_400, 3600, 5.5 * 3600)).toBe("21:10");
+    expect(timeLabel(1_796_774_400 - 5.5 * 3600, 3600, 5.5 * 3600)).toBe("Dec 9");
+  });
+});
+
+const f = (unit: string, value: number, step: number) => formatValue(parseUnit(unit), value, step);
+
+describe("units", () => {
+  test("Grafana ids and free text parse", () => {
+    expect(parseUnit("reqps")).toEqual({ kind: "custom", text: "req/s" });
+    expect(parseUnit("req/s")).toEqual({ kind: "custom", text: "req/s" });
+    expect(parseUnit("percent")).toEqual({ kind: "percent" });
+    expect(parseUnit("ms")).toEqual({ kind: "ms" });
+    expect(parseUnit("s")).toEqual({ kind: "s" });
+    expect(parseUnit("bytes")).toEqual({ kind: "bytes" });
+    expect(parseUnit("  ")).toEqual({ kind: "none" });
+  });
+
+  test("numbers take the decimals the step needs", () => {
+    expect(formatNumber(1.5, 0.5)).toBe("1.5");
+    expect(formatNumber(2, 0.5)).toBe("2");
+    expect(formatNumber(0.25, 0.05)).toBe("0.25");
+    expect(formatNumber(40, 10)).toBe("40");
+    expect(formatNumber(-0, 1)).toBe("0");
+    expect(formatNumber(12.5, 2.5)).toBe("12.5");
+  });
+
+  test("units format their values", () => {
+    expect(f("", 1500, 500)).toBe("1.5k");
+    expect(f("", 2_000_000, 1e6)).toBe("2M");
+    expect(f("req/s", 40, 10)).toBe("40 req/s");
+    expect(f("percent", 12.5, 2.5)).toBe("12.5%");
+    expect(f("ms", 250, 50)).toBe("250 ms");
+    expect(f("ms", 1500, 500)).toBe("1.5 s");
+    expect(f("s", 0.25, 0.05)).toBe("250 ms");
+    expect(f("s", 90, 30)).toBe("1.5 min");
+    expect(f("s", 7200, 3600)).toBe("2 h");
+    expect(f("bytes", 0, 512)).toBe("0 B");
+    expect(f("bytes", 1536, 512)).toBe("1.5 KiB");
+    expect(f("bytes", 3 * 1024 * 1024, 1024 * 1024)).toBe("3 MiB");
+  });
+});
+
+describe("interaction math", () => {
+  const times = [0, 60, 120, 180, 240, 300];
+
+  test("the nearest index follows the pointer time, within the range", () => {
+    expect(nearestIndex(times, 70)).toBe(1);
+    expect(nearestIndex(times, 100)).toBe(2);
+    expect(nearestIndex(times, 1000)).toBe(5);
+    expect(nearestIndex(times, 0, 2, 4)).toBe(2);
+  });
+
+  test("pixels map to time and clamp to the plot", () => {
+    expect(timeAt(50, 100, 0, 300)).toBe(150);
+    expect(timeAt(-10, 100, 0, 300)).toBe(0);
+    expect(timeAt(500, 100, 0, 300)).toBe(300);
+  });
+
+  test("a drag zooms to the indices it covers, and a tiny drag does not", () => {
+    expect(zoomRange(times, [0, 5], 500, 100, 300)).toEqual([1, 3]);
+    expect(zoomRange(times, [0, 5], 500, 300, 100)).toEqual([1, 3]);
+    expect(zoomRange(times, [0, 5], 500, 100, 101)).toBeUndefined();
+    expect(zoomRange(times, [1, 3], 200, 0, 200)).toEqual([1, 3]);
+  });
+
+  test("keys move the crosshair inside the view", () => {
+    expect(stepIndex(undefined, "ArrowRight", [1, 4])).toBe(1);
+    expect(stepIndex(undefined, "ArrowLeft", [1, 4])).toBe(4);
+    expect(stepIndex(2, "ArrowRight", [1, 4])).toBe(3);
+    expect(stepIndex(4, "ArrowRight", [1, 4])).toBe(4);
+    expect(stepIndex(1, "ArrowLeft", [1, 4])).toBe(1);
+    expect(stepIndex(3, "Home", [1, 4])).toBe(1);
+    expect(stepIndex(3, "End", [1, 4])).toBe(4);
+    expect(stepIndex(3, "a", [1, 4])).toBeUndefined();
+  });
+
+  test("a click toggles a series and Alt solos it, then shows all", () => {
+    const none = new Set<number>();
+    expect([...toggleHidden(none, 1, 3, false)]).toEqual([1]);
+    expect([...toggleHidden(new Set([1]), 1, 3, false)]).toEqual([]);
+    const solo = toggleHidden(none, 1, 3, true);
+    expect([...solo].toSorted()).toEqual([0, 2]);
+    expect(toggleHidden(solo, 1, 3, true).size).toBe(0);
+  });
+});

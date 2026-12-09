@@ -9,6 +9,12 @@
 - A codex session or chat that the daemon starts now runs `codex --no-daemon`, as the new-tab menu does. Before, it joined your shared Codex daemon, and its commands ran as the terminal that first started that daemon, without the session's own `ktrl` access.
 - Starting a stopped session brings its agent back in the Conversation View, resuming the same conversation, instead of switching it to a terminal. The view keeps showing the conversation while the session is stopped.
 
+### Cloud
+
+#### Features
+
+- Ktrlr Cloud draws `ktrlr-chart` blocks as charts too, with hover, legend toggles, zoom, a table view and the links to the data.
+
 ### Settings
 
 #### Improvements

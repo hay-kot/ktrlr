@@ -1,8 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import { CallsFence } from "../fences/CallsFence";
+import { ChartFence } from "../fences/ChartFence";
 import { ForgeFence } from "../fences/ForgeFence";
 import { TreeFence } from "../fences/TreeFence";
+import { parseChart } from "../fences/chart";
 import { parseCalls, parseForge, parseTree } from "../fences/data";
 import { highlight } from "../markdown/highlight";
 import { mermaidError, renderMermaid } from "../markdown/mermaid";
@@ -31,6 +33,10 @@ const SPECS: Record<string, Spec> = {
   "ktrlr-forge": (source) => {
     const data = parseForge(source);
     return () => <ForgeFence data={data} />;
+  },
+  "ktrlr-chart": (source) => {
+    const data = parseChart(source);
+    return () => <ChartFence data={data} />;
   },
   mermaid: (source) => () => <Mermaid source={source} />,
 };
