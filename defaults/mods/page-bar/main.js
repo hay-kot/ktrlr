@@ -141,7 +141,7 @@ export default class PageBar extends View {
     const own = sidebar ? null : pageSidebar();
     const folded = sidebar ? sidebar.hidden : own?.hidden;
     const sidebarButton = () => sidebar || own
-      ? button("page-sidebar", "mods/page-bar/sidebar.svg", folded ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))
+      ? button("page-sidebar", "mods/page-bar/sidebar.svg", folded ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar", page: true }))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "page-menu", kind: "popup", width: 220, props: { sidebar: true } }); })
       : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
     // A dev build says so, and whose: the installed app and a session's build otherwise look the same.

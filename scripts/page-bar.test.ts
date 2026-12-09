@@ -142,12 +142,12 @@ test("the sidebar button folds a layout's sidebar node, or the page's own sideba
   const node = await pageBar(tabs, {}, undefined, { layout: { id: "root", children: [{ id: "page", children: [{ id: "sidebar", hidden: false }] }] } });
   expect(tip(node)).toBe("Hide sidebar");
   click(node);
-  expect(node.ran).toEqual([["layout.toggle", { id: "sidebar" }]]);
+  expect(node.ran).toEqual([["layout.toggle", { id: "sidebar", page: true }]]);
 
   const own = await pageBar(tabs, {}, undefined, { sidebar: { hidden: false } });
   expect(tip(own)).toBe("Hide sidebar");
   click(own);
-  expect(own.ran).toEqual([["layout.toggle", { id: "sidebar" }]]);
+  expect(own.ran).toEqual([["layout.toggle", { id: "sidebar", page: true }]]);
   const folded = await pageBar(tabs, {}, undefined, { sidebar: { hidden: true } });
   expect(tip(folded)).toBe("Show sidebar");
 

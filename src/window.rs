@@ -4834,9 +4834,10 @@ impl AppWindow {
     }
 
     /// The sidebar `layout.toggle|show|hide` with id `sidebar` folds when it is not a layout node: the focused pane's
-    /// own sidebar first, else (when the layout has no `sidebar` node) the Drive page's tree.
-    fn own_sidebar(&self) -> Option<SidebarFold> {
-        let shows_tabs = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Panes { .. })));
+    /// own sidebar first, else (when the layout has no `sidebar` node) the Drive page's tree. With `page` (the page
+    /// bar's button, t-4cyb9e3y) the focused pane does not count: the button acts on the sidebar its icon shows.
+    fn own_sidebar(&self, page: bool) -> Option<SidebarFold> {
+        let shows_tabs = !page && self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Panes { .. })));
         let focused = self.model.focused_pane().filter(|_| shows_tabs).and_then(|pane| {
             let drive = self.drive_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
             let flow = self.flow_views.get(&pane).map(SidebarFold::of);
@@ -6670,6 +6671,11 @@ impl AppWindow {
 
     fn arg<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
         args.get(k).and_then(Value::as_str)
+    }
+
+    /// `page: true` on a sidebar command: act on the page's sidebar, never the focused pane's own.
+    fn page_scoped(args: &Value) -> bool {
+        args.get("page").and_then(Value::as_bool) == Some(true)
     }
 
     fn owned(args: &Value, k: &str) -> Option<String> {
@@ -8872,13 +8878,13 @@ impl AppWindow {
                 }
                 Err(e) => return self.fail(format!("layout: {e}")),
             },
-            "layout.toggle" | "layout.show" | "layout.hide" if Self::arg(a, "id") == Some(PAGE_SIDEBAR) && self.own_sidebar().is_some() => {
+            "layout.toggle" | "layout.show" | "layout.hide" if Self::arg(a, "id") == Some(PAGE_SIDEBAR) && self.own_sidebar(Self::page_scoped(a)).is_some() => {
                 let to = match name {
                     "layout.toggle" => None,
                     "layout.show" => Some(false),
                     _ => Some(true),
                 };
-                if let Some(fold) = self.own_sidebar() {
+                if let Some(fold) = self.own_sidebar(Self::page_scoped(a)) {
                     fold.apply(to, cx);
                 }
             }
@@ -15938,6 +15944,12 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
+    /// The page bar's sidebar button and its menu: the call with `page: true`.
+    fn page_sidebar_command(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<super::AppWindow>, name: &str) {
+        view.update_in(cx, |this, window, cx| this.run(name, serde_json::json!({ "id": "sidebar", "page": true }), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
     fn tree_hidden(cx: &mut gpui::VisualTestContext, drive: &gpui::Entity<crate::drive_view::DriveView>) -> bool {
         drive.read_with(cx, |v, _| v.tree_hidden())
     }
@@ -15967,6 +15979,10 @@ mod tests {
             sidebar_command(cx, &view, name);
             assert_eq!(tree_hidden(cx, &drive), hidden, "{name}");
             assert!(cx.debug_bounds("drive-tree-toggle").is_none(), "folded or not, the page bar is the one control");
+        }
+        for (name, hidden) in [("layout.toggle", true), ("layout.toggle", false)] {
+            page_sidebar_command(cx, &view, name);
+            assert_eq!(tree_hidden(cx, &drive), hidden, "the page bar's {name} folds the tree it shows");
         }
     }
 
@@ -16054,20 +16070,17 @@ mod tests {
 
         focus(cx, &drive_pane);
         assert!(!drive.read_with(cx, |v, _| v.page_bar_folds_tree()), "a pane's tree has its own toggle");
-        let dbg = view.read_with(cx, |t, _| {
-            format!(
-                "active={:?} focused={:?} pane={drive_pane} tab={:?} search={}",
-                t.model.active_tab().map(|t| t.id.clone()),
-                t.model.focused_pane(),
-                t.model.tab_of(&drive_pane).map(|t| t.id.clone()),
-                t.focused_pane.is_some()
-            )
-        });
         assert!(cx.debug_bounds("drive-tree-toggle").is_some(), "a Drive pane draws its tree toggle");
         for (name, hidden) in [("layout.toggle", true), ("layout.toggle", false), ("layout.hide", true), ("layout.show", false)] {
             sidebar_command(cx, &view, name);
             assert_eq!(tree_hidden(cx, &drive), hidden, "{name} with Drive focused folds Drive's tree");
             assert!(!layout_sidebar_hidden(cx), "and leaves the layout sidebar");
+        }
+        // t-4cyb9e3y: the page bar's button shows the layout sidebar, so it folds that one, whatever has the keyboard.
+        for (name, hidden) in [("layout.toggle", true), ("layout.toggle", false), ("layout.hide", true), ("layout.show", false)] {
+            page_sidebar_command(cx, &view, name);
+            assert_eq!(layout_sidebar_hidden(cx), hidden, "the page bar's {name} with Drive focused folds the layout sidebar");
+            assert!(!tree_hidden(cx, &drive), "and leaves Drive's tree");
         }
         sidebar_command(cx, &view, "layout.hide");
         let folded = cx.debug_bounds("drive-tree-toggle").expect("a folded tree keeps its control");

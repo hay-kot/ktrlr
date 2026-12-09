@@ -1544,7 +1544,7 @@ The main ones:
   repository, on this computer unless `machine` says otherwise. A machine whose
   link is not `connected` stays listed, faded, with the reason, and cannot be
   picked. Picking a machine asks that machine for its repositories and agents.
-- Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
+- Layout: `layout.switch {name?}`, `layout.toggle {id, page?}`, `layout.show {id, page?}`, `layout.hide {id, page?}`,
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
   its row or column), `layout.move {id, to}` (to index `to` among its row's or
   column's children), `layout.collapse {id, collapsed?}` (fold to the header
@@ -2375,7 +2375,9 @@ when the feature is on again; only closing a tab removes it.
   on the sidebar a view draws itself when that view's pane has the keyboard
   (Drive's tree, a diff's file list, a workflow's descriptions panel, a
   conversation's rail). Otherwise it acts on the layout's `sidebar` node, and
-  with no such node on the Drive page's tree. Drive draws its own tree toggle
+  with no such node on the Drive page's tree. With `"page": true` the focused
+  pane's sidebar does not count: the page bar's sidebar button sends it, so it
+  always folds the sidebar its icon shows. Drive draws its own tree toggle
   everywhere except on the Drive page without a layout `sidebar` node, where the
   page bar's button is its one control. A mod asks a page for that sidebar with
   `pageSidebar()`, which gives `{ hidden }` or null.

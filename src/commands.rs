@@ -593,9 +593,13 @@ pub const COMMANDS: &[Command] = &[
     cmd("layout.clone", &[req("name"), opt("as")], "Duplicate and show a layout, using the requested destination or the next available copy name."),
     cmd("mod.clone", &[req("name"), opt("as")], "Duplicate a mod as <name>-copy (or as)."),
     cmd("layout.set", &[req("layout")], "Replace a personal layout tree; shipped layouts accept only click/look fields (not structure)."),
-    cmd("layout.toggle", &[req("id")], "Hide or show a layout node."),
-    cmd("layout.show", &[req("id")], "Show a layout node."),
-    cmd("layout.hide", &[req("id")], "Hide a layout node."),
+    cmd(
+        "layout.toggle",
+        &[req("id"), opt("page")],
+        "Hide or show a layout node. With id `sidebar` it acts on the focused pane's own sidebar first; `page: true` skips that and acts on the page's sidebar, as the page bar's button does.",
+    ),
+    cmd("layout.show", &[req("id"), opt("page")], "Show a layout node (`page` as in `layout.toggle`)."),
+    cmd("layout.hide", &[req("id"), opt("page")], "Hide a layout node (`page` as in `layout.toggle`)."),
     cmd("layout.flip", &[req("id")], "Move a layout node to the other end of its row or column (a sidebar to the other side). Kept per layout, like a resize."),
     cmd(
         "layout.auto",

@@ -72,7 +72,7 @@ export default class PageMenu extends View {
     const hidden = page.find(c => c.id === "sidebar")?.hidden;
     return this.keys(v_flex().w_full().bg(t.popover).p(5).text_size(TEXT.field)
       .id("page-menu").track_focus(this.handle), cx)
-      .child(this.row("page-menu-sidebar-toggle", "mods/page-bar/sidebar.svg", hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" })))
+      .child(this.row("page-menu-sidebar-toggle", "mods/page-bar/sidebar.svg", hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar", page: true })))
       .child(this.row("page-menu-sidebar-flip", "mods/page-bar/sidebar.svg", right ? "Move sidebar to the left" : "Move sidebar to the right", () => run("layout.flip", { id: "sidebar" })));
   }
   render(cx) {
