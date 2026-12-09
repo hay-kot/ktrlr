@@ -13,9 +13,10 @@ use serde_json::json;
 use crate::config::AgentWiring;
 use crate::rules::shell_word;
 
-/// The skills a session agent gets: the ktrl command line per toolset, and the MCP tools when it has the server.
+/// The skills a session agent gets: the ktrl command line per toolset, the fences its replies can draw, and the MCP
+/// tools when it has the server.
 fn session_skill(slug: &str, mcp: bool) -> bool {
-    slug.starts_with("ktrl-") || (mcp && slug == "ktrlr-mcp")
+    slug.starts_with("ktrl-") || slug == "ktrlr-render" || (mcp && slug == "ktrlr-mcp")
 }
 
 /// `command` with the wiring of its program added, and the files those flags name written under `dir`.

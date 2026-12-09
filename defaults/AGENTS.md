@@ -3185,7 +3185,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   a `resume` subcommand) from a profile's command; `agent detect` flags such a
   profile in `warning`.
 - `ktrl agent wire claude --mcp true --skills true [--machine box]` gives that
-  agent's sessions the `ktrl` MCP server and the `ktrl-*` skills: each session
+  agent's sessions the `ktrl` MCP server, the `ktrl-*` skills and `ktrlr-render`
+  (the fences their replies can draw: charts, diagrams, trees, call paths, PR
+  and issue cards; the MCP server's instructions name it too): each session
   start adds flags to its command line (claude `--plugin-dir`, codex
   `-c mcp_servers.ktrl...`, pi `--skill`) and writes the files they name under
   the data home's `wiring/`. Nothing goes into `~/.claude`, `~/.codex` or `~/.pi`,
@@ -5096,7 +5098,7 @@ use as a release.
   (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs claude in
   ask mode with the `ktrl` MCP server and the `ktrlr` skill package. The plugin
   also has two packages: `ktrlr` (every `ktrlr-*` skill: setup, layouts, keys,
-  mods, plugins, daemon, remote-access, mcp; the first seven are this guide's
+  mods, plugins, daemon, remote-access, mcp, render; the first seven are this guide's
   sections; and `setup`, the guided first run a person starts by typing
   `/setup` in a Ktrlr chat: it checks each step with ktrl ops, skips what is
   done, and leaves to the person what only they may run) and

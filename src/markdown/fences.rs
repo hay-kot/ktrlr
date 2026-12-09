@@ -751,6 +751,22 @@ fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn the_render_skill_examples_all_draw() {
+        let skill = include_str!("../../crates/ktrlr-daemon/src/render_skill.md");
+        let fences = top_level_fences(skill);
+        let langs: Vec<&str> = fences.iter().map(|f| f.lang.as_str()).collect();
+        assert_eq!(langs, ["ktrlr-chart", "mermaid", "ktrlr-tree", "ktrlr-calls", "ktrlr-forge", "glossary"], "the skill shows each fence once");
+        for fence in &fences {
+            match parse(&fence.lang, &fence.body) {
+                Some(Fence::Invalid { error, .. }) => panic!("the {} example does not draw: {error}", fence.lang),
+                Some(Fence::Glossary(glossary)) => assert!(glossary.errors.is_empty(), "{:?}", glossary.errors),
+                Some(_) => {}
+                None => panic!("{} is not a fence ktrlr draws", fence.lang),
+            }
+        }
+    }
     use std::collections::HashSet;
 
     use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, top_level_fences, tree_rows};

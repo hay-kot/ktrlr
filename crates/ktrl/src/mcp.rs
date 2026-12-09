@@ -13,7 +13,8 @@ const LATEST_VERSION: &str = "2025-06-18";
 const INSTRUCTIONS: &str = "These tools are the ktrl daemon's op catalog, one tool per op. \
 Task ids start with t- and comment ids with tc-; session ids start with s-. \
 To drive coding sessions: session_list for their agents' status, session_read for what an agent shows, session_send to message it (wait to block until its turn ends), session_wait to sleep until sessions reach a status. \
-Props are free-form client data: the daemon stores them and does not read them.";
+Props are free-form client data: the daemon stores them and does not read them. \
+ktrlr draws fenced blocks in your replies and Markdown files: ktrlr-chart for numbers, mermaid for diagrams, ktrlr-tree for files, ktrlr-calls for call paths, ktrlr-forge for PRs and issues; the ktrlr-render skill has the keys and an example of each.";
 
 struct Server {
     catalog: Catalog,

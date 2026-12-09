@@ -48,6 +48,7 @@ pub(crate) fn shipped_skills(catalog: &Catalog, config_home: &Path) -> Vec<Rende
     skills.push(mcp_skill(catalog));
     skills.extend(config_skills(GUIDE, config_home));
     skills.push(setup_skill(config_home));
+    skills.push(render_skill());
     skills.sort_by(|a, b| a.slug.cmp(&b.slug));
     skills
 }
@@ -85,6 +86,11 @@ fn mcp_skill(catalog: &Catalog) -> RenderedSkill {
 /// the config skills for reference, so it names no rule they do not.
 fn setup_skill(config_home: &Path) -> RenderedSkill {
     RenderedSkill::new("setup", include_str!("setup_skill.md").replace("{config_home}", &config_home.display().to_string()))
+}
+
+/// `ktrlr-render`: the fences ktrlr draws, each with one example that draws (`the_render_skill_examples_all_draw` in `src/markdown/fences.rs` checks them).
+fn render_skill() -> RenderedSkill {
+    RenderedSkill::new("ktrlr-render", include_str!("render_skill.md"))
 }
 
 /// The app's guide, which it writes into the config home as `AGENTS.md`.
