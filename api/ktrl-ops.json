@@ -41809,6 +41809,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -41817,6 +41832,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -41829,6 +41851,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -41910,6 +41943,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -42583,6 +42642,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -42591,6 +42665,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -42603,6 +42684,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -42768,6 +42860,32 @@
               "state"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -43325,6 +43443,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -43333,6 +43466,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -43345,6 +43485,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -43426,6 +43577,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -44108,6 +44285,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -44116,6 +44308,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -44128,6 +44327,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -44209,6 +44419,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -44842,6 +45078,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -44850,6 +45101,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -44862,6 +45120,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -44943,6 +45212,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -45404,6 +45699,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -45412,6 +45722,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -45424,6 +45741,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -45505,6 +45833,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -45966,6 +46320,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -45974,6 +46343,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -45986,6 +46362,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -46067,6 +46454,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -46564,6 +46977,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -46572,6 +47000,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -46584,6 +47019,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -46665,6 +47111,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {
@@ -47144,6 +47616,21 @@
                   "null"
                 ]
               },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "behind": {
                 "description": "Commits the upstream has that the branch lacks; None without an upstream.",
                 "format": "uint32",
@@ -47152,6 +47639,13 @@
                   "integer",
                   "null"
                 ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "deletions": {
                 "default": 0,
@@ -47164,6 +47658,17 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
               }
             },
             "required": [
@@ -47245,6 +47750,32 @@
               "terminals"
             ],
             "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
           },
           "PullRequest": {
             "properties": {

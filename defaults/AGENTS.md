@@ -3325,9 +3325,10 @@ unavailable (exit 5) with the reason and both paths.
   line: `used`, `window`, `percent`, or null; and `input`, its input box:
   `text`, without Claude Code's dim prompt suggestion or Codex's dim
   placeholder, `certain` false only when the screen could be read as plain
-  text alone; each session also has `git`: `{dirty, ahead, behind}` for its checkout,
+  text alone; each session also has `git`: `{dirty, ahead, behind, base, behind_base, ahead_base, next}` for its checkout,
   refreshed every 5 s on the session's own machine, null for a chat or a folder outside git,
-  with ahead and behind null without an upstream; and `pr`: `{number, url, state, draft, checks}`
+  with ahead and behind null without an upstream; `behind_base` and `ahead_base` count against origin's copy of the default branch `base`
+  as of the last fetch (the poll never fetches), and `next` is the one step to offer: commit, catch_up, push or up_to_date; and `pr`: `{number, url, state, draft, checks}`
   for the pull request of its branch, read every 60 s on the session's own machine (GitHub with `gh`, Gitea and Forgejo through the `tea` login there), null
   without one; `state` is open, merged or closed, `checks` is passing, failing, pending or null), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if idle]`, `--key

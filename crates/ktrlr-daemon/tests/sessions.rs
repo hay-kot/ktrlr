@@ -4777,6 +4777,7 @@ fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
     std::fs::write(Path::new(&folder).join("new.txt"), "x").unwrap();
     let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["git"]["dirty"] == 1);
     assert_eq!((data["git"]["ahead"].clone(), data["git"]["behind"].clone()), (Value::Null, Value::Null), "no upstream");
+    assert_eq!(data["git"]["next"], "commit");
 }
 
 /// Installs a `gh` that answers only the call the daemon makes for `host`: `pr view <branch> --json ...` with GH_HOST set for a host other than github.com.

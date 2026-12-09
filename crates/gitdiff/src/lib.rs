@@ -134,6 +134,17 @@ impl<'a> Repo<'a> {
         self.merge_base_ref(&reference)
     }
 
+    /// Commits origin's `branch` has that HEAD lacks, and commits HEAD has that it lacks. None without origin's copy:
+    /// a local branch is nothing to push to or catch up with. Nothing is fetched, so origin's copy is as of the last fetch.
+    pub fn base_counts(&self, branch: &str) -> Option<(u32, u32)> {
+        let remote = format!("refs/remotes/origin/{branch}");
+        self.resolve_commit(&remote)?;
+        let range = format!("{remote}...HEAD");
+        let text = self.read_text(&["rev-list", "--count", "--left-right", "--end-of-options", &range])?;
+        let mut counts = text.split_whitespace().map(str::parse::<u32>);
+        Some((counts.next()?.ok()?, counts.next()?.ok()?))
+    }
+
     fn merge_base_ref(&self, reference: &str) -> Option<String> {
         self.read_text(&["merge-base", "--end-of-options", reference, "HEAD"])
     }

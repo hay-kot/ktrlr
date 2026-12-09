@@ -130,6 +130,54 @@ pub struct GitStatus {
     pub additions: u32,
     #[serde(default)]
     pub deletions: u32,
+    /// The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or
+    /// never fetched): then both counts are 0.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.
+    #[serde(default)]
+    pub behind_base: u32,
+    /// Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.
+    #[serde(default)]
+    pub ahead_base: u32,
+    /// The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<NextStep>,
+}
+
+/// The git step a session's checkout is ready for, in the order `next_step` weighs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NextStep {
+    /// Uncommitted changes.
+    Commit,
+    /// The branch is behind its upstream or the default branch.
+    CatchUp,
+    /// Commits the remote does not have.
+    Push,
+    UpToDate,
+}
+
+/// Uncommitted work comes first. A branch behind its own upstream catches up before it pushes, because the push would be
+/// rejected. Otherwise what exists is pushed before the default branch's new commits are offered. A detached HEAD has no
+/// branch to push.
+pub fn next_step(status: &GitStatus, on_branch: bool) -> NextStep {
+    let unpushed = on_branch
+        && match status.ahead {
+            Some(ahead) => ahead > 0,
+            None => status.ahead_base > 0,
+        };
+    if status.dirty > 0 {
+        NextStep::Commit
+    } else if status.behind.is_some_and(|behind| behind > 0) {
+        NextStep::CatchUp
+    } else if unpushed {
+        NextStep::Push
+    } else if status.behind_base > 0 {
+        NextStep::CatchUp
+    } else {
+        NextStep::UpToDate
+    }
 }
 
 /// The status of the checkout at `path`, or None when git fails or `path` is no repository.
@@ -147,10 +195,17 @@ pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
     let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
     let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let mut status = parse_status(&porcelain);
-    let counted = counts_and_base(path);
+    let repo = gitdiff::Repo::new(path);
+    let default = repo.default_branch().unwrap_or_else(|| "main".into());
+    let counted = counts_and_base(path, &repo, &default);
     if let Some(((additions, deletions), _)) = &counted {
         (status.additions, status.deletions) = (*additions, *deletions);
     }
+    if let Some((behind, ahead)) = repo.base_counts(&default) {
+        (status.base, status.behind_base, status.ahead_base) = (Some(default), behind, ahead);
+    }
+    let detached = porcelain.lines().any(|line| line == "# branch.head (detached)");
+    status.next = Some(next_step(&status, !detached));
     let base = counted.map(|(_, base)| base).unwrap_or_default();
     Some((status, fingerprint(path, &porcelain, &base)))
 }
@@ -200,14 +255,14 @@ fn porcelain_paths(porcelain: &str) -> impl Iterator<Item = &str> {
 /// `git diff` refreshes the index it reads, which takes `index.lock`; it reads a
 /// copy here, so an agent's git commands in the same checkout never fail on it.
 pub fn line_counts(path: &Path) -> Option<(u32, u32)> {
-    counts_and_base(path).map(|(counts, _)| counts)
-}
-
-/// `line_counts`, and the commit it counted from.
-fn counts_and_base(path: &Path) -> Option<((u32, u32), String)> {
     let repo = gitdiff::Repo::new(path);
     let branch = repo.default_branch().unwrap_or_else(|| "main".into());
-    let base = repo.merge_base(&branch).unwrap_or_else(|| "HEAD".into());
+    counts_and_base(path, &repo, &branch).map(|(counts, _)| counts)
+}
+
+/// `line_counts` against `branch`, and the commit it counted from.
+fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str) -> Option<((u32, u32), String)> {
+    let base = repo.merge_base(branch).unwrap_or_else(|| "HEAD".into());
     let stat = gitdiff::with_scratch_index(path, |index| {
         let out = Git::new()
             .dir(path)
@@ -519,6 +574,50 @@ mod tests {
     #[test]
     fn status_without_an_upstream_has_no_ahead_or_behind() {
         assert_eq!(parse_status(HEADER), GitStatus::default());
+    }
+
+    #[test]
+    fn next_step_weighs_commit_then_a_moved_upstream_then_push_then_the_default_branch() {
+        let step = |dirty, ahead, behind, ahead_base, behind_base| next_step(&GitStatus { dirty, ahead, behind, ahead_base, behind_base, ..GitStatus::default() }, true);
+        assert_eq!(step(2, Some(1), Some(1), 1, 1), NextStep::Commit);
+        assert_eq!(step(0, Some(1), Some(1), 1, 0), NextStep::CatchUp, "a push behind its own upstream would be rejected");
+        assert_eq!(step(0, Some(2), Some(0), 2, 5), NextStep::Push);
+        assert_eq!(step(0, None, None, 1, 5), NextStep::Push, "a branch with no upstream pushes what it has since the default branch");
+        assert_eq!(step(0, Some(0), Some(0), 1, 5), NextStep::CatchUp);
+        assert_eq!(step(0, None, None, 0, 0), NextStep::UpToDate);
+        let detached = GitStatus { ahead_base: 2, ..GitStatus::default() };
+        assert_eq!(next_step(&detached, false), NextStep::UpToDate, "a detached HEAD has no branch to push");
+    }
+
+    #[test]
+    fn status_counts_the_checkout_against_the_default_branch_and_names_the_next_step() {
+        let (_root, bare, checkout) = origin_and_clone();
+        let seed = bare.parent().unwrap().join("seed");
+        let commit = |dir: &Path, message: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        let read = || status(&checkout).unwrap();
+
+        assert_eq!((read().base.as_deref(), read().next), (Some("main"), Some(NextStep::UpToDate)));
+        run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+        commit(&checkout, "work");
+        assert_eq!((read().ahead, read().ahead_base, read().next), (None, 1, Some(NextStep::Push)), "no upstream yet");
+
+        run(&checkout, &["push", "-q", "-u", "origin", "feat/x"]);
+        assert_eq!((read().ahead, read().next), (Some(0), Some(NextStep::UpToDate)));
+
+        commit(&seed, "main moved");
+        run(&seed, &["push", "-q", &bare.to_string_lossy(), "main"]);
+        assert_eq!(read().behind_base, 0, "the poll never fetches");
+        run(&checkout, &["fetch", "-q", "origin"]);
+        assert_eq!((read().behind_base, read().ahead_base, read().next), (1, 1, Some(NextStep::CatchUp)));
+
+        std::fs::write(checkout.join("new.txt"), "x").unwrap();
+        assert_eq!(read().next, Some(NextStep::Commit));
+
+        let local = tempfile::tempdir().unwrap();
+        run(local.path(), &["init", "-q", "-b", "main"]);
+        commit(local.path(), "one");
+        let alone = status(local.path()).unwrap();
+        assert_eq!((alone.base, alone.next), (None, Some(NextStep::UpToDate)), "a checkout without origin has nothing to push to or catch up with");
     }
 
     #[test]
