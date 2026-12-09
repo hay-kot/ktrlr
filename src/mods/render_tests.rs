@@ -977,10 +977,63 @@ fn the_notifications_popup_fades_an_empty_filter_without_a_zero(cx: &mut TestApp
     assert!(!pill("finished").contains("opacity: 0.4") && !pill("finished").contains("opacity(0.4"), "{}", pill("finished"));
 }
 
+/// Mounts the staged folder's own main.js as the window's root.
+fn mount_staged(cx: &mut TestAppContext, staged: &Staged) -> gpui::VisualTestContext {
+    mount_staged_window(cx, staged).1
+}
+
+/// `mount_staged`, drawn once, with the script view it renders.
+fn mount_script_view(cx: &mut TestAppContext, staged: &Staged) -> (gpui::VisualTestContext, gpui::Entity<ktrlr_shell::ScriptView>) {
+    let (window, mut context) = mount_staged_window(cx, staged);
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let view = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    (context, view)
+}
+
+fn mount_staged_window(cx: &mut TestAppContext, staged: &Staged) -> (gpui::WindowHandle<RootedView>, gpui::VisualTestContext) {
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
+    let context = gpui::VisualTestContext::from_window(window.into(), cx);
+    (window, context)
+}
+
+/// Mounts `entry` under the staged mod folder with `values` behind the host module, sized to `window_size`.
+/// The shell policy is process-wide, so the default stays set for the rest of the test.
+fn mount_clickable(cx: &mut TestAppContext, staged: &Staged, entry: &str, values: BTreeMap<String, Value>, window_size: gpui::Size<gpui::Pixels>) -> (gpui::VisualTestContext, Rc<RefCell<Calls>>) {
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    ktrlr_shell::policy::set_default(
+        super::with_ui_module(Policy::new()).with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()])).with_host_module(module(values, calls.clone())).unwrap(),
+    );
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        let root = runtime.try_load(staged.0.join(entry), window, cx).unwrap();
+        window.replace_root(cx, |_, _| RootedView(root));
+    });
+    visual.simulate_resize(window_size);
+    visual.run_until_parked();
+    (visual, calls)
+}
+
+fn click(visual: &mut gpui::VisualTestContext, x: f32, y: f32) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let position = point(px(x), px(y));
+    visual.simulate_mouse_move(position, None, Modifiers::default());
+    visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+}
+
+fn effects(calls: &Rc<RefCell<Calls>>, name: &str) -> Vec<Vec<Value>> {
+    calls.borrow().effects.iter().filter(|(n, _)| n == name).map(|(_, a)| a.clone()).collect()
+}
+
 /// The x on an entry reads every member and stays put; the body goes to the agent, reads and closes.
 #[gpui::test]
 fn a_notification_entry_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+    use gpui::{px, size};
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
@@ -988,27 +1041,7 @@ fn a_notification_entry_dismisses_with_its_x_and_opens_from_its_body(cx: &mut Te
     let mut values = fixture(true, json!({ "overlay": "o1" }), updates("current", "current"));
     values.insert("notificationRows".into(), json!(rows));
     values.insert("notifications".into(), json!({ "unread": 3, "changed": 1 }));
-    let calls = Rc::new(RefCell::new(Calls::default()));
-    ktrlr_shell::policy::set_default(
-        super::with_ui_module(Policy::new()).with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()])).with_host_module(module(values, calls.clone())).unwrap(),
-    );
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|_, _| Empty);
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        let root = runtime.try_load(staged.0.join("mods/notifications"), window, cx).unwrap();
-        window.replace_root(cx, |_, _| RootedView(root));
-    });
-    visual.simulate_resize(size(px(360.), px(600.)));
-    visual.run_until_parked();
-    let click = |visual: &mut VisualTestContext, x: f32, y: f32| {
-        let position = point(px(x), px(y));
-        visual.simulate_mouse_move(position, None, Modifiers::default());
-        visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
-        visual.run_until_parked();
-    };
-    let effects = |calls: &Rc<RefCell<Calls>>, name: &str| calls.borrow().effects.iter().filter(|(n, _)| n == name).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let (mut visual, calls) = mount_clickable(cx, &staged, "mods/notifications", values, size(px(360.), px(600.)));
 
     click(&mut visual, 341., 145.);
     assert_eq!(effects(&calls, "notification.read"), vec![vec![json!({"ids": [1, 2, 3]})]], "the x reads every member once");
@@ -1024,34 +1057,14 @@ fn a_notification_entry_dismisses_with_its_x_and_opens_from_its_body(cx: &mut Te
 /// t-if5z1k3g: a toast's x only dismisses (reads its history row, no action); its body still goes to the agent.
 #[gpui::test]
 fn a_toast_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+    use gpui::{px, size};
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let toast = json!({ "overlay": "o1", "title": "Manager finished", "body": "Sidebar pass", "level": "info",
         "action": { "name": "agent.focus", "args": { "terminal": "t1" } }, "read": { "ids": [7] } });
     let values = fixture(true, toast, updates("current", "current"));
-    let calls = Rc::new(RefCell::new(Calls::default()));
-    ktrlr_shell::policy::set_default(
-        super::with_ui_module(Policy::new()).with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()])).with_host_module(module(values, calls.clone())).unwrap(),
-    );
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|_, _| Empty);
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.update(|window, cx| {
-        let root = runtime.try_load(staged.0.join("mods/toast"), window, cx).unwrap();
-        window.replace_root(cx, |_, _| RootedView(root));
-    });
-    visual.simulate_resize(size(px(360.), px(80.)));
-    visual.run_until_parked();
-    let click = |visual: &mut VisualTestContext, x: f32, y: f32| {
-        let position = point(px(x), px(y));
-        visual.simulate_mouse_move(position, None, Modifiers::default());
-        visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
-        visual.run_until_parked();
-    };
-    let effects = |calls: &Rc<RefCell<Calls>>, name: &str| calls.borrow().effects.iter().filter(|(n, _)| n == name).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let (mut visual, calls) = mount_clickable(cx, &staged, "mods/toast", values, size(px(360.), px(80.)));
 
     click(&mut visual, 343., 17.);
     assert_eq!(effects(&calls, "notification.read"), vec![vec![json!({"ids": [7]})]], "the x reads the row: {:?}", calls.borrow().effects);
@@ -1392,7 +1405,7 @@ impl gpui::Render for RootedView {
 
 #[gpui::test]
 fn a_mod_hears_a_pinch_only_over_its_element(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, PinchEvent, TouchPhase, VisualTestContext, point, px};
+    use gpui::{Modifiers, PinchEvent, TouchPhase, point, px};
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
@@ -1415,11 +1428,7 @@ export default class Demo extends View {
 "#,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
-    let mut context = VisualTestContext::from_window(window.into(), cx);
-    context.update(|window, cx| window.draw(cx).clear(cx));
-    let view: gpui::Entity<ktrlr_shell::ScriptView> = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    let (mut context, view) = mount_script_view(cx, &staged);
 
     let pinch = |x: f32, delta: f32, phase: TouchPhase, platform: bool| PinchEvent { position: point(px(x), px(20.)), delta, modifiers: Modifiers { platform, ..Modifiers::default() }, phase };
     // A hitbox counts as hovered only once the last input is the pointer.
@@ -1437,7 +1446,7 @@ export default class Demo extends View {
 
 #[gpui::test]
 fn a_mod_hears_mouse_back_and_forward_buttons(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, NavigationDirection, VisualTestContext, point, px};
+    use gpui::{Modifiers, MouseButton, NavigationDirection, point, px};
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
@@ -1492,11 +1501,7 @@ export default class Demo extends View {
 "#,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
-    let mut context = VisualTestContext::from_window(window.into(), cx);
-    context.update(|window, cx| window.draw(cx).clear(cx));
-    let view: gpui::Entity<ktrlr_shell::ScriptView> = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    let (mut context, view) = mount_script_view(cx, &staged);
 
     let inside = point(px(20.), px(20.));
     let pop_trigger = point(px(140.), px(20.));
@@ -1559,11 +1564,7 @@ export default class Demo extends View {
 "#,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
-    let mut context = VisualTestContext::from_window(window.into(), cx);
-    context.update(|window, cx| window.draw(cx).clear(cx));
-    let view: gpui::Entity<ktrlr_shell::ScriptView> = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    let (mut context, view) = mount_script_view(cx, &staged);
     let settle = |context: &mut VisualTestContext| {
         context.run_until_parked();
         context.update(|window, cx| window.draw(cx).clear(cx));
@@ -1637,9 +1638,7 @@ export default class Demo extends View {
 "#,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
-    let mut context = VisualTestContext::from_window(window.into(), cx);
+    let mut context = mount_staged(cx, &staged);
     let click = |context: &mut VisualTestContext, y| {
         let position = point(px(8.), px(y));
         context.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
@@ -1694,9 +1693,7 @@ export default class Demo extends View {
 "##,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
-    let mut context = VisualTestContext::from_window(window.into(), cx);
+    let mut context = mount_staged(cx, &staged);
     let painted = |context: &mut VisualTestContext| {
         context.run_until_parked();
         context.update(|window, cx| {
@@ -2735,7 +2732,6 @@ fn machine_update_lists_each_outdated_machine_with_its_version_and_the_hubs(cx: 
 
 #[gpui::test]
 fn a_mod_markdown_code_block_gets_the_apps_copy_button(cx: &mut TestAppContext) {
-    use gpui::VisualTestContext;
     use std::hash::{Hash, Hasher};
 
     cx.update(ktrlr_shell::init);
@@ -2754,9 +2750,7 @@ export default class Demo extends View {
 "##,
     )
     .unwrap();
-    let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
-    let mut context = VisualTestContext::from_window(window.into(), cx);
+    let mut context = mount_staged(cx, &staged);
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
     let selector = |code: &str| {
