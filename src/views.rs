@@ -249,6 +249,21 @@ mod tests {
     }
 
     #[test]
+    fn the_guides_example_orchestrator_view_is_a_board_grouped_by_stage() {
+        let guide = include_str!("../defaults/AGENTS.md");
+        let at = guide.find("\"name\": \"Orchestrator lanes\"").expect("the guide's views example names Orchestrator lanes");
+        let line_start = guide[..at].rfind('{').unwrap();
+        let line_end = at + guide[at..].find('}').unwrap() + 1;
+        let view: View = serde_json::from_str(&guide[line_start..line_end]).expect("the example is a view");
+        assert_eq!(
+            view,
+            View { id: "orch".into(), name: "Orchestrator lanes".into(), query: "tag:orchestrator".into(), mode: Some("board".into()), group: Some("tag:stage".into()), ..View::default() }
+        );
+        assert_eq!(Group::known(view.group.as_deref().unwrap()), Some(Group::Tag("stage".into())));
+        assert!(!guide.contains("Orchestrator Backlog"), "the old example is gone from the guide");
+    }
+
+    #[test]
     fn a_tasks_view_keeps_its_group_and_show_empty_through_serde_and_a_save() {
         let mut v = Views::default();
         v.save("tasks", None, Some("Lanes"), "tag:orchestrator", None, Some("status"), true, None).unwrap();

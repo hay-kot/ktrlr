@@ -1051,22 +1051,18 @@ impl TasksView {
         )
     }
 
-    /// Display, beside the search box's Filter: the list's grouping. It rests on the board, whose columns are not grouped by it yet.
+    /// Display, beside the search box's Filter: how the list's sections and the board's columns are grouped.
     fn display_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let resting = status_control_reason(self.mode);
         ui::control("tasks-display", self.display_open)
             .relative()
             .child(self.anchors.track("display"))
             .child(ui::icon(Icon::Rows, 13.0, c("muted")))
             .child("Display")
             .when(self.display.grouped(), |d| d.child(div().flex_none().size(z(6.0)).rounded_full().bg(c("accent"))))
-            .when_some(resting, |d, why| d.opacity(tokens::fade::DISABLED).cursor_default().tooltip(tip(why)))
-            .when(resting.is_none(), |d| {
-                d.on_click(cx.listener(|this, _, _, cx| {
-                    this.display_open = !this.display_open;
-                    cx.notify();
-                }))
-            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.display_open = !this.display_open;
+                cx.notify();
+            }))
     }
 
     /// The Display popover: Group by and Show empty groups, hung from its button.
@@ -1153,7 +1149,7 @@ impl TasksView {
                 d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
             })
             .child({
-                let resting = status_control_reason(self.mode);
+                let resting = status_control_reason(self.mode, &self.display.group);
                 let on_board = resting.is_some();
                 div().id("tasks-segments").flex_none().when_some(resting, |d, why| d.opacity(tokens::fade::DISABLED).tooltip(tip(why))).child(ui::segmented().children(
                     Segment::ALL.iter().enumerate().map(|(n, (segment, label))| {
@@ -1280,10 +1276,11 @@ struct SessionShown {
     tone: ui::Tone,
 }
 
-/// Why the Open / Active / Done / All control is faded and disabled, if it is: the board's columns
-/// already split tasks by status. It stays in place so nothing in the toolbar moves.
-fn status_control_reason(mode: Mode) -> Option<&'static str> {
-    (mode == Mode::Board).then_some("The board's columns already group tasks by status")
+/// Why the Open / Active / Done / All control is faded and disabled, if it is: the board's status
+/// columns already split tasks by status. A board grouped by anything else lets the segment filter, as
+/// the list does. It stays in place so nothing in the toolbar moves.
+fn status_control_reason(mode: Mode, group: &Group) -> Option<&'static str> {
+    (mode == Mode::Board && matches!(group, Group::None | Group::Status)).then_some("The board's columns already group tasks by status")
 }
 
 /// What Enter in the composer makes: with nothing selected an epic, else a task under the selection.
@@ -1344,9 +1341,17 @@ mod tests {
     use gpui::Keystroke;
 
     #[test]
-    fn the_status_control_rests_on_the_board_with_a_reason_and_works_in_the_list() {
-        assert!(super::status_control_reason(super::Mode::Board).is_some_and(|why| why.contains("columns")));
-        assert_eq!(super::status_control_reason(super::Mode::List), None);
+    fn the_status_control_rests_on_a_status_board_with_a_reason_and_works_in_the_list_and_on_a_grouped_board() {
+        use super::group::Group;
+        for group in [Group::None, Group::Status] {
+            assert!(super::status_control_reason(super::Mode::Board, &group).is_some_and(|why| why.contains("columns")));
+        }
+        for group in [Group::None, Group::Status, Group::Repo, Group::Tag("stage".into())] {
+            assert_eq!(super::status_control_reason(super::Mode::List, &group), None);
+        }
+        for group in [Group::Epic, Group::Repo, Group::Machine, Group::Session, Group::Tag("stage".into())] {
+            assert_eq!(super::status_control_reason(super::Mode::Board, &group), None, "the segment filters a board that is not in status columns");
+        }
     }
 
     #[test]

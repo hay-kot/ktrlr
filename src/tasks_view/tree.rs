@@ -439,6 +439,26 @@ fn epic_section<'a>(items: &'a BTreeMap<String, Value>, id: &'a str) -> Section<
     section
 }
 
+/// The ids of the tasks the segment and the query let through.
+fn matching<'a>(items: &'a BTreeMap<String, Value>, segment: Segment, query: &Query) -> Vec<&'a str> {
+    items.iter().filter(|(_, item)| segment.matches(text(item, "status")) && query.matches(item)).map(|(id, _)| id.as_str()).collect()
+}
+
+/// The sections the list draws as bands and the board as columns: every section of the display's group
+/// that has a task, plus the ones that show empty (a status when `Show empty groups` is on, a declared tag
+/// value, an epic that matches itself).
+fn shown_sections<'a>(items: &'a BTreeMap<String, Value>, segment: Segment, query: &Query, display: &Display, sessions: &BTreeMap<String, Value>, declared: &TaskGroups) -> Vec<Section<'a>> {
+    let matched = matching(items, segment, query);
+    let matched_set: HashSet<&str> = matched.iter().copied().collect();
+    sections(items, &display.group, &matched, segment, sessions, declared)
+        .into_iter()
+        .filter(|section| {
+            let own_epic = section.epic.is_some_and(|epic| matched_set.contains(epic));
+            !section.members.is_empty() || (section.optional && display.show_empty) || section.declared || own_epic
+        })
+        .collect()
+}
+
 /// The list as drawn: `rows` as one tree, or, grouped, a band per section with its tasks under it.
 /// A section holds the tasks that match the segment and the query themselves, so an epic that only
 /// shows for its children in the ungrouped tree has no place here. A task shows under its parent when
@@ -451,14 +471,8 @@ pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, c
         return rows(items, segment, query, collapsed).into_iter().map(Line::Task).collect();
     }
     let index = Index::new(items);
-    let matched: Vec<&str> = items.iter().filter(|(_, item)| segment.matches(text(item, "status")) && query.matches(item)).map(|(id, _)| id.as_str()).collect();
-    let matched_set: HashSet<&str> = matched.iter().copied().collect();
     let mut out = Vec::new();
-    for section in sections(items, &display.group, &matched, segment, sessions, declared) {
-        let own_epic = section.epic.is_some_and(|epic| matched_set.contains(epic));
-        if section.members.is_empty() && !(section.optional && display.show_empty) && !section.declared && !own_epic {
-            continue;
-        }
+    for section in shown_sections(items, segment, query, display, sessions, declared) {
         let folded = display.folded(&section.key);
         out.push(Line::Header(Header { key: section.key.clone(), label: section.label.clone(), count: section.members.len(), folded, seed: section.seed.clone() }));
         if folded {
@@ -539,6 +553,40 @@ pub fn cursor_step(lines: &[Line], collapsed: &HashSet<String>, from: Option<&st
 pub struct Column {
     pub status: &'static str,
     pub ids: Vec<String>,
+}
+
+/// One board column: a status's, or a section of the display's group.
+pub struct BoardColumn {
+    /// The section's key as the list's band has it (`status:done`, `tag:stage/review`); a drop names its source and target by it.
+    pub key: String,
+    pub label: String,
+    /// The status a status column stands for, which draws its icon.
+    pub status: Option<&'static str>,
+    pub ids: Vec<String>,
+    /// A value a machine declared for its tag namespace: it shows with no task.
+    pub declared: bool,
+    /// The tag a card dropped here gets (`stage/review`), for the empty column's drop hint.
+    pub tag: Option<String>,
+}
+
+/// The board's columns. With no group or the status group they are the status columns, as ever. Any
+/// other group gives the list's own sections (`shown_sections`) in the list's order, each card list
+/// most recently updated first; a task with two values is a card in both columns.
+pub fn board_columns(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, display: &Display, sessions: &BTreeMap<String, Value>, declared: &TaskGroups) -> Vec<BoardColumn> {
+    if matches!(display.group, Group::None | Group::Status) {
+        return columns(items, query)
+            .into_iter()
+            .map(|c| BoardColumn { key: section_key(c.status), label: super::status_label(c.status).to_owned(), status: Some(c.status), ids: c.ids, declared: false, tag: None })
+            .collect();
+    }
+    shown_sections(items, segment, query, display, sessions, declared)
+        .into_iter()
+        .map(|section| {
+            let mut ids: Vec<String> = section.members.iter().map(|id| (*id).to_owned()).collect();
+            ids.sort_by(|a, b| text(&items[b], "updated_at").cmp(text(&items[a], "updated_at")).then(a.cmp(b)));
+            BoardColumn { key: section.key, label: section.label, status: None, ids, declared: section.declared, tag: section.seed.tag }
+        })
+        .collect()
 }
 
 /// One column per status, every one present even when empty, each most
@@ -1024,5 +1072,63 @@ mod tests {
         assert!(other.is_empty(), "another namespace is not affected");
         let one = with(items(&[("t-1", "", "open")]), "t-1", json!({"tags": ["stage/done"]}));
         assert_eq!(shape(&grouped_declared(&one, &record)), ["[tag:stage/todo]", "[tag:stage/done]", "t-1/0"]);
+    }
+
+    fn board_of(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, group: Group, declared: &TaskGroups) -> Vec<BoardColumn> {
+        board_columns(items, segment, query, &Display { group, ..Display::default() }, &BTreeMap::new(), declared)
+    }
+
+    #[test]
+    fn the_board_without_a_group_or_by_status_keeps_its_four_status_columns() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "done")]);
+        for group in [Group::None, Group::Status] {
+            let columns = board_of(&items, Segment::Open, &Query::default(), group, &TaskGroups::new());
+            let shown: Vec<(&str, &str, usize)> = columns.iter().map(|c| (c.key.as_str(), c.label.as_str(), c.ids.len())).collect();
+            assert_eq!(
+                shown,
+                [("status:open", "Open", 1), ("status:in_progress", "In Progress", 0), ("status:done", "Done", 1), ("status:cancelled", "Cancelled", 0)],
+                "the segment does not filter status columns"
+            );
+            assert_eq!(columns[2].status, Some("done"));
+        }
+    }
+
+    #[test]
+    fn a_grouped_board_has_the_lists_sections_in_the_lists_order() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "open"), ("t-3", "", "open"), ("t-4", "", "done"), ("t-5", "", "open")]);
+        let items = with(items, "t-1", json!({"tags": ["stage/review"], "repo": "o/b"}));
+        let items = with(items, "t-2", json!({"tags": ["Stage/Doing", "stage/review"], "repo": "o/a"}));
+        let items = with(items, "t-3", json!({"tags": ["stage/zzz", "area/ui"]}));
+        let items = with(items, "t-4", json!({"tags": ["stage/review"]}));
+        let record = declared(&[("todo", Some("To do")), ("doing", None), ("review", Some("In review")), ("done", None)]);
+        let display = |group| Display { group, ..Display::default() };
+        for group in [tag_stage(), Group::Tag("area".into()), Group::Repo, Group::Machine, Group::Session, Group::Epic] {
+            let list: Vec<(String, String, usize)> = lines(&items, Segment::Open, &Query::default(), &HashSet::new(), &display(group.clone()), &BTreeMap::new(), &record)
+                .iter()
+                .filter_map(|l| if let Line::Header(h) = l { Some((h.key.clone(), h.label.clone(), h.count)) } else { None })
+                .collect();
+            let board: Vec<(String, String, usize)> =
+                board_of(&items, Segment::Open, &Query::default(), group.clone(), &record).iter().map(|c| (c.key.clone(), c.label.clone(), c.ids.len())).collect();
+            assert_eq!(board, list, "{group:?}: the board's columns are the list's sections");
+        }
+        let columns = board_of(&items, Segment::Open, &Query::default(), tag_stage(), &record);
+        let shown: Vec<(&str, &str)> = columns.iter().map(|c| (c.key.as_str(), c.label.as_str())).collect();
+        assert_eq!(
+            shown,
+            [("tag:stage/todo", "To do"), ("tag:stage/doing", "Doing"), ("tag:stage/review", "In review"), ("tag:stage/done", "Done"), ("tag:stage/zzz", "Zzz"), ("tag:stage/", "No stage")],
+            "declared order and labels, then other values, then No stage last"
+        );
+        let ids = |at: usize| columns[at].ids.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(
+            (ids(0), ids(1), ids(2), ids(3), ids(4), ids(5)),
+            (vec![], vec!["t-2"], vec!["t-2", "t-1"], vec![], vec!["t-3"], vec!["t-5"]),
+            "t-2 has two values: a card in both; the Open segment leaves t-4 out; newest update first"
+        );
+        assert!(columns[0].declared && columns[3].declared && !columns[4].declared, "declared lanes show with no card");
+        assert_eq!((columns[0].tag.as_deref(), columns[5].tag.as_deref()), (Some("stage/todo"), None), "a lane knows the tag a drop gives; No stage has none");
+        let all = board_of(&items, Segment::All, &Query::default(), tag_stage(), &record);
+        assert_eq!(all[2].ids.len(), 3, "the All segment brings the done task back");
+        let narrowed = board_of(&items, Segment::All, &parse("repo:o/a"), tag_stage(), &record);
+        assert_eq!(narrowed.iter().map(|c| c.ids.len()).collect::<Vec<_>>(), [0, 1, 1, 0], "the query filters first; declared lanes stay, the other columns go");
     }
 }
