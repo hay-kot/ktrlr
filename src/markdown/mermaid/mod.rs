@@ -17,6 +17,8 @@ use gpui::{App, EntityId, Global, Hsla, ParsedSvg, RenderImage, Rgba, Size, SvgS
 use serde_json::{Value, json};
 use smallvec::SmallVec;
 
+use crate::ui::button::hex_of;
+
 /// A render past this is cancelled: a hostile fence must not hold a background thread.
 const RENDER_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_RUNNING: usize = 2;
@@ -60,27 +62,20 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 }.into()
 }
 
-/// khroma, which Mermaid uses to derive colors, parses hex but not `hsla()` reliably.
-fn hex(color: Hsla) -> String {
-    let c = Rgba::from(color);
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
-}
-
 /// Mermaid's `themeVariables` from ktrlr's theme tokens (`chrome`, `foreground`, `border`,
 /// `muted`, `accent`, `danger`). Every color is `#rrggbb`. The font family stays merman's
 /// default because its text measurer models that stack, so boxes fit their labels.
 pub fn theme_variables(token: &impl Fn(&str) -> Hsla, dark: bool) -> Value {
     let (chrome, foreground, border, muted, accent, danger) = (token("chrome"), token("foreground"), token("border"), token("muted"), token("accent"), token("danger"));
-    let node_fill = hex(mix(chrome, foreground, 0.06));
-    let node_border = hex(mix(border, foreground, 0.25));
-    let text = hex(foreground);
-    let line = hex(muted);
-    let cluster_fill = hex(mix(chrome, foreground, 0.03));
-    let note_fill = hex(mix(chrome, accent, 0.15));
+    let node_fill = hex_of(mix(chrome, foreground, 0.06));
+    let node_border = hex_of(mix(border, foreground, 0.25));
+    let text = hex_of(foreground);
+    let line = hex_of(muted);
+    let cluster_fill = hex_of(mix(chrome, foreground, 0.03));
+    let note_fill = hex_of(mix(chrome, accent, 0.15));
     json!({
         "darkMode": dark,
-        "background": hex(chrome),
+        "background": hex_of(chrome),
         "fontSize": "14px",
         "primaryColor": node_fill, "mainBkg": node_fill, "actorBkg": node_fill, "labelBoxBkgColor": node_fill,
         "primaryBorderColor": node_border, "nodeBorder": node_border, "actorBorder": node_border,
@@ -88,12 +83,12 @@ pub fn theme_variables(token: &impl Fn(&str) -> Hsla, dark: bool) -> Value {
         "primaryTextColor": text, "textColor": text, "nodeTextColor": text, "actorTextColor": text,
         "labelTextColor": text, "signalTextColor": text,
         "lineColor": line, "signalColor": line, "arrowheadColor": line,
-        "secondaryColor": hex(mix(chrome, foreground, 0.10)),
+        "secondaryColor": hex_of(mix(chrome, foreground, 0.10)),
         "tertiaryColor": cluster_fill, "clusterBkg": cluster_fill,
-        "clusterBorder": hex(border),
-        "edgeLabelBackground": hex(chrome),
-        "noteBkgColor": note_fill, "noteBorderColor": hex(accent), "noteTextColor": text,
-        "errorBkgColor": hex(mix(chrome, danger, 0.2)), "errorTextColor": hex(danger),
+        "clusterBorder": hex_of(border),
+        "edgeLabelBackground": hex_of(chrome),
+        "noteBkgColor": note_fill, "noteBorderColor": hex_of(accent), "noteTextColor": text,
+        "errorBkgColor": hex_of(mix(chrome, danger, 0.2)), "errorTextColor": hex_of(danger),
     })
 }
 
