@@ -782,10 +782,17 @@ fn a_workspace_with_a_running_chat_waits_and_a_piece_that_cannot_move_keeps_the_
     let index = h.paths.config_home.join("plugins/personal/ktrlr-plugins.yaml");
     let text = std::fs::read_to_string(&index).unwrap();
     std::fs::write(&index, text).unwrap();
-    wait_for("the next reload to move the fixed workflow", || personal.join("workflows/bad.yaml").is_file());
-    let out = migration(&mut conn);
+    // The report lists a move while it is pending and once it is recorded, but not between the two: the pass moves the file before it
+    // records the move. So wait for both the file and the record (t-n5qx7ikz).
+    let mut out = Value::Null;
+    wait_for("the next reload to move the fixed workflow and record it", || {
+        if !personal.join("workflows/bad.yaml").is_file() {
+            return false;
+        }
+        out = migration(&mut conn);
+        moves(&out, "loose").contains(&triple("workflow", "bad", "personal:bad"))
+    });
     assert_eq!(out["done"], false, "the running chat still holds its workspace: {out}");
-    assert!(moves(&out, "loose").contains(&triple("workflow", "bad", "personal:bad")), "{out}");
 }
 
 #[test]
