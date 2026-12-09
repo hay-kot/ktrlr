@@ -246,6 +246,7 @@ fn main() {
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
+    log_panics();
 
     update::leave_install_folder();
     if update::apply_on_startup() {
@@ -370,4 +371,16 @@ pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channe
     };
     cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx))).expect("cannot open the Ktrlr window");
     cx.activate(true);
+}
+
+/// Logs a panic through tracing, with its thread and place, before the default hook prints it, so it reaches the log
+/// with a timestamp beside the lines that led to it.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let at = info.location().map(ToString::to_string).unwrap_or_default();
+        tracing::error!(thread = thread.name().unwrap_or("unnamed"), at, "panic: {}", ktrlr_proto::panic_message(info.payload()));
+        default(info);
+    }));
 }

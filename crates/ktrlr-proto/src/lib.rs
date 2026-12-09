@@ -26,6 +26,12 @@ pub const SESSION_WAIT_DEFAULT_S: f64 = 300.0;
 /// Seconds a `session.send` or `terminal.send` with `wait` waits when the call gives no timeout: herdr-core's default.
 pub const SEND_WAIT_DEFAULT_S: f64 = 180.0;
 
+/// The text of a panic's payload, for a panic hook that logs it: `panic!` with a literal gives a `&str`, with a format a
+/// `String`; anything else (`panic_any`) has no text.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("a panic with no message")
+}
+
 /// How long the daemon holds its reply to this call on purpose, because the call waits for something: `session.wait`, or a send with `wait`.
 /// A client reads with this much more patience, since the daemon writes nothing on the connection until the reply.
 pub fn held_reply(method: &str, params: &Value) -> Option<std::time::Duration> {
@@ -507,5 +513,19 @@ mod held_reply_tests {
         assert_eq!(held_reply("terminal.send", &json!({"wait": true, "timeout": 5})), Some(Duration::from_secs(5)));
         assert_eq!(held_reply("session.send", &json!({"text": "hi"})), None);
         assert_eq!(held_reply("session.list", &json!({})), None);
+    }
+}
+
+#[cfg(test)]
+mod panic_message_tests {
+    use super::panic_message;
+
+    #[test]
+    fn a_panic_payload_gives_its_text() {
+        let text = |f: fn()| panic_message(&*std::panic::catch_unwind(f).unwrap_err()).to_owned();
+        let (literal, formatted, other) = (text(|| panic!("plain")), text(|| panic!("formatted {}", 7)), text(|| std::panic::panic_any(7_u8)));
+        assert_eq!(literal, "plain");
+        assert_eq!(formatted, "formatted 7");
+        assert_eq!(other, "a panic with no message");
     }
 }

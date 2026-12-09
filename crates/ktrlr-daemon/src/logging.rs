@@ -33,5 +33,18 @@ pub fn init_logging(config: &Config) -> LogHandle {
     // The client that starts the daemon points stderr at daemon.log: colour codes would land in the file.
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
     let _ = tracing_subscriber::registry().with(filter).with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(ansi)).try_init();
+    log_panics();
     LogHandle { filter: handle }
+}
+
+/// Logs a panic through tracing, with its thread and place, before the default hook prints it: the default hook's
+/// line has no timestamp, and a panic on a thread the daemon does not watch is otherwise easy to miss in the log.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let at = info.location().map(ToString::to_string).unwrap_or_default();
+        tracing::error!(thread = thread.name().unwrap_or("unnamed"), at, "panic: {}", ktrlr_proto::panic_message(info.payload()));
+        default(info);
+    }));
 }
