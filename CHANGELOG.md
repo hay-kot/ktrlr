@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The daemon keeps each session's git status current with far less work: it runs the full git read only when a checkout changed, at most every 30 seconds while an agent edits it, checks stopped sessions once a minute, and gives up on a git command that hangs after 10 seconds so one stuck checkout no longer stops the others. A new clone or worktree gets its index refreshed once, so its first `git status` calls no longer take a quarter second each. On 22 sessions this went from about 1,650 git processes a minute to about 175.
+
 ## [0.1.206] - 2026-12-09
 
 ### Sessions
