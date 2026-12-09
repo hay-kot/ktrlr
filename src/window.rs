@@ -2274,7 +2274,7 @@ impl AppWindow {
         let workflow = crate::flow_view::normalize_workflow(workflow)?;
         if person && !confirmed {
             let name = self.workflows_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&workflow)).unwrap_or_else(|| workflow.clone());
-            let machine = workflow.split('/').next().unwrap_or(crate::daemon::LOCAL_MACHINE);
+            let machine = crate::address::machine_name(&workflow);
             let detail = format!("{name} is removed from {}. The items it delivered stay in their inboxes.", crate::new_session::machine_label(machine));
             self.ask("Delete workflow?", &detail, "Delete workflow", "workflow.delete", json!({ "workflow": workflow, "confirmed": true }), window, cx);
             return Ok(json!({ "asked": true }));
@@ -4401,7 +4401,8 @@ impl AppWindow {
             let seen: Vec<String> = visible.iter().filter(|a| self.notified.remove(*a)).cloned().collect();
             crate::desktop_notify::clear(&seen);
             for addr in visible.iter().filter(|a| self.unread_terminals.remove(*a)) {
-                let (machine, terminal) = addr.split_once('/').unwrap_or((crate::daemon::LOCAL_MACHINE, addr));
+                let (machine, terminal) = crate::address::split(addr);
+                let machine = machine.unwrap_or(crate::daemon::LOCAL_MACHINE);
                 read_notifications(json!({ "machine": machine, "terminal": terminal }));
             }
             self.model.mark_seen(&visible);
@@ -5257,7 +5258,7 @@ impl AppWindow {
         let space = self.model.space_of(pane).or_else(|| self.model.active_space());
         let source = json!({
             "terminal": address,
-            "machine": address.split_once('/').map(|(machine, _)| machine),
+            "machine": crate::address::machine(address),
             "cwd": self.cwds.get(address),
             "pane": tab.map(|_| pane),
             "tab": tab.or_else(|| self.model.active_tab()).map(|t| &t.id),
@@ -5265,7 +5266,7 @@ impl AppWindow {
         });
         let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))).collect();
         let native = click.native.clone();
-        let machine = address.split_once('/').map(|(machine, _)| machine.to_owned());
+        let machine = crate::address::machine(address).map(str::to_owned);
         let id = mods::new_overlay_id();
         let task_id = id.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -5521,7 +5522,7 @@ impl AppWindow {
             let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
         });
-        let machine = addr.split_once('/').map(|(m, _)| m);
+        let machine = crate::address::machine(addr);
         let top = self.live.get(&home).or(rec);
         let (session, task) = crate::agent_toast::session_and_task(top, machine);
         let text = |r: Option<&Value>, key: &str| r.and_then(|r| r.pointer(key)).and_then(Value::as_str).map(str::to_owned);
@@ -5551,7 +5552,7 @@ impl AppWindow {
         }
         let mut orphans = BTreeMap::<String, Vec<Adoption>>::new();
         for (addr, record) in &self.live {
-            let machine = addr.split_once('/').map(|(m, _)| m);
+            let machine = crate::address::machine(addr);
             let key = machine.unwrap_or("");
             if self.checking_adoptions.contains(key)
                 || !self.documents.get(key).is_some_and(|s| s.available)
@@ -5674,7 +5675,7 @@ impl AppWindow {
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
                 self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo, retry: false });
                 // Another machine's terminal (`vps/t7`): git runs there.
-                todo.entry((addr.split_once('/').map(|(m, _)| m.to_owned()), cwd)).or_insert_with(Vec::new).push(addr.clone());
+                todo.entry((crate::address::machine(addr).map(str::to_owned), cwd)).or_insert_with(Vec::new).push(addr.clone());
             } else if let Some(last) = last {
                 last.busy = busy;
             }
@@ -5910,7 +5911,7 @@ impl AppWindow {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
-        let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p)).filter(|a| a.split_once('/').map(|(m, _)| m) == on).and_then(|a| self.cwds.get(&a).cloned());
+        let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p)).filter(|a| crate::address::machine(a) == on).and_then(|a| self.cwds.get(&a).cloned());
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
@@ -6027,7 +6028,7 @@ impl AppWindow {
     fn split_machine(&self, target: &str) -> Result<Option<String>, String> {
         let space = self.model.space_of(target).map(|p| p.id.clone()).ok_or_else(|| format!("no pane {target:?}"))?;
         let target_addr = self.model.address_of(target);
-        Ok(target_addr.as_ref().and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space)))
+        Ok(target_addr.as_deref().and_then(crate::address::machine).map(str::to_owned).or_else(|| self.machine_of(&space)))
     }
 
     fn split_program(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, window: &Window) -> Result<Value, String> {
@@ -6262,7 +6263,7 @@ impl AppWindow {
         }
         let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no session to keep it in")?;
         let machine = self.machine_of(&space);
-        if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
+        if crate::address::machine(addr) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
         }
         self.require_document(machine.as_deref())?;
@@ -6285,7 +6286,7 @@ impl AppWindow {
 
     /// Parking changes labels/keep in the background; only a successful reply removes the pane.
     fn park_terminal(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        self.require_document(addr.split_once('/').map(|(m, _)| m))?;
+        self.require_document(crate::address::machine(addr))?;
         if self.changing_terminals.contains(addr) {
             return Err("This terminal already has a pane change in progress.".into());
         }
@@ -6294,7 +6295,7 @@ impl AppWindow {
     }
 
     fn start_terminal_change(&mut self, address: String, change: TerminalChange, window: &mut Window, cx: &mut Context<Self>) {
-        let machine = address.split_once('/').map(|(m, _)| m);
+        let machine = crate::address::machine(&address);
         let opted_out = self.live.get(&address).is_some_and(core_client::labels::opts_out_of_keep);
         let (keep, labels) = match &change {
             TerminalChange::Keep { space, tab, .. } => (
@@ -6658,7 +6659,7 @@ impl AppWindow {
             let machine = if name == "space.new" {
                 Self::arg(&args, "machine")
             } else if name == "terminal.park" {
-                Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m))
+                Self::arg(&args, "terminal").and_then(crate::address::machine)
             } else {
                 target.and_then(|s| s.machine.as_deref())
             };
@@ -7208,7 +7209,7 @@ impl AppWindow {
     fn start_session_from(&mut self, item: &crate::inbox_view::Item, window: &mut Window, cx: &mut Context<Self>) {
         self.close_new_session(window, cx);
         let prefill = crate::inbox_view::handoff::session_prefill(item);
-        let machine = item.id.split_once('/').map(|(machine, _)| machine.to_owned());
+        let machine = crate::address::machine(&item.id).map(str::to_owned);
         self.open_new_session(prefill.repo.clone(), machine, None, Some(prefill), window, cx);
     }
 
@@ -9592,7 +9593,7 @@ impl AppWindow {
     fn launcher_work(&self, window: &Window, cx: &App) -> (Option<String>, Option<String>) {
         let focused = self.focused_terminal(window, cx).map(|t| t.address.clone()).filter(|a| !self.launcher_popups.values().any(|p| &p.address == a));
         let machine = match focused.as_deref() {
-            Some(a) => a.split_once('/').map(|(m, _)| m.to_owned()),
+            Some(a) => crate::address::machine(a).map(str::to_owned),
             None => match self.scoped_machine() {
                 Some(scoped) => Some(scoped).filter(|m| m != "local"),
                 None => self.model.active_space().and_then(|s| s.machine.clone()),
@@ -11912,7 +11913,7 @@ fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, target: &
             let found = calls.lifecycle("workflow.get", json!({ "workflow": workflow })).map_err(|e| e.message)?;
             let file = found["path"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| format!("the daemon did not say where workflow {workflow} is"))?.to_owned();
             let (folder, name) = file.rsplit_once(['/', '\\']).unwrap_or(("", &file));
-            let machine = found["machine"].as_str().map(str::to_owned).unwrap_or_else(|| workflow.split_once('/').map(|(m, _)| m.to_owned()).unwrap_or_default());
+            let machine = found["machine"].as_str().map(str::to_owned).unwrap_or_else(|| crate::address::machine_name(workflow).to_owned());
             (EditTarget::Workflow(workflow.clone()), machine, name.to_owned(), folder.to_owned(), file)
         }
     };
@@ -12177,8 +12178,8 @@ fn sized_section(mut slot: Div, n: &Node, height: section_size::Height, flex_tot
 
 /// What a terminal runs now (core's `foreground`), else what it started with.
 fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<String, crate::mirror_sync::Slot>) -> bool {
-    match address.split_once('/') {
-        Some((machine, _)) => documents.get(machine).is_some_and(|slot| slot.legacy_child_lifetime),
+    match crate::address::machine(address) {
+        Some(machine) => documents.get(machine).is_some_and(|slot| slot.legacy_child_lifetime),
         None => core_client::compat::legacy_child_lifetime(&hello["version"]),
     }
 }
@@ -12353,8 +12354,7 @@ fn adopt_layouts(model: &mut Model, mut verified: Vec<Adoption>, mut folder: imp
 
 // Automatic adoption must produce the same document on every screen.
 fn adoption_id(model: &Model, prefix: &str, address: &str) -> String {
-    let machine = address.split_once('/').map(|(m, _)| m);
-    let terminal = crate::mirror::local(address, machine);
+    let (machine, terminal) = crate::address::split(address);
     let base = crate::mirror::qualify(&format!("adopt:{prefix}:{terminal}"), machine);
     let occupied = |id: &str| model.space(id).is_some() || model.tab(id).is_some() || model.tabs().any(|tab| tab.root.find(id).is_some());
     let mut id = base.clone();
@@ -12376,7 +12376,7 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
     if model.space(space).is_none() {
         let active = model.active.clone();
         model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
-        model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
+        model.space_mut(space).unwrap().machine = crate::address::machine(addr).map(str::to_owned);
         model.active = active.or_else(|| Some(space.to_owned()));
     } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
         let container = adoption_id(model, "s", addr);
@@ -12393,7 +12393,7 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
 /// unless the terminal opts out (`ktrlr.keep=0`).
 fn ready_to_adopt(call: impl Fn(&str, Value) -> anyhow::Result<Value>, addr: &str, space: &str, tab: Option<&str>) -> anyhow::Result<bool> {
     let record = call("terminal.get", json!({"terminal":addr}))?;
-    if !adoptable(&record, space, tab, addr.split_once('/').map(|(m, _)| m)) {
+    if !adoptable(&record, space, tab, crate::address::machine(addr)) {
         return Ok(false);
     }
     if record["keep"].as_bool() != Some(true) && !core_client::labels::opts_out_of_keep(&record) {

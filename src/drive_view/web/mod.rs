@@ -90,7 +90,7 @@ pub(crate) mod testing {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use gpui::{AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div};
+    use gpui::{AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, Styled as _, Window, div};
 
     use super::{Look, WebEvents, WebSurface};
     use crate::drive_view::data::Backend;

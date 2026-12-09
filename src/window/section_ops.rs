@@ -48,10 +48,6 @@ fn text_arg(a: &Value, key: &str) -> Option<String> {
 }
 
 /// The machine part of `<machine>/<id>`, for the words of a confirm.
-fn machine_of(id: &str) -> &str {
-    id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine)
-}
-
 /// Rows for the machine picker, or none while this computer is the only machine.
 fn machine_rows() -> Vec<SelectItem> {
     machine_choices(&crate::daemon::with_machines(|m| m.list()))
@@ -254,7 +250,7 @@ impl AppWindow {
         let force = a.get("force").and_then(Value::as_bool) == Some(true);
         if person && !confirmed {
             let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&inbox)).unwrap_or_else(|| inbox.clone());
-            let detail = format!("{name} is removed from {}, with its seen mark and tags. Its items stay in the store.", machine_label(machine_of(&inbox)));
+            let detail = format!("{name} is removed from {}, with its seen mark and tags. Its items stay in the store.", machine_label(crate::address::machine_name(&inbox)));
             self.ask("Delete inbox?", &detail, "Delete inbox", "inbox.delete", json!({ "inbox": inbox, "confirmed": true }), window, cx);
             return Ok(json!({ "asked": true }));
         }
@@ -288,7 +284,7 @@ impl AppWindow {
     /// `inbox_folder.new`: a `parent` makes it inside that folder, on the parent's machine.
     pub(super) fn folder_new(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let parent = text_arg(a, "parent").map(|p| normalize_folder(&p)).transpose()?;
-        let machine = text_arg(a, "machine").or_else(|| parent.as_deref().map(|p| machine_of(p).to_owned()));
+        let machine = text_arg(a, "machine").or_else(|| parent.as_deref().map(|p| crate::address::machine_name(p).to_owned()));
         let args = move |name: &str, machine: Option<String>| {
             let mut args = with_machine(json!({ "name": name }), machine);
             if let Some(parent) = &parent {
@@ -354,7 +350,7 @@ impl AppWindow {
                 (0, f) => format!("Its {f} folders stay and move {up}."),
                 (i, f) => format!("Its {} and {} stay and move {up}.", count(i, "inbox", "inboxes"), count(f, "folder", "folders")),
             };
-            let detail = format!("{name} is removed from {}. {stays}", machine_label(machine_of(&folder)));
+            let detail = format!("{name} is removed from {}. {stays}", machine_label(crate::address::machine_name(&folder)));
             self.ask("Delete folder?", &detail, "Delete folder", "inbox_folder.delete", json!({ "folder": folder, "confirmed": true }), window, cx);
             return Ok(json!({ "asked": true }));
         }
