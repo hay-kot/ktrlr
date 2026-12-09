@@ -48,7 +48,7 @@ fn this_machine(machine: &str) -> Result<(), RpcError> {
     Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"))
 }
 
-fn invalid(message: impl Into<String>) -> RpcError {
+pub(crate) fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, format!("{}; nothing changed", message.into()))
 }
 

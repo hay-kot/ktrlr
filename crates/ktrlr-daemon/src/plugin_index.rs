@@ -12,6 +12,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::paths::expand_home;
+use crate::plugin_installs::invalid;
 use crate::plugins::{home, reload, row_of, with_registry, write_switch};
 use crate::{Inner, Router, config, lock};
 
@@ -21,10 +22,6 @@ static EDITING: Mutex<()> = Mutex::new(());
 pub fn plugin_index_handlers(router: &mut Router) {
     router.bind_free::<PluginAdd>(|inner, _, input| add(inner, &input));
     router.bind_free::<PluginNew>(|inner, _, input| new_plugin(inner, &input));
-}
-
-fn invalid(message: String) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, format!("{message}; nothing changed"))
 }
 
 fn this_machine(machine: &str) -> Result<(), RpcError> {
@@ -40,7 +37,7 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
 
 /// The person's own collection: the first of `plugins.collections`, when its index reads.
 pub(crate) fn own_collection(registry: &Registry) -> Result<PathBuf, RpcError> {
-    let first = registry.collections.first().ok_or_else(|| invalid("this machine lists no plugin collection".into()))?;
+    let first = registry.collections.first().ok_or_else(|| invalid("this machine lists no plugin collection"))?;
     if !first.path.join(INDEX_FILE).is_file() {
         return Err(invalid(format!("the collection {} has no {INDEX_FILE}", first.path.display())));
     }
