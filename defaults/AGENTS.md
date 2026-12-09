@@ -1902,7 +1902,12 @@ opencode run through ACP, the Agent Client Protocol (`gemini --acp`,
 that asks shows the agent's own allow and reject, the modes, models, effort
 levels and `/` commands are the ones the agent names, its plan shows as a
 checklist, and an agent that cannot reload a conversation starts a new one
-with a note that the earlier turns are in its terminal. `agent_wiring.<agent>.mcp`
+with a note that the earlier turns are in its terminal. The conversation id is
+the one the agent names: the terminal resumes it (`gemini --resume <id>`,
+`copilot --resume <id>`, `opencode --session <id>`), and the conversation view
+resumes it with `session/load`, whose replay replaces the items shown before.
+`session.read` of a stopped ACP conversation shows what this daemon saw and is
+not `complete`, since only the agent's process replays its earlier turns. `agent_wiring.<agent>.mcp`
 in `daemon.json` gives an ACP agent ktrl's MCP server in the conversation view
 only: their CLIs take no server from flags. Only one of the two runs at
 a time.

@@ -966,6 +966,11 @@ impl Shared {
             let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(&conversation_key(session, data["terminal"].as_str()))) else { return false };
             match kind.as_str() {
                 "conversation.item" => conversation.put(data["item"].take()),
+                // The agent's own record replaced the conversation (a resume): the event carries every item.
+                _ if data["items"].is_array() => {
+                    *conversation = Conversation::from_reply(data);
+                    self.conversation_heads += 1;
+                }
                 _ => {
                     if conversation.set_view(data) {
                         self.conversation_heads += 1;
@@ -2221,6 +2226,23 @@ mod tests {
         shared.apply_event(changed(2, "idle"));
         assert_eq!(shared.conversation_heads, 0, "the same status");
         shared.apply_event(changed(3, "working"));
+        assert_eq!(shared.conversation_heads, 1);
+    }
+
+    #[test]
+    fn a_changed_event_with_items_replaces_the_held_ones() {
+        let mut shared = Shared::new();
+        let items = json!([{ "id": "local-1", "kind": "user", "text": "hi" }, { "id": "acp-1-1", "kind": "assistant", "text": "old" }]);
+        shared.conversations.insert(("s-1".into(), None), Conversation::from_reply(json!({ "session": "s-1", "agent": "gemini", "status": "idle", "items": items })));
+        shared.apply_event(Event {
+            seq: 1,
+            machine: "local".into(),
+            kind: "conversation.changed".into(),
+            data: json!({ "machine": "local", "session": "local/s-1", "agent": "gemini", "status": "starting", "items": [] }),
+        });
+        let held = &shared.conversations[&("s-1".to_owned(), None)];
+        assert!(held.items.is_empty(), "a resume's replay replaces what the app held: {:?}", held.items);
+        assert_eq!(held.view["status"], "starting");
         assert_eq!(shared.conversation_heads, 1);
     }
 

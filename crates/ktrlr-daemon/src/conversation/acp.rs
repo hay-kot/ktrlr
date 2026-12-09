@@ -129,14 +129,22 @@ impl AgentAdapter for Program {
         true
     }
 
-    /// The agent picks the session id in its `session/new` answer.
+    /// The agent picks the session id in its `session/new` answer, and a session holds no other: ktrlr gives an ACP
+    /// agent no id up front and finds none on disk. So the id it holds is the agent's own, and its terminal and its
+    /// `session/load` resume it. An agent that lost it answers `session/load` with an error, and the fold opens a new
+    /// conversation.
     fn names_own_thread(&self) -> bool {
-        true
+        false
     }
 
     /// An ACP agent keeps no transcript ktrlr reads; `session/load` replays it through the process.
     fn store(&self, _inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
         None
+    }
+
+    /// Only the agent's process replays the earlier turns, so a read without it has none to give.
+    fn reads_history(&self) -> bool {
+        false
     }
 
     fn read_history(&self, _inner: &Arc<Inner>, _slot: &Slot) -> Result<Transcript, String> {
@@ -211,6 +219,8 @@ pub(crate) struct Fold {
     turn: u64,
     pieces: u64,
     open: Option<(ItemKind, String)>,
+    /// The plan item of the turn it belongs to.
+    plan: Option<(u64, String)>,
     /// The permission requests the agent waits on, by tool: an interrupt answers them `cancelled`.
     asking: HashMap<String, Value>,
     wanted: Wanted,
@@ -234,6 +244,7 @@ impl Fold {
             turn: 0,
             pieces: 0,
             open: None,
+            plan: None,
             asking: HashMap::new(),
             wanted: Wanted::default(),
             options: Options::default(),
@@ -355,6 +366,8 @@ impl Fold {
                 let can_load = result["agentCapabilities"]["loadSession"] == true;
                 match self.resume.clone() {
                     Some(session) if can_load => {
+                        // The replay is the whole conversation, so it replaces what an earlier process left.
+                        items.restart();
                         self.loading = true;
                         self.turn += 1;
                         let load = self.request("session/load", json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": self.mcp_servers }), Pending::Load);
@@ -498,7 +511,14 @@ impl Fold {
     /// The turn's plan as one Todo item in claude's TodoWrite shape, which the app draws as a checklist. Each update
     /// sends the whole plan, so it replaces the item's list.
     fn plan(&mut self, items: &mut Transcript, entries: &Value) -> String {
-        let id = format!("acp-plan-{}", self.turn);
+        let id = match &self.plan {
+            Some((turn, id)) if *turn == self.turn => id.clone(),
+            _ => {
+                let id = self.fresh_id(items);
+                self.plan = Some((self.turn, id.clone()));
+                id
+            }
+        };
         let todos: Vec<Value> = entries.as_array().into_iter().flatten().map(|e| json!({ "content": e["content"], "status": e["status"] })).collect();
         let item = items.entry(&id, || Item { tool: Some(ToolCall { name: PLAN_TOOL.into(), input: json!({}), ..ToolCall::default() }), ..adapter::item(id.clone(), ItemKind::Tool) });
         if let Some(tool) = item.tool.as_mut() {
@@ -508,14 +528,25 @@ impl Fold {
         id
     }
 
+    /// The next item id no item of `items` has: a conversation keeps the items of the agent's earlier processes, whose
+    /// numbers this fold starts over.
+    fn fresh_id(&mut self, items: &Transcript) -> String {
+        loop {
+            self.pieces += 1;
+            let id = format!("acp-{}-{}", self.turn, self.pieces);
+            if items.get(&id).is_none() {
+                return id;
+            }
+        }
+    }
+
     /// A chunk joins the open item of its kind, or starts the next one.
     fn grow(&mut self, items: &mut Transcript, kind: ItemKind, content: &Value) -> Vec<String> {
         let Some(text) = content["text"].as_str().filter(|_| content["type"] == "text") else { return Vec::new() };
         let id = match &self.open {
             Some((open, id)) if *open == kind => id.clone(),
             _ => {
-                self.pieces += 1;
-                let id = format!("acp-{}-{}", self.turn, self.pieces);
+                let id = self.fresh_id(items);
                 self.open = Some((kind, id.clone()));
                 id
             }

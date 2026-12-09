@@ -10335,7 +10335,14 @@ prompt=""
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.lines"
   case "$line" in
-    *'"method":"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}' ;;
+    *'"method":"initialize"'*)
+      if [ -e "$0.load" ]; then load=true; else load=false; fi
+      send "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":$load}}}" ;;
+    *'"method":"session/load"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      update '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"make a file"}}'
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"made it earlier"}}'
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
     *'"method":"session/new"'*)
       send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO","description":"Runs every tool"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]}]}}'
       update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compress","description":"Compress the context"}]}' ;;
@@ -10536,4 +10543,46 @@ fn switching_a_tab_that_runs_another_agent_than_the_session_shows_that_agent_and
 
     let refused = conn.call("conversation.switch", json!({"session": id, "terminal": "aider", "view": "conversation"})).unwrap_err();
     assert!(refused.to_string().contains("terminal aider of session") && refused.to_string().contains("runs aider, which has no conversation view"), "{refused}");
+}
+
+#[test]
+fn an_acp_conversation_resumes_in_its_terminal_and_through_session_load_after_a_switch_and_a_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    conversation_views_on(&mut conn);
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gemini = bin.join("gemini");
+    std::fs::write(&gemini, STUB_ACP).unwrap();
+    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(bin.join("gemini.load"), "").unwrap();
+    let lines = || std::fs::read_to_string(bin.join("gemini.lines")).unwrap_or_default();
+    let id = create_id(&mut conn, json!({"name": "acpload", "path": h.folder("acpload"), "agent": gemini.to_string_lossy()}));
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    let terminal = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent" && t.state != "ended").last().unwrap();
+    assert!(terminal.argv.join(" ").contains("--resume acp-s1"), "the terminal resumes the agent's conversation: {:?}", terminal.argv);
+
+    let before = lines().lines().filter(|l| l.contains(r#""method":"session/load""#)).count();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let back = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().is_some_and(|i| i.iter().any(|i| i["text"] == "made it earlier")));
+    assert!(back["items"].as_array().unwrap().iter().all(|i| i["streaming"] != true), "the replay is settled: {back}");
+    let users = back["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "user").count();
+    assert_eq!(users, 1, "the replay replaces the items of the earlier process, it does not add to them: {back}");
+    let loads: Vec<String> = lines().lines().filter(|l| l.contains(r#""method":"session/load""#)).map(str::to_owned).collect();
+    assert_eq!(loads.len(), before + 1, "{loads:?}");
+    assert!(loads.last().unwrap().contains(r#""sessionId":"acp-s1""#), "{loads:?}");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let read = conn.call("session.read", json!({"session": id})).unwrap();
+    assert!(read["text"].as_str().unwrap().contains("made it earlier"), "what this daemon saw stays readable: {read}");
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the agent to load its conversation again", || lines().lines().filter(|l| l.contains(r#""method":"session/load""#)).count() == before + 2);
 }

@@ -62,9 +62,16 @@ pub(crate) struct Transcript {
     pub(crate) items: Vec<Item>,
     index: HashMap<String, usize>,
     pub(crate) images: images::Images,
+    /// `restart` emptied it since the runtime last looked: clients must drop the items they hold.
+    restarted: bool,
 }
 
 impl Transcript {
+    /// Empties the conversation for the agent's own record of it, which replaces what this daemon held.
+    pub(crate) fn restart(&mut self) {
+        *self = Transcript { restarted: true, ..Transcript::default() };
+    }
+
     /// The item with `id`, made by `new` and appended when there is none.
     pub(crate) fn entry(&mut self, id: &str, new: impl FnOnce() -> Item) -> &mut Item {
         let at = match self.index.get(id) {
@@ -838,6 +845,13 @@ fn publish_changed(state: &mut State, key: &ConvKey) {
     publish(state, &session, "session.updated");
 }
 
+/// The whole conversation with its items, after the agent's record replaced them: a client replaces what it holds.
+fn publish_restarted(state: &mut State, key: &ConvKey) {
+    let Ok(session) = state.sessions.get(&key.session) else { return };
+    let view = view_of(state, key, &as_slot(&session, key), agent_word(state, key), true);
+    state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
+}
+
 fn publish_item(state: &mut State, key: &ConvKey, item: &Item) {
     let mut data = json!({ "session": key.session, "machine": sessions::LOCAL_MACHINE, "item": item });
     if let Some(name) = &key.terminal {
@@ -880,6 +894,9 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
 /// Reads the earlier turns into the conversation, once, through the agent's adapter and without starting the
 /// session's agent. A conversation whose process brought them back when the view loaded it holds them already.
 fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
+    if !agent.adapter().reads_history() {
+        return;
+    }
     let session = &slot.session;
     if inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| c.history_read || (agent.adapter().history_from_process() && c.loaded)) {
         return;
@@ -1821,6 +1838,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let Some(driver) = conversation.driver.as_mut() else { return };
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
+    let restarted = std::mem::take(&mut conversation.transcript.restarted);
     if let Some(agent) = conversation.agent {
         for id in &changed {
             if let Some(item) = conversation.transcript.get_mut(id) {
@@ -1906,8 +1924,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     }
     conversation.unsent.extend(held);
     let flush = !conversation.unsent.is_empty() && !std::mem::replace(&mut conversation.flush_due, true);
-    for item in &due {
-        publish_item(&mut state, key, item);
+    if restarted {
+        publish_restarted(&mut state, key);
+    } else {
+        for item in &due {
+            publish_item(&mut state, key, item);
+        }
     }
     if status_moved {
         publish_changed(&mut state, key);

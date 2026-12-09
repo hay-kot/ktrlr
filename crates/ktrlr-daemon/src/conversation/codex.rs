@@ -364,7 +364,7 @@ impl Fold {
                 self.news.effort = result["reasoningEffort"].as_str().map(str::to_owned);
                 // codex's history is the record: it replaces what this daemon held, whose messages carry local ids.
                 if resumed {
-                    *items = Transcript::default();
+                    items.restart();
                 }
                 // A codex that ignores `excludeTurns` answers the whole history here, as before paging.
                 let whole = result["thread"]["turns"].as_array().is_some_and(|t| !t.is_empty());

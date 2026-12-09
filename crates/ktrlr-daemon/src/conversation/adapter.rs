@@ -109,6 +109,12 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
 
+    /// Whether `read_history` can read the earlier turns without the agent's process. Without it the view has them
+    /// only once the process replays them, and a read says it is not complete.
+    fn reads_history(&self) -> bool {
+        true
+    }
+
     /// The earlier turns of `slot`'s conversation, read without starting the session's agent. Empty while the
     /// session holds no conversation the agent has kept.
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String>;
