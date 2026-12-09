@@ -209,6 +209,7 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
             continue;
         }
         state.live.terminals.remove(&id);
+        tracing::info!(session = %id, "session stopped: its last terminal ended");
         publish(&mut state, &current, "session.updated");
     }
 }
@@ -258,8 +259,19 @@ fn watch_git_status(inner: &Arc<Inner>) {
     }
 }
 
+/// The stored sessions for a poller's pass. A store that cannot be read is not an empty one: the pass is skipped.
+fn sessions_for_pass(inner: &Inner, pass: &str) -> Option<Vec<Session>> {
+    match inner.state().sessions.list() {
+        Ok(listed) => Some(listed),
+        Err(e) => {
+            tracing::warn!(pass, error = %e, "cannot read the sessions; skipping this pass");
+            None
+        }
+    }
+}
+
 pub(crate) fn refresh_git_status(inner: &Arc<Inner>) {
-    let listed = inner.state().sessions.list().unwrap_or_default();
+    let Some(listed) = sessions_for_pass(inner, "git status") else { return };
     let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
     let read: Vec<(Session, Option<(git::GitStatus, String)>)> = tracked
@@ -330,7 +342,7 @@ fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(For
 /// one lookup per host; Gitea's are one call each. A session whose lookup failed (or whose host is paused for its rate limit)
 /// keeps the pull request it showed.
 fn refresh_pr_status(inner: &Arc<Inner>) {
-    let listed = inner.state().sessions.list().unwrap_or_default();
+    let Some(listed) = sessions_for_pass(inner, "pull request status") else { return };
     let forges = lock(&inner.config).forges.clone();
     let tracked: Vec<(Session, String)> = listed
         .into_iter()
@@ -601,6 +613,7 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
     if let Err(e) = state.sessions.save(&next) {
         tracing::error!(session = %next.id, error = %e, "cannot save a session");
     }
+    tracing::info!(session = %next.id, kind = next.kind.as_str(), from = session.state.as_str(), to = to.as_str(), "session state changed");
     state.live.terminals.remove(&next.id);
     if !to.holds_name() {
         pins::forget_session(&mut state, LOCAL_MACHINE, &next.id);
@@ -895,6 +908,7 @@ fn end(inner: &Arc<Inner>, caller: Option<&Caller>, delay_s: u32) -> Result<Sess
         return Err(wrong_state(&session));
     }
     let id = session.id.clone();
+    tracing::info!(session = %id, delay_s, "session.end stops the session after the delay");
     let inner = Arc::downgrade(inner);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(u64::from(delay_s)));
@@ -1084,6 +1098,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     pins::forget_session(&mut state, LOCAL_MACHINE, &session.id);
     crate::reviews::forget_session(&mut state, &session.id);
     state.hub.publish(Topic::Sessions, "session.deleted", serde_json::json!({ "id": session.id }));
+    tracing::info!(session = %session.id, removed_folder = removed, "session deleted");
     Ok(SessionDeleteOut { id: session.id, removed })
 }
 

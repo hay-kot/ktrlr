@@ -80,6 +80,16 @@ pub(crate) fn in_step<T, E>(run: &RunHandle, title: &str, work: impl FnOnce(&Ste
 }
 
 /// How a create gets its checkout, which is also how a retry finds it again.
+impl Checkout {
+    fn kind(&self) -> &'static str {
+        match self {
+            Checkout::Adopt => "adopt",
+            Checkout::Clone { .. } => "clone",
+            Checkout::Worktree { .. } => "worktree",
+        }
+    }
+}
+
 enum Checkout {
     /// A folder the person gave: nothing to check out.
     Adopt,
@@ -268,13 +278,26 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         Ok(handle) => handle,
         Err(e) => {
             let mut state = inner.state();
-            let _ = state.sessions.delete(&id);
-            if let Some(old) = &replaced {
-                let _ = state.sessions.save(old);
+            if let Err(gone) = state.sessions.delete(&id) {
+                tracing::warn!(session = %id, error = %gone, "cannot take back the record of a session whose create did not start");
+            }
+            if let Some(old) = &replaced
+                && let Err(back) = state.sessions.save(old)
+            {
+                tracing::warn!(session = %id, recycled = %old.id, error = %back, "cannot put back the recycled session a create took");
             }
             return Err(e);
         }
     };
+    tracing::info!(
+        session = %id,
+        name = %session.name,
+        agent = agent.as_deref().map(agent_sessions::agent_name).as_deref(),
+        checkout = checkout.kind(),
+        recycled = replaced.as_ref().map(|old| old.id.as_str()),
+        batch = batch_id,
+        "session create started"
+    );
     let created = publish(&mut inner.state(), &session, "session.created");
     let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout, retrying: false, prompt: spec.prompt, rules };
     Ok(Accepted { created, pipeline, handle })
@@ -510,6 +533,11 @@ impl Create {
     /// Does the create and ends the run. The session is active or failed before the run ends.
     fn run(self, handle: RunHandle) -> Result<(), RpcError> {
         let outcome = self.execute(&handle).map_err(|e| if handle.is_cancelled() { cancelled() } else { e });
+        match &outcome {
+            Ok(()) => tracing::info!(session = %self.session_id, "session created"),
+            Err(_) if handle.is_cancelled() => tracing::info!(session = %self.session_id, "session create cancelled"),
+            Err(e) => tracing::warn!(session = %self.session_id, kind = e.kind().as_str(), "session create failed: {}", e.message),
+        }
         if outcome.is_err() {
             fail_session(&self.inner, &self.session_id);
         }
