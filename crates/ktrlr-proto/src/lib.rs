@@ -211,6 +211,9 @@ impl RpcError {
 /// The start of `client` in the hello of a hub's link to another machine. A daemon answers such a link in its own ids, which only the hub can name.
 pub const HUB_CLIENT: &str = "ktrl hub ";
 
+/// The start of `client` in the hello of the ktrlr app, followed by its version. The daemon finds the apps it serves by it.
+pub const APP_CLIENT: &str = "ktrlr ";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HelloParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]

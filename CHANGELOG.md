@@ -14,6 +14,12 @@
 
 - A gemini, copilot or opencode conversation now resumes: back in the terminal with the agent's own resume flag, and back in the conversation view or after a restart through the agent's replay, which replaces the earlier items instead of adding to them. A codex resume no longer leaves the earlier items beside its replay in the app.
 
+### Machines
+
+#### Features
+
+- [CLI only] `ktrl debug stats` shows how much memory, CPU, threads and open files a machine's daemon, the apps connected to it and its herdr-core used over the last hour, sampled every 10 seconds. `--machine` asks another machine and `--minutes` sets how far back it goes. On macOS it also shows the footprint, the memory number Activity Monitor shows.
+
 ## [0.1.199] - 2026-12-09
 
 ### Drive

@@ -183,6 +183,7 @@ impl Catalog {
                 info::<core::machines::MachineRename>(),
                 info::<core::machines::MachineWhich>(),
                 info::<core::paths::DaemonPaths>(),
+                info::<core::debug::DebugStats>(),
                 info::<core::ports::PortForward>(),
                 info::<core::ports::PortList>(),
                 info::<core::ports::PortClose>(),

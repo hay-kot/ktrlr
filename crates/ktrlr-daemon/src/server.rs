@@ -10,7 +10,7 @@ use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcE
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
-use crate::platform::{Listener, READ_POLL, Stream};
+use crate::platform::{Listener, READ_POLL, Stream, peer_pid};
 use crate::{Caller, Daemon, Inner, lock};
 
 const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status", "daemon.stop"];
@@ -20,6 +20,16 @@ const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status",
 pub(crate) struct Connections {
     next_id: u64,
     streams: HashMap<u64, Stream>,
+    /// The process of each connection whose hello named a ktrlr app, for `debug.stats`.
+    apps: HashMap<u64, u32>,
+}
+
+/// The processes of the ktrlr apps connected now.
+pub(crate) fn app_pids(inner: &Inner) -> Vec<u32> {
+    let mut pids: Vec<u32> = lock(&inner.connections).apps.values().copied().collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
 }
 
 impl Daemon {
@@ -95,11 +105,13 @@ fn serve_connection(inner: &Arc<Inner>, stream: Stream) {
     // registers after the walk sees the flag here.
     if inner.stopping.load(Ordering::SeqCst) {
         let _ = stream.shutdown(Shutdown::Both);
-    } else if let Err(e) = stream.set_write_timeout(Some(inner.options.write_timeout)).and_then(|()| talk(inner, &stream)) {
+    } else if let Err(e) = stream.set_write_timeout(Some(inner.options.write_timeout)).and_then(|()| talk(inner, id, &stream)) {
         tracing::debug!(error = %e, "connection ended");
     }
     let _ = stream.shutdown(Shutdown::Both);
-    lock(&inner.connections).streams.remove(&id);
+    let mut connections = lock(&inner.connections);
+    connections.streams.remove(&id);
+    connections.apps.remove(&id);
 }
 
 enum Outcome {
@@ -138,7 +150,7 @@ impl Read for ConnReader {
     }
 }
 
-fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
+fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream) -> io::Result<()> {
     let mut reader = BufReader::new(ConnReader::new(inner, stream)?);
     let mut out = stream.try_clone()?;
     let mut caller: Option<Caller> = None;
@@ -174,6 +186,11 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
                 greeted = true;
                 from_hub = hello.client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::HUB_CLIENT));
                 client = hello.client.clone();
+                if client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::APP_CLIENT))
+                    && let Some(pid) = peer_pid(stream)
+                {
+                    lock(&inner.connections).apps.insert(connection, pid);
+                }
                 caller = hello.caller.map(|raw| {
                     let mut caller = Caller::from_hello(&inner.machines.machine_id, raw);
                     caller.verified = caller.foreign_machine.is_none() && hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &caller.id, token));

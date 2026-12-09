@@ -140,6 +140,7 @@ const READS: &[&str] = &[
     "inbox_item.pr",
     "action.list",
     "daemon.paths",
+    "debug.stats",
     // A report is best effort and repeats, so a failed call needs no retry key.
     "input.active",
 ];
@@ -178,6 +179,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "rules.resolve"
         | "machine.which"
         | "daemon.paths"
+        | "debug.stats"
         | "agent.detect"
         | "agent.set"
         | "agent.wire"

@@ -1610,7 +1610,7 @@ pub fn read_again(seen: &mut u64, now: u64, failed: bool) -> bool {
 }
 
 fn client_name() -> String {
-    format!("ktrlr {}", env!("CARGO_PKG_VERSION"))
+    format!("{}{}", ktrlr_proto::APP_CLIENT, env!("CARGO_PKG_VERSION"))
 }
 
 /// The `ktrl` that ships beside this executable: in the app bundle, the

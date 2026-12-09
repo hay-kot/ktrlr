@@ -558,6 +558,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "plugin.migration",
     // Its group `id` names a section (`data`), not a record; `reply` sets the machine.
     "daemon.paths",
+    // A process's `pid` is a process on the machine that answered, not a record; `reply` sets the machine.
+    "debug.stats",
     "ask.create",
     "ask.wait",
     "ask.answer",
@@ -715,6 +717,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         "rules.resolve"
             | "machine.which"
             | "daemon.paths"
+            | "debug.stats"
             | "agent.detect"
             | "agent.set"
             | "agent.wire"

@@ -1099,6 +1099,31 @@ fn two_machines_daemon_paths() {
     assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
 }
 
+#[test]
+fn two_machines_debug_stats() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let daemon_pid = |answer: &Value| -> Option<u64> { answer["processes"].as_array()?.iter().find(|p| p["role"] == "daemon")?["pid"].as_u64() };
+    let here = machines.local.json(&["debug", "stats"]);
+    let there = machines.local.json(&["debug", "stats", "--machine", REMOTE]);
+    assert_eq!(here["machine"], "local", "{here}");
+    assert_eq!(there["machine"], REMOTE, "the hub names the machine that answered: {there}");
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        let (here_pid, there_pid) = (daemon_pid(&here), daemon_pid(&there));
+        assert!(here_pid.is_some() && there_pid.is_some(), "each daemon samples itself from its start: {here} {there}");
+        assert_ne!(here_pid, there_pid, "each machine answers with its own daemon");
+        assert_eq!(there_pid, daemon_pid(&machines.remote.json(&["debug", "stats"])), "the remote's answer is the one its own daemon gives");
+    }
+
+    let nowhere = machines.local.run(&["debug", "stats", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let too_long = machines.local.run(&["debug", "stats", "--minutes", "61"]);
+    assert_eq!(too_long.status.code(), Some(2), "{}", String::from_utf8_lossy(&too_long.stderr));
+}
+
 fn is_git(found: &str) -> bool {
     std::path::Path::new(found).file_stem().is_some_and(|stem| stem == "git")
 }

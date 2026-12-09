@@ -38,3 +38,8 @@ pub(super) fn alive(pid: u32) -> bool {
     unsafe { CloseHandle(handle) };
     running
 }
+
+/// The process at the other end of a connection. `uds_windows` gives no peer credentials, so `debug.stats` lists no app on Windows.
+pub(crate) fn peer_pid(_stream: &Stream) -> Option<u32> {
+    None
+}

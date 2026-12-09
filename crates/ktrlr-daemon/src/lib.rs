@@ -21,6 +21,7 @@ mod config_file;
 mod contain;
 mod conversation;
 mod daemon_paths;
+mod debug_stats;
 mod default_migrate;
 mod diff;
 mod drive;
@@ -60,6 +61,7 @@ mod plugin_updates;
 mod plugins;
 mod powershell;
 mod private_data;
+mod proc_stats;
 mod repeats;
 mod repo_changes;
 mod repo_folders;
@@ -126,6 +128,7 @@ pub fn all_handlers(router: &mut Router) {
     memories::memory_handlers(router);
     user::user_handlers(router);
     daemon_paths::daemon_paths_handlers(router);
+    debug_stats::handlers(router);
     inbox::inbox_handlers(router);
     actions::action_handlers(router);
     run_handlers(router);
@@ -344,6 +347,7 @@ struct Inner {
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
     socket: Mutex<Option<PathBuf>>,
     connections: Mutex<server::Connections>,
+    debug_stats: debug_stats::Stats,
     /// Dropping it stops the watch and, with it, the reload thread.
     /// Set once the daemon exists, so every change the watch reports (also one made while the watch starts) runs the full change path.
     config_watcher: Mutex<Option<config::Watch>>,
@@ -429,6 +433,7 @@ impl Daemon {
             stop_wake: Default::default(),
             socket: Mutex::new(None),
             connections: Mutex::default(),
+            debug_stats: debug_stats::Stats::default(),
             config_watcher: Mutex::new(None),
             forwards: Default::default(),
             conversation_groups: Default::default(),
@@ -459,6 +464,7 @@ impl Daemon {
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
+        debug_stats::start(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
         plugins::start(&inner);
         plugin_updates::start(&inner);

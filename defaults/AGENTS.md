@@ -4661,6 +4661,13 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   missing one stays in the list with `exists: false`. The Drive row's `watch`
   is `live` once a change under the root is seen (within about a second), and
   `starting` before that.
+- `ktrl debug stats --machine box` shows how much memory (`rss`, and on
+  macOS `footprint`, the Activity Monitor number), CPU (`cpu_percent` of
+  one core), threads and open files that machine's daemon, the ktrlr apps
+  connected to it and its herdr-core server and holders used, sampled every
+  10 s for the last hour (`--minutes`, default 10). herdr-core is sampled
+  from the first call on. Read it before you guess at a slow or heavy
+  process.
 - A port on the machine (a dev server) reaches this computer with
   `ktrl port forward box 3000`: this daemon runs `ssh -N -L` to the
   machine's ssh target and answers the `url` here (the same port number

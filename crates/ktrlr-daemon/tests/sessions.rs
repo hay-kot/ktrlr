@@ -6301,6 +6301,24 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
 }
 
 #[test]
+fn debug_stats_asks_core_for_its_processes_only_once_called() {
+    let status = r#"{"pid":4242,"holders":[{"pid":4343}]}"#;
+    let hc = Arc::new(FakeHc { calls: Mutex::new(Vec::new()), answer: Mutex::new((0, status.into(), String::new())) });
+    let h = Harness::start_with_hc(hc.clone());
+    let mut conn = h.conn();
+    assert!(hc.calls.lock().unwrap().is_empty(), "a daemon nobody profiles runs no hc of its own");
+
+    let stats = conn.call("debug.stats", json!({})).unwrap();
+    assert_eq!(stats["machine"], "local", "{stats}");
+    assert_eq!(*hc.calls.lock().unwrap(), [vec!["server".to_owned(), "status".to_owned()]], "the first call finds the core's processes");
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        let daemon = stats["processes"].as_array().unwrap().iter().find(|p| p["role"] == "daemon").expect("the daemon samples itself");
+        assert_eq!(daemon["pid"].as_u64(), Some(u64::from(std::process::id())), "{stats}");
+    }
+    assert_eq!(kind(&conn.call("debug.stats", json!({"minutes": 0})).unwrap_err()), "invalid");
+}
+
+#[test]
 fn terminal_hc_runs_hc_with_the_terminal_after_the_command_and_answers_its_code_and_output() {
     let hc = Arc::new(FakeHc { calls: Mutex::new(Vec::new()), answer: Mutex::new((0, "screen\n".into(), "note\n".into())) });
     let h = Harness::start_with_hc(hc.clone());

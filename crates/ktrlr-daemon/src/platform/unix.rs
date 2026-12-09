@@ -19,6 +19,37 @@ pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
+/// The process at the other end of a connection, for `debug.stats` to find the apps.
+#[cfg(target_os = "macos")]
+pub(crate) fn peer_pid(stream: &Stream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: LOCAL_PEERPID writes one pid_t into a buffer of `len` bytes.
+    let ok = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, std::ptr::addr_of_mut!(pid).cast(), &mut len) } == 0;
+    ok.then(|| u32::try_from(pid).ok()).flatten().filter(|pid| *pid > 0)
+}
+
+/// The process at the other end of a connection, for `debug.stats` to find the apps.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn peer_pid(stream: &Stream) -> Option<u32> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: ucred is plain data.
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: SO_PEERCRED writes one ucred into a buffer of `len` bytes.
+        let ok = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, std::ptr::addr_of_mut!(cred).cast(), &mut len) } == 0;
+        return ok.then(|| u32::try_from(cred.pid).ok()).flatten().filter(|pid| *pid > 0);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = stream;
+        None
+    }
+}
+
 /// A process that exited and is not yet reaped by its parent still answers signal 0, so it counts as gone.
 pub(super) fn alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };

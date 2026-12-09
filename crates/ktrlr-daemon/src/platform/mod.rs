@@ -21,9 +21,9 @@ use unix as os;
 #[cfg(windows)]
 use windows as os;
 
-pub(crate) use os::READ_POLL;
 /// The daemon's socket and its connections.
 pub use os::{Listener, Stream};
+pub(crate) use os::{READ_POLL, peer_pid};
 
 /// Runs the daemon until `daemon.stop`: takes `daemon.lock`, refuses when
 /// another daemon answers on the socket, replaces a stale socket file, binds

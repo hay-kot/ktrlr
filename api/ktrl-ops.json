@@ -8139,6 +8139,179 @@
     },
     {
       "effect": "read",
+      "guidance": "Answers for one machine: the hub forwards a call with another machine to that machine's daemon. The daemon samples itself and each ktrlr app connected to it every every_s seconds and keeps the last hour; its herdr-core (server and holders) joins from the first debug.stats or debug.profile call on. The answer is the last `minutes` of it, oldest sample first. rss and footprint are bytes; footprint (resident plus compressed) is macOS only. cpu_percent is per core since the sample before. On an OS other than macOS and Linux the list is empty.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine to ask. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "minutes": {
+            "default": 10,
+            "description": "How many minutes of samples to return, up to 60. Default: 10.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "title": "DebugStatsIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "debug.stats",
+      "output_schema": {
+        "$defs": {
+          "ProcessRole": {
+            "description": "What a process is to ktrlr.",
+            "oneOf": [
+              {
+                "const": "daemon",
+                "description": "The daemon that answered.",
+                "type": "string"
+              },
+              {
+                "const": "app",
+                "description": "A ktrlr app connected to that daemon.",
+                "type": "string"
+              },
+              {
+                "const": "core_server",
+                "description": "The herdr-core server the daemon uses.",
+                "type": "string"
+              },
+              {
+                "const": "core_holder",
+                "description": "A herdr-core holder: it keeps the terminals' programs alive.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProcessSample": {
+            "description": "One look at a process.",
+            "properties": {
+              "at_ms": {
+                "description": "Unix time in milliseconds.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "cpu_percent": {
+                "default": null,
+                "description": "CPU used since the sample before, in percent of one core (200 is two cores busy). None for the first sample of a process.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "fds": {
+                "default": null,
+                "description": "Open file descriptors, sockets and pipes included.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "footprint": {
+                "default": null,
+                "description": "Physical footprint in bytes: resident plus compressed memory, the number Activity Monitor shows. macOS only.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rss": {
+                "description": "Resident memory in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "threads": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "at_ms",
+              "rss"
+            ],
+            "type": "object"
+          },
+          "ProcessStats": {
+            "properties": {
+              "name": {
+                "description": "The process's name, as the OS reports it.",
+                "type": "string"
+              },
+              "pid": {
+                "description": "The process id on the machine that answered.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "role": {
+                "$ref": "#/$defs/ProcessRole"
+              },
+              "samples": {
+                "description": "Oldest first; the last one is the newest.",
+                "items": {
+                  "$ref": "#/$defs/ProcessSample"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "role",
+              "pid",
+              "name",
+              "samples"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "every_s": {
+            "description": "Seconds between samples.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machine": {
+            "description": "The machine that answered.",
+            "type": "string"
+          },
+          "processes": {
+            "description": "Every process the daemon watches now, and those that ended within the history asked for.",
+            "items": {
+              "$ref": "#/$defs/ProcessStats"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "every_s",
+          "processes"
+        ],
+        "title": "DebugStatsOut",
+        "type": "object"
+      },
+      "summary": "Show memory, CPU, thread and file counts over time for a machine's daemon, app and herdr-core",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
       "guidance": "Lists the refs of the session's checkout, on its machine, for diff.changes' against.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
