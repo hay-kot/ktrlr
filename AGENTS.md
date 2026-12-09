@@ -13,6 +13,7 @@ These are Hayden's standing rules. `.hive/design-docs/hayden-preferences.md` kee
 - Every feature is multi-machine from the start: sessions, tasks, chats, inboxes, workspaces, Drive and tracked repos ("Where code goes").
 - Daemon config reloads live: every key, always, with a test ("Code").
 - Nothing talks to herdr's servers or sends herdr anything: no updater, telemetry or feedback endpoints of theirs. The one allowed contact is the download of the pinned herdr-core from releases.herdr.dev (`src/core_bin.rs`).
+- Every op is open to agents: never refuse a call because an agent session made it (Hayden, 8643cf67 and bde5e4cd removed such gates). An op may record who made a call, as `memory.approve` does. Unenforced: no test can tell a refusal from a real check.
 - Features are hackable: pages, views and sidebar sections come from registered kinds and features, so a feature or a mod adds one without editing menus.
 
 ## Delivery
