@@ -502,6 +502,7 @@ fn run(inner: &Arc<Inner>) {
 
 /// Runs the migration at start, and from then on lets plugin reloads run what is left of it.
 pub(crate) fn arm(inner: &Arc<Inner>) {
+    repair_repeated_copies(inner);
     if let Some(out) = done(inner) {
         remember(inner, &out);
         return;
@@ -511,6 +512,77 @@ pub(crate) fn arm(inner: &Arc<Inner>) {
     }
     inner.plugins.migration.armed.store(true, Ordering::SeqCst);
     run(inner);
+}
+
+/// v0.1.183 copied a root MCP server or skill package again on every reload while a running chat held the run open, as
+/// `<name>-root`, `<name>-root-2` and so on. This removes each later copy whose definition is the same as the first copy, and
+/// keeps only the first move of each piece in the progress or done record. A copy that differs stays: someone edited it. The
+/// record stays as it is until the target's files are clean, so a target that has not loaded yet is repaired on a later start.
+fn repair_repeated_copies(inner: &Inner) {
+    for key in [PROGRESS_KEY, DONE_KEY] {
+        let Some(mut out) = meta(inner, key).and_then(|text| serde_json::from_str::<MigrationOut>(&text).ok()) else { continue };
+        let mut first: BTreeMap<(String, String), String> = BTreeMap::new();
+        let mut repeats = Vec::new();
+        for (at, piece) in out.loose.iter().enumerate() {
+            match first.get(&(piece.kind.clone(), piece.from.clone())) {
+                Some(kept) => repeats.push((at, kept.clone())),
+                None => {
+                    first.insert((piece.kind.clone(), piece.from.clone()), piece.to.clone());
+                }
+            }
+        }
+        if repeats.is_empty() {
+            continue;
+        }
+        let Some(folder) = with_registry(inner, |registry| registry.plugin(&out.target).map(|plugin| plugin.folder.clone())) else { continue };
+        let prefix = format!("{}:", out.target);
+        let mut extra: BTreeMap<(PathBuf, &str), Vec<(String, String)>> = BTreeMap::new();
+        for (at, kept) in &repeats {
+            let piece = &out.loose[*at];
+            let file = match piece.kind.as_str() {
+                "mcp" => (folder.join(PLUGIN_MANIFEST), "mcps"),
+                "skill-package" => (folder.join(SKILL_LIBRARY), "packages"),
+                _ => continue,
+            };
+            if let (Some(copy), Some(kept)) = (piece.to.strip_prefix(&prefix), kept.strip_prefix(&prefix)) {
+                extra.entry(file).or_default().push((copy.to_owned(), kept.to_owned()));
+            }
+        }
+        for ((file, map_key), copies) in extra {
+            if let Err(e) = remove_same_copies(&file, map_key, &copies) {
+                tracing::warn!(error = %e, "cannot remove repeated copies from the drop-default migration; the next start tries again");
+                return;
+            }
+        }
+        let repeated: BTreeSet<usize> = repeats.iter().map(|(at, _)| *at).collect();
+        out.loose = out.loose.into_iter().enumerate().filter(|(at, _)| !repeated.contains(at)).map(|(_, piece)| piece).collect();
+        if let Err(e) = set_meta(inner, key, Some(&serde_json::to_string(&out).expect("the answer renders"))) {
+            tracing::warn!(error = %e.message, "cannot save the repaired drop-default record");
+        }
+    }
+}
+
+/// Removes each `(copy, kept)` copy from mapping `key` of a YAML file when its definition equals `kept`'s. Writes only on a change.
+fn remove_same_copies(file: &Path, key: &str, copies: &[(String, String)]) -> Result<(), String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let mut document: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let Some(map) = document.get_mut(key).and_then(serde_yaml::Value::as_mapping_mut) else { return Ok(()) };
+    let mut removed = false;
+    for (copy, kept) in copies {
+        let same = map.get(copy.as_str()).is_some_and(|definition| map.get(kept.as_str()) == Some(definition));
+        if same {
+            map.remove(copy.as_str());
+            removed = true;
+        }
+    }
+    if removed {
+        std::fs::write(file, serde_yaml::to_string(&document).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
+    Ok(())
 }
 
 /// A plugin reload ran: what is left runs on its own thread. The reload's caller may hold a lock the migration takes (a workspace
@@ -1015,5 +1087,39 @@ mod tests {
         let out = done(inner).expect("the run finishes once the chat ends");
         assert!(out.loose.iter().any(|m| m.kind == "workspace" && m.from == "ktrlr"), "{out:?}");
         assert_eq!(read().0, first.0, "finishing adds no package");
+    }
+
+    /// What v0.1.183 left on a machine whose run a chat held open: the same package and server copied under `-root-N` names.
+    #[test]
+    fn a_start_removes_the_same_repeated_copies_and_keeps_the_first_move_of_each_piece() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(home.path());
+        let inner = &daemon.inner;
+        let folder = with_registry(inner, |registry| registry.plugin(PERSONAL).map(|p| p.folder.clone())).expect("the first-run personal plugin");
+        let tools = "{include: [tool-*]}";
+        std::fs::write(folder.join(SKILL_LIBRARY), format!("version: 1\npackages:\n  mine: {{include: [x]}}\n  tools: {tools}\n  tools-root: {tools}\n  tools-root-2: {tools}\n  tools-root-3: {{include: [edited]}}\n")).unwrap();
+        std::fs::write(folder.join(PLUGIN_MANIFEST), "schema: 1\nmcps:\n  tool: {command: npx}\n  tool-root: {command: npx}\n").unwrap();
+        let moved = |kind: &str, from: &str, to: &str| MigrationMove { kind: kind.into(), from: from.into(), to: format!("{PERSONAL}:{to}") };
+        let mut out = empty_out(PERSONAL.to_owned());
+        out.loose = vec![
+            moved("skill-package", "tools", "tools"),
+            moved("mcp", "tool", "tool"),
+            moved("layout", "board", "board"),
+            moved("skill-package", "tools", "tools-root"),
+            moved("mcp", "tool", "tool-root"),
+            moved("skill-package", "tools", "tools-root-2"),
+            moved("skill-package", "tools", "tools-root-3"),
+        ];
+        set_meta(inner, PROGRESS_KEY, Some(&serde_json::to_string(&out).unwrap())).unwrap();
+
+        repair_repeated_copies(inner);
+
+        assert_eq!(yaml_keys(&folder.join(SKILL_LIBRARY), "packages").unwrap(), ["mine", "tools", "tools-root-3"], "an edited copy stays");
+        assert_eq!(yaml_keys(&folder.join(PLUGIN_MANIFEST), "mcps").unwrap(), ["tool"]);
+        let kept = progress(inner).unwrap().loose;
+        assert_eq!(kept, [moved("skill-package", "tools", "tools"), moved("mcp", "tool", "tool"), moved("layout", "board", "board")]);
+        let files = (std::fs::read_to_string(folder.join(SKILL_LIBRARY)).unwrap(), std::fs::read_to_string(folder.join(PLUGIN_MANIFEST)).unwrap());
+        repair_repeated_copies(inner);
+        assert_eq!((std::fs::read_to_string(folder.join(SKILL_LIBRARY)).unwrap(), std::fs::read_to_string(folder.join(PLUGIN_MANIFEST)).unwrap()), files, "a second start changes nothing");
     }
 }

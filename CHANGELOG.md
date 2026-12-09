@@ -7,6 +7,7 @@
 #### Fixes
 
 - While a running chat holds a workspace in the old workspace root, the plugin migration no longer adds the root's skill packages and MCP servers to your plugin again on every reload as `<name>-root`, `<name>-root-2` and so on. It copies each one once, and a root MCP server now also moves into a plugin that has no `plugin.yaml` yet.
+- On start, the daemon removes the extra `<name>-root-N` copies of a skill package or MCP server that v0.1.183 added that way, when they match the first copy. A copy you edited stays. `ktrl plugin migration` then lists each piece once.
 
 ## [0.1.183] - 2026-12-09
 
