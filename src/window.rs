@@ -4,6 +4,7 @@
 //! terminal is a mod. Commands (commands.rs) are the one way to change
 //! anything: keys, mods, menus and agents all run them.
 
+use crate::ui::side_width::SidebarFold;
 use crate::ui::tokens;
 use core_client::Core;
 mod corners;
@@ -2446,6 +2447,11 @@ impl AppWindow {
         if self.drive_page.is_none() && self.shown_chrome().visible_blocks().iter().any(|n| is_drive(n)) {
             self.ensure_drive_page(window, cx);
         }
+        // A view made after this frame's `sync` would otherwise show the wrong toggle until the next one.
+        self.sync_drive_tree_toggles(cx);
+        if self.publish_page_sidebar(cx) {
+            self.refresh_snapshot_mods(cx);
+        }
     }
 
     fn ensure_drive_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::drive_view::DriveView> {
@@ -4276,6 +4282,7 @@ impl AppWindow {
                 self.apply_look(window, cx);
             }
         }
+        self.sync_drive_tree_toggles(cx);
         let changed = self.publish_layout_options() | mods::publish_layout(&self.chrome) | self.publish_page_sidebar(cx);
         if changed {
             self.refresh_snapshot_mods(cx);
@@ -4772,6 +4779,31 @@ impl AppWindow {
         }
         let shows_drive = shown.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW));
         self.drive_page.as_ref().filter(|_| shows_drive).map(|(view, _)| view.clone())
+    }
+
+    /// The sidebar `layout.toggle|show|hide` with id `sidebar` folds when it is not a layout node: the focused pane's
+    /// own sidebar first, else (when the layout has no `sidebar` node) the Drive page's tree.
+    fn own_sidebar(&self) -> Option<SidebarFold> {
+        let shows_tabs = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })));
+        let focused = self.model.focused_pane().filter(|_| shows_tabs).and_then(|pane| {
+            let drive = self.drive_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
+            let flow = self.flow_views.get(&pane).map(SidebarFold::of);
+            let diff = self.diff_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
+            let conversation = self.conversation_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
+            drive.or(flow).or(diff).or(conversation)
+        });
+        focused.or_else(|| self.page_sidebar_view().as_ref().map(SidebarFold::of))
+    }
+
+    /// Only the view `page_sidebar_view` returns has its tree folded by the page bar; every other Drive view draws its own toggle.
+    fn sync_drive_tree_toggles(&self, cx: &mut App) {
+        let page_bar_view = self.page_sidebar_view();
+        for view in self.drive_views.values().chain(&self.drive_page).map(|(view, _)| view) {
+            let folds = page_bar_view.as_ref() == Some(view);
+            if view.read(cx).page_bar_folds_tree() != folds {
+                view.update(cx, |v, cx| v.set_page_bar_folds_tree(folds, cx));
+            }
+        }
     }
 
     fn publish_page_sidebar(&self, cx: &App) -> bool {
@@ -8625,14 +8657,14 @@ impl AppWindow {
                 }
                 Err(e) => return self.fail(format!("layout: {e}")),
             },
-            "layout.toggle" | "layout.show" | "layout.hide" if Self::arg(a, "id") == Some(PAGE_SIDEBAR) && self.page_sidebar_view().is_some() => {
+            "layout.toggle" | "layout.show" | "layout.hide" if Self::arg(a, "id") == Some(PAGE_SIDEBAR) && self.own_sidebar().is_some() => {
                 let to = match name {
                     "layout.toggle" => None,
                     "layout.show" => Some(false),
                     _ => Some(true),
                 };
-                if let Some(view) = self.page_sidebar_view() {
-                    view.update(cx, |v, cx| v.fold_tree(to, cx));
+                if let Some(fold) = self.own_sidebar() {
+                    fold.apply(to, cx);
                 }
             }
             "layout.toggle" | "layout.show" | "layout.hide" => {
@@ -15271,6 +15303,179 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let moved = cx.update(|window, cx| !page.is_focused(window) && window.focused(cx).is_some());
         assert!(moved, "a page that leaves the screen hands the keyboard on instead of keeping it");
+    }
+
+    fn sidebar_layout(with_sidebar: bool, main: serde_json::Value) -> serde_json::Value {
+        let sidebar = serde_json::json!({ "id": "sidebar", "type": "block", "content": { "view": "tasks" } });
+        let children = if with_sidebar { vec![sidebar, main] } else { vec![main] };
+        serde_json::json!({ "id": "root", "type": "row", "children": children })
+    }
+
+    fn sidebar_command(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<super::AppWindow>, name: &str) {
+        view.update_in(cx, |this, window, cx| this.run(name, serde_json::json!({ "id": "sidebar" }), window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn tree_hidden(cx: &mut gpui::VisualTestContext, drive: &gpui::Entity<crate::drive_view::DriveView>) -> bool {
+        drive.read_with(cx, |v, _| v.tree_hidden())
+    }
+
+    #[test]
+    fn on_the_drive_page_without_a_layout_sidebar_the_page_bar_folds_the_tree_and_the_view_draws_no_toggle() {
+        in_own_process("drive_page_sidebar_alone");
+    }
+
+    #[gpui::test]
+    fn drive_page_sidebar_alone(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("drive_page_sidebar_alone") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let main = json!({ "id": "main", "type": "block", "content": { "view": crate::drive_view::VIEW } });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", sidebar_layout(false, main));
+        view.update_in(cx, |this, window, cx| this.sync(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let drive = view.read_with(cx, |this, _| this.drive_page.as_ref().expect("the page shows Drive").0.clone());
+        assert!(drive.read_with(cx, |v, _| v.page_bar_folds_tree()), "the page bar controls this tree");
+        assert!(cx.debug_bounds("drive-tree-toggle").is_none(), "so the view draws no toggle");
+        for (name, hidden) in [("layout.toggle", true), ("layout.toggle", false), ("layout.hide", true), ("layout.hide", true), ("layout.show", false)] {
+            sidebar_command(cx, &view, name);
+            assert_eq!(tree_hidden(cx, &drive), hidden, "{name}");
+            assert!(cx.debug_bounds("drive-tree-toggle").is_none(), "folded or not, the page bar is the one control");
+        }
+    }
+
+    #[test]
+    fn on_a_page_with_a_layout_sidebar_drive_draws_its_own_tree_toggle_and_the_page_bar_folds_the_layout_sidebar() {
+        in_own_process("drive_page_sidebar_beside_layout_sidebar");
+    }
+
+    #[gpui::test]
+    fn drive_page_sidebar_beside_layout_sidebar(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("drive_page_sidebar_beside_layout_sidebar") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let main = json!({ "id": "main", "type": "block", "content": { "view": crate::drive_view::VIEW } });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", sidebar_layout(true, main));
+        view.update_in(cx, |this, window, cx| this.sync(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let drive = view.read_with(cx, |this, _| this.drive_page.as_ref().expect("the page shows Drive").0.clone());
+        assert!(!drive.read_with(cx, |v, _| v.page_bar_folds_tree()), "the page bar folds the layout sidebar here");
+        assert!(cx.debug_bounds("drive-tree-toggle").is_some(), "the view draws its own toggle");
+
+        sidebar_command(cx, &view, "layout.toggle");
+        assert!(!tree_hidden(cx, &drive), "the page bar's button leaves the tree alone");
+        view.read_with(cx, |this, _| assert!(this.shown_chrome().find("sidebar").unwrap().hidden, "it folds the layout sidebar"));
+
+        let toggle = cx.debug_bounds("drive-tree-toggle").expect("the toggle stays when the layout sidebar folds");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(tree_hidden(cx, &drive), "the toggle folds the tree");
+        let folded = cx.debug_bounds("drive-tree-toggle").expect("a folded tree keeps the control that shows it");
+        cx.simulate_click(folded.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!tree_hidden(cx, &drive), "and the toggle shows it again");
+    }
+
+    #[test]
+    fn a_focused_pane_with_its_own_sidebar_takes_the_sidebar_commands_and_any_other_focus_leaves_them_to_the_layout() {
+        in_own_process("pane_sidebars_take_the_sidebar_commands");
+    }
+
+    #[gpui::test]
+    fn pane_sidebars_take_the_sidebar_commands(cx: &mut gpui::TestAppContext) {
+        use crate::ui::side_width::OwnSidebar;
+        use serde_json::json;
+        if !running_alone("pane_sidebars_take_the_sidebar_commands") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true, "tasks": true, "inbox": true }"#).unwrap();
+        let main = json!({ "id": "rest", "type": "block", "content": { "tab": "active" } });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", sidebar_layout(true, main));
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let panes = view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            let mut open = |name: &str, kind: &str, props: serde_json::Value| this.new_view_tab(Some("s-1".into()), name, kind, props, false).map(|added| added["pane"].as_str().unwrap().to_owned());
+            let panes = (
+                open("Drive", crate::drive_view::VIEW, json!({ "project": "local/drive/a/app" })).unwrap(),
+                open("Tasks", crate::tasks_view::VIEW, json!({})).unwrap(),
+                open("Flow", crate::flow_view::VIEW, json!({ "workflow": "w" })),
+                open("Diff", crate::diff_view::VIEW, json!({})),
+            );
+            this.sync(window, cx);
+            panes
+        });
+        let (drive_pane, tasks_pane) = (panes.0.clone(), panes.1.clone());
+        let drive = view.read_with(cx, |this, _| this.drive_views[&drive_pane].0.clone());
+        let focus = |cx: &mut gpui::VisualTestContext, pane: &str| {
+            view.update_in(cx, |this, window, cx| {
+                this.focus.clone().focus(window, cx);
+                assert!(this.model.focus_pane(pane));
+                this.focused_pane = Some(pane.to_owned());
+                this.synced_model_pane = this.model.focused_pane();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let layout_sidebar_hidden = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |this, _| this.shown_chrome().find("sidebar").unwrap().hidden);
+
+        focus(cx, &drive_pane);
+        assert!(!drive.read_with(cx, |v, _| v.page_bar_folds_tree()), "a pane's tree has its own toggle");
+        let dbg = view.read_with(cx, |t, _| {
+            format!(
+                "active={:?} focused={:?} pane={drive_pane} tab={:?} search={}",
+                t.model.active_tab().map(|t| t.id.clone()),
+                t.model.focused_pane(),
+                t.model.tab_of(&drive_pane).map(|t| t.id.clone()),
+                t.focused_pane.is_some()
+            )
+        });
+        assert!(cx.debug_bounds("drive-tree-toggle").is_some(), "a Drive pane draws its tree toggle");
+        for (name, hidden) in [("layout.toggle", true), ("layout.toggle", false), ("layout.hide", true), ("layout.show", false)] {
+            sidebar_command(cx, &view, name);
+            assert_eq!(tree_hidden(cx, &drive), hidden, "{name} with Drive focused folds Drive's tree");
+            assert!(!layout_sidebar_hidden(cx), "and leaves the layout sidebar");
+        }
+        sidebar_command(cx, &view, "layout.hide");
+        let folded = cx.debug_bounds("drive-tree-toggle").expect("a folded tree keeps its control");
+        cx.simulate_click(folded.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!tree_hidden(cx, &drive), "the in-view toggle shows a tree folded by the menu");
+
+        focus(cx, &tasks_pane);
+        sidebar_command(cx, &view, "layout.toggle");
+        assert!(layout_sidebar_hidden(cx), "with another view focused the command folds the layout sidebar");
+        assert!(!tree_hidden(cx, &drive));
+        sidebar_command(cx, &view, "layout.toggle");
+        assert!(!layout_sidebar_hidden(cx));
+
+        if let Ok(flow_pane) = &panes.2 {
+            let flow = view.read_with(cx, |this, _| this.flow_views[flow_pane].clone());
+            focus(cx, flow_pane);
+            let before = flow.read_with(cx, |v, _| v.sidebar_hidden());
+            sidebar_command(cx, &view, "layout.toggle");
+            assert_eq!(flow.read_with(cx, |v, _| v.sidebar_hidden()), !before, "a focused workflow folds its descriptions panel");
+            assert!(!layout_sidebar_hidden(cx));
+        }
+        if let Some(diff_pane) = panes.3.as_ref().ok().or_else(|| panic!("diff: {:?}", panes.3)) {
+            let diff = view.read_with(cx, |this, _| this.diff_views[diff_pane].0.clone());
+            focus(cx, diff_pane);
+            let before = diff.read_with(cx, |v, _| v.sidebar_hidden());
+            sidebar_command(cx, &view, "layout.toggle");
+            assert_eq!(diff.read_with(cx, |v, _| v.sidebar_hidden()), !before, "a focused diff folds its file rail");
+            assert!(!layout_sidebar_hidden(cx));
+        }
     }
 
     #[test]

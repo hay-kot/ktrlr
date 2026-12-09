@@ -176,6 +176,8 @@ pub struct DriveView {
     /// The reader's text column, which sizes the diagram cards.
     column_width: mermaid::card::ColumnWidth,
     tree: SideWidth,
+    /// Whether the page bar's sidebar button folds this view's tree; otherwise the view draws its own toggle.
+    page_bar_folds_tree: bool,
     /// The project's Memories page, shown in the reader's place while it is open.
     memories: memories::Memories,
     /// The tree's Recent and Files sections, folded to their headers.
@@ -286,6 +288,17 @@ struct WebSlot {
     _focus: Subscription,
 }
 
+impl crate::ui::side_width::OwnSidebar for DriveView {
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
+        self.fold_tree(hidden, cx);
+    }
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool {
+        self.tree.hidden()
+    }
+}
+
 impl DriveView {
     /// `props` is the pane's: `project` and `path` to open, both optional, or `machine` and `file` for a file outside Drive.
     pub fn new(backend: Arc<dyn Backend>, props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -365,6 +378,7 @@ impl DriveView {
             marking: picture::Marking::default(),
             column_width: mermaid::card::ColumnWidth::default(),
             tree: SideWidth::load(TREE),
+            page_bar_folds_tree: false,
             memories: memories::Memories::new(),
             recent_folded: false,
             files_folded: false,
@@ -1884,14 +1898,41 @@ impl DriveView {
         .into_any_element()
     }
 
+    pub fn page_bar_folds_tree(&self) -> bool {
+        self.page_bar_folds_tree
+    }
+
+    /// Set by the window: true only for the Drive page view that the page bar's sidebar button controls.
+    /// Returns whether the flag changed.
+    pub fn set_page_bar_folds_tree(&mut self, folds: bool, cx: &mut Context<Self>) -> bool {
+        if self.page_bar_folds_tree == folds {
+            return false;
+        }
+        self.page_bar_folds_tree = folds;
+        cx.notify();
+        true
+    }
+
+    /// The view's own tree toggle, drawn in the top bar when the page bar's button does not reach this tree.
+    /// A linked file has no tree, so it gets no toggle.
+    fn tree_toggle(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        (!self.page_bar_folds_tree && self.file.is_none()).then(|| {
+            ui::icon_button("drive-tree-toggle", Icon::Sidebar, false).debug_selector(|| "drive-tree-toggle".into()).tooltip(|_, cx| cx.new(|_| ui::Tip("Show or hide files".into())).into()).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.tree.toggle();
+                    cx.notify();
+                }),
+            )
+        })
+    }
+
     pub fn tree_hidden(&self) -> bool {
         self.tree.hidden()
     }
 
     /// Folds or shows the tree (`None` flips it): the page bar's sidebar button reaches it through `layout.toggle`.
     pub fn fold_tree(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
-        if hidden.is_none_or(|h| h != self.tree.hidden()) {
-            self.tree.toggle();
+        if self.tree.fold(hidden) {
             cx.notify();
         }
     }
@@ -1915,7 +1956,7 @@ impl DriveView {
     /// The view's one top row and the reader under it.
     fn render_reader(&self, cx: &mut Context<Self>) -> (Div, AnyElement) {
         if self.memories.open && self.file.is_none() {
-            return (self.memories_top_bar(cx), self.render_memories(cx));
+            return (self.memories_top_bar(self.tree_toggle(cx), cx), self.render_memories(cx));
         }
         let doc = match &self.document {
             Some(Load::Ready(doc)) => doc,
@@ -1927,7 +1968,7 @@ impl DriveView {
                     Some(Load::Loading | Load::Failed(_)) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
-                return (top_bar(None, None, None, None), body);
+                return (top_bar(self.tree_toggle(cx), None, None, None, None), body);
             }
         };
         let target = Target::Document(doc.path.clone());
@@ -2008,14 +2049,14 @@ impl DriveView {
         let pick = selects.then(|| self.render_pick(cx)).flatten();
         let composer = commentable.then(|| self.render_floating_composer(cx)).flatten();
         let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick).children(composer)).children(column);
-        (top_bar(Some(doc), shown.as_deref(), controls, more), reading.into_any_element())
+        (top_bar(self.tree_toggle(cx), Some(doc), shown.as_deref(), controls, more), reading.into_any_element())
     }
 }
 
 /// The reader's header row, right of the tree's edge: the document's name, folder and age, and
 /// at the end the comment controls and its More actions button while a document is open. It stays put.
 /// `shown` replaces the document's project path: a linked file shows its machine and absolute path.
-fn top_bar(doc: Option<&Document>, shown: Option<&str>, comments: Option<AnyElement>, more: Option<Stateful<Div>>) -> Div {
+fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<&str>, comments: Option<AnyElement>, more: Option<Stateful<Div>>) -> Div {
     let path = shown.unwrap_or_else(|| doc.map_or("", |d| d.path.as_str()));
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
@@ -2031,6 +2072,7 @@ fn top_bar(doc: Option<&Document>, shown: Option<&str>, comments: Option<AnyElem
         .pr(z(20.0))
         .border_b_1()
         .border_color(c("border"))
+        .children(toggle)
         .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
         .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
@@ -2834,7 +2876,7 @@ mod tests {
 
     /// t-v55jic91: the project picker belongs to the tree. It sits in the tree's column at the search row's insets,
     /// the tree's edge runs up through the header, and the picker follows the edge as it is dragged. Folded, the
-    /// picker goes with the tree. The page bar's sidebar button folds it: the view draws no button of its own.
+    /// picker goes with the tree. The toggle stays in the header unless the page bar's sidebar button folds this view.
     #[gpui::test]
     fn the_project_picker_sits_in_the_tree_column_and_follows_its_edge(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point, px};
@@ -2844,7 +2886,13 @@ mod tests {
         let near = |a: gpui::Pixels, b: gpui::Pixels| (f32::from(a) - f32::from(b)).abs() < 1.0;
         draw(cx);
         let (picker, search, edge) = (at(cx, "drive-picker"), at(cx, "drive-search"), at(cx, "drive-tree-edge"));
-        assert!(cx.debug_bounds("drive-tree-toggle").is_none(), "the page bar owns the sidebar button");
+        let toggle = at(cx, "drive-tree-toggle");
+        assert!(toggle.left() > edge.center().x && near(picker.center().y, toggle.center().y), "a view the page bar does not fold draws its own toggle in the header, right of the tree's edge");
+        view.update(cx, |v, cx| v.set_page_bar_folds_tree(true, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("drive-tree-toggle").is_none(), "the page bar owns the sidebar button of the view it controls");
+        view.update(cx, |v, cx| v.set_page_bar_folds_tree(false, cx));
+        draw(cx);
         assert!(near(picker.left(), search.left()), "the picker starts where the search field does: {picker:?} {search:?}");
         assert!(picker.right() <= edge.center().x, "picker left of the tree's edge");
         assert!(edge.top() <= picker.top(), "the edge runs up through the header row");
@@ -2867,6 +2915,8 @@ mod tests {
         });
         draw(cx);
         assert!(cx.debug_bounds("drive-picker").is_none(), "the picker folds away with the tree");
+        let folded = at(cx, "drive-tree-toggle");
+        assert!(folded.left() < toggle.left() && near(folded.center().y, toggle.center().y), "the toggle stays in the header, at the view's left");
         view.update(cx, |v, cx| {
             v.fold_tree(Some(false), cx);
             assert!(!v.tree_hidden());

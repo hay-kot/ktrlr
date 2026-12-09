@@ -88,6 +88,15 @@ impl SideWidth {
         self.save();
     }
 
+    /// Folds (`Some(true)`), shows (`Some(false)`) or flips (`None`) the panel. Returns whether it changed.
+    pub fn fold(&mut self, hidden: Option<bool>) -> bool {
+        if hidden.is_none_or(|h| h != self.hidden) {
+            self.toggle();
+            return true;
+        }
+        false
+    }
+
     #[cfg(test)]
     pub fn hold_edge_for_test(&mut self) {
         self.resizing = Some(Resizing { from_x: px(0.0), from_width: self.drawn.get() });
@@ -360,5 +369,31 @@ mod tests {
         assert!(fixed_side_columns("div().h_full().w(z(24.0)).border_l_1().child(x)").is_empty(), "a button strip");
         assert!(fixed_side_columns("div().h_full().border_l_1().child(div().w(z(300.0)))").is_empty(), "a child's width is the child's");
         assert!(fixed_side_columns("div().flex_1().h_full().border_l_1()").is_empty(), "no fixed width");
+    }
+}
+
+/// A view that draws a sidebar of its own (Drive's tree, the diff's file rail, the workflow's descriptions panel,
+/// the conversation's rail). `layout.toggle`, `layout.show` and `layout.hide` with id `sidebar` reach it when it
+/// holds the focus, so View > Toggle Sidebar can always bring that sidebar back.
+pub trait OwnSidebar: Sized + 'static {
+    /// Folds (`Some(true)`), shows (`Some(false)`) or flips (`None`) the sidebar.
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>);
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool;
+}
+
+/// One view's `OwnSidebar`, without the view's type.
+#[derive(Clone)]
+pub struct SidebarFold(Rc<dyn Fn(Option<bool>, &mut App)>);
+
+impl SidebarFold {
+    pub fn of<V: OwnSidebar>(view: &Entity<V>) -> Self {
+        let view = view.clone();
+        SidebarFold(Rc::new(move |hidden, cx| view.update(cx, |v, cx| v.fold_sidebar(hidden, cx))))
+    }
+
+    pub fn apply(&self, hidden: Option<bool>, cx: &mut App) {
+        (self.0)(hidden, cx);
     }
 }

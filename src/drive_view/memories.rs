@@ -421,8 +421,8 @@ impl DriveView {
         )
     }
 
-    /// The page's top bar, in the reader's: "Memories", the scope and New memory.
-    pub(super) fn memories_top_bar(&self, cx: &mut Context<Self>) -> Div {
+    /// The page's top bar, in the reader's: the tree toggle when the view has one, "Memories", the scope and New memory.
+    pub(super) fn memories_top_bar(&self, toggle: Option<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
         let scope = self.memories.list.as_ref().map(|(q, _)| q.label()).unwrap_or_default();
         let mono = crate::settings::get().font_family.clone();
         div()
@@ -435,6 +435,7 @@ impl DriveView {
             .pr(z(20.0))
             .border_b_1()
             .border_color(c("border"))
+            .children(toggle)
             .child(div().flex_none().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child("Memories"))
             .child(div().min_w_0().truncate().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(scope))
             .child(div().flex_1())

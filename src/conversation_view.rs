@@ -655,6 +655,19 @@ fn input_rows(input: &Value) -> Vec<Div> {
         .collect()
 }
 
+impl crate::ui::side_width::OwnSidebar for ConversationView {
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
+        if self.rail.fold(hidden) {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool {
+        self.rail.hidden()
+    }
+}
+
 impl ConversationView {
     pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = props["session"].as_str().unwrap_or_default().to_owned();
@@ -3581,6 +3594,17 @@ mod tests {
         let regular_button = cx.debug_bounds("conversation-rail-button").expect("the button drawn at a regular pane");
         assert_eq!(regular_button.size, wide_button.size);
         assert_eq!(regular_button.origin.y, wide_button.origin.y);
+
+        pane.update(cx, |p, _| p.1 = 1400.0);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        view.update(cx, |v, cx| crate::ui::side_width::OwnSidebar::fold_sidebar(v, Some(true), cx));
+        redraw(cx);
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-rail").is_none(), "Toggle Sidebar folds the rail");
+        view.update(cx, |v, cx| crate::ui::side_width::OwnSidebar::fold_sidebar(v, Some(false), cx));
+        redraw(cx);
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-rail").is_some(), "and shows it");
     }
 
     /// A subagent in the rail shows its call in the feed with its run open, as the context line's menu does.

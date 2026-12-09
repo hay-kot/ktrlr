@@ -270,6 +270,19 @@ pub fn target_label(changes: &Changes) -> String {
     }
 }
 
+impl crate::ui::side_width::OwnSidebar for DiffView {
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
+        if self.rail.fold(hidden) {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool {
+        self.rail.hidden()
+    }
+}
+
 impl DiffView {
     pub fn from_props(props: &Value, source: Arc<dyn DiffSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = props["session"].as_str().unwrap_or_default().to_owned();

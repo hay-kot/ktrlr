@@ -130,6 +130,19 @@ impl EventEmitter<FlowViewEvent> for FlowView {}
 /// The canvas's top-left corner in window px, for the wheel's anchor.
 type Point2 = gpui::Point<Pixels>;
 
+impl crate::ui::side_width::OwnSidebar for FlowView {
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
+        if self.side_width.fold(hidden) {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool {
+        self.side_width.hidden()
+    }
+}
+
 impl FlowView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
         let workflow = props["workflow"].as_str().unwrap_or_default().to_owned();
@@ -900,6 +913,10 @@ mod tests {
         assert!(super::SideWidth::load(super::SIDE).hidden(), "the choice is kept for the next tab");
         view.update(visual, |v, cx| v.toggle_panel(cx));
         assert!(draw(visual).1, "and it comes back");
+        view.update(visual, |v, cx| crate::ui::side_width::OwnSidebar::fold_sidebar(v, None, cx));
+        assert!(!draw(visual).1, "Toggle Sidebar folds the panel");
+        view.update(visual, |v, cx| crate::ui::side_width::OwnSidebar::fold_sidebar(v, Some(false), cx));
+        assert!(draw(visual).1, "and shows it");
     }
 
     /// An edit to the file that does not parse keeps the last graph on the canvas, under its error; the next good read replaces it.

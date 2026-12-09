@@ -2337,9 +2337,14 @@ when the feature is on again; only closing a tab removes it.
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page
   keeps its own size, side and hidden state, as clicks, not file edits. On a
   page without a sidebar the button stays where it was, faded and disabled.
-  The Drive page has no layout `sidebar` node: its view draws the tree, and the
-  same button (and `layout.toggle {"id": "sidebar"}`) folds it. A mod asks a
-  page for such a sidebar with `pageSidebar()`, which gives `{ hidden }` or null.
+  `layout.toggle|show|hide {"id": "sidebar"}` (and View > Toggle Sidebar) acts
+  on the sidebar a view draws itself when that view's pane has the keyboard
+  (Drive's tree, a diff's file list, a workflow's descriptions panel, a
+  conversation's rail). Otherwise it acts on the layout's `sidebar` node, and
+  with no such node on the Drive page's tree. Drive draws its own tree toggle
+  everywhere except on the Drive page without a layout `sidebar` node, where the
+  page bar's button is its one control. A mod asks a page for that sidebar with
+  `pageSidebar()`, which gives `{ hidden }` or null.
 - The sidebar's sections (the titled children of `sidebar-lists`: Pinned, Sessions,
   Terminals, Agents, ...) show and hide from the Sections menu (the layers
   button at the top of the sidebar, or right-click a section header). Drag a header to put the

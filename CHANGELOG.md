@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- A folded Drive tree can always be shown again. Drive in a pane, in a split or beside another sidebar has its own tree toggle in its top bar, and View > Toggle Sidebar (`layout.toggle {"id": "sidebar"}`) folds the sidebar of the pane that has the keyboard: Drive's tree, a diff's file list, a workflow's descriptions panel or a conversation's rail. Only the Drive page keeps the page bar's button as its one control.
+
 ## [0.1.198] - 2026-12-09
 
 ### Sessions
