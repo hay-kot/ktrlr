@@ -38,7 +38,9 @@ fn report(inner: &Arc<Inner>) -> DaemonPathsOut {
 
     let runtime = vec![row("Socket", &paths.socket, PathKind::Socket), row("Run folder", &paths.run_dir, PathKind::Folder), row("daemon.log", &paths.log(), PathKind::File)];
 
-    let roots = vec![row("Drive", &crate::drive::root_path(inner), PathKind::Folder), row("Checkouts", &inner.repos_dir, PathKind::Folder)];
+    let drive_root = crate::drive::root_path(inner);
+    let drive = PathRow { watch: Some(crate::drive::watch_state(inner, &drive_root)), ..row("Drive", &drive_root, PathKind::Folder) };
+    let roots = vec![drive, row("Checkouts", &inner.repos_dir, PathKind::Folder)];
 
     DaemonPathsOut {
         machine: LOCAL.to_owned(),
@@ -68,5 +70,5 @@ impl Versioned for PathRow {
 fn row(label: &str, path: &Path, kind: PathKind) -> PathRow {
     let metadata = std::fs::metadata(path).ok();
     let size = metadata.as_ref().filter(|m| m.is_file() && matches!(kind, PathKind::File | PathKind::Database)).map(|m| m.len());
-    PathRow { label: label.to_owned(), path: path.to_string_lossy().into_owned(), kind, exists: metadata.is_some(), size, version: None }
+    PathRow { label: label.to_owned(), path: path.to_string_lossy().into_owned(), kind, exists: metadata.is_some(), size, version: None, watch: None }
 }

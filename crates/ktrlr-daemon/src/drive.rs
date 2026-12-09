@@ -19,6 +19,7 @@ use ktrlr_ops::core::drive::{
     FileBytes, FileBytesOut, FileList, FileListEntry, FileListOut, FileRead, FileReadOut, ProjectKind,
 };
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_ops::core::paths::WatchState;
 use ktrlr_proto::Topic;
 use ktrlr_proto::{ErrorKind, RpcError};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -47,13 +48,43 @@ pub(crate) struct DriveWatch {
 
 struct Watching {
     root: PathBuf,
-    /// Dropping it ends the watch and its debounce thread. None: the root could not be watched.
-    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
+    /// Dropping it ends the watch. None: the root is missing and could not be made.
+    watch: Option<RootWatch>,
 }
+
+/// The thread that follows one root. It scans the tree and publishes what differs from its last scan: when a file event
+/// comes, when the file watch goes live, and every `SCAN_EVERY` besides. On a loaded macOS FSEvents can take seconds to start
+/// a watch and to deliver an event (t-8gb3ncx8), so the scan is what makes a change seen; the events only make it sooner.
+struct RootWatch {
+    /// The first scan is done: every change from then on is published.
+    live: Arc<AtomicBool>,
+    signals: mpsc::Sender<Signal>,
+}
+
+impl Drop for RootWatch {
+    fn drop(&mut self) {
+        let _ = self.signals.send(Signal::Stop);
+    }
+}
+
+enum Signal {
+    /// Something changed under the root.
+    Event,
+    /// The file watch is live, so scan now: an edit made while it started produced no event. The thread keeps the watcher.
+    Watching(RecommendedWatcher),
+    Stop,
+}
+
+/// How often the root is scanned when no event comes.
+const SCAN_EVERY: Duration = Duration::from_secs(1);
+/// A scan waits at least this many times as long as the last one took, so a large Drive costs a small share of a core.
+const SCAN_SPACING: u32 = 10;
+/// The longest wait between scans. A scan that a loaded machine slowed down must not push the next one out of reach.
+const SCAN_AT_MOST: Duration = Duration::from_secs(5);
 
 /// Watches the root `drive.root` names now, when it is not watched yet. Called at start and on
 /// every config change. A changed root sends `drive.changed` with no project, as the whole Drive
-/// can differ. The setup runs on its own thread: on macOS a new watch can take seconds.
+/// can differ. The setup runs on its own thread, so a config reload never waits on the disk.
 pub(crate) fn rewatch(inner: &Arc<Inner>) {
     if is_current(inner, &root_path(inner)) {
         return;
@@ -70,10 +101,16 @@ pub(crate) fn rewatch(inner: &Arc<Inner>) {
 }
 
 fn is_current(inner: &Inner, root: &Path) -> bool {
-    lock(&inner.drive_watch.current).as_ref().is_some_and(|w| w.root == root && w.watcher.is_some())
+    lock(&inner.drive_watch.current).as_ref().is_some_and(|w| w.root == root && w.watch.is_some())
 }
 
-/// The config can change while a slow watch starts, so it is read again after each one.
+/// Whether changes under `root` are seen yet, for `daemon.paths`.
+pub(crate) fn watch_state(inner: &Inner, root: &Path) -> WatchState {
+    let live = lock(&inner.drive_watch.current).as_ref().is_some_and(|w| w.root == root && w.watch.as_ref().is_some_and(|watch| watch.live.load(Ordering::SeqCst)));
+    if live { WatchState::Live } else { WatchState::Starting }
+}
+
+/// The config can change while a watch starts, so it is read again after each one.
 fn settle(inner: &Arc<Inner>) {
     let _one_at_a_time = lock(&inner.drive_watch.setup);
     loop {
@@ -81,9 +118,11 @@ fn settle(inner: &Arc<Inner>) {
         if is_current(inner, &root) {
             return;
         }
-        let watcher = start(&root, Arc::downgrade(inner));
-        let failed = watcher.is_none();
-        let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watcher });
+        // Before the watch: the projects must not wait on it, and the first scan then holds them.
+        ensure_projects(inner);
+        let watch = start(&root, Arc::downgrade(inner));
+        let failed = watch.is_none();
+        let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watch });
         let moved = before.as_ref().is_none_or(|w| w.root != root);
         if before.is_some_and(|w| w.root != root) {
             publish(inner, None, vec!["*".to_owned()]);
@@ -92,9 +131,8 @@ fn settle(inner: &Arc<Inner>) {
         if moved {
             inner.drive_index.queue(None);
         }
-        ensure_projects(inner);
-        // A root that cannot be watched (inotify refuses a missing folder) would fail again at once:
-        // looping on it spins a core and holds `setup` from the next root. The next config change retries.
+        // A root that cannot be made would fail again at once: looping on it spins a core and holds `setup` from the next root.
+        // The next config change retries.
         if failed && root_path(inner) == root {
             return;
         }
@@ -144,20 +182,39 @@ pub(crate) fn ensure_projects_soon(inner: &Arc<Inner>) {
     }
 }
 
-fn start(root: &Path, inner: Weak<Inner>) -> Option<Arc<Mutex<RecommendedWatcher>>> {
-    // A root that is missing cannot be watched. The default one is made when its parent exists,
-    // so a first document written there is seen.
+fn start(root: &Path, inner: Weak<Inner>) -> Option<RootWatch> {
+    // The default root is made when its parent exists, so a first document written there is seen.
     if !root.exists() && root.parent().is_some_and(Path::exists) {
         let _ = std::fs::create_dir(root);
     }
-    let (tx, rx) = mpsc::channel::<PathBuf>();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let Ok(event) = event else { return };
-        if matches!(event.kind, EventKind::Access(_)) {
-            return;
+    if !root.is_dir() {
+        tracing::debug!(root = %root.display(), "cannot watch the drive root: it is not a folder");
+        return None;
+    }
+    let (signals, received) = mpsc::channel::<Signal>();
+    let live = Arc::new(AtomicBool::new(false));
+    let (followed, thread_live) = (root.to_owned(), Arc::clone(&live));
+    if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, &received, &thread_live, &inner)) {
+        tracing::warn!(error = %e, "cannot start the drive watcher");
+        return None;
+    }
+    // Set up apart: on macOS a new watch can take many seconds, and the scans must run meanwhile.
+    let (watched, events) = (root.to_owned(), signals.clone());
+    let spawned = std::thread::Builder::new().name("drive-file-watch".into()).spawn(move || {
+        if let Some(watcher) = file_watch(&watched, events.clone()) {
+            let _ = events.send(Signal::Watching(watcher));
         }
-        for path in event.paths {
-            let _ = tx.send(path);
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start the drive file watch");
+    }
+    Some(RootWatch { live, signals })
+}
+
+fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<RecommendedWatcher> {
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_))) {
+            let _ = signals.send(Signal::Event);
         }
     });
     let mut watcher = match watcher {
@@ -168,37 +225,83 @@ fn start(root: &Path, inner: Weak<Inner>) -> Option<Arc<Mutex<RecommendedWatcher
         }
     };
     if let Err(e) = watch_tree(&mut watcher, root) {
-        tracing::debug!(root = %root.display(), error = %e, "cannot watch the drive root");
+        tracing::debug!(root = %root.display(), error = %e, "cannot watch the drive root; changes are seen by its scans only");
         return None;
     }
-    let watcher = Arc::new(Mutex::new(watcher));
-    let held = Arc::downgrade(&watcher);
+    Some(watcher)
+}
+
+fn follow(root: &Path, signals: &mpsc::Receiver<Signal>, live: &AtomicBool, inner: &Weak<Inner>) {
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
     let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
-    let spawned = std::thread::Builder::new().name("drive-watch".into()).spawn(move || {
-        while let Ok(first) = rx.recv() {
-            let mut paths = vec![first];
-            while let Ok(path) = rx.recv_timeout(DEBOUNCE) {
-                paths.push(path);
+    let mut seen = scan(root);
+    live.store(true, Ordering::SeqCst);
+    let mut watcher: Option<RecommendedWatcher> = None;
+    let mut wait = SCAN_EVERY;
+    loop {
+        let event = match signals.recv_timeout(wait) {
+            Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Ok(Signal::Event) => true,
+            Ok(Signal::Watching(live)) => {
+                watcher = Some(live);
+                false
             }
-            if !WATCH_RECURSIVELY && let Some(watcher) = held.upgrade() {
-                for dir in paths.iter().filter(|p| p.is_dir() && !p.is_symlink()) {
-                    let _ = watch_tree(&mut lock(&watcher), dir);
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        };
+        // Editors write a document in several steps; one scan covers the burst.
+        if event {
+            while let Ok(next) = signals.recv_timeout(DEBOUNCE) {
+                match next {
+                    Signal::Stop => return,
+                    Signal::Event => {}
+                    Signal::Watching(live) => watcher = Some(live),
                 }
             }
-            let Some(inner) = inner.upgrade() else { return };
-            for (project, paths) in changes(&roots, &paths) {
-                publish(&inner, project, paths);
+        }
+        let started = std::time::Instant::now();
+        let now = scan(root);
+        wait = (started.elapsed() * SCAN_SPACING).clamp(SCAN_EVERY, SCAN_AT_MOST);
+        let changed: Vec<PathBuf> =
+            seen.iter().filter(|(path, stamp)| now.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).chain(now.keys().filter(|path| !seen.contains_key(*path)).cloned()).collect();
+        seen = now;
+        if changed.is_empty() {
+            continue;
+        }
+        if !WATCH_RECURSIVELY && let Some(watcher) = watcher.as_mut() {
+            for dir in changed.iter().filter(|p| p.is_dir() && !p.is_symlink()) {
+                let _ = watch_tree(watcher, dir);
             }
         }
-    });
-    match spawned {
-        Ok(_) => Some(watcher),
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot start the drive watcher");
-            None
+        let Some(inner) = inner.upgrade() else { return };
+        for (project, paths) in changes(&roots, &changed) {
+            publish(&inner, project, paths);
         }
     }
+}
+
+/// A file's modified time and size. A folder counts by being there: its own time changes with every entry, which would
+/// report the folder instead of the document that changed.
+type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+/// Every shown file and folder under `dir`, without following links.
+fn scan(dir: &Path) -> BTreeMap<PathBuf, Stamp> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_str().is_none_or(ktrlr_drive::is_hidden) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                pending.push(entry.path());
+                found.insert(entry.path(), None);
+            } else {
+                found.insert(entry.path(), Some((meta.modified().ok(), meta.len())));
+            }
+        }
+    }
+    found
 }
 
 fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> notify::Result<()> {

@@ -57,6 +57,19 @@ pub struct PathRow {
     /// The version of a binary, when the daemon knows it.
     #[serde(default)]
     pub version: Option<String>,
+    /// For a folder the daemon watches for changes (the Drive root): whether it sees them yet. None for a path it does not watch.
+    #[serde(default)]
+    pub watch: Option<WatchState>,
+}
+
+/// A watched folder's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchState {
+    /// The watch is being set up: a change made now may go unseen.
+    Starting,
+    /// Every change from now on is seen, within about a second.
+    Live,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

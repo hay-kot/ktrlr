@@ -4459,7 +4459,9 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
 - `ktrl daemon paths --machine box` lists the files, folders, binaries and
   databases that machine's daemon uses (config folder, data folder, databases
   with their sizes, socket, log, Drive and checkout roots), as paths there. A
-  missing one stays in the list with `exists: false`.
+  missing one stays in the list with `exists: false`. The Drive row's `watch`
+  is `live` once a change under the root is seen (within about a second), and
+  `starting` before that.
 - A port on the machine (a dev server) reaches this computer with
   `ktrl port forward box 3000`: this daemon runs `ssh -N -L` to the
   machine's ssh target and answers the `url` here (the same port number

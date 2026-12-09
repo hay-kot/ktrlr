@@ -6761,6 +6761,18 @@
                   "string",
                   "null"
                 ]
+              },
+              "watch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "For a folder the daemon watches for changes (the Drive root): whether it sees them yet. None for a path it does not watch."
               }
             },
             "required": [
@@ -6770,6 +6782,21 @@
               "exists"
             ],
             "type": "object"
+          },
+          "WatchState": {
+            "description": "A watched folder's state.",
+            "oneOf": [
+              {
+                "const": "starting",
+                "description": "The watch is being set up: a change made now may go unseen.",
+                "type": "string"
+              },
+              {
+                "const": "live",
+                "description": "Every change from now on is seen, within about a second.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",

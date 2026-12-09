@@ -341,6 +341,55 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
 /// Reads the workspaces once at daemon start and starts the watcher. Nothing is published: nobody is subscribed yet.
 pub(crate) fn start(inner: &Arc<Inner>) {
     reload_with(inner, false);
+    let reach = Arc::downgrade(inner);
+    if let Err(e) = std::thread::Builder::new().name("workspaces-check".into()).spawn(move || check_every_second(&reach)) {
+        tracing::warn!(error = %e, "cannot start the agent workspace check");
+    }
+}
+
+/// How often the watched folders are looked at. On a loaded macOS FSEvents can take many seconds to start a watch or deliver an
+/// event (t-8gb3ncx8), so this check is what makes a change seen; the watcher only makes it sooner.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// Reloads when what the watcher would report differs from the last look: a manifest's modified time or size, or a folder made or
+/// removed in a plugin's `workspaces/`. The first look always reloads, as the start's own read came before it.
+fn check_every_second(reach: &Weak<Inner>) {
+    let mut last = None;
+    loop {
+        std::thread::sleep(CHECK_EVERY);
+        let Some(inner) = reach.upgrade() else { return };
+        if inner.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        // What the plugins want watched, not what is: the watch of a new folder can take many seconds to start.
+        let (_, wanted) = wanted_watch(&inner);
+        let now = Some(look(&wanted));
+        if last != now {
+            reload(&inner);
+        }
+        last = now;
+    }
+}
+
+type Look = Vec<(PathBuf, Option<(Option<std::time::SystemTime>, u64)>)>;
+
+/// The entries of the folders that `relevant` counts, each manifest with its modified time and size.
+fn look(watched: &[PathBuf]) -> Look {
+    let mut seen = Vec::new();
+    for dir in watched {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let in_plugin = entry.file_name() == PLUGIN_WORKSPACES || dir.file_name().is_some_and(|name| name == PLUGIN_WORKSPACES);
+            if is_watched_file(&path) {
+                let meta = entry.metadata().ok();
+                seen.push((path, meta.map(|meta| (meta.modified().ok(), meta.len()))));
+            } else if in_plugin {
+                seen.push((path, None));
+            }
+        }
+    }
+    seen.sort();
+    seen
 }
 
 pub(crate) fn snapshot(state: &State) -> Vec<Value> {

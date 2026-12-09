@@ -413,6 +413,7 @@ impl Conn {
     }
 
     /// The next session event that `pick` accepts, skipping others.
+    #[track_caller]
     fn event_until(&mut self, mut pick: impl FnMut(&str, &Value) -> bool) -> Value {
         let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
@@ -3938,17 +3939,24 @@ fn wait_for_drive_project(conn: &mut Conn, id: &str) {
     }
 }
 
-/// A subscription made once the daemon has made `shared` in its default root at start and sent the whole-Drive
-/// `drive.changed` for it, so a test that waits for the event of a root change cannot mistake that one for it.
-fn subscribe_after_startup(h: &Harness, topics: Value) -> Conn {
-    let shared = h.paths.data_home.join("drive/shared");
+/// Waits until `daemon.paths` says the Drive watch of `root` is live: from then on a change under it is seen.
+fn wait_for_drive_watch(conn: &mut Conn, root: &Path) {
     let deadline = Instant::now() + TIMEOUT;
-    while !shared.is_dir() {
-        assert!(Instant::now() < deadline, "the daemon never made the default shared project");
-        std::thread::sleep(Duration::from_millis(20));
+    loop {
+        let paths = conn.call("daemon.paths", json!({})).unwrap();
+        let drive = paths["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|row| row["label"] == "Drive").cloned().unwrap();
+        if drive["path"] == root.to_str().unwrap() && drive["watch"] == "live" {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the Drive watch of {} never went live: {drive}", root.display());
+        std::thread::sleep(Duration::from_millis(50));
     }
-    // The event follows the folder at once; there is no way to see it was sent without a subscription that is too late for it.
-    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// A subscription made once the Drive watch of the default root is live. The daemon makes `shared` and sends the whole-Drive
+/// `drive.changed` for it before that, so a test that waits for the event of a root change cannot mistake that one for it.
+fn subscribe_after_startup(h: &Harness, topics: Value) -> Conn {
+    wait_for_drive_watch(&mut h.conn(), &h.paths.data_home.join("drive"));
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": topics})).unwrap();
     sub
@@ -5499,6 +5507,7 @@ fn sources(conn: &mut Conn) -> Value {
     conn.call("workflow.list", json!({})).unwrap()["sources"].clone()
 }
 
+#[track_caller]
 fn wait_until(what: &str, mut probe: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
     while !probe() {

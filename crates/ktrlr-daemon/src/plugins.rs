@@ -118,6 +118,8 @@ struct Watching {
     /// The folders the newest reload wants watched, and its turn: a watcher built for an older turn is dropped.
     wanted: Option<(BTreeSet<PathBuf>, u64)>,
     folders: Option<RecommendedWatcher>,
+    /// What the once-a-second check stamps: each watched folder's index and `plugin.yaml`, and each plugin folder.
+    checked: Vec<PathBuf>,
 }
 
 pub(crate) struct Runtime {
@@ -899,6 +901,7 @@ fn rewatch(inner: &Arc<Inner>, targets: Targets) {
         let turn = watching.wanted.as_ref().map_or(0, |(_, turn)| turn + 1);
         // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
         watching.wanted = Some((targets.dirs.clone(), turn));
+        watching.checked = targets.dirs.iter().flat_map(|dir| [dir.join(INDEX_FILE), dir.join(MANIFEST_FILE)]).chain(targets.interesting.iter().cloned()).collect();
         (wake, turn)
     };
     let reach = Arc::downgrade(inner);
@@ -943,6 +946,37 @@ fn folder_watcher(targets: &Targets, wake: mpsc::Sender<()>) -> Option<Recommend
     Some(watcher)
 }
 
+/// How often the plugin files are stamped. On a loaded macOS FSEvents can take many seconds to start a watch or deliver an
+/// event (t-8gb3ncx8), so this check is what makes an edit seen; the folder watch only makes it sooner.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// Wakes the reload when a checked file's modified time or size, or the set of checked paths, differs from the last look. A new
+/// set wakes it too: the reload that chose the set read the files before this look, and an edit in between would be lost.
+fn check_every_second(reach: &std::sync::Weak<Inner>) {
+    // Empty, so the first look wakes one reload: the start's own read came before it.
+    let mut last = (Vec::new(), Vec::new());
+    loop {
+        std::thread::sleep(CHECK_EVERY);
+        let Some(inner) = reach.upgrade() else { return };
+        if inner.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let (checked, wake) = {
+            let watching = lock(&inner.plugins.watching);
+            (watching.checked.clone(), watching.wake.clone())
+        };
+        drop(inner);
+        let stamps: Vec<_> = checked.iter().map(|path| std::fs::metadata(path).ok().map(|meta| (meta.is_dir(), meta.is_file().then(|| (meta.modified().ok(), meta.len()))))).collect();
+        let now = (checked, stamps);
+        if last != now
+            && let Some(wake) = wake
+        {
+            let _ = wake.send(());
+        }
+        last = now;
+    }
+}
+
 /// Reads everything once and starts the watches and the thread that reloads after them.
 pub(crate) fn start(inner: &Arc<Inner>) {
     let (wake, requests) = mpsc::channel::<()>();
@@ -957,6 +991,10 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     });
     if let Err(e) = spawned {
         tracing::error!(error = %e, "cannot start the plugin reload thread");
+    }
+    let reach = Arc::downgrade(inner);
+    if let Err(e) = std::thread::Builder::new().name("plugins-check".into()).spawn(move || check_every_second(&reach)) {
+        tracing::error!(error = %e, "cannot start the plugin file check");
     }
     reload(inner);
     let reach = Arc::downgrade(inner);

@@ -1519,10 +1519,14 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
 
 enum Signal {
     Change,
-    /// The watch is live: read the folder again, because a change before this point produced no event.
-    WatchLive,
+    /// The watch is live: read the folder again, because a change before this point produced no event. The thread keeps the watcher.
+    Watching(notify::RecommendedWatcher),
     Stop,
 }
+
+/// How often the workflow files are looked at. On a loaded macOS FSEvents can take many seconds to start a watch or deliver an
+/// event (t-8gb3ncx8), so this check is what makes an edit seen; the file watch only makes it sooner.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// Keeps the workflow folder's watch and its reload thread alive. Dropping it stops both.
 struct Watch {
@@ -1547,16 +1551,43 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
     let events = tx.clone();
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("inbox-watch".into()).spawn(move || {
-        let _watcher = watch_folder(&folder, events);
-        while let Ok(signal) = rx.recv() {
-            if matches!(signal, Signal::Stop) {
-                return;
+        // Set up apart: on macOS a new watch can take many seconds, and the check must run meanwhile.
+        let watched = folder.clone();
+        let setup = std::thread::Builder::new().name("inbox-watch-setup".into()).spawn(move || {
+            if let Some(watcher) = watch_folder(&watched, events.clone()) {
+                let _ = events.send(Signal::Watching(watcher));
             }
-            while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
-                if matches!(next, Signal::Stop) {
-                    return;
+        });
+        if let Err(e) = setup {
+            tracing::warn!(error = %e, "cannot start the workflow file watch");
+        }
+        let mut _watcher = None;
+        // None, so the first look reloads: the plan's own read came before it.
+        let mut last = None;
+        loop {
+            let signalled = match rx.recv_timeout(CHECK_EVERY) {
+                Ok(Signal::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Signal::Change) => true,
+                Ok(Signal::Watching(live)) => {
+                    _watcher = Some(live);
+                    true
+                }
+                Err(RecvTimeoutError::Timeout) => false,
+            };
+            if signalled {
+                while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
+                    match next {
+                        Signal::Stop => return,
+                        Signal::Change => {}
+                        Signal::Watching(live) => _watcher = Some(live),
+                    }
                 }
             }
+            let now = Some(workflow_files(&folder));
+            if !signalled && now == last {
+                continue;
+            }
+            last = now;
             let Some(inner) = reach.upgrade() else { return };
             reload(&inner);
         }
@@ -1570,9 +1601,21 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
     }
 }
 
+/// The folder's workflow files, each with its modified time and size.
+fn workflow_files(folder: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION))
+        .filter_map(|entry| entry.metadata().ok().map(|meta| (entry.path(), meta.modified().ok(), meta.len())))
+        .collect();
+    files.sort();
+    files
+}
+
 /// Only `.yaml` files count: the reload writes `.error` files into the same folder, and reacting to them would loop.
 fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::RecommendedWatcher> {
-    let live = signals.clone();
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
             && event.paths.iter().any(|path| path.extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION))
@@ -1591,7 +1634,6 @@ fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::Recomm
         tracing::warn!(error = %e, folder = %folder.display(), "cannot watch the workflows");
         return None;
     }
-    let _ = live.send(Signal::WatchLive);
     Some(watcher)
 }
 
