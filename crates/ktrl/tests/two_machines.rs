@@ -1608,9 +1608,10 @@ fn a_machine_that_stops_answering_costs_a_list_no_more_than_the_deadline_and_edi
     let local = Scratch::new();
     local.link_to(REMOTE, &silent_remote(&local), json!({"list_ms": 30000, "change_ms": 30000}));
     local.wait_for_link(REMOTE, "connected");
-    // A short deadline, written while the link is up.
+    // A short deadline, written while the link is up. A list before the reload would wait the old 30 s.
+    let (mut events, _) = subscribe_to(&local, &["config"]);
     local.link_to(REMOTE, &silent_remote(&local), json!({"list_ms": 300, "change_ms": 400}));
-    std::thread::sleep(Duration::from_millis(600));
+    events.next_line(Duration::from_secs(60), |line| line["method"] == "event" && line["params"]["type"] == "config.changed").expect("the daemon reloads daemon.json");
 
     let started = Instant::now();
     let listed = local.json(&["session", "list"]);
@@ -3453,6 +3454,8 @@ fn two_machines_port_forward() {
 fn a_forward_whose_ssh_cannot_log_in_says_why_and_leaves_nothing() {
     let local = Scratch::new();
     local.link_to("refuser", &silent_remote(&local), json!({}));
+    // A forward waits only 3 s for the daemon's first read of core's list, which a loaded machine can take longer than.
+    common::wait_for("core's list to name refuser", || local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().any(|m| m["name"] == "refuser"));
     let failed = local.run(&["port", "forward", "refuser", "3000"]);
     assert_ne!(failed.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&failed.stderr).contains("Permission denied"), "ssh's own words: {}", String::from_utf8_lossy(&failed.stderr));
