@@ -149,7 +149,7 @@ pub(crate) fn with_db<T>(inner: &Inner, f: impl FnOnce(&mut PluginDb) -> T) -> T
     f(&mut lock(&inner.plugins.db))
 }
 
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 

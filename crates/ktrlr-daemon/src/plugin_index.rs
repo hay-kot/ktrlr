@@ -12,7 +12,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::paths::expand_home;
-use crate::plugins::{reload, row_of, with_registry, write_switch};
+use crate::plugins::{home, reload, row_of, with_registry, write_switch};
 use crate::{Inner, Router, config, lock};
 
 /// Makes two edits of the index run one after the other, so neither loses the other's entry.
@@ -32,10 +32,6 @@ fn this_machine(machine: &str) -> Result<(), RpcError> {
         return Ok(());
     }
     Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"))
-}
-
-fn home() -> PathBuf {
-    std::env::home_dir().unwrap_or_default()
 }
 
 pub(crate) fn canonical(path: &Path) -> PathBuf {

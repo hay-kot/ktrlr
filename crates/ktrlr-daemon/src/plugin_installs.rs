@@ -23,7 +23,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
 use crate::plugin_db::{Install, Pending};
-use crate::plugins::{installed_dir, reload, row_of, with_db, with_registry};
+use crate::plugins::{home, installed_dir, reload, row_of, with_db, with_registry};
 use crate::{Inner, Router, lock};
 
 /// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
@@ -46,10 +46,6 @@ fn this_machine(machine: &str) -> Result<(), RpcError> {
         return Ok(());
     }
     Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"))
-}
-
-fn home() -> PathBuf {
-    std::env::home_dir().unwrap_or_default()
 }
 
 fn invalid(message: impl Into<String>) -> RpcError {
