@@ -464,6 +464,12 @@ fn host_modules() -> String {
 /// log them at debug level and continue, because an unwritable declaration is a
 /// worse editing experience, not a reason to refuse to run the application.
 pub(crate) fn write_application_with_components(root: &Path, components: &crate::FrozenComponentRegistry) -> std::io::Result<Vec<PathBuf>> {
+    write_application(root, &declarations_with_components(components))
+}
+
+/// [`write_application_with_components`] with the declarations already built: a runtime builds them once and
+/// writes them beside every application it loads.
+pub(crate) fn write_application(root: &Path, declarations: &str) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(root)?;
     let mut directories = vec![root.to_path_buf()];
     directories.extend(directories_importing_builtins(root).into_iter().filter(|directory| directory != root));
@@ -481,7 +487,7 @@ pub(crate) fn write_application_with_components(root: &Path, components: &crate:
         }
     }
     for directory in directories {
-        match refresh_with_components(&directory, components) {
+        match refresh(&directory, declarations) {
             Ok(Some(path)) => written.push(path),
             Ok(None) => {}
             Err(error) => {
@@ -577,12 +583,11 @@ fn imports_builtin(source: &str) -> bool {
 /// Nothing is written when the file already matches, so an editor watching the
 /// directory is not woken on every launch, and a read-only checkout is not an
 /// error worth reporting. Returns the path only when it actually wrote.
-pub(crate) fn refresh_with_components(directory: &Path, components: &crate::FrozenComponentRegistry) -> std::io::Result<Option<PathBuf>> {
+fn refresh(directory: &Path, current: &str) -> std::io::Result<Option<PathBuf>> {
     let path = directory.join(FILE_NAME);
     if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("refusing to replace symlink {}", path.display())));
     }
-    let current = declarations_with_components(components);
 
     if std::fs::read_to_string(&path).is_ok_and(|committed| committed == current) {
         return Ok(None);
@@ -590,6 +595,11 @@ pub(crate) fn refresh_with_components(directory: &Path, components: &crate::Froz
 
     std::fs::write(&path, current)?;
     Ok(Some(path))
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_with_components(directory: &Path, components: &crate::FrozenComponentRegistry) -> std::io::Result<Option<PathBuf>> {
+    refresh(directory, &declarations_with_components(components))
 }
 
 /// Splits the style surface into the two halves that need different treatment:
@@ -4765,6 +4775,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), base_declarations());
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A runtime builds the declarations once and writes the same file beside each application it loads.
+    #[test]
+    fn a_runtime_writes_the_same_declarations_beside_every_application() {
+        let runtime = crate::ShellRuntime::new_isolated().expect("runtime");
+        let base = std::env::temp_dir().join(format!("gpui-shell-typings-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for name in ["first", "second"] {
+            let directory = base.join(name);
+            runtime.write_type_declarations(&directory).expect("declarations are writable");
+            assert_eq!(std::fs::read_to_string(directory.join(FILE_NAME)).unwrap(), base_declarations(), "{name}");
+        }
+        assert_eq!(runtime.type_declarations(), base_declarations());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

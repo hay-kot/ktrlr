@@ -1019,6 +1019,9 @@ pub struct ShellRuntime {
     /// QuickJS aborts the process if a value outlives its runtime.
     callbacks: RefCell<CallbackArena<Persistent<Function<'static>>>>,
     components: FrozenComponentRegistry,
+    /// `gpui-kit.d.ts` for `components`, built once: the text runs to about 160 KB, and every application the runtime
+    /// loads gets a copy, which took a launch about 10 ms before the first frame.
+    declarations: std::cell::OnceCell<Rc<str>>,
     component_state_proof: String,
     interactive_inline_layout: Cell<bool>,
     component_states: RefCell<crate::component_registry::RetainedStateStore>,
@@ -1409,6 +1412,7 @@ impl ShellRuntime {
         let runtime = Rc::new(Self {
             callbacks: RefCell::new(CallbackArena::default()),
             components,
+            declarations: std::cell::OnceCell::new(),
             component_state_proof,
             interactive_inline_layout: Cell::new(false),
             component_states: RefCell::new(Default::default()),
@@ -1609,11 +1613,15 @@ impl ShellRuntime {
     }
 
     pub fn type_declarations(&self) -> String {
-        crate::typings::declarations_with_components(&self.components)
+        self.declarations().to_string()
     }
 
     pub fn write_type_declarations(&self, root: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
-        crate::typings::write_application_with_components(root, &self.components)
+        crate::typings::write_application(root, &self.declarations())
+    }
+
+    fn declarations(&self) -> Rc<str> {
+        self.declarations.get_or_init(|| crate::typings::declarations_with_components(&self.components).into()).clone()
     }
 
     pub(crate) fn set_global(self: &Rc<Self>, cx: &mut App) {

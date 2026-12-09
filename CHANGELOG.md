@@ -10,6 +10,10 @@
 - `tab.menu {id?}` opens a tab's right-click menu from a key, the palette or a script, as `pane.menu` does for a pane.
 - [CLI only] `ktrl session switch <session> --to <agent>` moves a coding session between claude and pi and keeps its conversation: the text and every tool call and result are written into the new agent's own transcript, and the old transcript stays. Thinking does not carry over.
 
+#### Improvements
+
+- The first frame comes about 10 ms sooner when the app starts: mods no longer build their editor type declarations again for each mod.
+
 #### Fixes
 
 - The status bar and the branch selector now count only the commits a push sends. Before, a branch that took in main after it was pushed showed every merged main commit as "to push", for example "2948 to push" for a branch with one new commit. Each session's `git` record has a new `unpushed` count.
