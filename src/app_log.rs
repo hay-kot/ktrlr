@@ -16,6 +16,10 @@ pub fn path(data_home: &Path) -> PathBuf {
 /// emptied first.
 pub fn open(data_home: &Path) -> io::Result<File> {
     create_private_dir(data_home)?;
+    // Truncated through its own handle: on Windows an append-only handle may not set the length (access denied).
+    if fs::metadata(path(data_home)).is_ok_and(|m| m.len() > LIMIT) {
+        OpenOptions::new().write(true).open(path(data_home))?.set_len(0)?;
+    }
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -28,9 +32,6 @@ pub fn open(data_home: &Path) -> io::Result<File> {
         if file.metadata()?.permissions().mode() & 0o077 != 0 {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-    }
-    if file.metadata()?.len() > LIMIT {
-        file.set_len(0)?;
     }
     Ok(file)
 }

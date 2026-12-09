@@ -22754,7 +22754,8 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(offered["conversation"], serde_json::Value::Null, "the pane menu does not offer Conversation View");
         let refused = view.update_in(cx, |this, window, cx| this.run_as("conversation.add_files", json!({ "paths": ["shot.png"] }), false, window, cx));
         assert!(refused["error"].as_str().is_some_and(|e| e.contains("absolute")), "{refused}");
-        let nowhere = view.update_in(cx, |this, window, cx| this.run_as("conversation.add_files", json!({ "pane": "pa", "paths": ["/tmp/shot.png"] }), false, window, cx));
+        let absolute = std::env::temp_dir().join("shot.png");
+        let nowhere = view.update_in(cx, |this, window, cx| this.run_as("conversation.add_files", json!({ "pane": "pa", "paths": [absolute] }), false, window, cx));
         assert!(nowhere["error"].as_str().is_some_and(|e| e.contains("not a conversation")), "{nowhere}");
 
         // An agent opened beside the main one switches its own pane and names its terminal; closing that pane ends it.

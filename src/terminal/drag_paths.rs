@@ -41,10 +41,16 @@ pub(super) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("ktrlr-drops").join(format!("{}-{}", std::process::id(), PACKS.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let pack = dir.join(name);
-    // `-C folder .` keeps the folder's name out of the entries; COPYFILE_DISABLE keeps macOS tar from adding `._` files.
-    let packed = Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-cf").arg(&pack).arg("-C").arg(folder).arg(".").output();
+    // Windows tar reads its arguments in the ANSI code page and cannot open a name outside it, so it writes an ASCII
+    // name from inside the folder and the pack is renamed after. Running in the folder keeps its name out of the
+    // entries; COPYFILE_DISABLE keeps macOS tar from adding `._` files.
+    let staged = dir.join("pack.tar");
+    let packed = Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-cf").arg(&staged).arg(".").current_dir(folder).output();
     match packed {
-        Ok(out) if out.status.success() => Ok(pack),
+        Ok(out) if out.status.success() => std::fs::rename(&staged, &pack).map(|()| pack.clone()).map_err(|e| {
+            discard_pack(&pack);
+            format!("cannot name the pack: {e}")
+        }),
         failed => {
             discard_pack(&pack);
             Err(match failed {

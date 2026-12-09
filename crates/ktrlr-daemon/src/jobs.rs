@@ -300,7 +300,8 @@ mod tests {
     fn the_old_keys_decide_per_workspace_with_the_external_override_first() {
         let legacy = LegacySwitches { machine: Some(false), external: BTreeMap::from([("gtm".to_owned(), true)]) };
         assert!(!legacy.runs("home", Path::new("/root/home")));
-        assert!(legacy.runs("/code/gtm", Path::new("/code/gtm")));
+        let gtm = std::env::temp_dir().join("gtm");
+        assert!(legacy.runs(&gtm.to_string_lossy(), &gtm));
         assert!(LegacySwitches::default().runs("home", Path::new("/root/home")), "no keys: every machine ran its schedules");
     }
 

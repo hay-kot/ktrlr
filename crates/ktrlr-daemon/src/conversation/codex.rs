@@ -79,7 +79,7 @@ fn turn_payloads(text: &str) -> impl Iterator<Item = Value> + '_ {
 /// started in its terminal, where codex takes no id up front. `exclude` holds the threads other agents of the session
 /// already hold, so two codex terminals in one folder do not take the same one.
 pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime, exclude: &[String]) -> Option<String> {
-    let dirs = [cwd.to_owned(), std::fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
+    let dirs = [cwd.to_owned(), dunce::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
     rollouts(home)
         .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
         .filter(|(modified, _)| *modified >= since)

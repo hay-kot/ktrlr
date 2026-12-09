@@ -139,12 +139,12 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::index::{Location, Parsed, parse};
+    use crate::index::{Location, Parsed, TEST_HOME, parse};
 
     const HAND_WRITTEN: &str = "# my plugins\nschema: 1\nname: personal\ndefault: scratch\nplugins:\n  # loose pieces\n  - { name: scratch, folder: scratch, description: Loose. }\n  - name: lab\n    folder: lab   # the lab\n    description: Lab things.\n\n# the end\n";
 
     fn names(text: &str) -> Vec<String> {
-        parse(text, Path::new("/home/me"))
+        parse(text, Path::new(TEST_HOME))
             .unwrap()
             .entries
             .iter()
@@ -167,9 +167,9 @@ mod tests {
             written.starts_with("# my plugins\nschema: 1\n") && written.contains("  # loose pieces\n") && written.contains("folder: lab   # the lab\n") && written.ends_with("\n# the end\n"),
             "{written}"
         );
-        let index = parse(&written, Path::new("/home/me")).unwrap();
+        let index = parse(&written, Path::new(TEST_HOME)).unwrap();
         let Parsed::Good(entry) = &index.entries[2] else { panic!() };
-        assert_eq!((entry.location.clone(), entry.description.as_str()), (Location::Path("/home/me/code/repos/recipinned/workspaces/gtm".into()), "Recipinned GTM: \"go\""));
+        assert_eq!((entry.location.clone(), entry.description.as_str()), (Location::Path(Path::new(TEST_HOME).join("code/repos/recipinned/workspaces/gtm")), "Recipinned GTM: \"go\""));
     }
 
     #[test]

@@ -203,7 +203,7 @@ fn project_dir_name(cwd: &str) -> String {
 
 /// The folder claude files conversations under for working folder `cwd`. claude names it after the real path.
 fn project_folder(config_dir: &Path, cwd: &Path) -> PathBuf {
-    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     config_dir.join("projects").join(project_dir_name(&real.to_string_lossy()))
 }
 
@@ -223,7 +223,7 @@ fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
 /// of a session started without a conversation id. Older ones belong to whoever used the folder before the session,
 /// which a session on a shared folder (`--path`) must not take over.
 fn newest_conversation(config_dir: &Path, cwd: &str, since: std::time::SystemTime, exclude: &[String]) -> Option<String> {
-    let dirs = [cwd.to_owned(), std::fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
+    let dirs = [cwd.to_owned(), dunce::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
     dirs.iter()
         .filter(|d| !d.is_empty())
         .filter_map(|d| std::fs::read_dir(config_dir.join("projects").join(project_dir_name(d))).ok())

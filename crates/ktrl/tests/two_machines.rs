@@ -3974,7 +3974,7 @@ fn two_machines_plugin_workflows_keep_their_plugin_in_the_id() {
     let made = local.json(&["workflow", "put", "box/lab:sweep", "--text", WORKFLOW]);
     assert_eq!((made["id"].as_str(), made["created"].as_bool()), (Some("box/lab:sweep"), Some(true)), "{made}");
     let there = local.json(&["workflow", "get", "box/lab:sweep"]);
-    assert!(there["path"].as_str().is_some_and(|path| path.ends_with("lab/workflows/sweep.yaml")), "the file is in box's plugin folder: {there}");
+    assert!(there["path"].as_str().is_some_and(|path| std::path::Path::new(path).ends_with("lab/workflows/sweep.yaml")), "the file is in box's plugin folder: {there}");
     let listed = local.json(&["workflow", "list"]);
     let ids: Vec<&str> = listed["workflows"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
     assert!(ids.contains(&"box/lab:sweep") && !ids.contains(&"local/lab:sweep"), "{listed}");

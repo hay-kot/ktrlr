@@ -16,7 +16,7 @@ impl Root {
     /// The absolute path of `project`'s folder, made first when it is missing. The bool says it was made.
     pub fn project_folder(&self, project: &str) -> Result<(PathBuf, bool), DriveError> {
         let made = !self.ensure_projects(&[project.to_owned()])?.is_empty();
-        Ok((self.path.join(project), made))
+        Ok((project.split('/').fold(self.path.clone(), |folder, part| folder.join(part)), made))
     }
 }
 

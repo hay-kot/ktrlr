@@ -188,7 +188,8 @@ mod tests {
         assert_eq!(image_path("/tmp/a.png", None).as_deref(), Some("/tmp/a.png"));
         assert_eq!(image_path("  '/tmp/my shot.PNG' ", None).as_deref(), Some("/tmp/my shot.PNG"));
         assert_eq!(image_path("/tmp/my\\ shot.jpg", None).as_deref(), Some("/tmp/my shot.jpg"));
-        assert_eq!(image_path("~/Desktop/a.webp", Some(home)).as_deref(), Some("/home/me/Desktop/a.webp"));
+        // Compared as paths: on Windows the home joins with a backslash, and both spellings open the same file.
+        assert_eq!(image_path("~/Desktop/a.webp", Some(home)).map(PathBuf::from), Some(PathBuf::from("/home/me/Desktop/a.webp")));
         for text in ["look at /tmp/a.png", "/tmp/a.txt", "relative/a.png", "/tmp/a.png\n/tmp/b.png"] {
             assert_eq!(image_path(text, Some(home)), None, "{text}");
         }

@@ -931,22 +931,25 @@ mod tests {
 
         let outcome = store.open("printing:3d-printing", &[]).unwrap();
         assert_eq!(outcome.missing_mcps, ["gone:x", "homelab:nope"]);
-        assert_eq!(outcome.problems.len(), 2, "{:?}", outcome.problems);
+        // Windows has no shell to expand a ${...} reference, so codex and pi leave out the two servers that hold one, each a
+        // problem of its own (env_refs.rs).
+        let (expanded, left_out) = if cfg!(windows) { (vec!["playwright", "slicer"], 4) } else { (vec!["grafana", "playwright", "slicer", "solidcraft"], 0) };
+        assert_eq!(outcome.problems.len(), 2 + left_out, "{:?}", outcome.problems);
         assert!(outcome.problems[0].contains("not available here: plugin gone does not load"), "{:?}", outcome.problems);
         assert!(outcome.problems[1].contains("plugin homelab has no MCP server \"nope\""), "{:?}", outcome.problems);
         assert_eq!(store.mcp_problems("printing:3d-printing"), outcome.problems);
 
         let dir = printing.join("workspaces/3d-printing");
         let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();
-        for file in [".mcp.json", ".pi/mcp.json"] {
+        for (file, servers) in [(".mcp.json", vec!["grafana", "playwright", "slicer", "solidcraft"]), (".pi/mcp.json", expanded.clone())] {
             let json: serde_json::Value = serde_json::from_str(&read(file)).unwrap();
-            let names: Vec<&String> = json["mcpServers"].as_object().unwrap().keys().collect();
-            assert_eq!(names, ["grafana", "playwright", "slicer", "solidcraft"], "{file}");
+            let names: Vec<&str> = json["mcpServers"].as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(names, servers, "{file}");
         }
         let claude = read(".mcp.json");
         assert!(claude.contains("\"${KTRLR_WORKSPACE_PATH}\"") && claude.contains("${KTRLR_INPUT_GRAFANA_TOKEN}"), "claude expands references itself: {claude}");
         let codex = read(".codex/config.toml");
-        for table in ["grafana", "playwright", "slicer", "solidcraft"] {
+        for table in &expanded {
             assert!(codex.contains(&format!("[mcp_servers.{table}]")), "{codex}");
         }
         if cfg!(unix) {

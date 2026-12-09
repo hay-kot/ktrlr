@@ -182,7 +182,7 @@ fn each_broken_entry_shows_its_problem_on_that_entry_and_the_rest_keep_working()
         &index(
             "first",
             &format!(
-                "{}  - {{name: Bad_Name, folder: x, description: d}}\n  - {{name: nodesc, folder: nodesc}}\n{}  - {{name: gone, folder: gone, description: d}}\n  - {{name: far, path: \"{}\", description: d}}\n{}{}",
+                "{}  - {{name: Bad_Name, folder: x, description: d}}\n  - {{name: nodesc, folder: nodesc}}\n{}  - {{name: gone, folder: gone, description: d}}\n  - {{name: far, path: '{}', description: d}}\n{}{}",
                 entry("good", "good"),
                 entry("brokenyaml", "brokenyaml"),
                 nowhere.display(),
@@ -192,7 +192,7 @@ fn each_broken_entry_shows_its_problem_on_that_entry_and_the_rest_keep_working()
         ),
     );
     std::fs::create_dir_all(second.join("dup")).unwrap();
-    write_index(&second, &index("second", &format!("{}  - {{name: theirs, path: \"{}\", description: d}}\n", entry("dup", "dup"), outside.display())));
+    write_index(&second, &index("second", &format!("{}  - {{name: theirs, path: '{}', description: d}}\n", entry("dup", "dup"), outside.display())));
 
     let mut conn = h.conn();
     for path in [&first, &second] {
@@ -522,7 +522,7 @@ fn mod_roots_name_the_mods_and_layouts_of_enabled_plugins_and_a_broken_mod_is_a_
     let roots = |conn: &mut Conn| conn.call("plugin.mod_roots", json!({})).unwrap();
     let out = roots(&mut conn);
     assert_eq!(out["machine"], "local");
-    let path = |p: &str| json!(collection.join(p).to_str().unwrap());
+    let path = |p: &str| json!(p.split('/').fold(collection.clone(), |folder, part| folder.join(part)).to_str().unwrap());
     assert_eq!(
         out["roots"],
         json!([

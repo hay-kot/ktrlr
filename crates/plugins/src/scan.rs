@@ -317,8 +317,7 @@ mod tests {
     fn an_outside_path_is_checked_in_the_first_collection_and_refused_in_another() {
         let (mine, theirs, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (present, absent) = (outside.path().to_str().unwrap(), outside.path().join("nothing"));
-        let text =
-            |c: &str| format!("schema: 1\nname: {c}\nplugins:\n  - {{name: {c}-ok, path: \"{present}\", description: d}}\n  - {{name: {c}-gone, path: \"{}\", description: d}}\n", absent.display());
+        let text = |c: &str| format!("schema: 1\nname: {c}\nplugins:\n  - {{name: {c}-ok, path: '{present}', description: d}}\n  - {{name: {c}-gone, path: '{}', description: d}}\n", absent.display());
         let registry = scan(&[source(mine.path(), &text("mine")), source(theirs.path(), &text("theirs"))]);
         assert_eq!((plugin(&registry, "mine", "mine-ok").loadable, plugin(&registry, "mine", "mine-ok").origin), (true, Origin::Mine));
         let gone = plugin(&registry, "mine", "mine-gone");

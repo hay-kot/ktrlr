@@ -303,7 +303,7 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
             let folder = picked.0.clone();
             let spec = format!("/{}/", folder_text(&folder));
             git(Some(tmp), &["sparse-checkout", "set", "--no-cone", &spec], "limit the checkout to the plugin folder")?;
-            git(Some(tmp), &["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folder")?;
+            git(Some(tmp), &["-c", "advice.detachedHead=false", "-c", "core.autocrlf=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folder")?;
             let from = tmp.join(&folder);
             if !from.is_dir() {
                 return Err(format!("{url} has no folder {} for {plugin} at {}", folder_text(&folder), short(commit)));
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(leftovers(&f.scratch), 0);
 
         sh(&f.repo, &f.home, &["checkout", "-q", "-b", "outside"]);
-        fs::write(f.repo.join(INDEX_FILE), index_text("0.2.0", "  - name: away\n    path: /somewhere\n    description: Away\n")).unwrap();
+        fs::write(f.repo.join(INDEX_FILE), index_text("0.2.0", &format!("  - name: away\n    path: '{}'\n    description: Away\n", f.home.display()))).unwrap();
         sh(&f.repo, &f.home, &["commit", "-q", "-am", "path"]);
         let e = fetch(&loc, "away", &Want::Ref("outside".into()), &f.dest, &f.scratch, &f.home).unwrap_err();
         assert!(e.contains("outside path"), "{e}");

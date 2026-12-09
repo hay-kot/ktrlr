@@ -2094,7 +2094,7 @@ mod tests {
     fn carried_transcripts_are_found_under_the_new_folder_and_never_overwritten() {
         let root = tempfile::tempdir().unwrap();
         // The real path, as claude names its folders after it: /var is a link to /private/var on macOS.
-        let root = root.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
         let (claude_dir, pi_dir) = (root.join("claude"), root.join("pi/sessions"));
         let (from, to) = (root.join("old"), root.join("new"));
         let (from_text, to_text) = (from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned());
@@ -2133,7 +2133,7 @@ mod tests {
     #[test]
     fn the_main_agent_never_guesses_a_conversation_an_extra_agent_holds() {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
         let daemon = crate::Daemon::open_for_test(&root);
         let inner = &daemon.inner;
         let work = root.join("work");

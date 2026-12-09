@@ -125,7 +125,7 @@ fn cwd_dir_name(cwd: &str) -> String {
 fn cwd_dirs(sessions: &Path, cwd: &str) -> Vec<PathBuf> {
     // pi names the folder after the real path (/tmp is /private/tmp on macOS); the session's path may be either.
     let mut names = vec![cwd_dir_name(cwd)];
-    if let Ok(real) = std::fs::canonicalize(cwd) {
+    if let Ok(real) = dunce::canonicalize(cwd) {
         names.push(cwd_dir_name(&real.to_string_lossy()));
     }
     names.dedup();
@@ -142,7 +142,7 @@ fn file_id(path: &Path) -> Option<&str> {
 
 /// The folder pi files sessions under for working folder `cwd`. pi names it after the real path.
 fn session_folder(sessions: &Path, cwd: &Path) -> PathBuf {
-    let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     sessions.join(cwd_dir_name(&real.to_string_lossy()))
 }
 

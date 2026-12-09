@@ -10,6 +10,12 @@
 - Breaking: the command `page.scope` is now `page.machine`, with the same arguments. A keys.json or keys.macos.json in the app home that used the old name is rewritten on start (backup in backups/), and a call with the old name answers with the new one.
 - Breaking: the saved-view commands `view.list`, `view.open`, `view.apply`, `view.menu`, `view.save`, `view.icon` and `view.delete` are now `saved_view.list`, `saved_view.open`, `saved_view.apply`, `saved_view.menu`, `saved_view.save`, `saved_view.icon` and `saved_view.delete`. A keys.json or keys.macos.json in the app home that used an old name is rewritten on start (backup in backups/), and a call with an old name answers with the new one. The command palette lists them under Saved view.
 
+### Platforms
+
+#### Fixes
+
+- On Windows, chats of claude, codex and pi in a folder are found again (a `\\?\` folder name broke the lookup), a plugin installed from git keeps the line endings of its repository, `app.log` starts over once it passes its limit instead of failing to open, a dropped folder with a non-ASCII name packs, and Drive and plugin folder paths show one kind of separator.
+
 ## [0.1.197] - 2026-12-09
 
 ### Sessions

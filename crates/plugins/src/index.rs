@@ -239,11 +239,15 @@ fn renamed_from(map: &Mapping) -> Result<Vec<String>, Problem> {
     }
 }
 
+/// A home folder that is absolute on every platform: a path with no drive letter is not absolute on Windows.
+#[cfg(test)]
+pub(crate) const TEST_HOME: &str = if cfg!(windows) { "C:/home/me" } else { "/home/me" };
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const HOME: &str = "/home/me";
+    const HOME: &str = TEST_HOME;
 
     fn parse_ok(text: &str) -> Index {
         parse(text, Path::new(HOME)).unwrap_or_else(|e| panic!("{e}"))
@@ -285,7 +289,7 @@ mod tests {
         let Parsed::Good(scratch) = &index.entries[0] else { panic!("{:?}", index.entries[0]) };
         assert_eq!((scratch.location.clone(), scratch.version.clone()), (Location::Folder("scratch".into()), None));
         let Parsed::Good(lab) = &index.entries[1] else { panic!("{:?}", index.entries[1]) };
-        assert_eq!((lab.location.clone(), lab.version.as_deref(), lab.renamed_from.clone()), (Location::Path("/home/me/lab".into()), Some("0.2.0"), vec!["old-lab".to_owned()]));
+        assert_eq!((lab.location.clone(), lab.version.as_deref(), lab.renamed_from.clone()), (Location::Path(Path::new(HOME).join("lab")), Some("0.2.0"), vec!["old-lab".to_owned()]));
         assert_eq!(lab.raw["name"], "lab");
         assert_eq!((scratch.title.as_deref(), lab.title.as_deref()), (None, Some("Home Lab")));
     }

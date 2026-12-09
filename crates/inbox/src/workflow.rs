@@ -984,7 +984,10 @@ mod tests {
 
     #[test]
     fn an_exec_node_reads_its_fields_and_defaults() {
-        let workflow = parse("w", "nodes:\n  - id: e\n    type: exec\n    command: ./list.sh --all\n    timeout: 90s\n    cwd: ~/code\n    env: {A: b, C: d}\n    interval: 2m\n  - {id: d, type: exec, command: x, timeout: 500ms, cwd: /srv}\n  - {id: m, type: deliver, inbox: in-m}\nwires: [{from: e, to: m}]\n").unwrap();
+        // Single quotes keep the backslashes of a Windows path literal.
+        let absolute = format!("'{}'", std::env::temp_dir().display());
+        let text = "nodes:\n  - id: e\n    type: exec\n    command: ./list.sh --all\n    timeout: 90s\n    cwd: ~/code\n    env: {A: b, C: d}\n    interval: 2m\n  - {id: d, type: exec, command: x, timeout: 500ms, cwd: ABSOLUTE}\n  - {id: m, type: deliver, inbox: in-m}\nwires: [{from: e, to: m}]\n";
+        let workflow = parse("w", &text.replace("ABSOLUTE", &absolute)).unwrap();
         let NodeKind::Source(source @ Source::Exec(exec)) = &workflow.nodes[0].kind else { panic!("an exec node") };
         assert_eq!((exec.command.as_str(), exec.timeout, exec.cwd.as_deref(), exec.interval), ("./list.sh --all", Duration::from_secs(90), Some("~/code"), Duration::from_secs(120)));
         assert_eq!(exec.env, BTreeMap::from([("A".to_owned(), "b".to_owned()), ("C".to_owned(), "d".to_owned())]));

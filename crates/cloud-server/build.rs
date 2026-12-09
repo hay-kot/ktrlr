@@ -21,7 +21,10 @@ fn main() {
     // memory-serve prints every file as a cargo warning on each build; the server logs them when it starts.
     // SAFETY: the build script is single-threaded.
     unsafe { std::env::set_var("MEMORY_SERVE_QUIET", "1") };
-    memory_serve::load_directory(dir);
+    // A debug build serves memory-serve's files from disk, through a path it writes with `{:?}` into a raw string: the
+    // backslashes of a Windows path come out doubled and every file answers 404. Embedding never reads that path.
+    let embed = !cfg!(debug_assertions) || std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
+    memory_serve::load_directory_with_embed(dir, embed);
 }
 
 const PLACEHOLDER: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>ktrlr cloud</title></head>\n<body><p>This ktrlr-cloud was built without its web app. Run <code>just cloud-web</code>, then build the server again.</p></body></html>\n";

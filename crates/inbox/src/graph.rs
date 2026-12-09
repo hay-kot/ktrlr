@@ -424,7 +424,7 @@ mod tests {
     fn the_field_order_names_what_the_parser_reads() {
         for (kind, example) in [
             ("github", "query: x\n    limit: 100\n    interval: 5m\n    account: h"),
-            ("exec", "command: x\n    timeout: 1s\n    cwd: /tmp\n    env: {A: b}\n    interval: 5m"),
+            ("exec", "command: x\n    timeout: 1s\n    cwd: ~/tmp\n    env: {A: b}\n    interval: 5m"),
             ("cron", "schedule: \"0 9 * * *\"\n    missed: skip"),
             ("script", "code: return msg;\n    outputs: 2\n    timeout: 1s"),
             ("deliver", "inbox: in-1"),

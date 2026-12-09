@@ -1319,10 +1319,11 @@ mod tests {
                 assert_eq!(fresh, back, "whatever is at the path now is watched, descendants too");
             }
         }
-        let created = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File)).add_path(root.join("sub/deep/after"));
+        let after = root.join("sub/deep/after");
+        let created = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File)).add_path(after.clone());
         let (mut pending, mut removed) = (HashSet::new(), HashSet::new());
         assert!(!collect_event(created, root, &directories, &mut pending, &mut removed), "a file in a watched directory needs no rescan");
-        assert_eq!(pending, HashSet::from(["/project/sub/deep/after".to_owned()]));
+        assert_eq!(pending, HashSet::from([after.to_string_lossy().into_owned()]));
         assert_eq!(rewatch(&directories, &directories, &removed), (HashSet::new(), HashSet::new()));
     }
 

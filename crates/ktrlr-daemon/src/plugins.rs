@@ -593,8 +593,8 @@ pub(crate) fn default_collection_dir(workspaces_root: Option<&Path>, home: &Path
         _ => None,
     });
     match top {
-        Some(top) => cloud.join(top).join("plugins/personal"),
-        None => config_home.join("plugins/personal"),
+        Some(top) => cloud.join(top).join("plugins").join("personal"),
+        None => config_home.join("plugins").join("personal"),
     }
 }
 
