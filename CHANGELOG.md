@@ -45,6 +45,7 @@
 #### Improvements
 
 - `daemon.log` is now plain text with no colour codes, so `grep` finds its fields. The daemon now logs machines that connect, fail or lose their link, and panics with their thread and place. The app's log (stderr) now has daemon calls that fail or are slow, the text of error toasts, and images that cannot load.
+- `daemon.log` now records plugin installs, updates and removals, each session create and state change, run starts and ends, the project and path of a failed Drive op, and the path of a config file whose edit was refused or fixed. The app's log names the command when a `ktrlr do` call fails or times out. A poll or a reconnect that keeps failing now logs its first failure and its recovery, not each try.
 
 ## [0.1.192] - 2026-12-09
 
