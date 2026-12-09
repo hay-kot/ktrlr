@@ -4000,7 +4000,8 @@ fn a_document_written_under_the_drive_root_sends_drive_changed() {
     let root = h.dir.path().join("vault");
     drive_doc(&root, "hay-kot/ktrlr/plans/old.md", "# Old\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    let moved = sub.event_until(|kind, _| kind == "drive.changed");
+    // The first-run personal plugin can announce its own Drive project after startup, so wait for the root's event.
+    let moved = sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null());
     assert_eq!(moved, json!({"machine": "local", "project": null, "paths": ["*"]}), "a new root reads everything again");
 
     // The watch starts on its own thread; a write before it is live would be missed, so write until one is seen.
