@@ -5062,7 +5062,6 @@ dependencies = [
 name = "ktrlr-workspaces"
 version = "0.1.0"
 dependencies = [
- "jiff",
  "ktrlr-kernel",
  "regex",
  "schemars",
