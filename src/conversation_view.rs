@@ -53,9 +53,12 @@ const LANE_MARGIN: f32 = 20.0;
 /// The person's bubble's inner room on each side.
 const BUBBLE_PAD_X: f32 = 14.0;
 /// An attachment chip above the composer's text, in design px: one height, so a picture arriving changes nothing.
-const FILE_CHIP_HEIGHT: f32 = 26.0;
-const FILE_CHIP_WIDTH: f32 = 220.0;
-const FILE_PICTURE: f32 = 20.0;
+/// An attachment badge (Hayden, t-84ydou9k): a small pill like the composer's other chips.
+const FILE_CHIP_HEIGHT: f32 = 20.0;
+const FILE_PICTURE: f32 = 14.0;
+const FILE_REMOVE: f32 = 12.0;
+/// The most characters of a file's name a badge shows; the full name is its tooltip.
+const FILE_NAME_CHARS: usize = 22;
 /// Every vertical space in the conversation, in design px (Hayden on t-x3z7psac: spacing is consistent across the
 /// whole conversation). The design doc's "Spacing" table lists which gap uses which.
 mod space {
@@ -962,6 +965,16 @@ impl ConversationView {
             self.error = Some(refused.join("; "));
             cx.notify();
         }
+    }
+
+    /// `conversation.add_files`: the files as a drop adds them. Answers how many became badges and why the rest did not.
+    pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> Value {
+        let (fit, refused): (Vec<_>, Vec<_>) = paths.into_iter().map(|path| attach::check(&path).map(|()| path)).partition(Result::is_ok);
+        let fit: Vec<_> = fit.into_iter().flatten().filter(|p| !self.files.holds(p)).collect();
+        let attached = fit.len();
+        self.keep_files(fit, cx);
+        let refused: Vec<String> = refused.into_iter().filter_map(Result::err).collect();
+        json!({ "attached": attached, "refused": refused })
     }
 
     fn keep_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
@@ -2020,7 +2033,8 @@ impl ConversationView {
         button.track_focus(&self.attach_focus).tab_stop(true).focus_visible(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))).into_any_element()
     }
 
-    /// The picked files above the text, each with its picture or a file icon, its name and an x.
+    /// The picked files above the text as a wrapping row of badges, each with its picture or a file icon, its name cut in
+    /// the middle and an x that shows on hover.
     fn file_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
         if self.files.is_empty() {
             return None;
@@ -2031,29 +2045,10 @@ impl ConversationView {
 
     fn file_chip(&self, ix: usize, chip: &attach::Chip, cx: &mut Context<Self>) -> AnyElement {
         let picture = match self.file_thumbs.get(&chip.path) {
-            Some(loaded @ crate::conversation_image::Loaded::Ready(_)) => crate::conversation_image::element(loaded, ObjectFit::Cover),
-            _ => ui::icon(if chip.image { Icon::Image } else { Icon::Document }, 14.0, c("dim")).into_any_element(),
+            Some(loaded @ crate::conversation_image::Loaded::Ready(_)) => Some(crate::conversation_image::element(loaded, ObjectFit::Cover)),
+            _ => None,
         };
-        let (name, path): (SharedString, SharedString) = (chip.name.clone().into(), chip.path.to_string_lossy().into_owned().into());
-        div()
-            .id(SharedString::from(format!("conversation-file-{ix}")))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(space::TIGHT))
-            .h(z(FILE_CHIP_HEIGHT))
-            .max_w(z(FILE_CHIP_WIDTH))
-            .pl(z(space::TIGHT))
-            .rounded(z(tokens::radius::MD))
-            .border_1()
-            .border_color(c("border"))
-            .bg(c("code"))
-            .text_size(z(tokens::text::DETAIL))
-            .text_color(c("foreground"))
-            .child(div().flex().flex_none().items_center().justify_center().size(z(FILE_PICTURE)).rounded(z(tokens::radius::SM)).overflow_hidden().child(picture))
-            .child(div().id(SharedString::from(format!("conversation-file-name-{ix}"))).min_w_0().truncate().tooltip(ui::tip(path)).child(name.clone()))
-            .child(ui::icon_button(SharedString::from(format!("conversation-file-remove-{ix}")), Icon::Close, false).size(z(FILE_PICTURE)).tooltip(ui::tip(format!("Remove {name}"))).on_click(cx.listener(move |this, _, _, cx| this.remove_file(ix, cx))))
-            .into_any_element()
+        file_badge(ix, chip, picture, cx.listener(move |this, _, _, cx| this.remove_file(ix, cx))).into_any_element()
     }
 
     /// The composer's mode chip: the agent's permission mode, which opens the menu of its modes. An agent with no
@@ -2206,6 +2201,49 @@ fn user_words(id: String, words: String) -> crate::markdown::Body {
 enum Segment {
     Text(String),
     Pasted(String),
+}
+
+/// One attached file in the composer as a small pill (Hayden, t-84ydou9k): its picture, or a file-type icon until there is
+/// one, its name cut in the middle, and an x that shows while the pill is hovered and keeps its place either way. The
+/// full path is the tooltip.
+fn file_badge(ix: usize, chip: &attach::Chip, picture: Option<AnyElement>, on_remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    const GROUP: &str = "conversation-file";
+    let picture = picture.unwrap_or_else(|| ui::icon(if chip.image { Icon::Image } else { Icon::Document }, 11.0, c("chip_foreground")).into_any_element());
+    let name: SharedString = chip.name.clone().into();
+    let remove = div()
+        .id(SharedString::from(format!("conversation-file-remove-{ix}")))
+        .debug_selector(move || format!("conversation-file-remove-{ix}"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(z(FILE_REMOVE))
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|s| s.bg(c("hover")))
+        .child(ui::icon(Icon::Close, 9.0, c("chip_foreground")))
+        .tooltip(ui::tip(format!("Remove {name}")))
+        .on_click(on_remove);
+    div()
+        .id(SharedString::from(format!("conversation-file-{ix}")))
+        .debug_selector(move || format!("conversation-file-{ix}"))
+        .group(GROUP)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(space::TIGHT))
+        .h(z(FILE_CHIP_HEIGHT))
+        .pl(z(3.0))
+        .pr(z(4.0))
+        .rounded_full()
+        // `chip` is the composer box's own `raised`, so a pill in that fill had no edge.
+        .bg(tokens::tint(c("foreground"), tokens::Tint::Fill))
+        .text_size(z(tokens::text::CAPTION))
+        .text_color(c("chip_foreground"))
+        .tooltip(ui::tip(chip.path.to_string_lossy().into_owned()))
+        .child(div().flex().flex_none().items_center().justify_center().size(z(FILE_PICTURE)).rounded_full().overflow_hidden().child(picture))
+        .child(div().flex_none().whitespace_nowrap().child(attach::short_name(&chip.name, FILE_NAME_CHARS)))
+        .child(ui::hover_only(remove, GROUP))
 }
 
 /// The person's message as the bubble shows it: claude's `[Image #N]` placeholders dropped (the thumbnails show the
@@ -3000,6 +3038,46 @@ mod tests {
             assert_eq!(control.bottom(), send.bottom(), "{name} shares the send button's bottom edge");
             assert!(control.top() > send.top(), "{name} is shorter than the send button");
         }
+    }
+
+    struct Badges(std::rc::Rc<std::cell::RefCell<Vec<super::attach::Chip>>>);
+
+    impl gpui::Render for Badges {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let chips = self.0.borrow().clone();
+            let badges = chips.iter().enumerate().map(|(ix, chip)| {
+                let held = self.0.clone();
+                super::file_badge(ix, chip, None, cx.listener(move |_, _, _, cx| { held.borrow_mut().remove(ix); cx.notify(); }))
+            });
+            gpui::div().w(gpui::px(480.0)).flex().flex_wrap().children(badges)
+        }
+    }
+
+    /// t-84ydou9k: an attachment is a small pill with its name cut in the middle, and its x removes it.
+    #[gpui::test]
+    fn an_attachment_is_a_small_pill_whose_x_removes_it(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let mut files = super::attach::Chips::default();
+        files.add(["/tmp/CleanShot 2026-12-08 at 19.01.23@2x.png", "/tmp/notes.md"].map(std::path::PathBuf::from));
+        let held = std::rc::Rc::new(std::cell::RefCell::new(files.iter().cloned().collect::<Vec<_>>()));
+        let (_, cx) = cx.add_window_view(|_, _| Badges(held.clone()));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = cx.debug_bounds("conversation-file-0").expect("the first badge drawn");
+        let second = cx.debug_bounds("conversation-file-1").expect("the second badge drawn");
+        assert!(first.size.height <= gpui::px(super::FILE_CHIP_HEIGHT + 0.5), "a compact pill: {:?}", first.size);
+        assert!(first.size.width < gpui::px(220.0), "the long name is cut, not the badge stretched: {:?}", first.size);
+        assert!(second.size.width < first.size.width, "a short name makes a shorter badge");
+        let x = cx.debug_bounds("conversation-file-remove-0").expect("the x keeps its place while hidden");
+        assert!(first.contains(&x.center()), "the x sits inside its badge");
+        cx.simulate_mouse_move(first.center(), None, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("conversation-file-0").map(|b| b.size), Some(first.size), "hovering never changes the badge's size");
+        cx.simulate_click(x.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let left: Vec<String> = held.borrow().iter().map(|c| c.name.clone()).collect();
+        assert_eq!(left, ["notes.md"]);
     }
 
     #[gpui::test]

@@ -70,6 +70,18 @@ impl Chips {
     }
 }
 
+/// `name` cut to at most `max` characters for a badge, with an ellipsis in the middle, so the end that tells files apart
+/// (a screenshot's time, the extension) stays. A name that fits comes back as it is.
+pub fn short_name(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max || max < 3 {
+        return name.to_owned();
+    }
+    let tail = (max - 1) / 2;
+    let head = max - 1 - tail;
+    format!("{}…{}", chars[..head].iter().collect::<String>(), chars[chars.len() - tail..].iter().collect::<String>())
+}
+
 /// Whether the file draws as a thumbnail: the formats the daemon hands the CLIs as images, which the app can decode.
 /// An SVG is a text file to them.
 pub fn is_image(path: &Path) -> bool {
@@ -140,6 +152,15 @@ mod tests {
         let held: Vec<(&str, bool)> = chips.iter().map(|c| (c.name.as_str(), c.image)).collect();
         assert_eq!(held, [("shot.PNG", true), ("notes.md", false), ("logo.svg", false)]);
         assert!(chips.holds(Path::new("/a/notes.md")));
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_the_middle_and_keeps_its_end() {
+        assert_eq!(short_name("notes.md", 22), "notes.md");
+        let cut = short_name("CleanShot 2026-12-08 at 19.01.23@2x.png", 22);
+        assert_eq!(cut, "CleanShot 2….23@2x.png");
+        assert_eq!(cut.chars().count(), 22);
+        assert_eq!(short_name("été-très-long-nom.jpeg", 9), "été-…jpeg", "it counts characters, not bytes");
     }
 
     #[test]

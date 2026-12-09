@@ -1799,6 +1799,12 @@ doesn't show.
   it takes the session's main agent's conversation pane, else its agent pane,
   else another agent's (default: the shown space's session). A working agent is
   refused unless `force` is true, which stops its turn.
+- `conversation.add_files {pane?, paths}` attaches files of this computer
+  (absolute paths) to the message being written in a conversation pane
+  (default: the focused one, else the only one), as a drop does. Each shows as
+  a small badge above the text, its name cut in the middle, with an x on
+  hover; a file over 8 MiB, a folder or a missing file is refused with the
+  reason. Answers `{attached, refused}`.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
   second agent opened beside the main one (`claude-2`) gets its own conversation pane (props `terminal`),
   its own row in the session tree and its own status. Closing that pane or its

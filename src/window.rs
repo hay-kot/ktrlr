@@ -2859,6 +2859,15 @@ impl AppWindow {
         focused.or(only).cloned().ok_or_else(|| "no workflow tab has the keyboard: open one with workflow.open, or name its pane".to_owned())
     }
 
+    fn conversation_view_for(&self, a: &Value) -> Result<Entity<crate::conversation_view::ConversationView>, String> {
+        if let Some(pane) = a["pane"].as_str() {
+            return self.conversation_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a conversation"));
+        }
+        let focused = self.model.focused_pane().and_then(|p| self.conversation_views.get(&p));
+        let only = (self.conversation_views.len() == 1).then(|| self.conversation_views.values().next()).flatten();
+        focused.or(only).map(|(v, _)| v.clone()).ok_or_else(|| "no conversation pane has the keyboard: name its pane".to_owned())
+    }
+
     fn diff_view_for(&self, a: &Value) -> Result<Entity<crate::diff_view::DiffView>, String> {
         if let Some(pane) = a["pane"].as_str() {
             return self.diff_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a diff"));
@@ -7436,6 +7445,15 @@ impl AppWindow {
             }
             "conversation.switch" => {
                 let r = self.switch_conversation(a, window, cx);
+                self.answer(r);
+            }
+            "conversation.add_files" => {
+                let paths: Vec<std::path::PathBuf> = a["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(std::path::PathBuf::from).collect();
+                let r = if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+                    Err("conversation.add_files: paths must be a list of absolute paths".to_owned())
+                } else {
+                    self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.attach(paths, cx)))
+                };
                 self.answer(r);
             }
             n if n.starts_with("diff.") => {
@@ -21626,6 +21644,10 @@ export default class Probe extends View { render() { return div().child("probe")
         let panes = crate::mods::panes_for_test();
         let offered = panes.as_array().unwrap().iter().find(|p| p["pane"] == "pa").unwrap();
         assert_eq!(offered["conversation"], serde_json::Value::Null, "the pane menu does not offer Conversation View");
+        let refused = view.update_in(cx, |this, window, cx| this.run_as("conversation.add_files", json!({ "paths": ["shot.png"] }), false, window, cx));
+        assert!(refused["error"].as_str().is_some_and(|e| e.contains("absolute")), "{refused}");
+        let nowhere = view.update_in(cx, |this, window, cx| this.run_as("conversation.add_files", json!({ "pane": "pa", "paths": ["/tmp/shot.png"] }), false, window, cx));
+        assert!(nowhere["error"].as_str().is_some_and(|e| e.contains("not a conversation")), "{nowhere}");
 
         // An agent opened beside the main one switches its own pane and names its terminal; closing that pane ends it.
         crate::daemon::set_sessions_for_test(vec![json!({

@@ -4,6 +4,10 @@
 
 ### Chats
 
+#### Improvements
+
+- Files attached in the conversation view's composer now show as small pills above the text: a tiny thumbnail or file icon, the name shortened in the middle so its end stays, the full path on hover, and an x that shows on hover. Several files wrap as a row. `conversation.add_files {pane?, paths}` attaches files from a key, the palette or a script.
+
 #### Fixes
 
 - A chat whose workspace command starts with an environment variable (`FOO=1 claude`) now gets the same claude setup as a plain `claude`: its folder is marked trusted, and a lost conversation is not resumed. A pi command with such a prefix also keeps its resume.
