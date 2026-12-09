@@ -200,6 +200,10 @@ pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
 /// depend on; this bounds the cost of a case they miss.
 const FULL_READ_EVERY: Duration = Duration::from_secs(300);
 
+/// The index copy `read_status` counts lines against, in the checkout's git folder beside its index. Two reads of one
+/// checkout must not run at once: they share it.
+pub const STATUS_INDEX: &str = "ktrlr-status-index";
+
 /// One read of a checkout's status, and what the next read needs to tell whether anything moved since.
 #[derive(Clone, Debug)]
 pub struct StatusRead {
@@ -346,7 +350,8 @@ fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str, index: O
         out.success.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
     let stat = match index {
-        Some(index) => gitdiff::with_index_copy(index, shortstat),
+        // Beside the index, in the checkout's own git folder: one per checkout and per worktree, gone with the checkout.
+        Some(index) => gitdiff::with_index_copy_at(index, &index.with_file_name(STATUS_INDEX), shortstat),
         None => gitdiff::with_scratch_index(path, shortstat),
     }
     .ok()??;
@@ -891,6 +896,21 @@ mod tests {
         step("a fetch that moves origin's main");
         run(&checkout, &["pack-refs", "--all"]);
         step("packing the refs");
+    }
+
+    #[test]
+    fn a_status_read_counts_against_one_index_copy_beside_the_index() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        let tracked = checkout.join("tracked.txt");
+        std::fs::write(&tracked, "one\n").unwrap();
+        run(&checkout, &["add", "tracked.txt"]);
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "tracked"]);
+        std::fs::write(&tracked, "one\ntwo\n").unwrap();
+        let first = read_status(&checkout, None).unwrap();
+        assert!(checkout.join(".git").join(STATUS_INDEX).is_file(), "the copy stays for the next read");
+        std::fs::write(&tracked, "one\ntwo\nthree\n").unwrap();
+        let second = read_status(&checkout, Some(&first)).unwrap();
+        assert_eq!((first.status.additions, second.status.additions), (2, 3), "the copy is fresh for each read: the commit and the edits count against origin's main");
     }
 
     #[test]

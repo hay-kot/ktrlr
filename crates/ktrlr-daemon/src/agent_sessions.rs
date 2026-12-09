@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use core_client::types::{Labels, RunSpec, Terminal};
@@ -284,6 +284,10 @@ pub(crate) fn refresh_git_status(inner: &Arc<Inner>) {
 
 /// Reads the status of every active session's checkout, and of each stopped one last checked `stopped_every` ago or more.
 fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
+    // A checkout's status read reuses one index copy (`git::STATUS_INDEX`): the poll and a branch op's refresh must not
+    // read the same checkout at once.
+    static ONE_PASS: Mutex<()> = Mutex::new(());
+    let _pass = ONE_PASS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(listed) = sessions_for_pass(inner, "git status") else { return };
     let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
     let previous: BTreeMap<String, git::StatusRead> = {

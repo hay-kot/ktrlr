@@ -383,20 +383,31 @@ impl<'a> Repo<'a> {
 pub fn with_scratch_index<T>(dir: &Path, read: impl FnOnce(&Path) -> T) -> Result<T, GitError> {
     let out = run_git(dir, &strs(&["rev-parse", "--path-format=absolute", "--git-path", "index"]), None, LIST_TIMEOUT, 4096)?;
     let source = PathBuf::from(String::from_utf8_lossy(&out.bytes).trim());
-    with_index_copy(&source, read)
-}
-
-/// `with_scratch_index` for a caller that already knows where the checkout's index file is.
-pub fn with_index_copy<T>(source: &Path, read: impl FnOnce(&Path) -> T) -> Result<T, GitError> {
     let scratch = ScratchDir::create()?;
     let index = scratch.0.join("index");
-    match fs::copy(source, &index) {
+    match fs::copy(&source, &index) {
         Ok(_) => {}
         // A repository with nothing added has no index, which git reads as an empty one.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(GitError::Io(format!("cannot copy the index: {e}"))),
     }
     Ok(read(&index))
+}
+
+/// `with_scratch_index` into a copy at the fixed path `copy`, for a caller that reads the same checkout over and over: a
+/// new folder for each read leaves fseventsd one more path to remember, and it never forgets one. The caller makes sure
+/// no two reads share `copy` at once.
+pub fn with_index_copy_at<T>(source: &Path, copy: &Path, read: impl FnOnce(&Path) -> T) -> Result<T, GitError> {
+    match fs::copy(source, copy) {
+        Ok(_) => {}
+        // A repository with nothing added has no index, which git reads as an empty one: so must the copy.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::remove_file(copy) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(GitError::Io(format!("cannot clear the index copy: {e}"))),
+            _ => {}
+        },
+        Err(e) => return Err(GitError::Io(format!("cannot copy the index: {e}"))),
+    }
+    Ok(read(copy))
 }
 
 /// A private folder in the temp folder, removed when dropped.
