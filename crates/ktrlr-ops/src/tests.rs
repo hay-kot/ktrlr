@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use clap::Command;
 use serde_json::{Value, json};
 
-use crate::{Catalog, cli, mcp};
+use crate::{Catalog, Layer, cli, mcp};
 
 fn root() -> Command {
     cli::command(&Catalog::all(), Command::new("ktrl"))
@@ -115,9 +115,18 @@ fn update_help_lists_flags() {
 
 #[test]
 fn select_accepts_layer_names() {
+    // Checked against each op's declared layer, not a count: a count went stale with nearly every new op, and two
+    // pushes that each added one set the same number (f5bfcd28, a2fc8849, 43934750). api/ktrl-ops.json locks the catalog.
     let catalog = Catalog::all();
-    assert_eq!(catalog.select(&["core".to_string()]).unwrap().iter().count(), 101);
-    assert_eq!(catalog.select(&["agent".to_string()]).unwrap().iter().count(), 124);
+    let mut selected = 0;
+    for layer in Layer::ALL {
+        let names: Vec<&str> = catalog.select(&[layer.as_str().to_string()]).unwrap().iter().map(|op| op.spec.name).collect();
+        let declared: Vec<&str> = catalog.iter().filter(|op| op.spec.layer == layer).map(|op| op.spec.name).collect();
+        assert!(!names.is_empty(), "the {} layer selects no op", layer.as_str());
+        assert_eq!(names, declared, "the {} layer selects other ops than declare it", layer.as_str());
+        selected += names.len();
+    }
+    assert_eq!(selected, catalog.iter().count(), "every op is in one layer");
 }
 
 #[test]
