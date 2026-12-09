@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.200] - 2026-12-09
+
 ### Inbox
 
 #### Features
@@ -28,7 +30,7 @@
 
 #### Features
 
-- [CLI only] `ktrl debug stats` shows how much memory, CPU, threads and open files a machine's daemon, the apps connected to it and its herdr-core used over the last hour, sampled every 10 seconds. `--machine` asks another machine and `--minutes` sets how far back it goes. On macOS it also shows the footprint, the memory number Activity Monitor shows.
+- [CLI only] `ktrl debug stats` shows how much memory, CPU, threads and open files a machine's daemon, the apps connected to it and its herdr-core used over the last hour, sampled every 10 seconds. `--machine` asks another machine and `--minutes` sets how far back it goes. On macOS it also shows the footprint, the memory number Activity Monitor shows. Try it: `ktrl debug stats --minutes 10`
 
 ## [0.1.199] - 2026-12-09
 
