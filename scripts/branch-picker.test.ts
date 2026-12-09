@@ -47,7 +47,7 @@ class FakeInput {
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { kind: string; message: string; hint: string; reason: null } };
 
-async function picker(list: Record<string, unknown>, switched: Reply = { ok: true, result: {} }) {
+async function picker(list: Record<string, unknown>, switched: Reply = { ok: true, result: {} }, given: Record<string, unknown> = { session: "box/s-1" }) {
   const calls: [string, unknown][] = [];
   const closed: string[] = [];
   const pending: Promise<void>[] = [];
@@ -65,7 +65,8 @@ async function picker(list: Record<string, unknown>, switched: Reply = { ok: tru
       return method === "branch.list" ? { ok: true, result: { current: "main", head: "abc1234", dirty: false, local: [], remote: [], prefix: null, ...list } } : switched;
     },
     closeOverlay: (id: string) => closed.push(id),
-    props: () => ({ session: "box/s-1", overlay: "o1" }),
+    props: () => ({ ...given, overlay: "o1" }),
+    spaces: () => [{ id: "local/s-9", session: true, active: false }, { id: "local/s-2", session: true, active: true }],
     theme: () => ({}), shell: () => shellStub(), settings: () => ({}),
   };
   const Picker = new Function(...Object.keys(values), source)(...Object.values(values));
@@ -142,4 +143,9 @@ test("a detached HEAD says where it is and lists every branch to switch to", asy
   const p = await picker({ current: null, head: "abc1234", local: ["main"] });
   expect(p.render().findById("branch-detached")!.text()).toBe("Detached at abc1234");
   expect(p.render().findById("branch-branch-main")!.calls.opacity).toBeUndefined();
+});
+
+test("opened from a key with no session, it reads the shown session's branches", async () => {
+  const p = await picker({ local: ["main"] }, { ok: true, result: {} }, {});
+  expect(p.calls).toEqual([["branch.list", { session: "local/s-2" }]]);
 });

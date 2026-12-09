@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { daemonCall, closeOverlay, props, theme, shell, settings } from "ktrlr";
+import { daemonCall, closeOverlay, props, spaces, theme, shell, settings } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -16,6 +16,8 @@ const FADE = shell().fade;
 // keeps the create row, which takes them along. ↑/↓ move, Enter picks.
 
 const icon = (name) => `icons/ui/${name}.svg`;
+// The status bar names its session; opened from a key (mod.open) it is the shown session's.
+const session = () => props().session ?? spaces().find((s) => s.active && s.session)?.id;
 // Branch names are ids: the terminal's monospace face, as the status bar sets them.
 const mono = () => settings().font_family ?? "JetBrains Mono";
 
@@ -57,7 +59,7 @@ export default class BranchPicker extends View {
     this.input.on("submit", (_e, cx) => this.pick(this.items()[this.at], cx));
     this.input.focus();
     cx.spawn(async (cx) => {
-      const reply = await daemonCall("branch.list", { session: props().session });
+      const reply = await daemonCall("branch.list", { session: session() });
       if (reply.ok) this.list = reply.result;
       else this.failed = reply.error.message;
       cx.notify();
@@ -76,7 +78,7 @@ export default class BranchPicker extends View {
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const reply = await daemonCall("branch.switch", { session: props().session, branch: row.name, create: row.kind === "create" });
+      const reply = await daemonCall("branch.switch", { session: session(), branch: row.name, create: row.kind === "create" });
       this.busy = false;
       if (reply.ok) return closeOverlay(props().overlay);
       this.error = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;
