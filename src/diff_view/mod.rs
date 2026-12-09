@@ -1972,8 +1972,12 @@ impl DiffView {
         let changes = self.changes.as_ref();
         let base = changes.map_or(Base::Branch, |c| c.resolved.base);
         let can_walk = self.shows_branch() && !self.cards.is_empty();
-        let lines =
-            div().flex().gap(z(6.0)).font_family(mono()).child(div().text_color(c("git_added")).child(format!("+{added}"))).child(div().text_color(c("git_removed")).child(format!("-{removed}")));
+        let lines = div()
+            .flex()
+            .gap(z(6.0))
+            .font_family(mono())
+            .child(div().text_color(c(FileChange::Added.count_token(added))).child(format!("+{added}")))
+            .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}")));
         let comparison = div()
             .flex()
             .flex_col()
@@ -2730,8 +2734,8 @@ impl DiffView {
                         .gap(z(6.0))
                         .font_family(mono())
                         .text_size(z(tokens::text::BODY))
-                        .child(div().text_color(c("git_added")).child(format!("+{added}")))
-                        .child(div().text_color(c("git_removed")).child(format!("-{removed}"))),
+                        .child(div().text_color(c(FileChange::Added.count_token(added))).child(format!("+{added}")))
+                        .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}"))),
                 )
             })
             .child(

@@ -22,17 +22,17 @@ class Element {
 async function statusBar() {
   const ran: unknown[] = [];
   const source = await readFile(new URL("../defaults/mods/session-status/main.js", import.meta.url), "utf8");
-  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "return class SessionStatus");
+  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip };";
   const element = (path?: string) => new Element(path);
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, h_flex: element,
     daemonCall: async () => ({ ok: false }), spaces: () => [], machines: () => [], run: (...args: unknown[]) => ran.push(args),
     theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {},
   };
-  const SessionStatus = new Function(...Object.keys(values), text)(...Object.values(values));
+  const { SessionStatus, diffChip } = new Function(...Object.keys(values), text)(...Object.values(values));
   const button = (action: Record<string, unknown>) =>
     SessionStatus.prototype.actionButton.call({}, {}, { id: "local/s-1" }, { type: "shell", inputs: [], icon: null, statusbar_label: true, ...action }) as Element;
-  return { ran, button };
+  return { ran, button, diffChip };
 }
 
 const glyph = (button: Element) => (button.nodes[0] as Element).calls.path[0];
@@ -56,4 +56,14 @@ test("an action without its status bar label is its icon alone, with the label a
   expect(button({ id: "ask", label: "Ask", statusbar_label: false, inputs: [{ name: "n" }] }).calls.tooltip).toEqual(["Ask: asks first"]);
   (bare.calls.on_click[0] as () => void)();
   expect(ran).toEqual([["session.action", { session: "local/s-1", action: "web" }]]);
+});
+
+test("the status bar's git group draws a zero count dim and a real count in its tone", async () => {
+  const { diffChip } = await statusBar();
+  const tone = { git_added: "green", git_removed: "red", dim: "grey" };
+  const colors = (git: { additions: number; deletions: number }) =>
+    (diffChip(tone, git) as Element).nodes.map((n) => (n as Element).calls.text_color[0]);
+  expect(colors({ additions: 5, deletions: 0 })).toEqual(["green", "grey"]);
+  expect(colors({ additions: 0, deletions: 2 })).toEqual(["grey", "red"]);
+  expect(colors({ additions: 3, deletions: 1 })).toEqual(["green", "red"]);
 });

@@ -52,8 +52,8 @@ function branchChip(t, space) {
 function diffChip(t, git) {
   return h_flex().id("status-diff").flex_none().h(24).px(6).gap(4).items_center().font_family(mono())
     .tooltip("Lines changed against the default branch. Click to open the diff.")
-    .child(div().text_color(t.git_added).child(`+${git.additions}`))
-    .child(div().text_color(t.git_removed).child(`−${git.deletions}`));
+    .child(div().text_color(git.additions ? t.git_added : t.dim).child(`+${git.additions}`))
+    .child(div().text_color(git.deletions ? t.git_removed : t.dim).child(`−${git.deletions}`));
 }
 
 function mark(t, id, name, color, tip) {

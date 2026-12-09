@@ -454,6 +454,12 @@ impl FileChange {
         }
     }
 
+    /// The token a line count draws in: its change's, or `dim` for a zero, so "-0" stays in place
+    /// without reading as a removal.
+    pub fn count_token(self, count: u32) -> &'static str {
+        if count == 0 { "dim" } else { self.token() }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             FileChange::Added => "Added",
@@ -623,6 +629,14 @@ pub fn spec() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_line_count_draws_dim_and_a_real_one_in_its_change_token() {
+        assert_eq!(FileChange::Deleted.count_token(0), "dim");
+        assert_eq!(FileChange::Added.count_token(0), "dim");
+        assert_eq!(FileChange::Deleted.count_token(2), "git_removed");
+        assert_eq!(FileChange::Added.count_token(7), "git_added");
+    }
 
     #[test]
     fn an_agent_in_error_needs_the_person() {
