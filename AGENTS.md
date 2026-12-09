@@ -12,7 +12,7 @@ These are Hayden's standing rules. `.hive/design-docs/hayden-preferences.md` kee
 - The app is a view pane over its daemon: no domain logic in the app, everything through daemon ops ("Where code goes").
 - Every feature is multi-machine from the start: sessions, tasks, chats, inboxes, workspaces, Drive and tracked repos ("Where code goes").
 - Daemon config reloads live: every key, always, with a test ("Code").
-- Nothing talks to herdr's servers or sends herdr anything: no updater, telemetry or feedback endpoints of theirs.
+- Nothing talks to herdr's servers or sends herdr anything: no updater, telemetry or feedback endpoints of theirs. The one allowed contact is the download of the pinned herdr-core from releases.herdr.dev (`src/core_bin.rs`).
 - Features are hackable: pages, views and sidebar sections come from registered kinds and features, so a feature or a mod adds one without editing menus.
 
 ## Delivery
