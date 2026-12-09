@@ -196,6 +196,10 @@ pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
     read_status(path, None).map(|read| (read.status, read.fingerprint))
 }
 
+/// A status read's git command that hangs (a network filesystem, a stuck fsmonitor hook) gives up after this, so one
+/// checkout cannot stall the poll for every other one: the poll reads checkouts one after another.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The longest a status read trusts its stamps before it reads everything again. The stamps cover what the reads
 /// depend on; this bounds the cost of a case they miss.
 const FULL_READ_EVERY: Duration = Duration::from_secs(300);
@@ -229,7 +233,12 @@ struct Places {
 /// git runs and a copy of the index, and run again only when the status output, a listed file, the index or a ref
 /// they read changed (Hayden's daemon ran about 23 git processes a second for 22 checkouts before, t-p0m4rzgi).
 pub fn read_status(path: &Path, previous: Option<&StatusRead>) -> Option<StatusRead> {
-    let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
+    read_status_within(path, previous, STATUS_TIMEOUT)
+}
+
+/// `read_status` with each git command it runs given up after `timeout`.
+fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Duration) -> Option<StatusRead> {
+    let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").timeout(timeout).run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
     let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let now = Instant::now();
     if let Some(previous) = previous
@@ -239,13 +248,13 @@ pub fn read_status(path: &Path, previous: Option<&StatusRead>) -> Option<StatusR
     {
         return Some(StatusRead { checked_at: now, ..previous.clone() });
     }
-    let places = places(path);
+    let places = places(path, timeout);
     let repo = gitdiff::Repo::new(path);
     let default = repo.default_branch().unwrap_or_else(|| "main".into());
     // Before the reads below, so a change that lands while they run shows in the next read's stamps.
     let stamped = places.as_ref().map_or(0, |places| stamps(path, &porcelain, places, &default));
     let mut status = parse_status(&porcelain);
-    let counted = counts_and_base(path, &repo, &default, places.as_ref().map(|p| p.index.as_path()));
+    let counted = counts_and_base(path, &repo, &default, places.as_ref().map(|p| p.index.as_path()), timeout);
     if let Some(((additions, deletions), _)) = &counted {
         (status.additions, status.deletions) = (*additions, *deletions);
     }
@@ -261,8 +270,8 @@ pub fn read_status(path: &Path, previous: Option<&StatusRead>) -> Option<StatusR
 
 /// Where the checkout's index and its repository's shared refs live. A linked worktree keeps its index apart from the
 /// main `.git`, which holds the refs.
-fn places(path: &Path) -> Option<Places> {
-    let out = Git::new().dir(path).run(&["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-common-dir"]).ok()?;
+fn places(path: &Path, timeout: Duration) -> Option<Places> {
+    let out = Git::new().dir(path).timeout(timeout).run(&["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-common-dir"]).ok()?;
     let text = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let mut lines = text.lines();
     Some(Places { index: PathBuf::from(lines.next()?), common: PathBuf::from(lines.next()?) })
@@ -333,18 +342,19 @@ fn porcelain_paths(porcelain: &str) -> impl Iterator<Item = &str> {
 pub fn line_counts(path: &Path) -> Option<(u32, u32)> {
     let repo = gitdiff::Repo::new(path);
     let branch = repo.default_branch().unwrap_or_else(|| "main".into());
-    counts_and_base(path, &repo, &branch, None).map(|(counts, _)| counts)
+    counts_and_base(path, &repo, &branch, None, STATUS_TIMEOUT).map(|(counts, _)| counts)
 }
 
 /// `line_counts` against `branch`, and the commit it counted from.
 /// `index` is where the checkout's index file is, when the caller already knows.
-fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str, index: Option<&Path>) -> Option<((u32, u32), String)> {
+fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str, index: Option<&Path>, timeout: Duration) -> Option<((u32, u32), String)> {
     let base = repo.merge_base(branch).unwrap_or_else(|| "HEAD".into());
     let shortstat = |index: &Path| {
         let out = Git::new()
             .dir(path)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_INDEX_FILE", index)
+            .timeout(timeout)
             .run(&["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", "--end-of-options", &base, "--"])
             .ok()?;
         out.success.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -911,6 +921,20 @@ mod tests {
         std::fs::write(&tracked, "one\ntwo\nthree\n").unwrap();
         let second = read_status(&checkout, Some(&first)).unwrap();
         assert_eq!((first.status.additions, second.status.additions), (2, 3), "the copy is fresh for each read: the commit and the edits count against origin's main");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_status_read_that_hangs_gives_up_after_its_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _bare, checkout) = origin_and_clone();
+        let hook = root.path().join("slow-fsmonitor");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(&checkout, &["config", "core.fsmonitor", &hook.to_string_lossy()]);
+        let started = Instant::now();
+        assert!(read_status_within(&checkout, None, Duration::from_secs(1)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10), "gave up after {:?}", started.elapsed());
     }
 
     #[test]
