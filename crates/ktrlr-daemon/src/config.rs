@@ -649,10 +649,10 @@ pub use crate::config_file::Watch;
 ///
 /// `on_change` runs once per change: a read that finds the config and error it last passed on calls nothing, so one edit
 /// seen by the stat check and again by a late file event is one `config.changed`.
-pub fn watch(home: &Path, initial: Config, initial_error: Option<String>, on_change: impl Fn(Config, Option<String>) + Send + 'static) -> io::Result<Watch> {
+pub fn watch(home: &Path, file_events: bool, initial: Config, initial_error: Option<String>, on_change: impl Fn(Config, Option<String>) + Send + 'static) -> io::Result<Watch> {
     fs::create_dir_all(home)?;
     let mut reload = reloader(home, initial, initial_error, on_change);
-    crate::config_file::watch("daemon-config-watch", home, FILE, move || {
+    crate::config_file::start("daemon-config-watch", home, FILE, file_events, move || {
         reload();
         true
     })
@@ -770,7 +770,7 @@ mod tests {
         let applied = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
         let (started, reloading) = mpsc::channel();
         let record = applied.clone();
-        let _watch = watch(home.path(), Config::default(), None, move |config, _| {
+        let _watch = watch(home.path(), true, Config::default(), None, move |config, _| {
             let _ = started.send(());
             // A slow reload, so the op's write lands while it runs.
             std::thread::sleep(Duration::from_millis(300));
@@ -984,7 +984,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        let _watcher = watch(dir.path(), Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
+        let _watcher = watch(dir.path(), true, Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
 
         write(dir.path(), "{ nope");
         wait_for("daemon.error", || error_file(dir.path()).is_some());
@@ -999,7 +999,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        let _watcher = watch(dir.path(), Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
+        let _watcher = watch(dir.path(), true, Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
         write(dir.path(), r#"{"log": "debug"}"#);
         wait_for("on_change with debug", || seen.lock().unwrap().last().is_some_and(|l| l == "debug"));
     }

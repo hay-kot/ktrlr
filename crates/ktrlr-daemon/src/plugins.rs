@@ -21,7 +21,6 @@ use ktrlr_ops::agent::plugins::{
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -29,6 +28,7 @@ use crate::config::Config;
 use crate::config_file::{self, Watch};
 use crate::paths::expand_home;
 use crate::plugin_db::{Defaults, Install, PluginDb, Seen};
+use crate::watch_roots::Roots;
 use crate::{Inner, Router, config, lock};
 
 const STATE_FILE: &str = "plugins.json";
@@ -115,9 +115,12 @@ struct Watching {
     /// config writes, which a reload takes again when it writes the default collection into the file.
     wake: Option<mpsc::Sender<()>>,
     switches: Option<Watch>,
-    /// The folders the newest reload wants watched, and its turn: a watcher built for an older turn is dropped.
-    wanted: Option<(BTreeSet<PathBuf>, u64)>,
-    folders: Option<RecommendedWatcher>,
+    /// The folders the newest reload wants watched.
+    wanted: Option<BTreeSet<PathBuf>>,
+    /// The paths an event may name for a reload to matter, as the newest reload found them.
+    interesting: Arc<Mutex<BTreeSet<PathBuf>>>,
+    /// Taken only by the thread that changes the watch, never by a reload: a new watch can take seconds.
+    roots: Arc<Mutex<Option<Roots>>>,
     /// What the once-a-second check stamps: each watched folder's index and `plugin.yaml`, and each plugin folder.
     checked: Vec<PathBuf>,
 }
@@ -883,67 +886,51 @@ fn watch_targets(sources: &[Source], registry: &Registry) -> Targets {
     Targets { dirs, interesting }
 }
 
-/// Watches the folders non-recursively: a plugin at an outside path can be a whole repository, and only its top level matters here.
-/// An event counts when it names an index, a `plugin.yaml` or a plugin folder itself, so the churn of a repository's own files does not reload.
-///
-/// A swap can lose an edit: the reload that leads here read the files before the new watcher started. So the new watcher starts while
-/// the old one still runs, and the swap asks for one more reload, which reads every file again and sees what changed in between.
-/// Watches the plugin folders on a thread of its own. With FSEvents each folder restarts the watcher's stream, which took seconds
-/// on a loaded machine, and the first reload runs while the daemon starts. A rescan once the watch is live catches an edit made
-/// before it.
+/// Watches the plugin folders on a thread of its own: a new watch takes seconds on a loaded macOS, and the first reload runs while
+/// the daemon starts. The folders that stay keep their watch (`watch_roots`). Once a new watch is live the thread asks for one more
+/// reload, which reads every file again and sees an edit made before it.
 fn rewatch(inner: &Arc<Inner>, targets: Targets) {
-    let (wake, turn) = {
+    let (wake, roots) = {
         let mut watching = lock(&inner.plugins.watching);
-        if watching.wanted.as_ref().is_some_and(|(dirs, _)| *dirs == targets.dirs) {
+        watching.checked = targets.dirs.iter().flat_map(|dir| [dir.join(INDEX_FILE), dir.join(MANIFEST_FILE)]).chain(targets.interesting.iter().cloned()).collect();
+        *lock(&watching.interesting) = targets.interesting;
+        // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
+        if watching.wanted.as_ref() == Some(&targets.dirs) {
             return;
         }
         let Some(wake) = watching.wake.clone() else { return };
-        let turn = watching.wanted.as_ref().map_or(0, |(_, turn)| turn + 1);
-        // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
-        watching.wanted = Some((targets.dirs.clone(), turn));
-        watching.checked = targets.dirs.iter().flat_map(|dir| [dir.join(INDEX_FILE), dir.join(MANIFEST_FILE)]).chain(targets.interesting.iter().cloned()).collect();
-        (wake, turn)
+        watching.wanted = Some(targets.dirs);
+        (wake, Arc::clone(&watching.roots))
     };
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("plugins-watch".into()).spawn(move || {
-        let Some(watcher) = folder_watcher(&targets, wake.clone()) else { return };
+        let mut roots = lock(&roots);
+        // The newest set, read after the wait: a thread that waited behind a slower one must not put an older set back.
         let Some(inner) = reach.upgrade() else { return };
-        let mut watching = lock(&inner.plugins.watching);
-        if watching.wanted.as_ref().is_none_or(|(_, wanted)| *wanted != turn) {
-            return;
+        let (wanted, interesting, file_events) = {
+            let watching = lock(&inner.plugins.watching);
+            (watching.wanted.clone().unwrap_or_default(), Arc::clone(&watching.interesting), inner.options.file_events)
+        };
+        drop(inner);
+        let roots = roots.get_or_insert_with(|| Roots::new(file_events, folder_events(interesting, wake.clone())));
+        if roots.set(&wanted) {
+            let _ = wake.send(());
         }
-        let old = watching.folders.replace(watcher);
-        drop(watching);
-        drop(old);
-        let _ = wake.send(());
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start the plugin folder watcher");
     }
 }
 
-fn folder_watcher(targets: &Targets, wake: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
-    let interesting = targets.interesting.clone();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let Ok(event) = event else { return };
-        let matters = event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == INDEX_FILE || name == MANIFEST_FILE) || interesting.contains(path));
+/// Only the top level of a plugin folder matters: one at an outside path can be a whole repository. An event counts when it names an
+/// index, a `plugin.yaml` or a plugin folder itself, so the churn of a repository's own files does not reload.
+fn folder_events(interesting: Arc<Mutex<BTreeSet<PathBuf>>>, wake: mpsc::Sender<()>) -> impl Fn(notify::Event) + Send + Sync + 'static {
+    move |event| {
+        let matters = event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == INDEX_FILE || name == MANIFEST_FILE) || lock(&interesting).contains(path));
         if matters {
             let _ = wake.send(());
         }
-    });
-    let mut watcher = match watcher {
-        Ok(watcher) => watcher,
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot start the plugin folder watcher");
-            return None;
-        }
-    };
-    for dir in &targets.dirs {
-        if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
-            tracing::warn!(error = %e, dir = %dir.display(), "cannot watch a plugin folder");
-        }
     }
-    Some(watcher)
 }
 
 /// How often the plugin files are stamped. On a loaded macOS FSEvents can take many seconds to start a watch or deliver an
@@ -998,7 +985,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     }
     reload(inner);
     let reach = Arc::downgrade(inner);
-    let switches = config_file::watch("plugins-state-watch", &inner.options.paths.config_home, STATE_FILE, move || {
+    let switches = config_file::start("plugins-state-watch", &inner.options.paths.config_home, STATE_FILE, inner.options.file_events, move || {
         let Some(inner) = reach.upgrade() else { return false };
         reload(&inner);
         true

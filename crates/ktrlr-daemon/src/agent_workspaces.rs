@@ -26,12 +26,13 @@ use ktrlr_ops::agent::workspaces::{
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::EventKind;
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::paths::expand_home;
 use crate::plugins::Piece;
+use crate::watch_roots::Roots;
 use crate::{Inner, Router, State, lock};
 
 /// A save is several writes; one reload after the burst is enough.
@@ -56,16 +57,16 @@ struct Service {
     settings: Option<Settings>,
     store: Option<Store>,
     rows: Vec<WorkspaceRow>,
-    watched: Vec<PathBuf>,
-    watcher: Option<RecommendedWatcher>,
+    /// The folders the watch was last pointed at; None before the first.
+    watched: Option<Vec<PathBuf>>,
 }
 
 pub(crate) struct Workspaces {
     /// Makes a write (read the manifest, change it, write it back) run alone, so two edits never lose each other's change. Taken before `reload_guard`.
     write_guard: Mutex<()>,
     reload_guard: Mutex<()>,
-    /// Makes watch setups run one after the other. Taken before `reload_guard`, and never held by a reload.
-    watch_guard: Mutex<()>,
+    /// The folder watch. Its lock makes watch setups run one after the other; taken before `reload_guard`, and never held by a reload.
+    roots: Mutex<Option<Roots>>,
     service: Mutex<Service>,
     /// Rendered from the op catalog. `Store::open` installs them into a workspace whose packages select them.
     shipped: Vec<RenderedSkill>,
@@ -86,8 +87,8 @@ impl Workspaces {
         Workspaces {
             write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
-            watch_guard: Mutex::new(()),
-            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watcher: None }),
+            roots: Mutex::new(None),
+            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: None }),
             shipped: crate::skills::shipped_skills(&Catalog::all(), config_home),
             ktrl: std::env::current_exe().ok(),
             refresh_shipped: AtomicBool::new(true),
@@ -219,13 +220,13 @@ fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>) {
 
 fn watch_is_current(inner: &Arc<Inner>, wanted: &[PathBuf]) -> bool {
     let service = lock(&inner.workspaces.service);
-    service.watcher.is_some() && service.watched == wanted
+    service.watched.as_deref() == Some(wanted)
 }
 
 /// Points the watcher at what the plugins want, then reads the workspaces again. The plugins are read again after each watch change:
 /// they can change while a slow watch starts, and a read with the old list would overwrite the newer one.
 fn settle_watch(inner: &Arc<Inner>) {
-    let _one_watch_at_a_time = lock(&inner.workspaces.watch_guard);
+    let mut roots = lock(&inner.workspaces.roots);
     loop {
         let (_, wanted) = wanted_watch(inner);
         if watch_is_current(inner, &wanted) {
@@ -235,32 +236,15 @@ fn settle_watch(inner: &Arc<Inner>) {
             read_workspaces(inner, &settings, true);
             return;
         }
-        update_watch(inner, wanted);
+        update_watch(inner, wanted, &mut roots);
     }
 }
 
-/// Points the watcher at `wanted`: an existing watcher only adds and drops paths.
-fn update_watch(inner: &Arc<Inner>, wanted: Vec<PathBuf>) {
-    let ws = &inner.workspaces;
-    let (watcher, watched) = {
-        let mut service = lock(&ws.service);
-        (service.watcher.take(), std::mem::take(&mut service.watched))
-    };
-    let watcher = match watcher {
-        Some(mut watcher) => {
-            for path in watched.iter().filter(|path| !wanted.contains(path)) {
-                let _ = watcher.unwatch(path);
-            }
-            for path in wanted.iter().filter(|path| !watched.contains(path)) {
-                watch_path(&mut watcher, path);
-            }
-            Some(watcher)
-        }
-        None => start_watcher(&wanted, Arc::downgrade(inner)),
-    };
-    let mut service = lock(&ws.service);
-    service.watcher = watcher;
-    service.watched = wanted;
+/// Points the watch at `wanted`. The folders that stay keep their watch (`watch_roots`).
+fn update_watch(inner: &Arc<Inner>, wanted: Vec<PathBuf>, roots: &mut Option<Roots>) {
+    let roots = roots.get_or_insert_with(|| folder_watch(Arc::downgrade(inner), inner.options.file_events));
+    roots.set(&wanted.iter().cloned().collect());
+    lock(&inner.workspaces.service).watched = Some(wanted);
 }
 
 fn read_workspaces(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
@@ -534,31 +518,15 @@ fn relevant(event: &notify::Event) -> bool {
     })
 }
 
-fn watch_path(watcher: &mut RecommendedWatcher, path: &Path) {
-    if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
-        tracing::debug!(path = %path.display(), error = %e, "cannot watch a workspace folder");
-    }
-}
-
-/// Watches each plugin's workspace folders (not recursively: a manifest is one level down). The thread reloads after a quiet moment and ends when the watcher is dropped.
-fn start_watcher(paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWatcher> {
+/// Watches each plugin's workspace folders (not recursively: a manifest is one level down). The thread reloads after a quiet moment
+/// and ends when the watch is dropped.
+fn folder_watch(inner: Weak<Inner>, file_events: bool) -> Roots {
     let (tx, rx) = mpsc::channel::<()>();
-    let mut watcher = match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && relevant(&event)
-        {
+    let roots = Roots::new(file_events, move |event| {
+        if relevant(&event) {
             let _ = tx.send(());
         }
-    }) {
-        Ok(watcher) => watcher,
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot watch the agent workspaces");
-            return None;
-        }
-    };
-    for path in paths {
-        watch_path(&mut watcher, path);
-    }
+    });
     let spawned = std::thread::Builder::new().name("workspaces-watch".into()).spawn(move || {
         while rx.recv().is_ok() {
             while rx.recv_timeout(DEBOUNCE).is_ok() {}
@@ -566,13 +534,10 @@ fn start_watcher(paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWat
             reload(&inner);
         }
     });
-    match spawned {
-        Ok(_) => Some(watcher),
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot start the agent workspace watcher");
-            None
-        }
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start the agent workspace watcher");
     }
+    roots
 }
 
 pub(crate) fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {

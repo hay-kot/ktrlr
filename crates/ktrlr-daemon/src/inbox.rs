@@ -1551,16 +1551,19 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
     let (tx, rx) = channel::<Signal>();
     let events = tx.clone();
     let reach = Arc::downgrade(inner);
+    let file_events = inner.options.file_events;
     let spawned = std::thread::Builder::new().name("inbox-watch".into()).spawn(move || {
         // Set up apart: on macOS a new watch can take many seconds, and the check must run meanwhile.
-        let watched = folder.clone();
-        let setup = std::thread::Builder::new().name("inbox-watch-setup".into()).spawn(move || {
-            if let Some(watcher) = watch_folder(&watched, events.clone()) {
-                let _ = events.send(Signal::Watching(watcher));
+        if file_events {
+            let watched = folder.clone();
+            let setup = std::thread::Builder::new().name("inbox-watch-setup".into()).spawn(move || {
+                if let Some(watcher) = watch_folder(&watched, events.clone()) {
+                    let _ = events.send(Signal::Watching(watcher));
+                }
+            });
+            if let Err(e) = setup {
+                tracing::warn!(error = %e, "cannot start the workflow file watch");
             }
-        });
-        if let Err(e) = setup {
-            tracing::warn!(error = %e, "cannot start the workflow file watch");
         }
         let mut _watcher = None;
         // None, so the first look reloads: the plan's own read came before it.

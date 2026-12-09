@@ -4445,6 +4445,51 @@ fn a_watched_file_edit_on_disk_is_seen_without_file_events() {
 }
 
 #[test]
+fn a_workflow_file_on_disk_is_seen_without_file_events() {
+    let h = Harness::start_without_file_events();
+    let mut conn = h.conn();
+    let title = |conn: &mut Conn| {
+        let listed = conn.call("workflow.list", json!({})).unwrap();
+        listed["workflows"].as_array().unwrap().iter().find(|w| w["id"] == "local/personal:work").map(|w| w["title"].clone())
+    };
+
+    write_workflow(&h, "work", &workflow_into("Work", "is:open", "in-nowhere"));
+    wait_until("the new workflow", || title(&mut conn) == Some(json!("Work")));
+    write_workflow(&h, "work", &workflow_into("Work, renamed", "is:open", "in-nowhere"));
+    wait_until("the edited workflow", || title(&mut conn) == Some(json!("Work, renamed")));
+}
+
+#[test]
+fn a_plugin_index_edit_on_disk_is_seen_without_file_events() {
+    let h = Harness::start_without_file_events();
+    let mut conn = h.conn();
+    let names = |conn: &mut Conn| -> Vec<String> {
+        let listed = conn.call("plugin.list", json!({})).unwrap();
+        listed["plugins"].as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap().to_owned()).collect()
+    };
+    wait_until("the personal plugin", || names(&mut conn).contains(&"personal".to_owned()));
+
+    let collection = h.paths.config_home.join("plugins/personal");
+    std::fs::create_dir_all(collection.join("lab")).unwrap();
+    let index = std::fs::read_to_string(collection.join("ktrlr-plugins.yaml")).unwrap();
+    std::fs::write(collection.join("ktrlr-plugins.yaml"), format!("{index}  - name: lab\n    folder: lab\n    description: Lab.\n")).unwrap();
+    wait_until("the plugin the index gained", || names(&mut conn).contains(&"lab".to_owned()));
+}
+
+#[test]
+fn a_workspace_made_and_edited_on_disk_is_seen_without_file_events() {
+    let h = Harness::start_without_file_events();
+    let mut conn = h.conn();
+    let name = |conn: &mut Conn| conn.call("workspace.show", json!({"workspace": "local/workspace/personal:alpha"})).ok().map(|shown| shown["name"].clone());
+    let root = personal(&h.paths.config_home).join("workspaces");
+
+    workspace_folder(&root, "alpha", "Alpha");
+    wait_until("the new workspace", || name(&mut conn) == Some(json!("Alpha")));
+    workspace_folder(&root, "alpha", "Alpha, renamed");
+    wait_until("the edited manifest", || name(&mut conn) == Some(json!("Alpha, renamed")));
+}
+
+#[test]
 fn a_drive_write_sends_drive_changed_before_the_watcher_does_and_a_move_carries_moves() {
     let (h, root) = drive_write_harness();
     let mut conn = h.conn();

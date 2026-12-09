@@ -87,6 +87,7 @@ mod setup_check;
 mod skills;
 mod tasks;
 pub mod terminals;
+mod watch_roots;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -213,9 +214,9 @@ pub struct DaemonOptions {
     /// (`<workspace>/<schedule>`), on the thread that runs it. Production: unset. Tests panic in it, to check that one job that fails
     /// leaves the others running and shows as its problem.
     pub before_job: Option<JobHook>,
-    /// Whether `file.watch` and the Drive watcher also take the OS's file events (FSEvents, inotify). They see every change
-    /// through their once-a-second look anyway; the events only make it sooner. Tests turn them off to prove the look alone
-    /// sees a change, because a loaded macOS can deliver FSEvents minutes late.
+    /// Whether the daemon's watchers (config files, `file.watch`, Drive, inbox workflows, plugins, agent workspaces) also take the
+    /// OS's file events (FSEvents, inotify). They see every change through their once-a-second look anyway; the events only make
+    /// it sooner. Tests turn them off to prove the look alone sees a change, because a loaded macOS can deliver FSEvents minutes late.
     pub file_events: bool,
 }
 
@@ -440,7 +441,7 @@ impl Daemon {
         };
         let inner = Arc::new(inner);
         let reach = Arc::downgrade(&inner);
-        let watcher = config::watch(&inner.options.paths.config_home, initial, initial_error, move |config, error| {
+        let watcher = config::watch(&inner.options.paths.config_home, inner.options.file_events, initial, initial_error, move |config, error| {
             let Some(inner) = reach.upgrade() else { return };
             if let Some(on_config) = &inner.options.on_config {
                 on_config(&config);

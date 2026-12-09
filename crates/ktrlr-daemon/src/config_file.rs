@@ -5,7 +5,7 @@
 use std::io;
 use std::path::Path;
 
-pub use ktrlr_config_watch::{Watch, watch};
+pub use ktrlr_config_watch::{Watch, start};
 
 /// Records why the newest text of `file` was refused, in `error_file` beside it, and logs it.
 pub fn write_error(file: &Path, error_file: &Path, reason: &str) {
