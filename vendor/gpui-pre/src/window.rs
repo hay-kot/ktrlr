@@ -8260,6 +8260,12 @@ impl<V: 'static + Render> WindowHandle<V> {
     ) -> anyhow::Result<image::RgbaImage> {
         self.any_handle.render_current_to_image(cx)
     }
+
+    /// HERDR: see [`AnyWindowHandle::draw_pending`].
+    #[cfg(any(test, feature = "test-support", feature = "render-to-image"))]
+    pub fn draw_pending<C: crate::AppContext>(&self, cx: &mut C) -> anyhow::Result<bool> {
+        self.any_handle.draw_pending(cx)
+    }
 }
 
 impl<V> Copy for WindowHandle<V> {}
@@ -8352,16 +8358,16 @@ impl AnyWindowHandle {
         cx.read_window(&view, read)
     }
 
-    /// Synchronizes pending updates for this window and captures its current frame as an RGBA image.
+    /// HERDR: draws the updates pending for this window (dirty views, next-frame callbacks) without presenting the
+    /// frame, and answers whether anything was drawn. The platform paces only a visible window: a covered macOS window
+    /// stops its display link, so a view notified while it is covered is drawn only when it is uncovered. A caller
+    /// that reads such a window's frame, as a capture does, draws it with this first.
     #[cfg(any(test, feature = "test-support", feature = "render-to-image"))]
-    pub fn render_current_to_image<C: crate::AppContext>(
-        self,
-        cx: &mut C,
-    ) -> anyhow::Result<image::RgbaImage> {
-        anyhow::ensure!(!draw_in_progress(), "cannot capture window image during draw");
-
+    pub fn draw_pending<C: crate::AppContext>(self, cx: &mut C) -> anyhow::Result<bool> {
+        anyhow::ensure!(!draw_in_progress(), "cannot draw a window during draw");
+        let mut drew_any = false;
         // HERDR: separate update closures flush App effects between phases;
-        // two passes bound animation cascades; schedule/wake re-arms presentation
+        // two passes bound animation cascades; the caller re-arms presentation
         // because draw() sets needs_present without calling present().
         for _ in 0..2 {
             self.update(cx, |_, window, cx| -> anyhow::Result<()> {
@@ -8392,6 +8398,7 @@ impl AnyWindowHandle {
                 true
             })?;
 
+            drew_any |= drew;
             if !drew
                 && self.update(cx, |_, window, _| {
                     window.next_frame_callbacks.borrow().is_empty()
@@ -8401,6 +8408,17 @@ impl AnyWindowHandle {
             }
         }
 
+        Ok(drew_any)
+    }
+
+    /// Synchronizes pending updates for this window and captures its current frame as an RGBA image.
+    #[cfg(any(test, feature = "test-support", feature = "render-to-image"))]
+    pub fn render_current_to_image<C: crate::AppContext>(
+        self,
+        cx: &mut C,
+    ) -> anyhow::Result<image::RgbaImage> {
+        anyhow::ensure!(!draw_in_progress(), "cannot capture window image during draw");
+        self.draw_pending(cx)?;
         self.update(cx, |_, window, _| {
             if window.invalidator.is_dirty()
                 || !window.dirty_views.is_empty()

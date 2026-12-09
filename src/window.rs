@@ -1260,6 +1260,20 @@ impl AppWindow {
                 }
             }));
         }
+        if crate::control::draws_while_hidden() {
+            w._tasks.push(cx.spawn_in(window, async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(crate::control::HIDDEN_DRAW_INTERVAL).await;
+                    let Ok(hidden) = cx.update(|window, _| !window.is_visible()) else { break };
+                    if hidden {
+                        let handle = cx.window_handle();
+                        if let Err(e) = handle.draw_pending(cx) {
+                            tracing::debug!("drawing the hidden window: {e:#}");
+                        }
+                    }
+                }
+            }));
+        }
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(req) = requests.recv().await {
                 let req = match req {

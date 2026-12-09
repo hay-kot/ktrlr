@@ -164,6 +164,32 @@ fn check_capture_settles_pending_updates<C: AppContext>(window: WindowHandle<Cap
     assert_solid_color(window, cx, [0, 255, 255, 255], "mid-render cx.defer cascade");
 }
 
+/// A notify after the last frame reaches the frame through `draw_pending`, with no platform frame. The native windows
+/// here are hidden and get none, as a covered macOS window gets none, so the capture app draws this way
+/// (`KTRLR_DRAW_WHILE_HIDDEN`). The headless platform draws on update, which leaves `draw_pending` nothing to do.
+fn check_draw_pending_draws_a_late_notify<C: AppContext>(window: WindowHandle<CaptureScene>, cx: &mut C) {
+    const LATE: [u8; 4] = [0x33, 0x66, 0x99, 255];
+    let frame = |cx: &mut C| window.update(cx, |_, window, _| window.render_to_image()).unwrap().unwrap().get_pixel(4, 4).0;
+    window.render_current_to_image(cx).unwrap();
+    assert!(!window.draw_pending(cx).unwrap(), "nothing is pending right after a capture");
+    window
+        .update(cx, |view, _, cx| {
+            view.color = 0x336699;
+            cx.notify();
+        })
+        .unwrap();
+    let before = frame(cx);
+    let drew = window.draw_pending(cx).unwrap();
+    assert_eq!(frame(cx), LATE, "the frame holds the late update");
+    if drew {
+        assert_ne!(before, LATE, "draw_pending drew an update the frame already held");
+    } else {
+        assert_eq!(before, LATE, "the platform drew nothing and draw_pending neither");
+    }
+    assert!(!window.draw_pending(cx).unwrap(), "a drawn update is not drawn again");
+    println!("late notify drawn by draw_pending: {drew}");
+}
+
 #[cfg(not(windows))]
 fn headless() {
     let mut cx = HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), std::sync::Arc::new(()), gpui_platform::current_headless_renderer);
@@ -179,6 +205,7 @@ fn headless() {
         })
         .unwrap();
     check_capture_settles_pending_updates(capture_window, model_slot.unwrap(), &mut cx);
+    check_draw_pending_draws_a_late_notify(capture_window, &mut cx);
     capture_window
         .update(&mut cx, |view, window, cx| {
             view.color = 0x112233;
@@ -277,6 +304,7 @@ fn native() {
         cx.spawn(async move |cx| {
             cx.update_window(window.into(), |_, window, cx| check(window, cx)).unwrap();
             check_capture_settles_pending_updates(capture_window, model, cx);
+            check_draw_pending_draws_a_late_notify(capture_window, cx);
             cx.update(|cx| cx.quit());
         })
         .detach();

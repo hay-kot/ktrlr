@@ -139,7 +139,7 @@ start_scratch() {
   done
   (cd "$demo" && exec env -i ${keep[@]+"${keep[@]}"} PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
     HOME="$demo" USER=demo LOGNAME=demo HOSTNAME=demo-mac XDG_CONFIG_HOME="$demo/.config" KTRLR_HOST_NAME="${KTRLR_HOST_NAME:-demo-mac}" \
-    KTRLR_APP_HOME="$KTRLR_APP_HOME" KTRLR_HC_SESSION="$session" HC_SESSION="$session" XDG_STATE_HOME="$root/state" KTRLR_APP_NO_SOUND=1 \
+    KTRLR_APP_HOME="$KTRLR_APP_HOME" KTRLR_HC_SESSION="$session" HC_SESSION="$session" XDG_STATE_HOME="$root/state" KTRLR_APP_NO_SOUND=1 KTRLR_DRAW_WHILE_HIDDEN=1 \
     nohup "$bin") >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
   echo "no Ktrlr answered on $KTRLR_APP_HOME: started this build there (pid $!, log $root/app.log)" >&2

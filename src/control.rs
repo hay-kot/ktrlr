@@ -173,6 +173,17 @@ fn parse_args(rest: &[String]) -> Result<Value, String> {
     }
 }
 
+/// How often a window that draws while hidden checks for updates to draw.
+pub const HIDDEN_DRAW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether this app draws its updates while its window is covered. A covered macOS window gets no frames, so without
+/// it a shot or a recording of the scratch capture app shows each async update (a loaded image, a daemon reply) only
+/// after later shots force draws. `scripts/capture` sets it; an installed app never does, as drawing for nobody
+/// costs power.
+pub fn draws_while_hidden() -> bool {
+    std::env::var_os("KTRLR_DRAW_WHILE_HIDDEN").is_some()
+}
+
 /// Encode before opening the destination: GPU errors must not truncate a good shot.
 pub fn save_shot<C: gpui::AppContext>(window: gpui::AnyWindowHandle, cx: &mut C, path: &std::path::Path) -> anyhow::Result<()> {
     let image = window.render_current_to_image(cx)?;
