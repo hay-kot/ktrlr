@@ -138,6 +138,10 @@ dev-stop:
 record secs out="ktrlr-record.mp4" fps="10":
     "{{justfile_directory()}}/scripts/capture" record "{{secs}}" "{{out}}" "{{fps}}"
 
+# Point the stable channel at a dev release, or withdraw a stable one (scripts/promote.ts). Manual: Hayden's call.
+promote *args:
+    bun scripts/promote.ts {{args}}
+
 # Cut a release on GitHub from this Mac: bump, build, tag, upload (scripts/release).
 [macos]
 release version sha="":
