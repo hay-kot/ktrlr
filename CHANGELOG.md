@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Features
+
+- The rail beside a conversation in a wide pane now has its sections. Plan shows the agent's newest todo list with the current step marked (claude). Changes lists the checkout's changed files with their line counts and opens the diff on a click. Subagents lists each subagent with how it went, and a click shows its call in the feed.
+
 #### Improvements
 
 - Terminals are the default for every agent. Settings > Agents turns Conversation View on per agent, on each machine (`ktrl agent view`, `agents.views` in `daemon.json`). Sessions still start in the terminal. With it on, the agent's panes offer Conversation View and a session left there comes back to it after a restart. With it off, which is the default, a restart brings the session back to its terminal. An agent without a conversation view says why.

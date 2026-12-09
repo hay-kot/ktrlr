@@ -3,6 +3,7 @@
 use gpui::*;
 use serde_json::Value;
 
+use super::session_info::{Run, Subagent, how_it_went};
 use super::{ConversationView, ConversationViewEvent, space};
 use crate::conversation_attachments::short_name;
 use crate::daemon;
@@ -36,6 +37,10 @@ pub(super) fn latest_plan(items: &[Value]) -> Vec<PlanStep> {
 impl ConversationView {
     pub(super) fn plan_steps(&self) -> Vec<PlanStep> {
         daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| latest_plan(&c.items))).unwrap_or_default()
+    }
+
+    pub(super) fn subagents(&self) -> Vec<Subagent> {
+        daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| super::session_info::lineage(&c.items).0)).unwrap_or_default()
     }
 }
 
@@ -122,9 +127,9 @@ pub(super) fn width() -> SideWidth {
     SideWidth::load(SPEC)
 }
 
-pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, files: &Load<ChangeList>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
+pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, files: &Load<ChangeList>, agents: Vec<Subagent>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
     side.panel("conversation-rail-edge", |v: &mut ConversationView| &mut v.rail, cx).id("conversation-rail").debug_selector(|| "conversation-rail".into()).overflow_y_scroll().child(
-        div().flex().flex_col().gap(z(space::BLOCK)).px(z(space::BLOCK)).py(z(space::BLOCK)).child(plan(steps.iter().map(plan_row).collect())).child(changes(files, cx)).child(subagents(Vec::new())),
+        div().flex().flex_col().gap(z(space::BLOCK)).px(z(space::BLOCK)).py(z(space::BLOCK)).child(plan(steps.iter().map(plan_row).collect())).child(changes(files, cx)).child(subagents(agents, cx)),
     )
 }
 
@@ -179,8 +184,30 @@ fn change_row(ix: usize, row: &ChangeRow, cx: &mut Context<ConversationView>) ->
         .into_any_element()
 }
 
-fn subagents(rows: Vec<AnyElement>) -> Div {
-    section("Subagents", rows, "No subagents")
+fn subagents(agents: Vec<Subagent>, cx: &mut Context<ConversationView>) -> Div {
+    section("Subagents", agents.iter().enumerate().map(|(ix, agent)| subagent_row(ix, agent, cx)).collect(), "No subagents")
+}
+
+/// A click shows the subagent's call in the feed with its run open, as the context line's menu does.
+fn subagent_row(ix: usize, agent: &Subagent, cx: &mut Context<ConversationView>) -> AnyElement {
+    let (icon, hint) = how_it_went(agent);
+    let running = agent.run == Run::Running;
+    let tone = if running { c("foreground") } else { c("muted") };
+    let id = agent.id.clone();
+    div()
+        .id(("conversation-rail-subagent", ix))
+        .debug_selector(move || format!("conversation-rail-subagent-{ix}"))
+        .flex()
+        .items_center()
+        .gap(z(space::ROW))
+        .py(z(space::TIGHT))
+        .cursor_pointer()
+        .tooltip(ui::tip(agent.title.clone()))
+        .on_click(cx.listener(move |this, _, _, cx| this.reveal(&id, cx)))
+        .child(ui::icon(icon, sidebar_icons::ROW_ICON, tone))
+        .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(tone).child(agent.title.clone()))
+        .children(hint.map(|hint| div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)))
+        .into_any_element()
 }
 
 fn plan_row(step: &PlanStep) -> AnyElement {

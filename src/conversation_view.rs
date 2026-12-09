@@ -2995,7 +2995,7 @@ impl Render for ConversationView {
             .absolute()
             .size_full();
             let column = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(measure_room).child(body).children(error).child(composer_area);
-            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, self.plan_steps(), &self.changes, cx)))
+            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, self.plan_steps(), &self.changes, self.subagents(), cx)))
                 .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
         } else {
             root.child(body).children(error).child(composer_area)
@@ -3581,5 +3581,29 @@ mod tests {
         let regular_button = cx.debug_bounds("conversation-rail-button").expect("the button drawn at a regular pane");
         assert_eq!(regular_button.size, wide_button.size);
         assert_eq!(regular_button.origin.y, wide_button.origin.y);
+    }
+
+    /// A subagent in the rail shows its call in the feed with its run open, as the context line's menu does.
+    #[gpui::test]
+    fn a_subagent_in_the_rail_opens_its_run_in_the_feed(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "local/s-rail-agents";
+        let agent = json!({"id": "t-agent", "kind": "tool", "tool": {"name": "Task", "kind": "agent", "status": "done", "input": {"description": "Find the parser", "subagent_type": "Explore"}}});
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Hi"}, agent]}));
+        let view = std::cell::RefCell::new(None);
+        let (_pane, cx) = cx.add_window_view(|window, cx| {
+            let made = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            *view.borrow_mut() = Some(made.clone());
+            SizedPane(made, 1400.0)
+        });
+        let view = view.into_inner().unwrap();
+        redraw(cx);
+        redraw(cx);
+        let row = cx.debug_bounds("conversation-rail-subagent-0").expect("the subagent drawn in the rail");
+        assert!(!view.read_with(cx, |v, _| v.open.iter().any(|key| key.starts_with("t-agent"))));
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        assert!(view.read_with(cx, |v, _| v.open.contains(&super::run_key("t-agent"))), "the click opened the subagent's run");
     }
 }

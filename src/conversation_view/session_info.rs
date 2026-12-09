@@ -59,12 +59,7 @@ pub(super) fn subagent_entries(items: &[Value]) -> Vec<ui::MenuEntry> {
         .0
         .into_iter()
         .map(|s| {
-            let (icon, hint) = match (s.run, s.started_at, s.ended_at) {
-                (Run::Running, ..) => (Icon::Clock, Some("Running".to_owned())),
-                (Run::Failed, ..) => (Icon::Close, Some("Failed".to_owned())),
-                (Run::Done, Some(start), Some(end)) => (Icon::Check, Some(super::duration_words(end.saturating_sub(start)))),
-                (Run::Done, ..) => (Icon::Check, None),
-            };
+            let (icon, hint) = how_it_went(&s);
             let entry = ui::MenuEntry::item(s.id, s.title, Some(icon), false);
             match hint {
                 Some(hint) => entry.hint(hint),
@@ -72,6 +67,16 @@ pub(super) fn subagent_entries(items: &[Value]) -> Vec<ui::MenuEntry> {
             }
         })
         .collect()
+}
+
+/// A subagent's mark and a word on how it went, the same in the menu and the rail.
+pub(super) fn how_it_went(s: &Subagent) -> (Icon, Option<String>) {
+    match (s.run, s.started_at, s.ended_at) {
+        (Run::Running, ..) => (Icon::Clock, Some("Running".to_owned())),
+        (Run::Failed, ..) => (Icon::Close, Some("Failed".to_owned())),
+        (Run::Done, Some(start), Some(end)) => (Icon::Check, Some(super::duration_words(end.saturating_sub(start)))),
+        (Run::Done, ..) => (Icon::Check, None),
+    }
 }
 
 impl ConversationView {

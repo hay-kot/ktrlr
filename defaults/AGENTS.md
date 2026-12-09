@@ -2092,7 +2092,12 @@ doesn't show.
   `conversation/<session>` (`conversation/<session>/<terminal>` for an extra
   agent, with `terminal`). `session.send` goes to the same conversation.
 - A wide pane docks a rail beside the conversation, with the agent's plan, the
-  checkout's changes and the subagents. The width it needs follows the pane,
+  checkout's changes and the subagents. Plan is the newest todo list the agent
+  wrote (claude's TodoWrite; a tool call's `todos` in `conversation.show`), with
+  the step in progress marked; codex and pi show none yet. Changes lists the
+  files `diff.changes` reports against the session's branch, with their line
+  counts; a click opens the diff. Subagents lists each subagent call and how it
+  went; a click shows its call in the feed with its run open. The width it needs follows the pane,
   not the window: `conversation.width` (760 by default) plus 420, so 1180. The
   column keeps its width, centred beside the rail. The rail resizes from its
   left edge (a double-click goes back to 300), and the header's rail button
