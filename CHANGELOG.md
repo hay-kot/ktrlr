@@ -18,6 +18,12 @@
 
 - Switching a tab that runs another agent than its session, such as a claude tab in a pi session, to Conversation View now shows that agent. It started the session's agent instead. Back in the terminal, the tab runs the same agent again, and a tab whose agent has no conversation view says so.
 
+### Workflows
+
+#### Improvements
+
+- Breaking: templates in workflow nodes (`title`, `body`, `prompt`, `remote`, `task`) and in launch-session actions (`remote`, `workspace`, `prompt`) now use Jinja syntax (minijinja). `{{ pr or repo }}` falls back, `{% if %}` branches, and filters such as `urlencode`, `join` and `tojson` format. Existing `{{path}}` templates keep working. A template that does not parse refuses the file when it loads, and printing a field the message does not have is an error that names it instead of an empty string. The default notify title is now `{{ title or id }}`.
+
 ### Platforms
 
 #### Fixes

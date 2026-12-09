@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, LazyLock, Mutex};
 
-use ::inbox::notify as template;
+use ::inbox::template;
 use ::inbox::workflow::{Chat, SessionStart, Start};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -162,9 +162,13 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     let session = created.as_ref().ok().cloned();
     let mut outcome = created.map(|_| ());
     if let (Start::Session(start), Some(session)) = (&job.start, &session)
-        && let Some(task) = start.task.as_deref().map(|task| template::render(task, message)).filter(|task| !task.trim().is_empty())
+        && let Some(task) = &start.task
     {
-        outcome = assign_task(inner, task.trim(), session);
+        outcome = match template::render(task, message) {
+            Ok(task) if task.trim().is_empty() => Ok(()),
+            Ok(task) => assign_task(inner, task.trim(), session),
+            Err(error) => Err(format!("started session {session}, but the task template failed: {error}")),
+        };
     }
     let run_id = record_run(inner, job, id, title, session.as_deref(), outcome.clone());
     Started { outcome, session, run_id }
@@ -189,13 +193,13 @@ fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start:
     let mut params = Map::new();
     params.insert("name".into(), json!(crate::actions::session_name(title, &job.node)));
     params.insert("machine".into(), json!(machine));
-    params.insert("remote".into(), json!(template::render(&start.remote, message)));
+    params.insert("remote".into(), json!(template::render(&start.remote, message).map_err(|error| format!("remote template: {error}"))?));
     if let Some(agent) = &start.agent {
         params.insert("agent".into(), json!(agent));
     }
     if let Some(prompt) = &start.prompt {
         let prompt = crate::plugin_bindings::render_refs(inner, plugin, prompt, machine == LOCAL)?;
-        let prompt = template::render(&prompt, message);
+        let prompt = template::render(&prompt, message).map_err(|error| format!("prompt template: {error}"))?;
         params.insert("prompt".into(), json!(prompt));
     }
     if !start.tags.is_empty() {
@@ -210,7 +214,8 @@ fn start_chat(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, chat: &Ch
     let started_as = format!("the \"{}\" node of the workflow \"{}\"", job.node, job.workflow_name);
     let workspace = crate::plugin_bindings::workspace_key(plugin, &chat.workspace)?;
     let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
-    let prompt = unattended::prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
+    let text = template::render(&text, message).map_err(|error| format!("prompt template: {error}"))?;
+    let prompt = unattended::prompt(&started_as, &workspace, &text, "A chat left active counts against the node's max_live, so it holds up the next one.");
     let chat = unattended::Chat { name: crate::actions::session_name(title, &job.node), machine, workspace: &workspace, prompt, props };
     unattended::start_chat(inner, chat).map_err(|e| e.message)
 }

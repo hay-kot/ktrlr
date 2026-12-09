@@ -4133,8 +4133,8 @@ nodes:
   - { id: mine, type: deliver, inbox: in-mine0001 }
   - id: ping
     type: notify
-    title: "{{title}}"        # default
-    body: "{{repo}} #{{num}}" # default: none
+    title: "{{ title or id }}"  # default
+    body: "{{repo}} #{{num}}"   # default: none
     level: info               # info | needs, default info
     cooldown: 5m              # 0s to 24h, default 5m
 wires:
@@ -4142,12 +4142,18 @@ wires:
   - { from: prs, to: ping }
 ```
 
-- `title` and `body` are templates over the message: `{{path}}`, with spaces
-  allowed inside the braces, where `path` is a dot path (`{{a.b}}`, and an array
-  index is a number: `{{labels.0}}`). A missing or null value is empty, a string
-  is used as it is, and any other value is compact JSON. Nothing is escaped and
-  there is no logic. A `{{` with no `}}` stays as written. A title that renders
-  blank becomes the message `id`.
+- `title` and `body` are templates over the message, in Jinja syntax
+  (minijinja): `{{ a.b }}` prints a value (`{{ labels.0 }}` or `{{ labels[0] }}`
+  indexes a list), `{{ pr or repo }}` and `{{ x | default('none') }}` fall back,
+  `{% if draft %}...{% else %}...{% endif %}` branches, and filters such as
+  `lower`, `trim`, `truncate(40)`, `join(', ')`, `urlencode` and `tojson` format.
+  Printing a value the message does not have is an error that names it, so a
+  typo shows instead of rendering empty; `or`, `if` and `default` treat a
+  missing value as false. A null prints empty, a string as it is, a bool as
+  `true` or `false`, and a list or map as JSON. Nothing is escaped. A template
+  that does not parse refuses the workflow file when it loads. A title that
+  renders blank becomes the message `id`; a template that fails when it renders
+  still raises, with the error as the body.
 - A message is new to the node by its occurrence, `"{id}:{state}:{updatedAt}"`
   (a missing `state` or `updatedAt` is empty), the same for every source. An
   item that changes state or updates again is a new occurrence.
@@ -4576,7 +4582,7 @@ actions:
 - `inputs` are `text`, `select` (needs `options`; `default` must be one of them) and `multiline`, each with a `label`, and optionally `placeholder`, `required` (default false) and `default`. Input names are lowercase letters, digits and `_`, unique in the action.
 - An unknown key or type, a repeated id, a `launchers:` key, or a `shell` action with a launch-session field (or the reverse) is an error. A launch-session action takes `remote` or `workspace`, not both.
 - A shell command is never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data. Write `gh pr merge "$KTRLR_ITEM_URL" --squash`, never `{{item.url}}` inside `command`. The variables are `KTRLR_ITEM` (the item's message as JSON), `KTRLR_ITEM_ID_QUALIFIED` (`box/i-1a2b3c4d`), `KTRLR_ITEM_<FIELD>` for each top-level string, number or boolean of the message (`KTRLR_ITEM_URL`, `KTRLR_ITEM_NUM`, `KTRLR_ITEM_HTML_URL`; a character that is not a letter or digit becomes `_`), and `KTRLR_INPUT_<NAME>` for each input (an input left empty is an empty variable). A value over 100 KB is left out. The command runs with `sh -c` (`cmd /C` on Windows) in its own process group, and the timeout stops the whole group.
-- A launch-session action renders `remote`, `workspace` and `prompt` with `{{path}}` over `{item, inputs}`: `{{item.title}}`, `{{item.repo}}`, `{{inputs.notes}}`. Nothing is escaped, and a missing value is empty. It starts the session with `session.create` (named after the item's title) and keeps the item's id on the session as `source_item`, shown by `session.show` and `session.list`. A session started on a linked machine can only point at an item of that machine.
+- A launch-session action renders `remote`, `workspace` and `prompt` as templates over `{item, inputs}`, with the Jinja syntax of a workflow `notify` node: `{{ item.title }}`, `{{ item.repo }}`, `{% if inputs.notes %}Notes: {{ inputs.notes }}{% endif %}`. Nothing is escaped. Printing a field the item does not have fails the action with an error that names it: write `{{ item.body or '' }}` for a field that some items lack. It starts the session with `session.create` (named after the item's title) and keeps the item's id on the session as `source_item`, shown by `session.show` and `session.list`. A session started on a linked machine can only point at an item of that machine.
 - `ktrl action list [--machine <m>] [--target item] [--kind pr]` lists the actions with their inputs, and the file's error. `--kind` ignores case, and an action with no `applies_to` matches every kind.
 - `ktrl action run <id> --session <machine>/<session id> [--inputs '{...}']` runs a session or statusbar action on the session's machine; `--machine` can be left out.
 - `ktrl action run <id> --item <machine>/<item id> [--inputs '{"notes": "..."}'] [--machine <m>] [--run-on <m>]` starts a run of kind `action` titled with the label and answers it; follow it with `ktrl run logs <run> --follow`. The action runs on `--machine` (default local) with that machine's file, and the item may be on another machine: it is read from its own machine, so the hub can run its action on a box's item. An action that runs on a linked machine takes an item of that machine. A shell run fails with the exit code when it is not 0, and with "did not finish in 1m" after its timeout. A launch-session run has one step, "start session", and its log has the session id. The call fails with `invalid_params` and starts nothing when the action is not an item action, does not apply to the item's kind, lacks a required input, gets a select value outside its options, or gets an input the action does not declare.

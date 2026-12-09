@@ -14,6 +14,7 @@ pub mod route;
 pub mod schema;
 pub mod start;
 mod store;
+pub mod template;
 pub mod workflow;
 
 pub use store::{

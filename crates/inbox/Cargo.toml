@@ -20,6 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 thiserror = "2"
+minijinja = { version = "3.1.0", default-features = false, features = ["serde", "builtins", "debug", "fuel", "urlencode", "json"] }
 
 [dev-dependencies]
 tempfile = "3"

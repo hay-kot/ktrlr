@@ -8352,7 +8352,12 @@ fn a_launch_session_action_starts_a_session_from_the_rendered_templates_and_keep
     let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
     assert_eq!(agent.argv.last().map(String::as_str), Some("Look at https://ci.example/b/1 (#7). be quick"));
 
-    write_actions_json(&h, json!([{"id": "broken", "label": "Broken", "type": "launch-session", "remote": "{{item.missing}}"}]));
+    write_actions_json(&h, json!([{"id": "typo", "label": "Typo", "type": "launch-session", "remote": "{{item.missing}}"}]));
+    wait_until("the action to change", || action_ids(&mut conn, json!({})) == ["typo"]);
+    let refused = conn.call("action.run", json!({"action": "typo", "item": item})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("item.missing"), "a field the item lacks is named: {refused}");
+
+    write_actions_json(&h, json!([{"id": "broken", "label": "Broken", "type": "launch-session", "remote": "{{item.missing or ''}}"}]));
     wait_until("the action to change", || action_ids(&mut conn, json!({})) == ["broken"]);
     let failed = conn.call("action.run", json!({"action": "broken", "item": item})).unwrap();
     let ended = wait_for_run(&mut conn, failed["run"]["id"].as_str().unwrap());

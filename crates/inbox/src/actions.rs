@@ -19,7 +19,7 @@
 //! ```
 //!
 //! A shell command is never templated: values reach it as environment variables, so a title like `$(rm -rf ~)` stays data.
-//! A launch-session `remote` and `prompt` are text and use the `{{path}}` templates of notify nodes.
+//! A launch-session `remote`, `workspace` and `prompt` are text templates (`template.rs`), like the text fields of workflow nodes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -370,7 +370,13 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
             if remote.is_some() == workspace.is_some() {
                 return Err("give remote (a git remote to clone) or workspace, not both and not neither".into());
             }
-            Kind::LaunchSession(LaunchSession { remote, workspace, prompt: raw.prompt.filter(|p| !p.trim().is_empty()), agent: text(raw.agent), tags: raw.tags.unwrap_or_default() })
+            let prompt = raw.prompt.filter(|p| !p.trim().is_empty());
+            for (field, template) in [("remote", &remote), ("workspace", &workspace), ("prompt", &prompt)] {
+                if let Some(template) = template {
+                    crate::template::check(template).map_err(|error| format!("{field} is not a valid template: {error}"))?;
+                }
+            }
+            Kind::LaunchSession(LaunchSession { remote, workspace, prompt, agent: text(raw.agent), tags: raw.tags.unwrap_or_default() })
         }
     };
     Ok(Action { id: raw.id, label: raw.label.trim().to_owned(), kind, targets, applies_to, icon, statusbar_label, inputs })
@@ -631,6 +637,8 @@ actions:
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, command: x}\n", "command belongs to a different type");
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, timeout: 5s}\n", "timeout");
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, cwd: /x}\n", "cwd");
+        refused("actions:\n  - {id: a, label: A, type: launch-session, remote: \"{{item.repo}\"}\n", "remote is not a valid template");
+        refused("actions:\n  - {id: a, label: A, type: launch-session, workspace: w, prompt: \"{% if x %}\"}\n", "prompt is not a valid template");
     }
 
     #[test]

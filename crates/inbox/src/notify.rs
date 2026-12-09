@@ -1,4 +1,4 @@
-//! The rules of a `notify` node, with no store and no clock of their own: what a template renders, which messages are new to a node
+//! The rules of a `notify` node, with no store and no clock of their own: the notifications it composes, which messages are new to a node
 //! and which of those raise a notification.
 //!
 //! A message is new to a node by its occurrence, `"{id}:{state}:{updatedAt}"`, so an item that changes state or is updated again
@@ -10,44 +10,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::template;
 use crate::workflow::Notify;
 
 /// More firings than this in one poll raise one summary notification instead.
 pub const MAX_SEPARATE: usize = 3;
-
-/// Renders `template` over `message`: each `{{path}}` becomes the value at `path`, a dot path into the message (`a.b`, and a number
-/// as an array index: `labels.0`). A missing or null value is empty, a string is taken as it is and any other value is compact JSON.
-/// Nothing is escaped and there is no logic. A `{{` with no `}}` after it stays as written.
-pub fn render(template: &str, message: &Value) -> String {
-    let mut out = String::new();
-    let mut rest = template;
-    while let Some(open) = rest.find("{{") {
-        let Some(close) = rest[open + 2..].find("}}") else { break };
-        out.push_str(&rest[..open]);
-        out.push_str(&lookup(message, rest[open + 2..open + 2 + close].trim()));
-        rest = &rest[open + 2 + close + 2..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn lookup(message: &Value, path: &str) -> String {
-    let mut value = message;
-    for segment in path.split('.') {
-        let next = match value {
-            Value::Object(fields) => fields.get(segment),
-            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
-            _ => None,
-        };
-        let Some(next) = next else { return String::new() };
-        value = next;
-    }
-    match value {
-        Value::Null => String::new(),
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
 
 /// The item a message is about and the occurrence of it this message stands for. None when it has no id.
 pub fn occurrence(message: &Value) -> Option<(String, String)> {
@@ -131,19 +98,33 @@ pub fn http_url(text: &str) -> Option<String> {
 }
 
 /// The notifications for the messages that fired: one each, or one summary when there are more than `MAX_SEPARATE`. A title that
-/// renders blank falls back to the message's `id`.
+/// renders blank falls back to the message's `id`. A template that fails to render still raises, with the error as its body, so
+/// the person sees the mistake in the workflow instead of losing the notification.
 pub fn compose(node: &Notify, workflow_name: &str, fired: &[&Value]) -> Vec<Raise> {
-    let title_of = |message: &Value| match render(&node.title, message).trim() {
-        "" => message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        title => title.to_owned(),
+    let id_of = |message: &Value| message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let title_of = |message: &Value| match template::render(&node.title, message) {
+        Ok(title) if !title.trim().is_empty() => Ok(title.trim().to_owned()),
+        Ok(_) => Ok(id_of(message)),
+        Err(error) => Err(format!("title template: {error}")),
     };
     if fired.len() > MAX_SEPARATE {
-        let first: Vec<String> = fired.iter().take(MAX_SEPARATE).map(|message| title_of(message)).collect();
+        let first: Vec<String> = fired.iter().take(MAX_SEPARATE).map(|message| title_of(message).unwrap_or_else(|_| id_of(message))).collect();
         return vec![Raise { title: format!("{} new in {workflow_name}", fired.len()), body: Some(first.join("\n")), url: None }];
     }
     fired
         .iter()
-        .map(|message| Raise { title: title_of(message), body: node.body.as_ref().map(|body| render(body, message)).filter(|body| !body.trim().is_empty()), url: message_url(message) })
+        .map(|message| {
+            let (title, title_error) = match title_of(message) {
+                Ok(title) => (title, None),
+                Err(error) => (id_of(message), Some(error)),
+            };
+            let body = match node.body.as_ref().map(|body| template::render(body, message)) {
+                Some(Ok(body)) => Some(body).filter(|body| !body.trim().is_empty()),
+                Some(Err(error)) => Some(format!("body template: {error}")),
+                None => None,
+            };
+            Raise { title, body: title_error.or(body), url: message_url(message) }
+        })
         .collect()
 }
 
@@ -162,28 +143,6 @@ mod tests {
 
     fn node(title: &str, body: Option<&str>) -> Notify {
         Notify { title: title.to_owned(), body: body.map(str::to_owned), level: NotifyLevel::Info, cooldown: 5 * MINUTE }
-    }
-
-    #[test]
-    fn a_template_fills_paths_from_the_message() {
-        let message = json!({"repo": "acme/app", "num": 7, "a": {"b": "deep"}, "labels": ["bug", "ui"], "gone": null, "open": true, "obj": {"x": 1}});
-        for (template, expect) in [
-            ("{{repo}} #{{num}}", "acme/app #7"),
-            ("{{ repo }}", "acme/app"),
-            ("{{a.b}}", "deep"),
-            ("{{labels.1}}", "ui"),
-            ("{{labels.5}}", ""),
-            ("[{{missing}}]", "[]"),
-            ("[{{gone}}]", "[]"),
-            ("{{open}} {{obj}} {{labels}}", "true {\"x\":1} [\"bug\",\"ui\"]"),
-            ("no braces", "no braces"),
-            ("{{repo}", "{{repo}"),
-            ("{{repo}} and {{num", "acme/app and {{num"),
-            ("{{}}x", "x"),
-            ("{{repo.x}}", ""),
-        ] {
-            assert_eq!(render(template, &message), expect, "{template}");
-        }
     }
 
     #[test]
@@ -251,8 +210,21 @@ mod tests {
 
     #[test]
     fn a_blank_title_falls_back_to_the_id_and_a_blank_body_is_none() {
-        let message = json!({"id": "x#1"});
+        let message = json!({"id": "x#1", "title": " ", "repo": ""});
         assert_eq!(compose(&node("{{title}}", Some("{{repo}}")), "W", &[&message]), [Raise { title: "x#1".into(), body: None, url: None }]);
+        let untitled = json!({"id": "x#2"});
+        assert_eq!(compose(&node(crate::workflow::DEFAULT_NOTIFY_TITLE, None), "W", &[&untitled])[0].title, "x#2");
+    }
+
+    #[test]
+    fn a_template_that_fails_still_raises_with_the_error_as_its_body() {
+        let message = json!({"id": "x#1", "title": "T"});
+        let [raised] = &compose(&node("{{ titel }}", Some("{{title}}")), "W", &[&message])[..] else { panic!() };
+        assert_eq!(raised.title, "x#1");
+        assert!(raised.body.as_deref().is_some_and(|body| body.starts_with("title template:") && body.contains("titel")), "{raised:?}");
+        let [raised] = &compose(&node("{{title}}", Some("{{ rpo }}")), "W", &[&message])[..] else { panic!() };
+        assert_eq!(raised.title, "T");
+        assert!(raised.body.as_deref().is_some_and(|body| body.starts_with("body template:") && body.contains("rpo")), "{raised:?}");
     }
 
     #[test]

@@ -47,13 +47,13 @@
 //! is how many ports it has, and a wire names the port it leaves from with `out` (default 0).
 //!
 //! A `notify` node raises a notification for each new message that reaches it, with no output of its own. `title` and `body` are
-//! templates over the message (`{{repo}} #{{num}}`), `level` is `info` or `needs`, and `cooldown` is the least time between two
+//! templates over the message (`{{repo}} #{{num}}`; `template.rs` has the syntax), `level` is `info` or `needs`, and `cooldown` is the least time between two
 //! notifications for one item.
 //!
 //! ```yaml
 //!   - id: ping
 //!     type: notify
-//!     title: "{{title}}"  # default
+//!     title: "{{ title or id }}"  # default
 //!     body: "{{repo}} #{{num}}"
 //!     level: info         # default
 //!     cooldown: 5m        # default, 0s to 24h
@@ -109,7 +109,7 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
 pub const DEFAULT_EXEC_INTERVAL: Duration = Duration::from_secs(300);
 pub const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_EXEC_ENV: usize = 32;
-pub const DEFAULT_NOTIFY_TITLE: &str = "{{title}}";
+pub const DEFAULT_NOTIFY_TITLE: &str = "{{ title or id }}";
 pub const DEFAULT_NOTIFY_COOLDOWN: Duration = Duration::from_secs(300);
 pub const MAX_NOTIFY_COOLDOWN: Duration = Duration::from_secs(24 * 3600);
 pub use flows::{DEFAULT_TIMEOUT, MAX_OUTPUTS, MAX_TIMEOUT, MIN_TIMEOUT};
@@ -249,7 +249,7 @@ impl Deliver {
 /// A node that raises a notification for each new message that reaches it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notify {
-    /// A template over the message: see `notify::render`.
+    /// A template over the message: see `template.rs`.
     pub title: String,
     pub body: Option<String>,
     pub level: NotifyLevel,
@@ -748,6 +748,10 @@ fn deliver(rest: Value) -> Result<Deliver, String> {
     Ok(Deliver { inbox })
 }
 
+fn checked(field: &str, template: &str) -> Result<(), String> {
+    crate::template::check(template).map_err(|error| format!("{field} is not a valid template: {error}"))
+}
+
 fn notify(rest: Value) -> Result<Notify, String> {
     let raw: RawNotify = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
     let title = raw.title.unwrap_or_else(|| DEFAULT_NOTIFY_TITLE.to_owned());
@@ -755,6 +759,10 @@ fn notify(rest: Value) -> Result<Notify, String> {
         return Err("title is empty".into());
     }
     let body = raw.body.filter(|body| !body.trim().is_empty());
+    checked("title", &title)?;
+    if let Some(body) = &body {
+        checked("body", body)?;
+    }
     let level = match raw.level.as_deref() {
         None | Some("info") => NotifyLevel::Info,
         Some("needs") => NotifyLevel::Needs,
@@ -779,6 +787,7 @@ fn chat(rest: Value) -> Result<Chat, String> {
     if raw.prompt.trim().is_empty() {
         return Err("prompt is empty".into());
     }
+    checked("prompt", &raw.prompt)?;
     let machine = start::machine(raw.machine)?;
     let max_live = start::max_live(raw.max_live, start::DEFAULT_CHAT_MAX_LIVE)?;
     Ok(Chat { workspace, machine, prompt: raw.prompt, max_live })
@@ -790,17 +799,24 @@ fn session(rest: Value) -> Result<SessionStart, String> {
     if remote.is_empty() {
         return Err("remote is empty".into());
     }
+    checked("remote", &remote)?;
     let text = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
     let tags: Vec<String> = raw.tags.unwrap_or_default().into_iter().map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()).collect();
     if let Some(tag) = tags.iter().find(|tag| tag.contains(',') || tag.chars().count() > 40) {
         return Err(format!("tag {tag:?} is at most 40 characters and has no comma"));
     }
+    let (prompt, task) = (text(raw.prompt), text(raw.task).map(|task| task.trim().to_owned()));
+    for (field, template) in [("prompt", &prompt), ("task", &task)] {
+        if let Some(template) = template {
+            checked(field, template)?;
+        }
+    }
     Ok(SessionStart {
         remote,
         machine: start::machine(raw.machine)?,
         agent: text(raw.agent).map(|agent| agent.trim().to_owned()),
-        prompt: text(raw.prompt),
-        task: text(raw.task).map(|task| task.trim().to_owned()),
+        prompt,
+        task,
         tags,
         max_live: start::max_live(raw.max_live, start::DEFAULT_SESSION_MAX_LIVE)?,
     })
@@ -953,6 +969,9 @@ mod tests {
             ("{id: n, type: session, remote: \" \"}", "remote is empty"),
             ("{id: n, type: session, remote: r, tags: [\"a,b\"]}", "no comma"),
             ("{id: n, type: session, remote: r, branch: main}", "branch"),
+            ("{id: n, type: chat, workspace: home, prompt: \"{{ title\"}", "prompt is not a valid template"),
+            ("{id: n, type: session, remote: \"{{repo}\"}", "remote is not a valid template"),
+            ("{id: n, type: session, remote: r, task: \"{% if %}\"}", "task is not a valid template"),
         ] {
             let error = parse("w", &format!("nodes:\n  - {text}\n")).unwrap_err();
             assert!(error.contains("node \"n\"") && error.contains(wanted), "{text}: {error}");
@@ -1029,7 +1048,7 @@ mod tests {
         assert_eq!((notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown), ("{{repo}}", Some("#{{num}}"), NotifyLevel::Needs, Duration::from_secs(3600)));
         let bare = parse("w", "nodes:\n  - {id: n, type: notify}\n").unwrap();
         let NodeKind::Notify(notify) = &bare.nodes[0].kind else { panic!() };
-        assert_eq!((notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown), ("{{title}}", None, NotifyLevel::Info, Duration::from_secs(300)));
+        assert_eq!((notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown), ("{{ title or id }}", None, NotifyLevel::Info, Duration::from_secs(300)));
         let zero = parse("w", "nodes:\n  - {id: n, type: notify, cooldown: 0s}\n").unwrap();
         let NodeKind::Notify(notify) = &zero.nodes[0].kind else { panic!() };
         assert!(notify.cooldown.is_zero());
@@ -1038,9 +1057,16 @@ mod tests {
 
     #[test]
     fn a_notify_node_refuses_bad_fields_and_an_output_wire() {
-        for (field, expect) in
-            [("level: loud", "level"), ("cooldown: 25h", "cooldown"), ("cooldown: 2d", "cooldown"), ("cooldown: soon", "cooldown"), ("title: \" \"", "title"), ("color: red", "color")]
-        {
+        for (field, expect) in [
+            ("level: loud", "level"),
+            ("cooldown: 25h", "cooldown"),
+            ("cooldown: 2d", "cooldown"),
+            ("cooldown: soon", "cooldown"),
+            ("title: \" \"", "title"),
+            ("title: \"{{x}\"", "title is not a valid template"),
+            ("body: \"{{x\"", "body is not a valid template"),
+            ("color: red", "color"),
+        ] {
             let error = parse("w", &format!("nodes:\n  - {{id: n, type: notify, {field}}}\n")).unwrap_err();
             assert!(error.contains(expect), "{field}: {error}");
         }

@@ -25,7 +25,7 @@ pub struct Chat {
     pub workspace: String,
     /// The machine the workspace is on. None: the workflow's own.
     pub machine: Option<String>,
-    /// A template over the message: see `notify::render`.
+    /// A template over the message: see `template.rs`.
     pub prompt: String,
     pub max_live: usize,
 }

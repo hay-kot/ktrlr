@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, SessionFacts, Shell, Target};
-use ::inbox::notify as template;
+use ::inbox::template;
 use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::runs::RunOut;
@@ -356,20 +356,16 @@ fn start_launch(
         Subject::Item(facts) => (json!({ "item": facts.message, "inputs": inputs }), facts.title.as_str(), Some(facts.qualified_id.as_str())),
         Subject::Session(session) => (json!({ "session": session, "inputs": inputs }), session.name.as_str(), None),
     };
-    let render = |text: &String| template::render(text, &root);
     let mut params = Map::new();
     params.insert("name".into(), json!(session_name(title, &spec.title)));
     if let Some(machine) = run_on {
         params.insert("machine".into(), json!(machine));
     }
-    if let Some(remote) = &launch.remote {
-        params.insert("remote".into(), json!(render(remote)));
-    }
-    if let Some(workspace) = &launch.workspace {
-        params.insert("workspace".into(), json!(render(workspace)));
-    }
-    if let Some(prompt) = &launch.prompt {
-        params.insert("prompt".into(), json!(render(prompt)));
+    for (field, text) in [("remote", &launch.remote), ("workspace", &launch.workspace), ("prompt", &launch.prompt)] {
+        if let Some(text) = text {
+            let rendered = template::render(text, &root).map_err(|error| invalid_params(format!("the action's {field} template: {error}")))?;
+            params.insert(field.into(), json!(rendered));
+        }
     }
     if let Some(agent) = &launch.agent {
         params.insert("agent".into(), json!(agent));
