@@ -1914,7 +1914,49 @@ fn strip_local(field: &mut Value) {
 
 /// Calls one daemon method, blocking. Run it off the UI thread.
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
+    let held = ktrlr_proto::held_reply(method, &params).is_some();
+    let asked = std::time::Instant::now();
     let mut slot = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let waited = asked.elapsed();
+    let result = call_on(&mut slot, method, params);
+    drop(slot);
+    log_call(method, waited, asked.elapsed(), held, &result);
+    result
+}
+
+/// A call this slow, counting its wait for the shared connection, is logged.
+const SLOW_CALL: Duration = Duration::from_secs(2);
+
+#[derive(Debug, PartialEq)]
+enum CallLevel {
+    Warn,
+    Debug,
+    Trace,
+}
+
+/// As the daemon's own op log (`log_op`): a fault or an op the daemon does not know is news, and so is a slow call,
+/// which `waited` splits into time spent behind other calls on the shared connection and time in the daemon. Any
+/// other error is an answer the caller handles, or a daemon that is not up yet, which the status thread reports.
+fn call_level(result: &Result<Value, RpcError>, took: Duration, held: bool) -> CallLevel {
+    match result {
+        Err(e) if matches!(e.data.kind, ErrorKind::Internal | ErrorKind::UnknownMethod) => CallLevel::Warn,
+        Err(_) => CallLevel::Debug,
+        Ok(_) if !held && took >= SLOW_CALL => CallLevel::Warn,
+        Ok(_) => CallLevel::Trace,
+    }
+}
+
+fn log_call(method: &str, waited: Duration, took: Duration, held: bool, result: &Result<Value, RpcError>) {
+    let (waited_ms, took_ms) = (waited.as_millis() as u64, took.as_millis() as u64);
+    match (call_level(result, took, held), result) {
+        (CallLevel::Warn, Err(e)) => tracing::warn!(method, waited_ms, took_ms, kind = e.data.kind.as_str(), "daemon call failed: {}", e.message),
+        (CallLevel::Warn, Ok(_)) => tracing::warn!(method, waited_ms, took_ms, "slow daemon call"),
+        (_, Err(e)) => tracing::debug!(method, waited_ms, took_ms, kind = e.data.kind.as_str(), "daemon call refused: {}", e.message),
+        (_, Ok(_)) => tracing::trace!(method, waited_ms, took_ms, "daemon call"),
+    }
+}
+
+fn call_on(slot: &mut Option<Client>, method: &str, params: Value) -> Result<Value, RpcError> {
     // A kept connection may have died with its daemon: one fresh try.
     for attempt in 0..2 {
         if slot.is_none() {
@@ -1942,6 +1984,19 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_and_slow_daemon_calls_are_warned_and_refusals_are_not() {
+        let fails = |kind| Err(RpcError::new(kind, "x"));
+        let quick = Duration::from_millis(5);
+        assert_eq!(call_level(&fails(ErrorKind::Internal), quick, false), CallLevel::Warn);
+        assert_eq!(call_level(&fails(ErrorKind::UnknownMethod), quick, false), CallLevel::Warn);
+        assert_eq!(call_level(&fails(ErrorKind::Unavailable), quick, false), CallLevel::Debug, "a daemon not up yet");
+        assert_eq!(call_level(&fails(ErrorKind::NotFound), quick, false), CallLevel::Debug);
+        assert_eq!(call_level(&Ok(json!({})), SLOW_CALL, false), CallLevel::Warn);
+        assert_eq!(call_level(&Ok(json!({})), SLOW_CALL * 10, true), CallLevel::Trace, "a held reply is slow on purpose");
+        assert_eq!(call_level(&Ok(json!({})), quick, false), CallLevel::Trace);
+    }
 
     #[test]
     fn history_from_before_the_app_started_is_not_news() {
