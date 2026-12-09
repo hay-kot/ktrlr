@@ -198,6 +198,22 @@ pub enum ToolStatus {
     Denied,
 }
 
+/// What a tool does, as ktrlr groups tools for display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Shell,
+    Read,
+    Write,
+    Edit,
+    Grep,
+    Glob,
+    Web,
+    Todo,
+    Agent,
+    Skill,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolCall {
     /// The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).
@@ -211,6 +227,10 @@ pub struct ToolCall {
     /// The id to answer an approval with, while `status` is `asking`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown
+    /// ones) and from a daemon older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ToolKind>,
 }
 
 /// One entry of a conversation. Its id is stable: an update replaces the entry with the same id.

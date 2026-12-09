@@ -1996,6 +1996,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -2021,6 +2032,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -2571,6 +2598,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -2596,6 +2634,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -3232,6 +3286,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -3257,6 +3322,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -3748,6 +3829,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -3773,6 +3865,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -4273,6 +4381,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -4298,6 +4417,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -4796,6 +4931,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -4821,6 +4967,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -5307,6 +5469,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -5332,6 +5505,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [
@@ -5837,6 +6026,17 @@
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
               "name": {
                 "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
                 "type": "string"
@@ -5862,6 +6062,22 @@
               "status"
             ],
             "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
           },
           "ToolStatus": {
             "oneOf": [

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
@@ -513,6 +513,16 @@ impl AgentAdapter for Adapter {
         "codex"
     }
 
+    fn tool_kind(&self, name: &str) -> Option<ToolKind> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "shell" | "commandexecution" | "exec_command" | "local_shell" => ToolKind::Shell,
+            "read_file" => ToolKind::Read,
+            "edit" => ToolKind::Edit,
+            "websearch" | "webfetch" => ToolKind::Web,
+            _ => return None,
+        })
+    }
+
     fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
         let home = inner.options.codex_home.clone().or_else(home_from_env)?;
         Some(Box::new(Store(home)))
@@ -636,7 +646,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             let actions = item["commandActions"].as_array().filter(|a| a.len() == 1);
             let command = actions.and_then(|a| a[0]["command"].as_str()).or(item["command"].as_str()).unwrap_or_default();
             let failed = item["exitCode"].as_i64().is_some_and(|code| code != 0);
-            let call = ToolCall { name: "Shell".into(), input: json!({ "command": command, "cwd": item["cwd"] }), output: clip(item["aggregatedOutput"].as_str().unwrap_or_default(), MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), failed), request: None };
+            let call = ToolCall { name: "Shell".into(), input: json!({ "command": command, "cwd": item["cwd"] }), output: clip(item["aggregatedOutput"].as_str().unwrap_or_default(), MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), failed), request: None, kind: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "fileChange" => {
@@ -645,7 +655,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             // Each file with its own diff, so a client draws them per file: `kind` is add, delete or update, and `diff`
             // is a unified diff for an update and the whole text for an add or a delete.
             let files: Vec<Value> = changes.iter().map(|c| json!({ "path": c["path"], "kind": c["kind"]["type"], "diff": clip(c["diff"].as_str().unwrap_or_default(), MAX_OUTPUT) })).collect();
-            let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths, "files": files }), output: String::new(), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None };
+            let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths, "files": files }), output: String::new(), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None, kind: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "mcpToolCall" | "dynamicToolCall" => {
@@ -658,7 +668,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 (_, Value::Null) => String::new(),
                 (_, result) => serde_json::to_string_pretty(result).unwrap_or_default(),
             };
-            let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output, MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None };
+            let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output, MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None, kind: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "imageView" => {

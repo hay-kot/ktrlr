@@ -803,6 +803,7 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
         }
         transcript.items.iter_mut().for_each(adapter::settle);
     }
+    transcript.items.iter_mut().for_each(|item| adapter::set_tool_kind(agent.adapter(), item));
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);
     if !conversation.history_read {
@@ -1601,6 +1602,13 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let Some(driver) = conversation.driver.as_mut() else { return };
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
+    if let Some(agent) = conversation.agent {
+        for id in &changed {
+            if let Some(item) = conversation.transcript.get_mut(id) {
+                adapter::set_tool_kind(agent.adapter(), item);
+            }
+        }
+    }
     let ready_on_record = driver.ready_on_record();
     let mut news = driver.take_news();
     let mut status_moved = false;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item};
@@ -764,6 +764,22 @@ pub(crate) struct Adapter;
 impl AgentAdapter for Adapter {
     fn name(&self) -> &'static str {
         "claude"
+    }
+
+    fn tool_kind(&self, name: &str) -> Option<ToolKind> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "bash" => ToolKind::Shell,
+            "read" => ToolKind::Read,
+            "write" => ToolKind::Write,
+            "edit" | "multiedit" => ToolKind::Edit,
+            "grep" => ToolKind::Grep,
+            "glob" => ToolKind::Glob,
+            "webfetch" | "websearch" => ToolKind::Web,
+            "todowrite" => ToolKind::Todo,
+            "task" | "agent" => ToolKind::Agent,
+            "skill" => ToolKind::Skill,
+            _ => return None,
+        })
     }
 
     fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {

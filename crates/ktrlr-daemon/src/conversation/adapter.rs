@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Settings, Signal, Slot, Transcript};
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolKind, ToolStatus};
 use crate::Inner;
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
@@ -19,6 +19,10 @@ use crate::Inner;
 pub(crate) trait AgentAdapter: Sync {
     /// The program's name, as a session's command and the views name it.
     fn name(&self) -> &'static str;
+
+    /// What the tool `name` does, as ktrlr groups tools for display. Case does not matter. None for a tool it does
+    /// not group.
+    fn tool_kind(&self, name: &str) -> Option<ToolKind>;
 
     /// The permission modes `conversation.mode` offers.
     fn modes(&self) -> &'static [&'static str] {
@@ -149,6 +153,14 @@ pub(super) fn item(id: impl Into<String>, kind: ItemKind) -> Item {
     Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
 }
 
+/// Sets the kind of `item`'s tool call from the agent's own tool names. Run wherever a fold or a history load has
+/// built or changed an item, so the fold code needs no kind of its own.
+pub(super) fn set_tool_kind(adapter: &dyn AgentAdapter, item: &mut Item) {
+    if let Some(tool) = item.tool.as_mut() {
+        tool.kind = adapter.tool_kind(&tool.name);
+    }
+}
+
 /// An item from a loaded history is finished: nothing in it streams or waits any more, so no tool stays running or
 /// asking, and no approval request outlives the process that held it.
 pub(super) fn settle(item: &mut Item) {
@@ -246,5 +258,37 @@ mod tests {
         assert_eq!(Agent::Claude.adapter().fresh_line("claude --resume x", "i-1").as_deref(), Some("claude --session-id i-1"));
         assert_eq!(Agent::Pi.adapter().fresh_line("pi", "i-1").as_deref(), Some("pi --session-id i-1"));
         assert_eq!(Agent::Codex.adapter().fresh_line("codex", "i-1"), None);
+    }
+
+    #[test]
+    fn each_agent_groups_its_tool_names_as_the_app_displays_them() {
+        use ktrlr_ops::agent::conversation::ToolKind::{Edit, Glob, Grep, Read, Shell, Skill, Todo, Web, Write};
+        let table = [
+            (Agent::Claude, vec![("Bash", Shell), ("Read", Read), ("Write", Write), ("Edit", Edit), ("MultiEdit", Edit), ("Grep", Grep), ("Glob", Glob), ("WebFetch", Web), ("WebSearch", Web), ("TodoWrite", Todo), ("Task", ToolKind::Agent), ("Agent", ToolKind::Agent), ("Skill", Skill)]),
+            (Agent::Codex, vec![("Shell", Shell), ("commandExecution", Shell), ("exec_command", Shell), ("local_shell", Shell), ("read_file", Read), ("Edit", Edit), ("WebSearch", Web)]),
+            (Agent::Pi, vec![("bash", Shell), ("read", Read), ("write", Write), ("edit", Edit), ("grep", Grep), ("glob", Glob)]),
+        ];
+        for (agent, names) in table {
+            for (name, kind) in names {
+                assert_eq!(agent.adapter().tool_kind(name), Some(kind), "{} {name}", agent.as_str());
+                assert_eq!(agent.adapter().tool_kind(&name.to_ascii_uppercase()), Some(kind), "case: {name}");
+            }
+            assert_eq!(agent.adapter().tool_kind("mcp__fs__read"), None);
+            assert_eq!(agent.adapter().tool_kind("ViewImage"), None);
+        }
+    }
+
+    #[test]
+    fn a_folded_tool_call_gets_its_kind_from_the_agents_adapter() {
+        let mut claude = Transcript::default();
+        crate::conversation::claude::Fold::default().apply(&mut claude, &serde_json::json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}));
+        let mut pi = Transcript::default();
+        crate::conversation::pi::Fold::default().apply(&mut pi, &serde_json::json!({"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{}}));
+        for (agent, transcript) in [(Agent::Claude, &mut claude), (Agent::Pi, &mut pi)] {
+            let item = &mut transcript.items[0];
+            assert_eq!(item.tool.as_ref().unwrap().kind, None);
+            set_tool_kind(agent.adapter(), item);
+            assert_eq!(item.tool.as_ref().unwrap().kind, Some(ToolKind::Shell));
+        }
     }
 }
