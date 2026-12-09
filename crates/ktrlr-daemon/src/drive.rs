@@ -120,7 +120,7 @@ fn settle(inner: &Arc<Inner>) {
         }
         // Before the watch: the projects must not wait on it, and the first scan then holds them.
         ensure_projects(inner);
-        let watch = start(&root, Arc::downgrade(inner));
+        let watch = start(&root, Arc::downgrade(inner), inner.options.file_events);
         let failed = watch.is_none();
         let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watch });
         let moved = before.as_ref().is_none_or(|w| w.root != root);
@@ -182,7 +182,7 @@ pub(crate) fn ensure_projects_soon(inner: &Arc<Inner>) {
     }
 }
 
-fn start(root: &Path, inner: Weak<Inner>) -> Option<RootWatch> {
+fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch> {
     // The default root is made when its parent exists, so a first document written there is seen.
     if !root.exists() && root.parent().is_some_and(Path::exists) {
         let _ = std::fs::create_dir(root);
@@ -197,6 +197,9 @@ fn start(root: &Path, inner: Weak<Inner>) -> Option<RootWatch> {
     if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, &received, &thread_live, &inner)) {
         tracing::warn!(error = %e, "cannot start the drive watcher");
         return None;
+    }
+    if !file_events {
+        return Some(RootWatch { live, signals });
     }
     // Set up apart: on macOS a new watch can take many seconds, and the scans must run meanwhile.
     let (watched, events) = (root.to_owned(), signals.clone());

@@ -208,6 +208,10 @@ pub struct DaemonOptions {
     /// (`<workspace>/<schedule>`), on the thread that runs it. Production: unset. Tests panic in it, to check that one job that fails
     /// leaves the others running and shows as its problem.
     pub before_job: Option<JobHook>,
+    /// Whether `file.watch` and the Drive watcher also take the OS's file events (FSEvents, inotify). They see every change
+    /// through their once-a-second look anyway; the events only make it sooner. Tests turn them off to prove the look alone
+    /// sees a change, because a loaded macOS can deliver FSEvents minutes late.
+    pub file_events: bool,
 }
 
 impl DaemonOptions {
@@ -233,6 +237,7 @@ impl DaemonOptions {
             pr_poll: Duration::from_secs(60),
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
+            file_events: true,
         }
     }
 }

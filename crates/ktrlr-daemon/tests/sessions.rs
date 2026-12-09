@@ -259,6 +259,11 @@ impl Harness {
         Self::start_full(|_, _| {}, Vec::new(), false, Some(catalog))
     }
 
+    /// Starts a daemon whose watchers take no OS file events, so a change reaches them only through their once-a-second look.
+    fn start_without_file_events() -> Self {
+        Self::start_seeded(|paths, _| std::fs::write(paths.data_home.join("no-file-events"), "").unwrap())
+    }
+
     /// Starts a daemon that seeds the Ktrlr workspace, as a real one does.
     fn start_with_built_in_plugin() -> Self {
         Self::start_full(|_, _| {}, Vec::new(), true, None)
@@ -304,6 +309,7 @@ impl Harness {
         options.pr_poll = Duration::from_millis(200);
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
+        options.file_events = !paths.data_home.join("no-file-events").exists();
         let trash = paths.data_home.join("fake-trash");
         options.trash = Arc::new(move |path| {
             std::fs::create_dir_all(&trash)?;
@@ -4393,6 +4399,38 @@ fn drive_writes_refuse_with_the_right_error_kind() {
 
     assert!(root.join("hay-kot/ktrlr/plans/x.md").is_file() && root.join("hay-kot/ktrlr/full/a.md").is_file());
     assert!(!root.join("hay-kot/ktrlr/out").exists() && !root.join("hay-kot/ktrlr/plans/inner").exists());
+}
+
+// The watchers' once-a-second look is what makes an edit seen when FSEvents runs late on a loaded macOS (957eca55,
+// 30064c6f), so these run on every platform with the OS file events off: a real edit on disk must arrive through the look.
+
+#[test]
+fn a_drive_edit_on_disk_is_seen_without_file_events() {
+    let h = Harness::start_without_file_events();
+    let mut sub = subscribe_after_startup(&h, json!(["drive"]));
+    let root = h.paths.data_home.join("drive");
+
+    drive_doc(&root, "shared/notes.md", "# Notes\n");
+    let made = sub.event_until(|kind, event| kind == "drive.changed" && event["project"] == "local/drive/shared" && event["paths"].as_array().is_some_and(|p| p.contains(&json!("notes.md"))));
+    assert_eq!(made["machine"], "local", "{made}");
+
+    drive_doc(&root, "shared/notes.md", "# Notes\n\nA second line.\n");
+    sub.event_until(|kind, event| kind == "drive.changed" && event["project"] == "local/drive/shared" && event["paths"] == json!(["notes.md"]));
+}
+
+#[test]
+fn a_watched_file_edit_on_disk_is_seen_without_file_events() {
+    let h = Harness::start_without_file_events();
+    let path = h.dir.path().join("outside/plan.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "first\n").unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    h.conn().call("file.watch", json!({"path": path.to_str().unwrap()})).unwrap();
+
+    std::fs::write(&path, "second, longer\n").unwrap();
+    let changed = sub.event_until(|kind, _| kind == "file.changed");
+    assert_eq!(changed, json!({"machine": "local", "path": path.to_str().unwrap()}));
 }
 
 #[test]

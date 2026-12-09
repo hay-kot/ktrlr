@@ -96,7 +96,7 @@ fn watch(inner: &Arc<Inner>, path: &Path) -> Result<(), RpcError> {
             look
         }
     };
-    if !state.dirs.contains_key(&dir) {
+    if !state.dirs.contains_key(&dir) && inner.options.file_events {
         watch_folder_soon(inner, dir.clone(), look);
     }
     *state.dirs.entry(dir.clone()).or_default() += 1;
