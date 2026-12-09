@@ -116,7 +116,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "diff.open",
         &[opt("session")],
-        "Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a changed-files rail, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).",
+        "Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a file list, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).",
     ),
     cmd(
         "conversation.switch",
@@ -146,14 +146,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("diff.next_commit", &[opt("pane")], "In a diff pane, show the commit after the one shown (newer); from any other target, the branch's newest commit."),
     cmd("diff.isolate", &[opt("pane")], "In a diff pane, show only the file at the top, or every file again."),
     cmd("diff.fold", &[opt("pane")], "In a diff pane, fold or unfold the file at the top to its header."),
-    cmd("diff.rail", &[opt("pane")], "In a diff pane, hide or show the changed-files rail."),
+    cmd("diff.rail", &[opt("pane")], "In a diff pane, hide or show the file list."),
     cmd("diff.split", &[opt("pane")], "In a diff pane, show the old and new sides side by side, or in one column again. The pane keeps it with the tab."),
     cmd(
         "diff.viewed",
         &[opt("pane")],
         "In a diff pane, mark the file at the top viewed (it folds, and the next file not viewed comes up) or clear its mark. The mark is the session's (review.viewed) and stops counting once the file's diff changes.",
     ),
-    cmd("diff.hide_viewed", &[opt("pane")], "In a diff pane, leave viewed files out of the stream and the rail, or show them again. The pane keeps it with the tab."),
+    cmd("diff.hide_viewed", &[opt("pane")], "In a diff pane, leave viewed files out of the stream and the file list, or show them again. The pane keeps it with the tab."),
     cmd(
         "diff.overview",
         &[opt("pane")],
@@ -162,7 +162,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "diff.walk",
         &[opt("pane")],
-        "In a diff pane, start a walk through the open agent comments in the rail's file order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`.",
+        "In a diff pane, start a walk through the open agent comments in the file list's order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`.",
     ),
     cmd("diff.next_comment", &[opt("pane")], "In a diff pane, go to the next comment of the walk. Nothing happens outside a walk."),
     cmd("diff.prev_comment", &[opt("pane")], "In a diff pane, go to the previous comment of the walk. Nothing happens outside a walk."),

@@ -944,9 +944,9 @@ The main ones:
   palette's Open diff do the same), or the tab that shows it already. It reads the session's checkout on the
   session's machine through `ktrl diff changes` and `ktrl diff files`, against
   the branch by default: a compact toolbar with what it compares and +/-; a
-  changed-files rail (an Overview row on top, then the files, a status letter and
+  file list (an Overview row on top, then the files, a status letter and
   +/- per file, Tree or Flat from the button by Hide viewed; a click scrolls to
-  the file); and every file in one stream, in the rail's order
+  the file); and every file in one stream, in the file list's order
   (folders first in Tree; `j`/`k` follow it), its header stuck to
   the top while you read it (a click folds the file), hunks with old and new
   line numbers, added and removed rows tinted (`diff_added_bg`,
@@ -958,9 +958,9 @@ The main ones:
   marks the matches (`search_match`, `search_match_current`) and says "n of m";
   Enter and Shift+Enter go to the next and previous match, Escape clears it.
   Each file header has a Viewed check (`v`, `diff.viewed`, on the file at the
-  top): a viewed file folds, the next file not viewed comes up, and the rail
+  top): a viewed file folds, the next file not viewed comes up, and the file list
   shows a check. The mark is the session's (`ktrl review viewed`) and stops
-  counting when the file's diff changes. The rail's last row counts the viewed
+  counting when the file's diff changes. The file list's last row counts the viewed
   files and has Hide viewed (`shift-v`, `diff.hide_viewed`), which the tab keeps. Binary, too large,
   reverted and unreadable files say so in place. It reads again when the
   checkout changes (the daemon's `diff.changed`), with no polling. Review only:
@@ -971,24 +971,24 @@ The main ones:
   keeps the choice. `diff.target {base?, against?, commit?, pane?}` does the
   same from a script. "Show N unchanged lines" between hunks opens the lines in
   between (`ktrl diff context`), and after the last hunk 20 more at a time.
-  Keys (`view:diff` in keys.json, while the rail or the stream has the
+  Keys (`view:diff` in keys.json, while the file list or the stream has the
   keyboard): `j`/`k` `diff.next_file`/`diff.prev_file`, `n`/`shift-n`
   `diff.next_hunk`/`diff.prev_hunk`, `[`/`]` `diff.prev_commit` (older) and
   `diff.next_commit` (newer), `f` `diff.isolate` (one file at a time; `j`/`k`
   then show the next file alone), `o` `diff.fold`, `b` `diff.rail` (hide the
-  rail; drag its right edge to resize it, double-click to reset; every diff pane
+  file list; drag its right edge to resize it, double-click to reset; every diff pane
   keeps its width and whether it is hidden), `s` `diff.split` and `/` (and Cmd+F on macOS) `diff.search` (the
   keyboard to the search field; `{query?, step?}` searches and steps from a
   script, and answers `matches` and `match`), `r` `diff.overview`, `w` `diff.walk`, `d` `diff.dismiss`,
   `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
-  pane: the rail's Overview row (`r`, `diff.overview`; Escape closes it) opens the Overview page in place
+  pane: the file list's Overview row (`r`, `diff.overview`; Escape closes it) opens the Overview page in place
   of the diff in two columns. The wide one reads like a pull request: the branch, each commit's subject
   and message body as its description, each open review's summary and Dismiss all, then every comment in
   order with its file, lines and replies, your own after them. The facts column beside it (resizable from
   its edge) holds the comparison's counts, the reviewers and Walk. A click on a comment opens it in the diff
-  (the walk starts on it); the rail lists the files. Each comment is a card under its rows in the Branch comparison (outdated when the rows
+  (the walk starts on it); the file list lists the files. Each comment is a card under its rows in the Branch comparison (outdated when the rows
   changed since it was written; other comparisons only say so on the Overview). A walk steps the comments in
-  rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
+  file list order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
   reviews seen, which clears the dot on the session's row. Your own comments are the session's draft
   (`ktrl review comment`): drag over the line numbers of rows on one side (or click one) and a box opens
   under the last row, or press `c` (`diff.comment`) for the row at the top of the view. To comment on a whole

@@ -19,6 +19,12 @@
 
 - A large Mermaid diagram no longer flashes blank when you zoom it or open it full screen. Two big diagrams no longer push each other's pictures out of memory while both are on screen.
 
+### Docs
+
+#### Improvements
+
+- The guides and command descriptions call the changed files beside a diff the file list, not the rail. The command is still `diff.rail`. "Rail" now means only the sidebar folded to icons.
+
 ### Plugins
 
 #### Improvements

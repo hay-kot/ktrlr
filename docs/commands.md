@@ -195,7 +195,7 @@ Remove a machine the daemon links to: it closes the link and herdr-core forgets 
 
 ## `diff.open`
 
-Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a changed-files rail, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).
+Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a file list, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).
 
 | Argument | Required |
 |---|---|
@@ -310,7 +310,7 @@ In a diff pane, fold or unfold the file at the top to its header.
 
 ## `diff.rail`
 
-In a diff pane, hide or show the changed-files rail.
+In a diff pane, hide or show the file list.
 
 | Argument | Required |
 |---|---|
@@ -334,7 +334,7 @@ In a diff pane, mark the file at the top viewed (it folds, and the next file not
 
 ## `diff.hide_viewed`
 
-In a diff pane, leave viewed files out of the stream and the rail, or show them again. The pane keeps it with the tab.
+In a diff pane, leave viewed files out of the stream and the file list, or show them again. The pane keeps it with the tab.
 
 | Argument | Required |
 |---|---|
@@ -350,7 +350,7 @@ In a diff pane, open or close the Overview page: what is compared with Walk, the
 
 ## `diff.walk`
 
-In a diff pane, start a walk through the open agent comments in the rail's file order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`.
+In a diff pane, start a walk through the open agent comments in the file list's order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`.
 
 | Argument | Required |
 |---|---|

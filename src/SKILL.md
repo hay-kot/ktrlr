@@ -190,7 +190,7 @@ after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox 
 scroll to zoom. The graph is read-only: a workflow changes by editing its YAML file (agents write it with their file tools; `file.edit {workflow}` or the tab's Open in editor opens it in the person's editor), and the tab follows each save. The side panel renders the workflow's and the clicked node's Markdown `description`; `workflow.panel` (or `b`, or the header's panel button) hides or shows it for every workflow tab, kept across restarts. Preview counts each node of the saved workflow. The tab is named after the workflow. Source nodes are `github`, `exec` and `cron`; an exec node's command runs on the workflow's machine (the guide in `~/.config/ktrlr/AGENTS.md` has its output contract).
 
 `diff.open {session?}` shows a coding session's diff as a tab in its space
-(default: the shown space's session): what it compares, a changed-files rail,
+(default: the shown space's session): what it compares, a file list,
 and every file in one stream with sticky headers and syntax colors. It reads
 again when the checkout changes. Review only: no stage or commit.
 
@@ -210,7 +210,7 @@ ktrlr do file.edit --session box/s-2 --path src/main.rs --line 12
 
 An agent puts a review of the session's branch with `ktrl review put` (the review's
 comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl review
-list --repo owner/repo` read them. The diff pane shows them: the Overview page (`diff.overview` opens and closes it; the rail's
+list --repo owner/repo` read them. The diff pane shows them: the Overview page (`diff.overview` opens and closes it; the file list's
 Overview row does too) describes the branch by its commit messages beside a facts column and lists every comment, and each comment is a card under its rows in the Branch comparison. `diff.walk` steps
 through the comments (`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`, which also closes the Overview).
 The person's own comments are the session's draft: `diff.comment {path, line, end_line?, side?, text?}` (or `kind: file`),
