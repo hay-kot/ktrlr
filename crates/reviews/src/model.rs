@@ -4,10 +4,7 @@ use gitdiff::{Side, Target};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use ktrlr_kernel::Timestamp;
-
-/// What this daemon calls its own machine in the rows it stores.
-pub const LOCAL_MACHINE: &str = "local";
+pub use ktrlr_kernel::{LOCAL_MACHINE, Timestamp};
 
 macro_rules! text_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
