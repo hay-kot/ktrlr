@@ -90,6 +90,16 @@ pub(crate) trait AgentAdapter: Sync {
     /// environment names. None when neither is known: callers then keep the answer that does not need a transcript.
     fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>>;
 
+    /// Whether the agent's own process brings back the earlier turns when it resumes (codex's `thread/resume`): the
+    /// view then loads by starting it, and only a read without the view asks for them on its own.
+    fn history_from_process(&self) -> bool {
+        false
+    }
+
+    /// The earlier turns of `slot`'s conversation, read without starting the session's agent. Empty while the
+    /// session holds no conversation the agent has kept.
+    fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String>;
+
     /// The command line that starts the structured process for `slot`, and the fold for its protocol. Holds on to
     /// the conversation id for the agents that pick it up front.
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn Fold>), RpcError>;

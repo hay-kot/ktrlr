@@ -744,7 +744,7 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
     if inner.state().conversations.by_key.get(key).is_some_and(|c| c.loaded) {
         return Ok(());
     }
-    if agent == Agent::Codex {
+    if agent.adapter().history_from_process() {
         entry(&mut inner.state(), key, agent).loaded = true;
         if session.agent_session_id.as_deref().is_some_and(|id| has_transcript(inner, session, agent, id)) {
             ensure_process(inner, slot, agent)?;
@@ -768,42 +768,20 @@ fn load(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Reads the earlier turns into the conversation, once, without starting the session's agent: claude's and pi's from
-/// their own history files, codex's from a short-lived `codex app-server` asked `thread/read`. A codex conversation the
-/// view opened already holds them from `thread/resume`.
+/// Reads the earlier turns into the conversation, once, through the agent's adapter and without starting the
+/// session's agent. A conversation whose process brought them back when the view loaded it holds them already.
 fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     let session = &slot.session;
-    if inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| c.history_read || (agent == Agent::Codex && c.loaded)) {
+    if inner.state().conversations.by_key.get(&slot.key).is_some_and(|c| c.history_read || (agent.adapter().history_from_process() && c.loaded)) {
         return;
     }
-    let mut transcript = Transcript::default();
-    if agent == Agent::Codex {
-        match codex_history(inner, session, &slot.command) {
-            Ok(read) => transcript = read,
-            Err(e) => {
-                tracing::warn!(session = %session.id, "cannot read the codex thread's history: {e}");
-                return;
-            }
+    let mut transcript = match agent.adapter().read_history(inner, slot) {
+        Ok(read) => read,
+        Err(e) => {
+            tracing::warn!(session = %session.id, agent = agent.adapter().name(), "cannot read the conversation's history: {e}");
+            return;
         }
-    } else if agent == Agent::Pi {
-        if let (Some(id), Some(store)) = (&session.agent_session_id, agent.adapter().store(inner))
-            && let Some(file) = store.file(&session.path, id)
-            && let Ok(text) = std::fs::read_to_string(&file)
-        {
-            transcript = pi::load(&text);
-        }
-    } else if let (Some(id), Some(store)) = (&session.agent_session_id, agent.adapter().store(inner))
-        && let Some(file) = store.file(&session.path, id)
-        && let Ok(text) = std::fs::read_to_string(&file)
-    {
-        let mut fold = claude::Fold::default();
-        for line in text.lines() {
-            if let Ok(record) = serde_json::from_str::<Value>(line) {
-                fold.apply(&mut transcript, &record);
-            }
-        }
-        transcript.items.iter_mut().for_each(adapter::settle);
-    }
+    };
     transcript.items.iter_mut().for_each(|item| adapter::set_tool_kind(agent.adapter(), item));
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);
@@ -986,7 +964,7 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
     let live = agent_sessions::live_terminals(inner, session);
     let terminal = slot_terminal(&live, key);
     let launched = terminal.filter(|_| key.terminal.is_some()).and_then(|t| t.labels.get(AGENT_SESSION_LABEL)).cloned();
-    let known = session.agent_session_id.clone().or(launched).filter(|id| agent != Agent::Codex || has_transcript(inner, session, agent, id));
+    let known = session.agent_session_id.clone().or(launched).filter(|id| !agent.adapter().names_own_thread() || has_transcript(inner, session, agent, id));
     let id = known.or_else(|| guess_id(inner, &slot, agent, terminal));
     let known_models = inner.state().conversations.by_key.get(key).map(|c| c.models.clone()).unwrap_or_default();
     let history = id.as_deref().map(|id| history_of(inner, session, agent, id, &known_models)).unwrap_or_default();

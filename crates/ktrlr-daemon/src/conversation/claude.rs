@@ -775,6 +775,24 @@ impl AgentAdapter for Adapter {
         "claude"
     }
 
+    fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
+        let mut transcript = Transcript::default();
+        let session = &slot.session;
+        if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))
+            && let Some(file) = store.file(&session.path, id)
+            && let Ok(text) = std::fs::read_to_string(&file)
+        {
+            let mut fold = Fold::default();
+            for line in text.lines() {
+                if let Ok(record) = serde_json::from_str::<Value>(line) {
+                    fold.apply(&mut transcript, &record);
+                }
+            }
+            transcript.items.iter_mut().for_each(adapter::settle);
+        }
+        Ok(transcript)
+    }
+
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {
         Some(match name.to_ascii_lowercase().as_str() {
             "bash" => ToolKind::Shell,

@@ -519,6 +519,14 @@ impl AgentAdapter for Adapter {
         "codex"
     }
 
+    fn history_from_process(&self) -> bool {
+        true
+    }
+
+    fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
+        super::codex_history(inner, &slot.session, &slot.command)
+    }
+
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {
         Some(match name.to_ascii_lowercase().as_str() {
             "shell" | "commandexecution" | "exec_command" | "local_shell" => ToolKind::Shell,

@@ -508,6 +508,17 @@ impl AgentAdapter for Adapter {
         "pi"
     }
 
+    fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
+        let session = &slot.session;
+        if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))
+            && let Some(file) = store.file(&session.path, id)
+            && let Ok(text) = std::fs::read_to_string(&file)
+        {
+            return Ok(load(&text));
+        }
+        Ok(Transcript::default())
+    }
+
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {
         Some(match name.to_ascii_lowercase().as_str() {
             "bash" => ToolKind::Shell,
