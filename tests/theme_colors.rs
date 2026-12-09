@@ -189,7 +189,7 @@ const SCALE_LINES: &[(&str, &str, &str)] = &[
     ("src/run_view.rs", "danger().opacity(", "a colour's alpha, not an element's fade"),
     ("src/terminal.rs", ".opacity(", "terminal painting: colours' alpha, not element fades"),
     ("src/ui/mod.rs", "c(\"focus\").opacity(", "a colour's alpha, not an element's fade"),
-    ("src/ui/select.rs", ".text_color(c(\"dim\")).opacity(0.8)", "a menu item's detail line reads quieter than dim"),
+    ("src/ui/select.rs", ".opacity(0.8)", "a menu item's detail line reads quieter than dim"),
     ("src/window/floats.rs", ".opacity(0.92)", "a float being dragged shows the page under it"),
     ("src/window/pane_drag.rs", ".opacity(", "drag overlays: colours' alpha, not element fades"),
     ("src/window.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the brand mark"),
