@@ -2921,6 +2921,13 @@ so any ssh client can reach them: a phone, a laptop, another desk.
   if [ -n "$SSH_CONNECTION" ] && [ -z "$HC_SESSION" ]; then export HC_SESSION=ktrlr; fi
   ```
   The `-z` check keeps a session the client set itself.
+- Names: the picker, `hc ls` and the Herdr phone app show each terminal's
+  `where` label, which the app writes. A session's terminal is named after
+  the session as the sidebar shows it (`api-auth`), with its repo or
+  workspace after a dot when another session has the same name
+  (`review · acme/web`), and its own name after a slash when the session has
+  more than one terminal (`api-auth / shell`). Any other terminal is
+  `<space> / <tab>`, such as `Terminals / 2`.
 - Troubleshooting: an empty list means the wrong session (check
   `echo $HC_SESSION` over ssh). `hc: command not found` over ssh means PATH
   is set only in a login file: add `hc`'s folder to PATH in `~/.zshenv` (or

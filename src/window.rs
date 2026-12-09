@@ -4910,19 +4910,38 @@ impl AppWindow {
     }
 
     /// Tells the core where each terminal lives, in words: the `where` label,
-    /// `<space> / <tab>`, which hc shows in its picker and `ls`.
+    /// which hc's picker and `ls` and Herdr's apps show. A daemon session's
+    /// terminal is named as the sidebar names its session
+    /// (`terminal_name::session_places`); any other is `<space> / <tab>`.
     /// Sub-agents get their parent's. The ids (`ktrlr.space`,
     /// `ktrlr.tab`) are what the app groups by; only this follows renames
     /// and moves. Written only when it changes.
     fn write_where(&mut self, cx: &mut Context<Self>) {
+        let sessions = self.sessions();
+        let workspaces: HashMap<String, String> = crate::daemon::with_workspaces(|w| {
+            sessions.iter().filter_map(|s| s.workspace.as_ref()).filter_map(|id| Some((id.clone(), w.items.get(id)?["name"].as_str()?.to_owned()))).collect()
+        });
+        let groups: Vec<Option<String>> = sessions
+            .iter()
+            .map(|s| match (&s.repo, &s.workspace) {
+                (Some(repo), _) => Some(repo.name.clone()),
+                (None, Some(id)) => Some(workspaces.get(id).cloned().unwrap_or_else(|| id.rsplit(['/', ':']).next().unwrap_or(id).to_owned())),
+                (None, None) => None,
+            })
+            .collect();
+        let places: Vec<crate::terminal_name::SessionPlace> = sessions
+            .iter()
+            .zip(&groups)
+            .map(|(s, group)| crate::terminal_name::SessionPlace { name: &s.name, group: group.as_deref(), terminals: s.terminals.iter().map(|t| (t.address.as_str(), t.label.as_str())).collect() })
+            .collect();
+        let mut want = crate::terminal_name::session_places(&places);
         let m = &self.model;
         let home = home();
-        let mut want: HashMap<String, String> = HashMap::new();
         for p in &m.spaces {
             let name = m.space_name(p, &home);
             for c in &p.tabs {
                 for a in model::addresses(&c.root) {
-                    want.insert(a, format!("{name} / {}", Model::tab_name(p, c)));
+                    want.entry(a).or_insert_with(|| format!("{name} / {}", Model::tab_name(p, c)));
                 }
             }
         }

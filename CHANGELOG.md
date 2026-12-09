@@ -13,6 +13,7 @@
 #### Fixes
 
 - Stopping a session now stops its Conversation View agents too. The view shows them stopped instead of still working, and a command an agent was running ends with it instead of carrying on in the background.
+- The Herdr phone app, `hc`'s picker and `hc ls` now name a session's terminals after the session, as the sidebar does (`api-auth`, or `api-auth / shell` when it has several), with the repo or workspace added when two sessions share a name. Before, they showed the checkout folder and a tab number (`ktrlr-9iijiy / 1`), and every chat in a workspace read the same.
 
 ### Inbox
 

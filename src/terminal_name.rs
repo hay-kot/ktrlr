@@ -74,6 +74,37 @@ fn parent_path(cwd: &str, home: &str) -> String {
     }
 }
 
+/// A daemon session as core's `where` label names it: hc's picker and Herdr's apps show that label.
+pub struct SessionPlace<'a> {
+    pub name: &'a str,
+    /// Its repo (`owner/repo`) or a chat's workspace: what the sidebar groups it under.
+    pub group: Option<&'a str>,
+    /// Its terminals: the address and the name the sidebar shows.
+    pub terminals: Vec<(&'a str, &'a str)>,
+}
+
+/// The `where` label of each session terminal, by address: the session's name, then ` · <repo or workspace>` when
+/// another session has the same name, then ` / <terminal>` when the session has more than one terminal.
+pub fn session_places(sessions: &[SessionPlace]) -> HashMap<String, String> {
+    let mut named: HashMap<&str, usize> = HashMap::new();
+    for s in sessions {
+        *named.entry(s.name.trim()).or_default() += 1;
+    }
+    let mut places = HashMap::new();
+    for s in sessions {
+        let mut session = s.name.trim().to_owned();
+        if let Some(group) = s.group.map(str::trim).filter(|g| !g.is_empty() && named[s.name.trim()] > 1) {
+            session = if session.is_empty() { group.to_owned() } else { format!("{session} · {group}") };
+        }
+        for (address, label) in &s.terminals {
+            let label = label.trim();
+            let place = if s.terminals.len() > 1 && !label.is_empty() { format!("{session} / {label}") } else { session.clone() };
+            places.insert((*address).to_owned(), place);
+        }
+    }
+    places
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +159,50 @@ mod tests {
         assert_eq!(details(&twins, HOME), [None, None], "identical twins have nothing to tell them apart");
         let same_path = [("api".to_owned(), Some("/srv/api".to_owned()), None), ("api".to_owned(), Some("/srv/api".to_owned()), Some("box".to_owned()))];
         assert_eq!(details(&same_path, HOME), [None, Some("box".into())], "this computer needs no label");
+    }
+
+    fn place<'a>(name: &'a str, group: Option<&'a str>, terminals: &[(&'a str, &'a str)]) -> SessionPlace<'a> {
+        SessionPlace { name, group, terminals: terminals.to_vec() }
+    }
+
+    #[test]
+    fn a_session_terminal_is_named_after_its_session_not_its_checkout_folder() {
+        let places = session_places(&[place("ktrlr-gate", Some("hay-kot/ktrlr"), &[("t12c", "claude")])]);
+        assert_eq!(places["t12c"], "ktrlr-gate");
+    }
+
+    #[test]
+    fn a_chat_is_named_after_the_chat_not_its_workspace() {
+        let places = session_places(&[
+            place("Ktrlr Manager", Some("orchestration"), &[("t15w", "claude")]),
+            place("Recipinned Orc", Some("orchestration"), &[("t15v", "claude")]),
+        ]);
+        assert_eq!((places["t15w"].as_str(), places["t15v"].as_str()), ("Ktrlr Manager", "Recipinned Orc"));
+    }
+
+    #[test]
+    fn sessions_with_one_name_add_their_repo_or_workspace() {
+        let places = session_places(&[
+            place("review", Some("acme/web"), &[("t1", "claude")]),
+            place("review", Some("homelab"), &[("t2", "claude")]),
+            place("billing", Some("acme/api"), &[("t3", "codex")]),
+        ]);
+        assert_eq!(places["t1"], "review · acme/web");
+        assert_eq!(places["t2"], "review · homelab");
+        assert_eq!(places["t3"], "billing", "a unique name needs no group");
+    }
+
+    #[test]
+    fn a_session_with_several_terminals_names_each_one() {
+        let places = session_places(&[place("api-auth", Some("acme/api"), &[("t1", "claude"), ("t2", "shell"), ("t3", " ")])]);
+        assert_eq!(places["t1"], "api-auth / claude");
+        assert_eq!(places["t2"], "api-auth / shell");
+        assert_eq!(places["t3"], "api-auth", "a terminal with no name keeps the session's");
+    }
+
+    #[test]
+    fn a_session_outside_git_with_no_workspace_is_its_name() {
+        let places = session_places(&[place("notes", None, &[("t9", "pi")]), place("notes", None, &[("t8", "pi")])]);
+        assert_eq!((places["t9"].as_str(), places["t8"].as_str()), ("notes", "notes"));
     }
 }
