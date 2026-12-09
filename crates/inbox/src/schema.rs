@@ -125,6 +125,7 @@ pub fn actions_schema() -> Value {
             json!([
                 {"if": {"properties": {"type": {"const": "shell"}}, "required": ["type"]}, "then": {"required": ["command"]}},
                 {"if": {"properties": {"type": {"const": "launch-session"}}, "required": ["type"]}, "then": {"oneOf": [{"required": ["remote"]}, {"required": ["workspace"]}]}},
+                {"if": {"properties": {"type": {"const": "open"}}, "required": ["type"]}, "then": {"required": ["url"]}},
             ]),
         );
     }

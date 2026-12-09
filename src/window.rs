@@ -7253,14 +7253,23 @@ impl AppWindow {
         Ok(())
     }
 
-    /// `action.run` answers with the run at once; a refusal or a failure to start raises one toast that names the action.
+    /// `action.run` answers with the run at once, and an `open` action with its page, which opens here, on the person's computer.
+    /// A refusal or a failure to start raises one toast that names the action.
     fn start_action(&mut self, label: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Couldn't run {label}");
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { crate::daemon::call("action.run", params) }).await;
-            if let Err(e) = result {
-                tracing::warn!("action.run: {}", e.message);
-                let _ = this.update_in(cx, |this, window, cx| this.notice_error(&title, &e.message, window, cx));
+            match result {
+                Ok(reply) => {
+                    if let Some(url) = crate::actions::page_to_open(&reply) {
+                        let url = url.to_owned();
+                        let _ = this.update(cx, |_, cx| cx.open_url(&url));
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("action.run: {}", e.message);
+                    let _ = this.update_in(cx, |this, window, cx| this.notice_error(&title, &e.message, window, cx));
+                }
             }
         })
         .detach();

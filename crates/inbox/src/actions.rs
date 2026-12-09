@@ -103,10 +103,18 @@ pub struct LaunchSession {
     pub tags: Vec<String>,
 }
 
+/// Opens a page on the person's computer: the daemon renders `url` and answers it, and the app opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Open {
+    /// A template, such as `{{ session.pr.url or session.repo.web_url }}`.
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Shell(Shell),
     LaunchSession(LaunchSession),
+    Open(Open),
 }
 
 impl Kind {
@@ -114,6 +122,7 @@ impl Kind {
         match self {
             Kind::Shell(_) => "shell",
             Kind::LaunchSession(_) => "launch-session",
+            Kind::Open(_) => "open",
         }
     }
 }
@@ -207,7 +216,7 @@ pub(crate) struct RawAction {
     pub(crate) id: String,
     /// The name people see. Not blank.
     pub(crate) label: String,
-    /// `shell` runs a command. `launch-session` starts a code session.
+    /// `shell` runs a command. `launch-session` starts a code session. `open` opens a page.
     #[serde(rename = "type")]
     pub(crate) kind: RawType,
     /// Where the action shows: on an inbox `item` (default), on a `session` row, or in the `statusbar`. At least one.
@@ -215,7 +224,7 @@ pub(crate) struct RawAction {
     pub(crate) targets: Option<Vec<Target>>,
     /// Item kinds the action applies to, such as `pr`, compared without case. Empty or missing: every item.
     pub(crate) applies_to: Option<Vec<String>>,
-    /// The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `terminal` for a shell one.
+    /// The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `globe` for an open one, `terminal` for a shell one.
     pub(crate) icon: Option<String>,
     /// How its status bar button looks. Only for an action whose targets include `statusbar`.
     pub(crate) statusbar: Option<RawStatusbar>,
@@ -241,6 +250,8 @@ pub(crate) struct RawAction {
     pub(crate) agent: Option<String>,
     /// Launch-session only. Tags for the session.
     pub(crate) tags: Option<Vec<String>>,
+    /// Open only, required. A template for the page to open on the person's computer, such as `{{ session.pr.url or session.repo.web_url }}`. It must render to an http, https or mailto address.
+    pub(crate) url: Option<String>,
 }
 
 /// How a status bar action's button looks.
@@ -256,6 +267,7 @@ pub(crate) struct RawStatusbar {
 pub(crate) enum RawType {
     Shell,
     LaunchSession,
+    Open,
 }
 
 /// One value the person fills in before the action runs.
@@ -359,6 +371,7 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
             given("prompt", &raw.prompt, "shell")?;
             given("agent", &raw.agent, "shell")?;
             given("tags", &raw.tags, "shell")?;
+            given("url", &raw.url, "shell")?;
             Kind::Shell(check_shell(raw.command, raw.cwd, raw.timeout, raw.env)?)
         }
         RawType::LaunchSession => {
@@ -366,6 +379,7 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
             given("cwd", &raw.cwd, "launch-session")?;
             given("timeout", &raw.timeout, "launch-session")?;
             given("env", &raw.env, "launch-session")?;
+            given("url", &raw.url, "launch-session")?;
             let text = |value: Option<String>| value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
             let (remote, workspace) = (text(raw.remote), text(raw.workspace));
             if remote.is_some() == workspace.is_some() {
@@ -378,6 +392,18 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
                 }
             }
             Kind::LaunchSession(LaunchSession { remote, workspace, prompt, agent: text(raw.agent), tags: raw.tags.unwrap_or_default() })
+        }
+        RawType::Open => {
+            for (field, value) in
+                [("command", &raw.command), ("cwd", &raw.cwd), ("timeout", &raw.timeout), ("remote", &raw.remote), ("workspace", &raw.workspace), ("prompt", &raw.prompt), ("agent", &raw.agent)]
+            {
+                given(field, value, "open")?;
+            }
+            given("env", &raw.env, "open")?;
+            given("tags", &raw.tags, "open")?;
+            let url = raw.url.map(|url| url.trim().to_owned()).filter(|url| !url.is_empty()).ok_or("an open action needs url: the page to open, a template")?;
+            crate::template::check(&url).map_err(|error| format!("url is not a valid template: {error}"))?;
+            Kind::Open(Open { url })
         }
     };
     Ok(Action { id: raw.id, label: raw.label.trim().to_owned(), kind, targets, applies_to, icon, statusbar_label, inputs })
@@ -489,6 +515,22 @@ pub fn session_env(session: &SessionContext) -> Vec<(String, String)> {
     let fields =
         [("ID", session.id.as_str()), ("NAME", &session.name), ("PATH", &session.path), ("BRANCH", &session.branch), ("REPO", repo), ("WEB_URL", session.web_url()), ("MACHINE", &session.machine)];
     fields.into_iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{SESSION_ENV_PREFIX}{name}"), value.to_owned())).collect()
+}
+
+/// `url` trimmed, when an open action may open it: an http or https address with a host, or a mailto address. A rendered value
+/// that names a file, an app or a script (`file:`, `ssh:`, `javascript:`) is refused, whoever wrote it.
+pub fn openable_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("url rendered empty".into());
+    }
+    if let Some(page) = crate::notify::http_url(url) {
+        return Ok(page);
+    }
+    match url.split_once(':') {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("mailto") && !rest.is_empty() && !url.contains(char::is_whitespace) => Ok(url.to_owned()),
+        _ => Err(format!("url {url:?} is not an http, https or mailto address")),
+    }
 }
 
 /// The web page of a git remote: `git@host:o/r.git`, `ssh://git@host/o/r.git` and `https://host/o/r.git` give `https://host/o/r`.
@@ -627,7 +669,26 @@ actions:
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, timeout: 5s}\n", "timeout");
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, cwd: /x}\n", "cwd");
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: \"{{item.repo}\"}\n", "remote is not a valid template");
+        refused("actions:\n  - {id: a, label: A, type: open}\n", "needs url");
+        refused("actions:\n  - {id: a, label: A, type: open, url: \" \"}\n", "needs url");
+        refused("actions:\n  - {id: a, label: A, type: open, url: \"{{ x\"}\n", "url is not a valid template");
+        refused("actions:\n  - {id: a, label: A, type: open, url: u, command: x}\n", "command belongs to a different type of action, not open");
+        refused("actions:\n  - {id: a, label: A, type: open, url: u, remote: r}\n", "remote belongs");
+        refused(&shell(", url: u"), "url belongs");
         refused("actions:\n  - {id: a, label: A, type: launch-session, workspace: w, prompt: \"{% if x %}\"}\n", "prompt is not a valid template");
+    }
+
+    #[test]
+    fn an_open_action_keeps_its_url_template_and_opens_only_web_and_mail_addresses() {
+        let file = parse("actions:\n  - {id: web, label: Web, type: open, targets: [statusbar], url: \" {{ session.pr.url or session.repo.web_url }} \"}\n").unwrap();
+        assert_eq!(file.actions[0].kind, Kind::Open(Open { url: "{{ session.pr.url or session.repo.web_url }}".into() }));
+        assert_eq!(file.actions[0].kind.name(), "open");
+        assert_eq!(openable_url(" https://github.com/acme/api ").as_deref(), Ok("https://github.com/acme/api"));
+        assert_eq!(openable_url("mailto:a@example.com").as_deref(), Ok("mailto:a@example.com"));
+        assert_eq!(openable_url(" ").unwrap_err(), "url rendered empty");
+        for refused in ["file:///etc/passwd", "javascript:alert(1)", "ssh://box", "ktrlr://x", "github.com/acme", "https://a b", "mailto:"] {
+            assert!(openable_url(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 pub const LAUNCH_SESSION: &str = "launch-session";
+pub const OPEN: &str = "open";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Input {
@@ -75,6 +76,7 @@ impl Action {
         match self.icon.as_deref() {
             Some(icon) if ktrlr_proto::icons::is_ui_icon(icon) => icon,
             _ if self.kind == LAUNCH_SESSION => "play",
+            _ if self.kind == OPEN => "globe",
             _ => "terminal",
         }
     }
@@ -140,6 +142,14 @@ pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map
     Ok(out)
 }
 
+/// The page an `open` action's `action.run` answers with, when it is one the app opens: http, https or mailto. The daemon checks
+/// the same, but the answer may come from another machine's daemon, and a `file:` or app link must never open from it.
+pub fn page_to_open(reply: &Value) -> Option<&str> {
+    let url = reply["url"].as_str()?.trim();
+    let scheme = url.split_once(':')?.0.to_ascii_lowercase();
+    (["http", "https", "mailto"].contains(&scheme.as_str()) && !url.contains(char::is_whitespace)).then_some(url)
+}
+
 /// The `action.run` call: `run_on` only for a session launch on another machine than this one. A session's call needs no
 /// `machine`: the daemon runs it on the session's machine.
 pub fn run_params(action: &str, subject: &Subject, inputs: Map<String, Value>, run_on: Option<&str>) -> Value {
@@ -158,7 +168,7 @@ pub fn run_params(action: &str, subject: &Subject, inputs: Map<String, Value>, r
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Subject, check_inputs, run_params};
+    use super::{Action, Subject, check_inputs, page_to_open, run_params};
     use serde_json::json;
 
     fn action() -> Action {
@@ -186,6 +196,18 @@ mod tests {
         let newer = Action::from_row(&json!({"id": "web", "label": "Web", "type": "launch-session", "icon": "not-in-this-app"})).unwrap();
         assert_eq!(newer.menu_icon(), "play", "an icon this app lacks falls back to the type's");
         assert!(Action::from_row(&json!({"label": "no id"})).is_none());
+        let page = Action::from_row(&json!({"id": "web", "label": "Web", "type": "open"})).unwrap();
+        assert!(!page.asks(), "an open action with no inputs runs at once");
+        assert_eq!(page.menu_icon(), "globe");
+    }
+
+    #[test]
+    fn only_a_web_or_mail_page_from_an_answer_opens() {
+        assert_eq!(page_to_open(&json!({"run": {}, "url": " https://github.com/acme/api "})), Some("https://github.com/acme/api"));
+        assert_eq!(page_to_open(&json!({"url": "mailto:a@example.com"})), Some("mailto:a@example.com"));
+        for refused in [json!({"run": {}}), json!({"url": "file:///etc/passwd"}), json!({"url": "ktrlr://x"}), json!({"url": "https://a b"}), json!({"url": 7})] {
+            assert_eq!(page_to_open(&refused), None, "{refused}");
+        }
     }
 
     #[test]

@@ -153,6 +153,16 @@ impl Validate for ActionRunIn {
     }
 }
 
+/// The run an action started, and for an `open` action the page to open.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionRunOut {
+    pub run: runs::Run,
+    /// An `open` action's page, rendered and checked (http, https or mailto). The caller opens it where the person is: the app on
+    /// its own computer. Absent for the other types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 pub struct ActionRun;
 
 impl Op for ActionRun {
@@ -168,9 +178,11 @@ impl Op for ActionRun {
                    With session (a `session` or `statusbar` action) it runs on the session's machine with that machine's actions.yml, in the session's folder unless the action sets cwd, \
                    with KTRLR_SESSION_ID, _NAME, _PATH, _BRANCH, _REPO, _WEB_URL (the branch's pull request, else the repository's page) and _MACHINE instead of the item's variables. \
                    The run fails when the command exits with a code that is not 0, and when it does not finish within its timeout, which stops the whole process group. \
-                   A launch-session action renders its remote, workspace and prompt as `{{item.<field>}}` (or `{{session.<field>}}`) and `{{inputs.<name>}}` templates, starts a session with session.create on run_on, and keeps the item's id on the session as `source_item`. \
-                   The call is refused with invalid_params, and starts nothing, when the action does not exist for the target (item, or session and statusbar), does not apply to the item's kind, lacks a required input, gets a select value outside its options or gets an input it does not declare.",
+                   A launch-session action renders its remote, workspace and prompt as minijinja templates over item (or session), inputs and machine (`{{ item.url }}`, `{{ session.pr.url or session.repo.web_url }}`), starts a session with session.create on run_on, and keeps the item's id on the session as `source_item`. \
+                   An open action renders its url the same way, refuses one that is not http, https or mailto, and answers it as `url` with a run that has already ended: the caller opens it. \
+                   The call is refused with invalid_params, and starts nothing, when the action does not exist for the target (item, or session and statusbar), does not apply to the item's kind, lacks a required input, gets a select value outside its options or gets an input it does not declare, \
+                   and when a template prints a value that is not there.",
     };
     type In = ActionRunIn;
-    type Out = crate::core::runs::RunOut;
+    type Out = ActionRunOut;
 }

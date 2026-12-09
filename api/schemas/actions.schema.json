@@ -53,6 +53,23 @@
               }
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "open"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "url"
+            ]
+          }
         }
       ],
       "description": "One action. A shell action takes command, cwd, timeout and env. A launch-session action takes remote or workspace (exactly one), prompt, agent and tags.",
@@ -100,7 +117,7 @@
           ]
         },
         "icon": {
-          "description": "The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `terminal` for a shell one.",
+          "description": "The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `globe` for an open one, `terminal` for a shell one.",
           "type": [
             "string",
             "null"
@@ -181,7 +198,14 @@
         },
         "type": {
           "$ref": "#/$defs/RawType",
-          "description": "`shell` runs a command. `launch-session` starts a code session."
+          "description": "`shell` runs a command. `launch-session` starts a code session. `open` opens a page."
+        },
+        "url": {
+          "description": "Open only, required. A template for the page to open on the person's computer, such as `{{ session.pr.url or session.repo.web_url }}`. It must render to an http, https or mailto address.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "workspace": {
           "description": "Launch-session only. The key of an agent workspace to start the session in. Give remote or workspace, not both.",
@@ -288,7 +312,8 @@
     "RawType": {
       "enum": [
         "shell",
-        "launch-session"
+        "launch-session",
+        "open"
       ],
       "type": "string"
     },

@@ -8367,6 +8367,33 @@ fn a_session_action_runs_in_the_sessions_folder_with_the_session_as_environment(
 }
 
 #[test]
+fn an_open_action_answers_its_rendered_page_and_refuses_one_that_is_not_web_or_mail() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let session = reviewed_session(&h, &mut conn);
+    write_actions_json(
+        &h,
+        json!([
+            {"id": "web", "label": "Web", "type": "open", "targets": ["statusbar"], "url": "{{ session.pr.url or session.repo.web_url }}/tree/{{ session.branch | urlencode }}"},
+            {"id": "local", "label": "Local", "type": "open", "targets": ["session"], "url": "file://{{ session.path }}"},
+        ]),
+    );
+    wait_until("the actions to load", || action_ids(&mut conn, json!({})).len() == 2);
+    let listed = conn.call("action.list", json!({"target": "statusbar"})).unwrap();
+    assert_eq!(listed["actions"][0]["type"], "open", "{listed}");
+
+    let opened = conn.call("action.run", json!({"action": "web", "session": session})).unwrap();
+    assert_eq!(opened["url"], "https://github.com/hay-kot/ktrlr/tree/feature", "{opened}");
+    let ended = wait_for_run(&mut conn, opened["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "succeeded", "{ended}");
+    assert_eq!(step_titles(&ended), ["open page"]);
+
+    let refused = conn.call("action.run", json!({"action": "local", "session": session})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid_params", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("not an http, https or mailto address"), "{refused}");
+}
+
+#[test]
 fn a_failing_shell_action_fails_its_run_with_the_exit_code() {
     let h = Harness::start();
     let mut conn = h.conn();

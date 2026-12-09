@@ -7,12 +7,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Shell, Target};
+use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Open, Shell, Target};
 use ::inbox::context::{Context, MachineContext, PrContext, RepoContext, SessionContext};
 use ::inbox::template;
-use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn};
+use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn, ActionRunOut};
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::core::runs::RunOut;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use runs::{Links, StepStatus};
 use serde_json::{Map, Value, json};
@@ -275,7 +274,7 @@ fn template_context(subject: &Subject, inputs: &std::collections::BTreeMap<Strin
     Context { machine: MachineContext { name: crate::cloud::host_name() }, session, item, inputs: inputs.clone() }.to_value()
 }
 
-fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<RunOut, RpcError> {
+fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<ActionRunOut, RpcError> {
     let action = {
         let loaded = lock(&inner.actions.loaded);
         match loaded.actions.get(&input.action) {
@@ -312,10 +311,10 @@ fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<RunOut, RpcError> {
     };
     let spec = RunSpec { kind: RUN_KIND.to_owned(), title: action.label.clone(), links: Links::default() };
     match &action.kind {
-        Kind::Shell(shell) => start_shell(inner, spec, &action, shell, &subject, &inputs),
-        Kind::LaunchSession(launch) => start_launch(inner, spec, launch, &subject, &inputs, input.run_on),
+        Kind::Shell(shell) => start_shell(inner, spec, &action, shell, &subject, &inputs).map(|run| ActionRunOut { run, url: None }),
+        Kind::LaunchSession(launch) => start_launch(inner, spec, launch, &subject, &inputs, input.run_on).map(|run| ActionRunOut { run, url: None }),
+        Kind::Open(open) => open_page(inner, spec, open, &subject, &inputs),
     }
-    .map(|run| RunOut { run })
 }
 
 #[cfg(not(windows))]
@@ -367,6 +366,20 @@ fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell
         handle.finish(outcome);
     });
     spawned.map(|_| run).map_err(|e| internal("cannot start an action thread", e))
+}
+
+/// Renders the page and answers it for the app to open on the person's computer: the daemon may be on another machine, where
+/// opening it would show nobody anything. The run records which page, and ends at once.
+fn open_page(inner: &Arc<Inner>, spec: RunSpec, open: &Open, subject: &Subject, inputs: &std::collections::BTreeMap<String, String>) -> Result<ActionRunOut, RpcError> {
+    let rendered = template::render(&open.url, &template_context(subject, inputs)).map_err(|error| invalid_params(format!("the action's url template: {error}")))?;
+    let url = file::openable_url(&rendered).map_err(invalid_params)?;
+    let handle = run_service::start(inner, spec)?;
+    let run = handle.run().clone();
+    let step = handle.step("open page");
+    step.log(&url);
+    step.finish(StepStatus::Succeeded);
+    handle.finish(Ok(()));
+    Ok(ActionRunOut { run, url: Some(url) })
 }
 
 fn start_launch(
