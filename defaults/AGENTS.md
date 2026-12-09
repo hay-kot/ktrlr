@@ -3057,6 +3057,13 @@ also starts the daemon when it isn't running. All ops answer with one
 JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 3 not found, 4 conflict, 5 unavailable).
 
+Before a newer daemon changes the schema of one of its databases (tasks,
+sessions, runs, inbox, memories, reviews), it copies the database to
+`backups/<time>-migrate-<file>-v<from>-v<to>/` beside it, and keeps only the
+newest such copy of each database. If the copy fails (a full disk, no write
+access), that database stays closed and unchanged, and its ops answer
+unavailable (exit 5) with the reason and both paths.
+
 - Tasks form a tree: an epic holds tasks, a task can hold tasks.
   `ktrl task create "Ship it" --type epic`,
   `ktrl task create "Write tests" --parent-id <epic>`,

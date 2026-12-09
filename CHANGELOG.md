@@ -52,6 +52,11 @@
 
 ### CLI
 
+#### Improvements
+
+- The daemon keeps one backup per database from before a schema change, the newest, instead of one per change. If that backup fails, for example on a full disk, the database stays closed and unchanged, and its ops answer unavailable with the reason and the paths.
+- The runs and inbox databases now link steps, log lines, inbox memberships and item events to their run or item, and drop them with it. The schema change drops such rows whose run or item no longer exists. The backup before it keeps them.
+
 #### Fixes
 
 - An edit to `daemon.json` now sends one `config.changed` event. An edit that both the file watch and the once-a-second check saw sent two, and a late second one could pass for the next edit's event.
