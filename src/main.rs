@@ -36,6 +36,8 @@ mod history;
 mod inbox_view;
 mod item_edit;
 mod keys;
+mod launch_log;
+mod launch_prefetch;
 mod launchers;
 mod layout;
 mod layout_sync;
@@ -171,6 +173,7 @@ fn use_ktrlr_core_session() {
 }
 
 fn main() {
+    launch_log::start();
     use_ktrlr_core_session();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
@@ -262,7 +265,9 @@ fn main() {
         Ok(None) => Err(setup::Need::Install),
         Ok(Some(bin)) => {
             core_bin::use_core(bin);
-            match core_bin::connect() {
+            let connected = core_bin::connect();
+            launch_log::mark("core_connected", if connected.is_ok() { "ok" } else { "error" });
+            match connected {
                 // One that can't serve this app gets the screen that fixes it.
                 Ok(core) => core_client::compat::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
                 Err(e) => {
@@ -276,6 +281,7 @@ fn main() {
     core_bin::install_cli_link();
     daemon::start();
     if let Ok(core) = &core {
+        launch_prefetch::start(core.clone());
         update::after_update(core.clone());
     }
     update::start();
@@ -364,7 +370,13 @@ pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channe
         app_id: Some(std::env::var("KTRLR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "ktrlr".into())),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx))).expect("cannot open the Ktrlr window");
+    launch_log::mark("open_window", "");
+    cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| window::AppWindow::new(core, requests, window, cx));
+        launch_log::mark("window_built", "");
+        view
+    })
+    .expect("cannot open the Ktrlr window");
     cx.activate(true);
 }
 

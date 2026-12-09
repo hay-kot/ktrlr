@@ -17,6 +17,10 @@ pub static FRAME_US: AtomicU64 = AtomicU64::new(0);
 static FRAME_START: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 pub fn frame_start() {
+    static RENDERS: AtomicU64 = AtomicU64::new(0);
+    if RENDERS.fetch_add(1, Relaxed) < 40 {
+        crate::launch_log::mark("window_render", "");
+    }
     *FRAME_START.lock().unwrap() = Some(std::time::Instant::now());
 }
 
@@ -25,6 +29,10 @@ pub fn frame_end() -> impl gpui::IntoElement {
     gpui::canvas(
         |_, _, _| {},
         |_, _, _, _| {
+            static PAINTS: AtomicU64 = AtomicU64::new(0);
+            if PAINTS.fetch_add(1, Relaxed) < 40 {
+                crate::launch_log::mark("window_paint", "");
+            }
             if let Some(t) = FRAME_START.lock().unwrap().take() {
                 FRAME_US.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
             }

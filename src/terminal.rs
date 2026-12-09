@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 
+/// Keeps the first history paint together; live output gets the shorter `OUTPUT_TIME_PER_TURN`.
+const FIRST_PAINT_TIME: Duration = Duration::from_millis(250);
+
 fn output_turn(first: Stream, rx: &async_channel::Receiver<Stream>, budget: Duration) -> impl Iterator<Item = Stream> + '_ {
     let deadline = Instant::now() + budget;
     let mut first = Some(first);
@@ -162,6 +165,8 @@ struct Grid {
     core: Arc<Core>,
     channel: Option<u32>,
     attach_ready: bool,
+    /// `KTRLR_APP_LAUNCH_LOG` only: the address, until this view's first content is painted.
+    launch_paint: Option<String>,
     fit_ready: Option<async_channel::Sender<()>>,
     cell: Size<Pixels>,
     /// The window's scale factor, from the last prepaint. Programs see cells,
@@ -285,6 +290,37 @@ struct DisplayFacts {
 }
 
 /// Only send changed facts; a theme switch need not change the cell size.
+/// Feeds a terminal's stream into its view until the stream or the view ends. `first_budget` bounds the first turn.
+async fn pump(this: WeakEntity<TerminalView>, rx: async_channel::Receiver<Stream>, first_budget: Duration, cx: &mut AsyncApp) {
+    let mut budget = first_budget;
+    while let Ok(first) = rx.recv().await {
+        let alive = this.update(cx, |this, cx| this.ingest(output_turn(first, &rx, budget), cx));
+        budget = OUTPUT_TIME_PER_TURN;
+        if !matches!(alive, Ok(true)) {
+            break;
+        }
+        if !rx.is_empty() {
+            // A ready receiver does not yield to input and painting.
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut yielded, true) {
+                    Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
+    }
+}
+
+/// The display facts a terminal attached before its window has a layout is told: the default cell size, until the
+/// pane's first fit tells the real one.
+pub fn launch_display_facts() -> Value {
+    display_update(&mut None, &vt::theme(), (9, 18)).unwrap_or(Value::Null)
+}
+
 fn display_update(told: &mut Option<DisplayFacts>, theme: &vt::Theme, cell: (u32, u32)) -> Option<serde_json::Value> {
     let facts = DisplayFacts { fg: theme.fg, bg: theme.bg, cursor: theme.cursor, cell };
     if *told == Some(facts) {
@@ -303,6 +339,7 @@ impl Grid {
     fn ready_to_attach(&mut self) {
         self.attach_ready = true;
         if let Some(ready) = self.fit_ready.take() {
+            crate::launch_log::mark("fit_ready", "");
             let _ = ready.try_send(());
         }
     }
@@ -399,8 +436,35 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
 impl TerminalView {
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
     pub fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build(core.clone(), address, size_hint, cx);
+        view.connect(core, cx);
+        view
+    }
+
+    /// A view on a terminal that was attached before the window opened (`launch_prefetch`): the replay that has
+    /// arrived is drawn from the first frame, with no attach round trip and no wait for the pane's layout.
+    pub fn adopt(core: Arc<Core>, address: String, pre: crate::launch_prefetch::Preattached, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build(core.clone(), address, pre.size, cx);
+        view.grid.borrow_mut().attach_ready = true;
+        view.reset_grid(core);
+        view.selection_changed(cx);
+        if let Some(rx) = view.attached(Ok(pre.attached), pre.size, cx) {
+            let open = match rx.try_recv() {
+                Ok(first) => view.ingest(output_turn(first, &rx, FIRST_PAINT_TIME), cx),
+                Err(_) => true,
+            };
+            crate::launch_log::mark("adopted", &view.address);
+            if open {
+                view._reader = Some(cx.spawn(async move |this, cx| pump(this, rx, OUTPUT_TIME_PER_TURN, cx).await));
+            }
+        }
+        view
+    }
+
+    fn build(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
+        crate::launch_log::mark("view_created", &address);
         let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
-        let mut view = TerminalView {
+        TerminalView {
             address: address.clone(),
             title: address.clone(),
             ended: None,
@@ -430,6 +494,7 @@ impl TerminalView {
                 core: core.clone(),
                 channel: None,
                 attach_ready: false,
+                launch_paint: None,
                 fit_ready: None,
                 cell: size(px(9.0), px(18.0)),
                 scale: 1.0,
@@ -464,9 +529,7 @@ impl TerminalView {
             published_from_bottom: None,
             _render_hold: None,
             _reader: None,
-        };
-        view.connect(core, cx);
-        view
+        }
     }
 
     /// Attaches to the same terminal on a (new) core connection.
@@ -490,6 +553,46 @@ impl TerminalView {
     /// Attaches off the UI thread: a terminal on a machine still dialing can
     /// take seconds, and the window must keep drawing meanwhile.
     fn connect(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
+        let fit_ready = self.reset_grid(core.clone());
+        self.selection_changed(cx);
+        let address = self.address.clone();
+        let deadline = cx.background_executor().timer(self.attach_deadline.saturating_duration_since(cx.background_executor().now()));
+        // Replacing the task drops an attach still in flight for an older connection.
+        self._reader = Some(cx.spawn(async move |this, cx| {
+            if let Some(ready) = fit_ready {
+                let mut ready = std::pin::pin!(ready.recv());
+                let mut deadline = std::pin::pin!(deadline);
+                std::future::poll_fn(|cx| if ready.as_mut().poll(cx).is_ready() || deadline.as_mut().poll(cx).is_ready() { Poll::Ready(()) } else { Poll::Pending }).await;
+                crate::launch_log::mark("attach_wait_over", "");
+            }
+            let Ok((cols, rows, facts)) = this.update(cx, |this, _| {
+                let mut g = this.grid.borrow_mut();
+                g.ready_to_attach();
+                let cell = device_cell(g.cell, g.scale);
+                let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
+                (g.fitted.0, g.fitted.1, facts)
+            }) else {
+                return;
+            };
+            crate::launch_log::mark("attach_call", &address);
+            let attached = cx
+                .background_executor()
+                .spawn(async move {
+                    let attached = core.attach(&address, cols, rows, facts, true);
+                    crate::launch_log::mark("attach_reply", &address);
+                    attached
+                })
+                .await;
+            let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
+                return;
+            };
+            pump(this, rx, FIRST_PAINT_TIME, cx).await;
+        }));
+    }
+
+    /// A fresh screen for a new connection to `core`; the core repaints it (and history) on attach. Returns the wait
+    /// for the pane's first layout, unless it has had one.
+    fn reset_grid(&mut self, core: Arc<Core>) -> Option<async_channel::Receiver<()>> {
         self._render_hold = None;
         let fit_ready = {
             let mut g = self.grid.borrow_mut();
@@ -515,52 +618,7 @@ impl TerminalView {
                 Some(wait)
             }
         };
-        self.selection_changed(cx);
-        let address = self.address.clone();
-        let deadline = cx.background_executor().timer(self.attach_deadline.saturating_duration_since(cx.background_executor().now()));
-        // Replacing the task drops an attach still in flight for an older connection.
-        self._reader = Some(cx.spawn(async move |this, cx| {
-            if let Some(ready) = fit_ready {
-                let mut ready = std::pin::pin!(ready.recv());
-                let mut deadline = std::pin::pin!(deadline);
-                std::future::poll_fn(|cx| if ready.as_mut().poll(cx).is_ready() || deadline.as_mut().poll(cx).is_ready() { Poll::Ready(()) } else { Poll::Pending }).await;
-            }
-            let Ok((cols, rows, facts)) = this.update(cx, |this, _| {
-                let mut g = this.grid.borrow_mut();
-                g.ready_to_attach();
-                let cell = device_cell(g.cell, g.scale);
-                let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
-                (g.fitted.0, g.fitted.1, facts)
-            }) else {
-                return;
-            };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, true) }).await;
-            let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
-                return;
-            };
-            // Keep the first history paint together; live output gets the shorter budget.
-            let mut budget = Duration::from_millis(250);
-            while let Ok(first) = rx.recv().await {
-                let alive = this.update(cx, |this, cx| this.ingest(output_turn(first, &rx, budget), cx));
-                budget = OUTPUT_TIME_PER_TURN;
-                if !matches!(alive, Ok(true)) {
-                    break;
-                }
-                if !rx.is_empty() {
-                    // A ready receiver does not yield to input and painting.
-                    let mut yielded = false;
-                    std::future::poll_fn(|cx| {
-                        if std::mem::replace(&mut yielded, true) {
-                            Poll::Ready(())
-                        } else {
-                            cx.waker().wake_by_ref();
-                            Poll::Pending
-                        }
-                    })
-                    .await;
-                }
-            }
-        }));
+        fit_ready
     }
 
     fn attached(&mut self, attached: anyhow::Result<core_client::Attached>, attached_size: (u16, u16), cx: &mut Context<Self>) -> Option<async_channel::Receiver<Stream>> {
@@ -683,6 +741,10 @@ impl TerminalView {
             for item in batch {
                 match item {
                     Stream::Data(bytes) => {
+                        if g.launch_paint.is_none() && !bytes.is_empty() && crate::launch_log::enabled() {
+                            crate::launch_log::mark("first_data", &self.address);
+                            g.launch_paint = Some(self.address.clone());
+                        }
                         g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
                         g.vt.write(&bytes);
                         let [clipboard, primary] = g.vt.take_clipboard();
@@ -835,6 +897,16 @@ impl TerminalView {
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
     pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.grid.borrow_mut().fit(cols, rows, cell, scale);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_attached(&self) -> bool {
+        self.grid.borrow().channel.is_some()
+    }
+
+    /// Whether the terminal's stream already ended, as an adopted replay can say before anyone subscribes.
+    pub fn has_ended(&self) -> bool {
+        self.ended.is_some()
     }
 
     pub fn on_screen_this_frame(&self) -> bool {
@@ -2935,6 +3007,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 
     crate::bench::count(&crate::bench::GRID);
     let mut g = grid.borrow_mut();
+    if let Some(address) = g.launch_paint.as_deref().filter(|a| !a.is_empty()) {
+        crate::launch_log::mark("content_paint", address);
+        g.launch_paint = Some(String::new());
+    }
     let cell = g.cell;
     let metrics = cell_metrics(window);
     let (pad_x, pad_y) = pad();
@@ -3851,6 +3927,28 @@ mod tests {
             assert_eq!(file.native, Some(links::Target::File(joined)));
         });
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    /// A terminal attached before the window opened shows its replay as soon as its view exists, before any task runs
+    /// or the pane has a layout, and keeps showing what the program writes after.
+    #[gpui::test]
+    fn an_adopted_terminal_shows_its_replay_at_once_and_stays_live(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let screen = |view: &super::TerminalView| -> String {
+            view.text_rows(0, 10).rows.iter().map(|r| r.cells.iter().map(|c| c.text.as_str()).collect::<String>().trim_end().to_owned()).collect::<Vec<_>>().join("\n")
+        };
+        let (tx, stream) = async_channel::unbounded();
+        tx.try_send(super::Stream::Data(b"restored line\r\n".to_vec())).unwrap();
+        let pre = crate::launch_prefetch::Preattached { attached: core_client::Attached { size_control: false, channel: 7, stream, terminal: serde_json::json!({ "title": "kept" }) }, size: (40, 5) };
+        let view = cx.new(|cx| super::TerminalView::adopt(core_client::Core::offline(), "t1".into(), pre, cx));
+        view.read_with(cx, |view, _| {
+            assert!(screen(view).starts_with("restored line"), "{:?}", screen(view));
+            assert_eq!(view.grid.borrow().channel, Some(7));
+            assert_eq!(view.title, "kept");
+        });
+        tx.try_send(super::Stream::Data(b"live line\r\n".to_vec())).unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(screen(view).starts_with("restored line\nlive line"), "{:?}", screen(view)));
     }
 
     #[gpui::test]

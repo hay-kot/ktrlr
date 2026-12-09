@@ -352,6 +352,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/files.rs", "home-only: watchFolder for mods, this computer only"),
     ("src/folder_git.rs", "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
     ("src/keys.rs", "app state: keys.json"),
+    ("src/launch_log.rs", "app state: launch timing log"),
     ("src/links.rs", "home-only: opens links on this computer; guarded for remote terminals"),
     ("src/drive_view/export.rs", "home-only: writes the Markdown bytes the daemon sent to a file the person chose in the save dialog on this computer"),
     ("src/drive_view/browser.rs", "home-only: writes a temp copy of a document the daemon sent and opens it in this computer's browser"),

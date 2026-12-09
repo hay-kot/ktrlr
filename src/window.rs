@@ -44,6 +44,9 @@ use std::time::{Duration, Instant, SystemTime};
 const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
 /// How long a risk check runs before its dialog shows loading: a quick answer opens no loading state at all.
+/// How long the window's constructor waits for `launch_prefetch`. It starts before the fonts, mods and window load,
+/// so it is almost always done already; past this, the window opens and reads the layout itself.
+const LAUNCH_LAYOUT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 const RISK_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
@@ -768,6 +771,11 @@ pub struct AppWindow {
     checking_closed: bool,
     checking_adoptions: HashSet<String>,
     documents_watching: bool,
+    /// The subscription that came with the prefetched layout (`launch_prefetch`), until the core task takes it:
+    /// `Some(None)` when the layout came without one.
+    launch_subscription: Option<Option<crate::launch_prefetch::Subscription>>,
+    /// Terminals attached before the window opened, until `sync` gives them their views.
+    launch_terminals: HashMap<String, crate::launch_prefetch::Preattached>,
     draining: bool,
     changing_terminals: HashSet<String>,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
@@ -1057,6 +1065,8 @@ impl AppWindow {
             checking_closed: false,
             checking_adoptions: HashSet::new(),
             documents_watching: false,
+            launch_subscription: None,
+            launch_terminals: HashMap::new(),
             draining: false,
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
@@ -1358,30 +1368,38 @@ impl AppWindow {
                     drop(subscription.take());
                     event_lines = crate::events::EventLines::default();
                     subscribed_generation = generation;
-                    let local_core = core.clone();
-                    let (sub, result) = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let sub = local_core.subscribe().ok();
-                            let result = crate::mirror_sync::round(&local_core, crate::mirror_sync::Work { machine: String::new(), version: 0, write: None });
-                            (sub, result)
-                        })
-                        .await;
+                    let launched = this.update(cx, |this, _| this.launch_subscription.take().filter(|_| this.core_generation == 0)).ok().flatten();
+                    let (sub, result) = match launched {
+                        Some(sub) => (sub, None),
+                        None => {
+                            let local_core = core.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let sub = local_core.subscribe().ok();
+                                    let result = crate::mirror_sync::round(&local_core, crate::mirror_sync::Work { machine: String::new(), version: 0, write: None });
+                                    (sub, Some(result))
+                                })
+                                .await
+                        }
+                    };
                     subscription = sub.map(|(channel, events, snapshot)| {
                         event_lines = crate::events::EventLines::new(&snapshot);
                         (channel, events)
                     });
                     (tick, relist) = (0, true);
-                    if this
-                        .update_in(cx, |this, window, cx| {
-                            if generation != this.core_generation {
-                                return;
-                            }
-                            this.documents.entry(String::new()).or_default().connection(true, None, None);
-                            this.documents_updated(None, vec![result], window, cx);
-                            this.sync(window, cx);
-                        })
-                        .is_err()
+                    if let Some(result) = result
+                        && this
+                            .update_in(cx, |this, window, cx| {
+                                if generation != this.core_generation {
+                                    return;
+                                }
+                                crate::launch_log::mark("layout_read", "");
+                                this.documents.entry(String::new()).or_default().connection(true, None, None);
+                                this.documents_updated(None, vec![result], window, cx);
+                                this.sync(window, cx);
+                                crate::launch_log::mark("views_built", "");
+                            })
+                            .is_err()
                     {
                         break;
                     }
@@ -1517,7 +1535,16 @@ impl AppWindow {
             }
         }));
         Self::note_core(&w.core);
+        if let Some(prefetched) = crate::launch_prefetch::take(&w.core, LAUNCH_LAYOUT_WAIT) {
+            crate::launch_log::mark("layout_read", "prefetched");
+            w.launch_subscription = Some(prefetched.subscription);
+            w.launch_terminals = prefetched.terminals;
+            w.documents.entry(String::new()).or_default().connection(true, None, None);
+            w.documents_updated(None, vec![prefetched.layout], window, cx);
+        }
         w.sync(window, cx);
+        crate::launch_prefetch::detach_all(&w.core, std::mem::take(&mut w.launch_terminals));
+        crate::launch_log::mark("views_built", "constructor");
         w.restore_focus(window, cx);
         // The first time the app opens: the frame's welcome (it sets
         // "frame.welcomed" when you start or skip).
@@ -4327,8 +4354,12 @@ impl AppWindow {
             let rec = self.live.get(&address);
             let dim = |k: &str, d: u64| rec.and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(d) as u16;
             let size_hint = (dim("cols", 120), dim("rows", 40));
+            let preattached = self.launch_terminals.remove(&address);
             let view = cx.new(|cx| {
-                let mut view = TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx);
+                let mut view = match preattached {
+                    Some(pre) => TerminalView::adopt(self.core.clone(), address.clone(), pre, cx),
+                    None => TerminalView::attach(self.core.clone(), address.clone(), size_hint, cx),
+                };
                 if !displayed.contains(&id) {
                     view.blur();
                 }
@@ -4350,6 +4381,11 @@ impl AppWindow {
                 TerminalEvent::ContextMenu(at) => this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx),
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
+            if view.read(cx).has_ended() {
+                // An adopted replay can carry the end of the stream; its Ended went out before this subscription.
+                let block = id.clone();
+                cx.defer_in(window, move |this, window, cx| this.terminal_ended(&block, window, cx));
+            }
             let focus = view.read(cx).focus_handle().clone();
             let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner::AgentTerminal(address.clone()), crate::ask_card::Shape::Oldest, cx));
             if let Some(previous) = self.terms.insert(id, Term { view, address, asks, focus, _sub: sub }) {
@@ -14801,6 +14837,48 @@ mod tests {
         view.update(cx, |this, _| this.person.editor = crate::editor::Editor::Code);
         assert!(edit("box/wf-1", &view, cx).is_ok());
         assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/home/me/.config/ktrlr/workflows/wf-1.yaml:4"));
+    }
+
+    #[test]
+    fn a_launch_restores_panes_and_their_terminals_before_the_first_frame() {
+        in_own_process("launch_prefetch");
+    }
+
+    /// The layout and its terminals, read and attached before the window opens (`launch_prefetch`), are there when the
+    /// window's constructor returns, and the window does not attach them again.
+    #[gpui::test]
+    fn launch_prefetch(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        if !running_alone("launch_prefetch") {
+            return;
+        }
+        let mut model = crate::model::Model::default();
+        model.add_space("s1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+        let document = serde_json::to_value(crate::mirror::Document::capture(&model, None)).unwrap();
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = calls.clone();
+        let core = core_client::Core::scripted(move |method, _| {
+            seen.lock().unwrap().push(method.to_owned());
+            match method {
+                "events.subscribe" => Ok(json!({ "channel": 1, "seq": 0, "terminals": [{ "address": "t1", "state": "live", "cols": 80, "rows": 24 }] })),
+                "doc.get" => Ok(json!({ "value": document, "version": 3 })),
+                "terminal.attach" => Ok(json!({ "channel": 9, "terminal": { "address": "t1" } })),
+                _ => Err(json!({ "message": format!("{method}: not in this test") })),
+            }
+        });
+        crate::launch_prefetch::start(core.clone());
+        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        view.update(cx, |this, cx| {
+            let term = this.pane_term("pa").expect("the restored pane has its terminal view");
+            assert_eq!(term.address, "t1");
+            assert!(term.view.read(cx).is_attached(), "attached before any task ran");
+            assert!(this.launch_terminals.is_empty());
+        });
+        cx.run_until_parked();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.iter().filter(|m| *m == "terminal.attach").count(), 1, "{calls:?}");
     }
 
     /// A window with the filter bar over the sessions tree, one local session in it, and the keyboard on the tree.

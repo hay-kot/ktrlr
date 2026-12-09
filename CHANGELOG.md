@@ -6,6 +6,7 @@
 
 #### Improvements
 
+- Restored terminals show their screens on the window's first frame when the app starts, instead of a blank pane for a moment before the content appears.
 - The per-agent setting in Settings > Agents now picks the view new agents of that program open in: "Open new claude agents in: Terminal | Conversation", Terminal for every agent by default. With Conversation, a new session (its prompt the first message) and a new agent tab open straight in Conversation View, without a terminal. It no longer decides whether panes offer Conversation View (the Conversation View feature does), and a session left in Conversation View comes back to it after a restart. `ktrl agent view` sets it; `daemon.json` now names it `agents.open_in`, and an `agents.views` entry moves there on the next daemon start.
 - Breaking: `session.open` answers `conversation` instead of `terminal` when the agent opened in Conversation View.
 
