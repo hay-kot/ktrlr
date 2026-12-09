@@ -2532,6 +2532,7 @@ fn mod_policy(inst: &Instance) -> (u64, ktrlr_shell::policy::Policy) {
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     let policy = ktrlr_shell::policy::Policy::new()
         .with_application(inst.key())
+        .with_log_name(&inst.name)
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)

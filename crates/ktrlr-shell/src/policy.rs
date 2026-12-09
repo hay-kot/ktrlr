@@ -80,6 +80,9 @@ pub struct Policy {
     /// answers "under whose authority?"; "filed under whose name?" is the same
     /// question asked of persistence.
     application: Rc<str>,
+    /// The name log lines give the code that runs under this policy. `application` can carry more than a name (an app mod's
+    /// key holds its props), and a log line must not repeat what a person configured; None logs `application`.
+    log_name: Option<Rc<str>>,
     capabilities: Capabilities,
     /// A live handle, not a value — and deliberately unlike `capabilities`.
     ///
@@ -123,6 +126,7 @@ impl Policy {
     pub fn new() -> Self {
         Self {
             application: Rc::from(DEFAULT_APPLICATION),
+            log_name: None,
             capabilities: Capabilities::default(),
             modules: Rc::new(RefCell::new(Rc::new(HostModules::default()))),
             store: Rc::new(RefCell::new(None)),
@@ -145,6 +149,17 @@ impl Policy {
     /// The name this application's panels are filed under.
     pub fn application(&self) -> &str {
         &self.application
+    }
+
+    /// Names the code in log lines, where `application` says more than the log should.
+    pub fn with_log_name(mut self, name: impl AsRef<str>) -> Self {
+        self.log_name = Some(Rc::from(name.as_ref()));
+        self
+    }
+
+    /// The name log lines give this application's code: the `mod` span of each call into its script.
+    pub fn log_name(&self) -> &str {
+        self.log_name.as_deref().unwrap_or(&self.application)
     }
 
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
@@ -295,6 +310,7 @@ impl Policy {
             // panels are filed under, and a copy that renamed them would lose
             // the layout the user had.
             application: self.application.clone(),
+            log_name: self.log_name.clone(),
             capabilities: self.capabilities.clone(),
             modules: self.modules.clone(),
             store: self.store.clone(),
