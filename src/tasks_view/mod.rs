@@ -106,6 +106,8 @@ pub struct TasksView {
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
     new_title: Entity<InputState>,
+    /// The word the composer's placeholder shows now, so it is set again only when it changes.
+    composer_noun: &'static str,
     /// Where a new epic goes. A new child shows its parent's machine instead.
     machine: Entity<Select>,
     machine_chosen: String,
@@ -342,7 +344,7 @@ impl TasksView {
             QueryEvent::Escape => {}
         })
         .detach();
-        let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task  (N)  repo:owner/name tag:a,b"));
+        let new_title = cx.new(|cx| InputState::new(window, cx).placeholder(composer_placeholder(None)));
         cx.subscribe(&new_title, |this, _, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.pending_create = true;
@@ -396,6 +398,7 @@ impl TasksView {
             detail_width: SideWidth::load(detail_spec(place)),
             anchors: ui::Anchors::default(),
             new_title,
+            composer_noun: composer_noun(None),
             machine,
             machine_chosen: LOCAL_MACHINE.to_owned(),
             machine_shown: None,
@@ -903,14 +906,23 @@ impl TasksView {
             .when(!word.is_empty() || dot != c(Link::Connected.token()), |d| {
                 d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
             })
-            .when(self.mode == Mode::List, |d| {
-                d.child(ui::segmented().children(Segment::ALL.iter().enumerate().map(|(n, (segment, label))| {
-                    let segment = *segment;
-                    ui::segment(SharedString::from(format!("tasks-segment-{label}")), *label, Some(counts[n]), self.segment == segment).on_click(cx.listener(move |this, _, _, cx| {
-                        this.segment = segment;
-                        cx.notify();
-                    }))
-                })))
+            .child({
+                let resting = status_control_reason(self.mode);
+                let on_board = resting.is_some();
+                div().id("tasks-segments").flex_none().when_some(resting, |d, why| d.opacity(tokens::fade::DISABLED).tooltip(tip(why))).child(ui::segmented().children(
+                    Segment::ALL.iter().enumerate().map(|(n, (segment, label))| {
+                        let segment = *segment;
+                        ui::segment(SharedString::from(format!("tasks-segment-{label}")), *label, Some(counts[n]), self.segment == segment && !on_board).when(on_board, |d| d.cursor_default()).when(
+                            !on_board,
+                            |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.segment = segment;
+                                    cx.notify();
+                                }))
+                            },
+                        )
+                    }),
+                ))
             })
     }
 }
@@ -976,6 +988,12 @@ impl Render for TasksView {
             self.detail = None;
         }
         self.sync_machine_select(&items, selected.as_ref(), cx);
+        let noun = composer_noun(selected.as_ref());
+        if self.composer_noun != noun {
+            self.composer_noun = noun;
+            let placeholder = composer_placeholder(selected.as_ref());
+            self.new_title.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
         if self.last_shown.as_ref().is_some_and(|id| !items.contains_key(id)) && loaded {
             self.last_shown = None;
         }
@@ -1006,6 +1024,25 @@ struct SessionShown {
     key: String,
     label: String,
     tone: ui::Tone,
+}
+
+/// Why the Open / Active / Done / All control is faded and disabled, if it is: the board's columns
+/// already split tasks by status. It stays in place so nothing in the toolbar moves.
+fn status_control_reason(mode: Mode) -> Option<&'static str> {
+    (mode == Mode::Board).then_some("The board's columns already group tasks by status")
+}
+
+/// What Enter in the composer makes: with nothing selected an epic, else a task under the selection.
+pub(super) fn composer_noun(selected: Option<&Value>) -> &'static str {
+    if selected.is_some() { "task" } else { "epic" }
+}
+
+pub(super) fn composer_label(selected: Option<&Value>) -> String {
+    selected.map_or_else(|| format!("New {}", composer_noun(None)), |s| format!("New {} under {}", composer_noun(Some(s)), text(s, "title")))
+}
+
+pub(super) fn composer_placeholder(selected: Option<&Value>) -> String {
+    format!("New {}  (N)  repo:owner/name tag:a,b", composer_noun(selected))
 }
 
 fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<SessionShown> {
@@ -1043,6 +1080,21 @@ mod tests {
     };
     use crate::ui::Tone;
     use gpui::Keystroke;
+
+    #[test]
+    fn the_status_control_rests_on_the_board_with_a_reason_and_works_in_the_list() {
+        assert!(super::status_control_reason(super::Mode::Board).is_some_and(|why| why.contains("columns")));
+        assert_eq!(super::status_control_reason(super::Mode::List), None);
+    }
+
+    #[test]
+    fn the_composer_placeholder_uses_the_word_of_its_label() {
+        let task = json!({ "title": "Ship it", "type": "task" });
+        assert_eq!(super::composer_label(None), "New epic");
+        assert!(super::composer_placeholder(None).starts_with("New epic "));
+        assert_eq!(super::composer_label(Some(&task)), "New task under Ship it");
+        assert!(super::composer_placeholder(Some(&task)).starts_with("New task "));
+    }
 
     #[test]
     fn a_task_detail_reads_again_when_its_comments_moved_or_its_last_read_failed() {
@@ -1183,7 +1235,7 @@ mod tests {
         .into();
         let shown = |session: &str, machine: &str| session_shown(&json!({"id": "t-1", "session_id": session, "machine": machine}), &sessions).map(|s| (s.key, s.label, s.tone));
         assert_eq!(shown("s-1", "local"), Some(("s-1".into(), "ktrlr-gate \u{00b7} working".into(), Tone::Success)));
-        assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Accent)));
+        assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Warm)));
         assert_eq!(shown("s-3", "local"), Some(("s-3".into(), "docs \u{00b7} stopped".into(), Tone::Outline)));
         assert_eq!(shown("box/s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)));
         assert_eq!(shown("s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)), "a bare id on another machine's task is that machine's session");

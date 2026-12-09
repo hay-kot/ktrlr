@@ -36,7 +36,7 @@ impl TasksView {
             })
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
             .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, many, cx))));
-        let target = selected.map_or_else(|| "New epic".to_owned(), |s| format!("New task under {}", text(s, "title")));
+        let target = super::composer_label(selected);
         let offline_parent = selected.and_then(offline_reason);
         let left = div().flex().flex_col().flex_1().min_w_0().h_full().child(list).child(
             div()
@@ -128,7 +128,7 @@ impl TasksView {
             .child(fold)
             .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child(status_button)
-            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, ui::warm())))
+            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, c("accent"))))
             .child(
                 div()
                     .flex_1()

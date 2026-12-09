@@ -79,7 +79,7 @@ impl AgentStatus {
     pub fn tone(self) -> Tone {
         match self {
             AgentStatus::Working => Tone::Success,
-            AgentStatus::Blocked => Tone::Accent,
+            AgentStatus::Blocked => Tone::Warm,
             AgentStatus::Done | AgentStatus::Idle => Tone::Neutral,
         }
     }
@@ -137,7 +137,7 @@ impl Level {
 
     pub fn tone(self) -> Tone {
         match self {
-            Level::NeedsYou => Tone::Accent,
+            Level::NeedsYou => Tone::Warm,
             Level::Error => Tone::Danger,
             Level::Warning | Level::Info => Tone::Neutral,
             Level::Success => Tone::Success,
@@ -198,7 +198,7 @@ impl PrState {
     pub fn tone(self) -> Tone {
         match self {
             PrState::Open => Tone::Success,
-            PrState::Merged => Tone::Accent,
+            PrState::Merged => Tone::Warm,
             PrState::Closed => Tone::Danger,
             PrState::Draft => Tone::Neutral,
         }
@@ -253,7 +253,7 @@ impl CiState {
         match self {
             CiState::Passing => Tone::Success,
             CiState::Failing => Tone::Danger,
-            CiState::Pending => Tone::Accent,
+            CiState::Pending => Tone::Warm,
         }
     }
 
@@ -405,7 +405,7 @@ impl Review {
         match self {
             Review::Approved => Tone::Success,
             Review::ChangesRequested => Tone::Danger,
-            Review::Required => Tone::Accent,
+            Review::Required => Tone::Warm,
             Review::Draft | Review::Commented | Review::Dismissed => Tone::Neutral,
             Review::Requested => Tone::Outline,
         }
@@ -594,6 +594,7 @@ fn tone_name(tone: Tone) -> &'static str {
         Tone::Neutral => "neutral",
         Tone::Outline => "outline",
         Tone::Accent => "accent",
+        Tone::Warm => "warm",
         Tone::Success => "success",
         Tone::Danger => "danger",
     }

@@ -85,7 +85,7 @@ Tests: `a_sessions_tree_draws_connectors_and_no_guides`, `a_row_draws_one_guide_
 
 A flat list with a detail pane (Runs, the Inbox list) moves the selection itself, so the open detail follows the keys (Hayden, D2). Every flat list uses one selection look, the quiet one (Hayden, review answer 1, 2026-12-06); only tabs keep their own selected background.
 
-- Component: `ui::list_row(id, group, height, selected)` with `tokens::size::LIST_ROW` (one line) or `LIST_ROW_TALL` (a title and a second line). It draws `ui::quiet_selection` and the hover step.
+- Component: `ui::list_row(id, group, height, selected)` with `tokens::size::LIST_ROW` (one line, 40 px: as tall as a `BAR`, so a list's bottom lines meet its detail header's, test `a_list_row_is_as_tall_as_a_bar_so_the_bottom_lines_meet_at_the_divider`) or `LIST_ROW_TALL` (a title and a second line). It draws `ui::quiet_selection` and the hover step.
 - Keys: `list_nav::step` with `Edge::Clamp`: Up and Down move the selection, Home and End, PageUp and PageDown by `PAGE`. Letters stay with the list's search box when it has one.
 - States: rest, hover, selected, faded (offline, `fade::INACTIVE` with a tooltip that says why). The selected row scrolls into view.
 - Where: `src/runs_view.rs`, `src/inbox_view/`.
@@ -175,6 +175,7 @@ The same status draws the same way everywhere, because each kind has one owner (
 
 - Owner: `src/status.rs` holds every status's theme token, words, chip tone and rank: `AgentStatus`, `Level` (notifications), `PrState`, `CiState`, `FileChange`, `RunStatus`, `Link`. Parse the daemon's word (`AgentStatus::parse`) and ask it (`.token()`, `.label()`, `.tone()`); never `match` a status word to a colour in a view. Mods read the same table from `shell().status` (`theme()[shell().status.agent.blocked.token]`).
 - Meaning: a finished agent is `accent`; an agent that needs you is `blocked` amber. Needs you is not an error: a notification at level `needs` is `blocked`, `error` (something failed) is `danger` red, and error text is `ui::danger()`, never `blocked`. Amber that is not a status (focus, the epic tone, a selected card) is `ui::warm()`.
+- Chips: a pill (full radius, as in Hive), and the tone says what the chip means (Hayden, 2026-12-08, Tasks 26): `Tone::Accent` (the theme's `accent`) is an epic's progress; `Tone::Outline` is a link to something else (a parent epic); `Tone::Neutral` is a label (tags); a session chip takes its session's status tone from `src/status.rs`; `Tone::Danger` is Blocked. `Tone::Warm` is amber for a status that needs you or is pending (`AgentStatus::Blocked`, `Level::NeedsYou`, `CiState::Pending`, `Review::Required`, `PrState::Merged`), set only by `status.rs`; a view never picks it. Tests: `a_chip_is_a_pill`, `accent_draws_the_themes_accent_and_warm_draws_the_amber_status_colour` (`src/ui/mod.rs`).
 - Marks: `ui::status_mark(status, size)` draws an agent's spinner, alert or check. Only a status brightens an icon in the sidebar.
 - Tests: `every_agent_status_round_trips_and_ranks_blocked_first`, `needing_the_person_and_failing_are_different_colours`, `the_mod_table_has_every_family_and_word` (`src/status.rs`); `tests/theme_colors.rs` for status tokens outside `status.rs`.
 

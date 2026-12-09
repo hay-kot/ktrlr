@@ -119,7 +119,7 @@ pub mod size {
     /// The box a terminal row's mark sits in, a shell's `>_` or an agent's icon, so labels line up.
     pub const TERMINAL_MARK_BOX: f32 = 16.0;
     /// A flat list's row with one line (the tasks list).
-    pub const LIST_ROW: f32 = 38.0;
+    pub const LIST_ROW: f32 = 40.0;
     /// A flat list's row with a title and a second line (Runs, the Inbox list).
     pub const LIST_ROW_TALL: f32 = 54.0;
     /// A popover menu's row.
@@ -171,6 +171,11 @@ pub fn spec() -> Value {
 #[cfg(test)]
 mod tests {
     use super::{Tint, fade, radius, text, tint};
+
+    #[test]
+    fn a_list_row_is_as_tall_as_a_bar_so_the_bottom_lines_meet_at_the_divider() {
+        assert_eq!(super::size::LIST_ROW, crate::ui::shell::BAR);
+    }
 
     #[test]
     fn the_scales_climb() {

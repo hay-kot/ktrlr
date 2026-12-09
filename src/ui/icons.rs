@@ -40,6 +40,8 @@ pub enum Icon {
     StatusInProgress,
     StatusDone,
     StatusCancelled,
+    /// A plain task: a circle with a centre dot.
+    Task,
     Sidebar,
     Minus,
     Expand,
@@ -135,6 +137,7 @@ fn body(icon: Icon) -> &'static str {
         // t-ma3l82ap). The box stays ROW_ICON, as every row icon's must.
         Icon::Sleeping => r#"<path d="M4.5 9h3l-3 3.5h3M9 5h2.5L9 8h2.5" stroke-width="1.2"/>"#,
         Icon::StatusOpen => r#"<circle cx="8" cy="8" r="5.8"/>"#,
+        Icon::Task => r##"<circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="1.7" fill="#000"/>"##,
         Icon::StatusInProgress => r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##,
         Icon::StatusDone => {
             r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##
@@ -145,7 +148,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 58] = [
+const ALL: [Icon; 59] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -177,6 +180,7 @@ const ALL: [Icon; 58] = [
     Icon::StatusInProgress,
     Icon::StatusDone,
     Icon::StatusCancelled,
+    Icon::Task,
     Icon::Sidebar,
     Icon::Minus,
     Icon::Expand,
@@ -230,6 +234,13 @@ pub fn program_mark(path: &str, tint: bool, size: f32, color: Hsla) -> AnyElemen
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{ALL, bytes};
+
+    #[test]
+    fn the_task_icon_is_a_ring_with_a_centre_dot_and_not_the_open_status_circle() {
+        let task = std::str::from_utf8(bytes(super::Icon::Task)).unwrap();
+        assert_eq!(task.matches("<circle").count(), 2);
+        assert_ne!(task, std::str::from_utf8(bytes(super::Icon::StatusOpen)).unwrap());
+    }
 
     #[test]
     fn every_icon_is_a_whole_svg() {

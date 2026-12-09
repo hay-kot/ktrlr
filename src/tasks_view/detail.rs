@@ -68,7 +68,7 @@ impl TasksView {
                         .gap(z(5.0))
                         .cursor_pointer()
                         .hover(|s| s.text_color(c("foreground")))
-                        .child(ui::icon(Icon::Layers, 12.0, ui::warm()))
+                        .child(ui::icon(Icon::Layers, 12.0, c("accent")))
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text(parent, "title").to_owned()))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(parent_id.clone(), cx))),
                 )
@@ -131,7 +131,7 @@ impl TasksView {
                     .border_1()
                     .border_color(c("border"))
                     .text_size(z(tokens::text::BODY))
-                    .child(if epic { ui::icon(Icon::Layers, 13.0, ui::warm()) } else { ui::icon(Icon::StatusOpen, 13.0, c("muted")) })
+                    .child(if epic { ui::icon(Icon::Layers, 13.0, c("accent")) } else { ui::icon(Icon::Task, 13.0, c("muted")) })
                     .child(if epic { "Epic" } else { "Task" }),
             )
             .children(super::session_chip(item, &self.sessions))
@@ -236,7 +236,7 @@ impl TasksView {
                     .id("tasks-comment-box")
                     .mt(z(4.0))
                     .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
-                    .child(ui::text_area(&self.new_comment, if cfg!(target_os = "macos") { "Cmd+Enter to post" } else { "Ctrl+Enter to post" })),
+                    .child(ui::text_area(&self.new_comment, ui::key_hint(&post_keys(), "post"))),
             );
 
         div().id("tasks-detail").flex().flex_col().size_full().child(header).child(
@@ -273,5 +273,20 @@ impl TasksView {
                 })
                 .child(activity),
         )
+    }
+}
+
+/// The comment box's key, as the dialogs show theirs: Cmd on macOS, Ctrl elsewhere, then Enter.
+fn post_keys() -> [&'static str; 2] {
+    [if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl" }, "\u{21b5}"]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_comment_hint_names_the_platforms_key_then_enter() {
+        let keys = super::post_keys();
+        assert_eq!(keys[0], if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl" });
+        assert_eq!(keys[1], "\u{21b5}");
     }
 }

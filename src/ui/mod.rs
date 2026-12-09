@@ -75,8 +75,10 @@ pub enum Tone {
     Neutral,
     /// An outline only: a link to something else, like a parent epic.
     Outline,
-    /// The theme's warm accent: epics.
+    /// The theme's `accent`: an epic's progress, or any fact the person should notice first.
     Accent,
+    /// Amber (`warm`): a status that needs you or is still pending.
+    Warm,
     /// Green: a live session.
     Success,
     /// Red: blocked.
@@ -88,7 +90,8 @@ impl Tone {
         match self {
             Tone::Neutral => (c("chip_foreground"), Some(c("chip")), None),
             Tone::Outline => (c("muted"), None, Some(c("border"))),
-            Tone::Accent => (warm(), Some(tint(warm(), Tint::Fill)), None),
+            Tone::Accent => (c("accent"), Some(tint(c("accent"), Tint::Fill)), None),
+            Tone::Warm => (warm(), Some(tint(warm(), Tint::Fill)), None),
             Tone::Success => (c("working"), Some(tint(c("working"), Tint::Fill)), None),
             Tone::Danger => (danger(), Some(tint(danger(), Tint::Fill)), None),
         }
@@ -115,8 +118,8 @@ pub fn chip(label: impl Into<SharedString>, icon_kind: Option<Icon>, tone: Tone)
         .items_center()
         .gap(z(4.0))
         .h(z(20.0))
-        .px(z(7.0))
-        .rounded(z(tokens::radius::MD))
+        .px(z(8.0))
+        .rounded_full()
         .max_w_full()
         .overflow_hidden()
         .text_size(z(tokens::text::DETAIL))
@@ -315,7 +318,7 @@ pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
 
 /// A multi-line field in a bordered box, with a hint under the text (how to
 /// send it, say). Its height follows the state's rows or auto-grow.
-pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -> Div {
+pub fn text_area(state: &Entity<TextareaState>, hint: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -327,7 +330,12 @@ pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -
         .border_color(c("border"))
         .bg(c("canvas"))
         .child(div().text_size(z(tokens::text::FIELD)).child(Textarea::new(state)))
-        .child(div().flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint.into()))
+        .child(div().flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint))
+}
+
+/// A text area's hint line that shows the keys as the dialogs' key chips, then the word: `⌘ ↵ post`.
+pub fn key_hint(keys: &[&str], then: impl Into<SharedString>) -> Div {
+    div().flex().items_center().gap(z(6.0)).children(keys.iter().map(|k| button::kbd(k.to_string(), c("chip_foreground"), c("chip")))).child(then.into())
 }
 
 /// What a pane shows when it has nothing to show: a title and an optional body, centred. The bundled
@@ -460,5 +468,24 @@ mod section_header_tests {
         assert_eq!(right("plus-three"), right("plus-many"));
         let plus_left = cx.debug_bounds("plus-three").unwrap().left();
         assert!(cx.debug_bounds("extra-three").unwrap().right() <= plus_left);
+    }
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::{Tone, c, chip, warm};
+    use gpui::{AbsoluteLength, Styled};
+
+    #[test]
+    fn a_chip_is_a_pill() {
+        let radius = chip("x", None, Tone::Neutral).style().corner_radii.top_left;
+        assert!(matches!(radius, Some(AbsoluteLength::Pixels(p)) if f32::from(p) >= 1000.0), "{radius:?}");
+    }
+
+    #[test]
+    fn accent_draws_the_themes_accent_and_warm_draws_the_amber_status_colour() {
+        assert_eq!(Tone::Accent.colors().0, c("accent"));
+        assert_eq!(Tone::Warm.colors().0, warm());
+        assert_ne!(Tone::Accent.colors().0, Tone::Warm.colors().0);
     }
 }

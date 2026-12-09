@@ -799,7 +799,7 @@ export function shell(): {
  *      after that is the list in shared(`shared`). */
 export const BarButton: { new: (id: string, props: { icon: string; label: string; count?: number; enabled?: boolean; tone?: "plain" | "danger" }) => import("gpui-kit").NativeElement };
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
-export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
+export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "warm" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
 export const SwitchFace: { new: (id: string, props: { on: boolean }) => import("gpui-kit").NativeElement };
 export const TagInput: { new: (id: string, props: { tags?: string[]; placeholder?: string; shared?: string }) => import("gpui-kit").NativeElement };

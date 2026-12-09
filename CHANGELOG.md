@@ -23,6 +23,16 @@
 
 - The session status bar, a session's menu and an inbox item's ⋮ menu now draw an action's `icon`; they drew the shell icon for every shell action. `actions.yml` refuses an icon name the app does not have and lists the names it has. `globe`, `git-merge`, `eye` and `bug` are new.
 
+### Tasks
+
+#### Improvements
+
+- The Open / Active / Done / All control stays in the toolbar on the board, faded, with a tooltip that says the columns already group tasks by status. The toolbar no longer moves when you switch between the list and the board.
+- Chips are pills, and their colour says what they mean: an epic's progress uses the theme's accent, a parent is an outline, tags are grey, Blocked is red. A plain task has its own icon, a circle with a centre dot.
+- The new-task field says "New epic" when nothing is selected, like the label above it, and "New task" under a task.
+- The comment box shows its key as key chips followed by "post", as the dialogs do.
+- List rows are 40 px tall, so the bottom lines meet the detail header's.
+
 ### Notifications
 
 #### Improvements

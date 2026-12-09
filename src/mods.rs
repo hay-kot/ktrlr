@@ -2436,6 +2436,7 @@ fn chip_tone(name: &str) -> crate::ui::Tone {
     match name {
         "success" => Tone::Success,
         "accent" => Tone::Accent,
+        "warm" => Tone::Warm,
         "danger" => Tone::Danger,
         "outline" => Tone::Outline,
         _ => Tone::Neutral,
@@ -3707,6 +3708,7 @@ mod chip_tone_tests {
     fn a_mod_chip_takes_a_named_tone_and_is_neutral_otherwise() {
         assert_eq!(super::chip_tone("success"), Tone::Success);
         assert_eq!(super::chip_tone("accent"), Tone::Accent);
+        assert_eq!(super::chip_tone("warm"), Tone::Warm);
         assert_eq!(super::chip_tone("danger"), Tone::Danger);
         assert_eq!(super::chip_tone("outline"), Tone::Outline);
         assert_eq!(super::chip_tone(""), Tone::Neutral);
