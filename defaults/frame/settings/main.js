@@ -3226,10 +3226,13 @@ export default class Settings extends View {
     const choices = CHANNELS.map((c) => [c, v_flex().gap(1)
       .child(div().text_size(TEXT.field).child(spec[c].label))
       .child(div().text_size(TEXT.detail).text_color(t.dim).child(CHANNEL_ABOUT[c])), (cx) => this.selectChannel(c, chosen, cx), c === chosen]);
-    const control = Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
+    // An element goes into one parent: a source build wraps the trigger faded, an installed one hangs the list from it.
+    const control = u.app.updates
+      ? Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)))
+      : div().tooltip("A build from source has no channel").opacity(FADE.disabled).child(trigger);
     const title = h_flex().gap(8).items_center().child("Channel")
       .child(Chip.new("st-channel-chip", { label: spec[chosen].label, tone: spec[chosen].tone }));
-    const rows = [this.row(t, title, u.app.updates ? CHANNEL_ABOUT[chosen] : "A build from source: it updates with git, not from a channel.", u.app.updates ? control : div().tooltip("A build from source has no channel").opacity(FADE.disabled).child(trigger))];
+    const rows = [this.row(t, title, u.app.updates ? CHANNEL_ABOUT[chosen] : "A build from source: it updates with git, not from a channel.", control)];
     // What the last check found, once it looked at the channel chosen now.
     const seen = u.channel?.name === chosen ? u.channel : null;
     if (u.app.updates && seen?.missing) {
