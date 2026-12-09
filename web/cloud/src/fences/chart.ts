@@ -784,7 +784,7 @@ export function bandRange(
     range = valueRange(chart.series, hidden);
   }
   if (!range) return undefined;
-  if (chart.kind !== "line") range = [Math.min(range[0], 0), Math.max(range[1], 0)];
+  if (chart.kind !== "line" || chart.area) range = [Math.min(range[0], 0), Math.max(range[1], 0)];
   return withThresholds(range, chart.thresholds);
 }
 

@@ -101,7 +101,7 @@ pub fn value_range(chart: &Chart, hidden: &[bool]) -> Option<(f64, f64)> {
         }
         _ => chart.visible_range(hidden, 0..=len - 1),
     }?;
-    let range = if chart.kind == Kind::Line { range } else { (range.0.min(0.0), range.1.max(0.0)) };
+    let range = if chart.kind == Kind::Line && !chart.area { range } else { (range.0.min(0.0), range.1.max(0.0)) };
     Some(chart.thresholds.iter().fold(range, |(lo, hi), t| (lo.min(t.value), hi.max(t.value))))
 }
 
@@ -273,7 +273,7 @@ impl Plot {
         let value_span = if horizontal { width } else { height };
         let spacing = if horizontal { X_TICK_SPACING } else { Y_TICK_SPACING };
         let target = (value_span / z(spacing).as_f32()).round().max(2.0) as usize;
-        let axis = scale::value_axis(lo, hi, chart.kind != Kind::Line, target, chart.value_unit());
+        let axis = scale::value_axis(lo, hi, chart.kind != Kind::Line || chart.area, target, chart.value_unit());
         let value_labels: Vec<SharedString> = axis.labels(chart.value_unit()).into_iter().map(SharedString::from).collect();
         let widest_value = value_labels.iter().map(|l| measure_text_width(l, font, window)).fold(0.0, f32::max);
 
@@ -495,6 +495,8 @@ mod tests {
         assert_eq!(value_range(&negative, &[]), Some((-2.0, 5.0)));
         let line = chart("title: T\nkind: line\ncategories: [a, b]\nseries:\n  - name: x\n    values: [40, 50]\n");
         assert_eq!(value_range(&line, &[]), Some((40.0, 50.0)), "a line need not start at zero");
+        let area = chart("title: T\nkind: line\nfill: area\ncategories: [a, b]\nseries:\n  - name: x\n    values: [40, 50]\n");
+        assert_eq!(value_range(&area, &[]), Some((0.0, 50.0)), "an area starts at zero");
     }
 
     #[test]

@@ -69,7 +69,13 @@ export function BandChart(props: { data: ChartData }) {
     lastRange = range;
     const span = horizontal() ? plotWidth() : plotHeight();
     const target = Math.max(2, Math.round(span / (horizontal() ? X_TICK_SPACING : Y_TICK_SPACING)));
-    return valueAxis(range[0], range[1], props.data.kind !== "line", target, unit());
+    return valueAxis(
+      range[0],
+      range[1],
+      props.data.kind !== "line" || props.data.area,
+      target,
+      unit(),
+    );
   });
   const labels = createMemo(() => axisLabels(axis(), unit()));
   const lo = () => axis().ticks[0]!;
