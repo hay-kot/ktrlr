@@ -2312,7 +2312,7 @@ when the feature is on again; only closing a tab removes it.
   (`spaces()[].listed` whether it can list the space's terminals at all).
   The machine picker at the foot of the sidebar is the same filter: All
   machines (the default) or one machine, written as the tab's `machine:` term
-  by `page.scope {"id"?: ..., "machine"?: "box"}` (no machine: every machine;
+  by `page.machine {"id"?: ..., "machine"?: "box"}` (no machine: every machine;
   the rest of the filter stays). It scopes Sessions, Terminals, Pinned and
   Agents, and its label reads the term (`pages()[].machines`). New sessions,
   terminals, chats and launchers with no machine of their own start on the one

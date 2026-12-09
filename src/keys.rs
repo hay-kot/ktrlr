@@ -543,6 +543,14 @@ mod tests {
         assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "2"), json!({"index":2}));
     }
 
+    #[test]
+    fn a_key_binding_with_a_renamed_command_says_what_it_is_now() {
+        let binding = |command: &str| super::CommandBinding { value: serde_json::from_value(serde_json::json!({ "command": command })).unwrap() };
+        for (old, new) in crate::renames::COMMANDS {
+            assert_eq!(binding(old).command().unwrap_err(), format!("`{old}` is now `{new}`"));
+        }
+    }
+
     #[gpui::test]
     fn shipped_keys_load(cx: &mut gpui::TestAppContext) {
         for keys in [include_str!("../defaults/keys.json"), include_str!("../defaults/keys.macos.json")] {

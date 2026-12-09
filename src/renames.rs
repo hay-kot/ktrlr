@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Old command name, new command name.
-pub const COMMANDS: &[(&str, &str)] = &[];
+pub const COMMANDS: &[(&str, &str)] = &[("page.scope", "page.machine")];
 
 /// A rule edits a parsed file and returns one note per kind of change it made, none when nothing matched.
 type Rule = fn(&mut Value) -> Vec<String>;
@@ -27,6 +27,11 @@ const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar];
 
 /// Rules for `layouts/.state/*.json`, the clicks keyed by node id.
 const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks];
+
+/// Rules for `keys.json` and `keys.macos.json` in the home.
+const KEYS_RULES: &[Rule] = &[renamed_commands_in_keys];
+
+const KEYS_FILES: &[&str] = &["keys.json", "keys.macos.json"];
 
 pub fn renamed_command(name: &str) -> Option<&'static str> {
     renamed_in(COMMANDS, name)
@@ -48,10 +53,10 @@ fn is_now(old: &str, new: &str) -> String {
 /// Rewrites the person-made files in `home` that use an old name. Returns a line per file it changed.
 pub fn migrate_home(home: &Path) -> Vec<String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    migrate_home_with(home, LAYOUT_RULES, STATE_RULES, now)
+    migrate_home_with(home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, now)
 }
 
-fn migrate_home_with(home: &Path, layout_rules: &[Rule], state_rules: &[Rule], now: u64) -> Vec<String> {
+fn migrate_home_with(home: &Path, layout_rules: &[Rule], state_rules: &[Rule], keys_rules: &[Rule], now: u64) -> Vec<String> {
     let backups = home.join("backups").join(format!("{}-renames", utc_stamp(now)));
     let mut changed = Vec::new();
     for (dir, rules) in [("layouts", layout_rules), ("layouts/.state", state_rules)] {
@@ -63,6 +68,19 @@ fn migrate_home_with(home: &Path, layout_rules: &[Rule], state_rules: &[Rule], n
             match rewrite(&path, &backups.join(relative), rules) {
                 Ok(notes) if notes.is_empty() => {}
                 Ok(notes) => changed.push(format!("{}: {}", relative.display(), notes.join("; "))),
+                Err(error) => tracing::warn!("cannot rewrite {}: {error}", path.display()),
+            }
+        }
+    }
+    if !keys_rules.is_empty() {
+        for file in KEYS_FILES {
+            let path = home.join(file);
+            if !path.is_file() {
+                continue;
+            }
+            match rewrite(&path, &backups.join(file), keys_rules) {
+                Ok(notes) if notes.is_empty() => {}
+                Ok(notes) => changed.push(format!("{file}: {}", notes.join("; "))),
                 Err(error) => tracing::warn!("cannot rewrite {}: {error}", path.display()),
             }
         }
@@ -159,6 +177,32 @@ fn scope_bar_clicks_are_filter_bar_clicks(state: &mut Value) -> Vec<String> {
     if changed { vec![SCOPE_IS_FILTER.to_owned()] } else { Vec::new() }
 }
 
+/// A key binding names a command as `"command"`, `"command:arg"` or `{"command": ..., "args": ...}`, in any section
+/// (global, terminal, `layout:<name>`, `mod:<name>`, `view:<kind>`). Only the command part of a renamed name changes; the
+/// argument, the key and every other binding stay as they are.
+fn renamed_commands_in_keys(keys: &mut Value) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(sections) = keys.as_object_mut() else { return notes };
+    for binding in sections.values_mut().filter_map(Value::as_object_mut).flat_map(|section| section.values_mut()) {
+        let command = match binding {
+            Value::String(action) => Some(action),
+            Value::Object(fields) => fields.get_mut("command").and_then(|c| if let Value::String(name) = c { Some(name) } else { None }),
+            _ => None,
+        };
+        let Some(action) = command else { continue };
+        let (name, rest) = action.split_once(':').map_or((action.as_str(), None), |(name, arg)| (name, Some(arg)));
+        let Some(new) = renamed_command(name) else { continue };
+        notes.push(is_now(name, new));
+        *action = match rest {
+            Some(arg) => format!("{new}:{arg}"),
+            None => new.to_owned(),
+        };
+    }
+    notes.sort();
+    notes.dedup();
+    notes
+}
+
 fn apply(rules: &[Rule], value: &mut Value) -> Vec<String> {
     rules.iter().flat_map(|rule| rule(value)).collect()
 }
@@ -234,7 +278,7 @@ mod tests {
         let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
 
         let rules: &[Rule] = &[rename_old_id];
-        let changed = migrate_home_with(&home, rules, &[], at);
+        let changed = migrate_home_with(&home, rules, &[], &[], at);
         assert_eq!(changed, ["layouts/mine.json: \"old\" is now \"new\""]);
         let now: Value = serde_json::from_str(&std::fs::read_to_string(home.join("layouts/mine.json")).unwrap()).unwrap();
         assert_eq!(now, json!({"id": "new", "type": "block", "props": {"id": "kept"}}));
@@ -242,7 +286,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(backup).unwrap(), old);
         assert_eq!(std::fs::read_to_string(home.join("layouts/broken.json")).unwrap(), "{ not json", "a file that does not parse is left alone");
 
-        let later = migrate_home_with(&home, rules, &[], at + 60);
+        let later = migrate_home_with(&home, rules, &[], &[], at + 60);
         assert!(later.is_empty());
         let backups: Vec<_> = std::fs::read_dir(home.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1, "a second run makes no new backup");
@@ -282,7 +326,7 @@ mod tests {
         std::fs::write(home.join("layouts/.state/mine@mine-2.json"), OLD_STATE).unwrap();
         let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
 
-        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, at);
+        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, at);
         assert_eq!(changed.len(), 2, "{changed:?}");
         let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
         assert_eq!(read("layouts/mine.json"), new_layout());
@@ -297,9 +341,75 @@ mod tests {
         assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_LAYOUT);
         assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), OLD_STATE);
 
-        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, at + 60).is_empty());
+        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, at + 60).is_empty());
         assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    const OLD_KEYS: &str = r#"{
+      "global": {
+        "ctrl-shift-m": "page.scope",
+        "ctrl-shift-v": "page.filter:repo:a",
+        "ctrl-shift-s": { "command": "page.scope", "args": { "machine": "box" } },
+        "ctrl-shift-t": "tab.new",
+        "ctrl-shift-x": "send:page.scope"
+      },
+      "layout:code": { "ctrl-k": "page.scope" },
+      "mod:editor": { "ctrl-s": "editor.save" }
+    }"#;
+
+    #[test]
+    fn a_keys_file_in_the_home_uses_the_new_command_names_after_a_backup() {
+        for file in ["keys.json", "keys.macos.json"] {
+            let home = scratch(&format!("keys-{file}"));
+            std::fs::write(home.join(file), OLD_KEYS).unwrap();
+            let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+
+            let changed = migrate_home(&home);
+            assert_eq!(changed.len(), 1, "{changed:?}");
+            let now: Value = serde_json::from_str(&std::fs::read_to_string(home.join(file)).unwrap()).unwrap();
+            assert_eq!(
+                now,
+                json!({
+                  "global": {
+                    "ctrl-shift-m": "page.machine",
+                    "ctrl-shift-v": "page.filter:repo:a",
+                    "ctrl-shift-s": { "command": "page.machine", "args": { "machine": "box" } },
+                    "ctrl-shift-t": "tab.new",
+                    "ctrl-shift-x": "send:page.scope"
+                  },
+                  "layout:code": { "ctrl-k": "page.machine" },
+                  "mod:editor": { "ctrl-s": "editor.save" }
+                })
+            );
+            let backups: Vec<_> = std::fs::read_dir(home.join("backups")).unwrap().flatten().collect();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(std::fs::read_to_string(backups[0].path().join(file)).unwrap(), OLD_KEYS);
+
+            assert!(migrate_home_with(&home, &[], &[], KEYS_RULES, at + 60).is_empty(), "a second run changes nothing");
+            assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1);
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_keys_file_without_old_names_is_not_touched() {
+        let home = scratch("keys-new");
+        let text = r#"{"global":{"ctrl-shift-m":"page.machine","ctrl-shift-t":"tab.new"}}"#;
+        std::fs::write(home.join("keys.json"), text).unwrap();
+        assert!(migrate_home(&home).is_empty());
+        assert_eq!(std::fs::read_to_string(home.join("keys.json")).unwrap(), text);
+        assert!(!home.join("backups").exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_old_command_name_answers_with_the_new_one_through_the_error_path() {
+        for (old, new) in COMMANDS {
+            assert_eq!(command_is_now(old), Some(format!("`{old}` is now `{new}`")));
+            assert!(crate::commands::find(old).is_none(), "{old} is gone");
+            assert!(crate::commands::find(new).is_some(), "{new} exists");
+        }
     }
 
     #[test]
@@ -320,7 +430,7 @@ mod tests {
         let home = scratch("order");
         std::fs::create_dir_all(home.join("layouts")).unwrap();
         std::fs::write(home.join("layouts/mine.json"), r#"{"id":"root","type":"column","children":[{"id":"scope","type":"block","content":{"view":"scope"}}]}"#).unwrap();
-        migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, 0);
+        migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, 0);
         let text = std::fs::read_to_string(home.join("layouts/mine.json")).unwrap();
         assert!(text.find("\"id\"").unwrap() < text.find("\"type\"").unwrap() && text.find("\"type\"").unwrap() < text.find("\"children\"").unwrap(), "{text}");
         std::fs::remove_dir_all(home).unwrap();

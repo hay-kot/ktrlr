@@ -583,7 +583,7 @@ export interface Page extends PageKind {
   /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
   query: string | null;
   /** The machines a Code tab's `machine:` terms name (`local`: this computer).
-   *  Empty: every machine. `page.scope` sets them. */
+   *  Empty: every machine. `page.machine` sets them. */
   machines: string[];
   /** A Tasks tab's "board"; null: the list. */
   mode: "board" | null;

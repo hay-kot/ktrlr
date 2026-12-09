@@ -7,6 +7,7 @@
 #### Improvements
 
 - Terminals are the default for every agent. Settings > Agents turns Conversation View on per agent, on each machine (`ktrl agent view`, `agents.views` in `daemon.json`). Sessions still start in the terminal. With it on, the agent's panes offer Conversation View and a session left there comes back to it after a restart. With it off, which is the default, a restart brings the session back to its terminal. An agent without a conversation view says why.
+- Breaking: the command `page.scope` is now `page.machine`, with the same arguments. A keys.json or keys.macos.json in the app home that used the old name is rewritten on start (backup in backups/), and a call with the old name answers with the new one.
 
 ## [0.1.197] - 2026-12-09
 

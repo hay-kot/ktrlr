@@ -375,7 +375,7 @@ those files or the generated guide. The app rewrites them on start.
   `page.rename {id?, name}` (empty: the page's own name),
   `page.filter {id?, filter}` (what a Code tab's sidebar lists, sessions,
   chats, terminals and Pinned alike: machine:, repo:, tag:, status:,
-  kind:session|chat|terminal|inbox|workflow|task|schedule|run|drive; a qualifier narrows only kinds with its field), `page.scope {id?, machine?}` (swaps only the
+  kind:session|chat|terminal|inbox|workflow|task|schedule|run|drive; a qualifier narrows only kinds with its field), `page.machine {id?, machine?}` (swaps only the
   machine: terms; none: every machine), `page.duplicate {id?}`. Code opens several tabs. Each tab shows the item last picked in it (its panes and focus are the item's); with none it opens its sidebar's first item.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for

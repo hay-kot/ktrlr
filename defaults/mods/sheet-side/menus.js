@@ -62,7 +62,7 @@ export class SidebarMenu {
     for (const space of spaces()) if (space.machine) names.add(space.machine);
     const pick = (label, icon, machine) => ({
       label, icon, checked: machine === null ? scope.length === 0 : scope.length === 1 && scope[0] === machine,
-      action: () => { close(); run("page.scope", machine === null ? {} : { machine }); },
+      action: () => { close(); run("page.machine", machine === null ? {} : { machine }); },
     });
     return [
       pick("All machines", "server", null),

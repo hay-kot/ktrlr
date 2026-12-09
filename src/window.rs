@@ -8809,10 +8809,10 @@ impl AppWindow {
                 cx.notify();
                 return;
             }
-            "page.scope" => {
+            "page.machine" => {
                 let tabs = crate::pages::load(&crate::pages::kinds());
                 let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
-                    return self.fail("no page to scope".to_owned());
+                    return self.fail("no page to set a machine on".to_owned());
                 };
                 let query = tabs.get(&id).and_then(|t| t.query.clone()).unwrap_or_default();
                 let filter = crate::sessions::filter::with_machine(&query, Self::arg(a, "machine").filter(|m| !m.is_empty()));
@@ -14723,11 +14723,11 @@ mod tests {
 
             // hc-igoad824: the sidebar's machine picker swaps only the machine: term, and new things start there.
             assert_eq!(this.scoped_machine().as_deref(), Some("local"));
-            this.run_as("page.scope", json!({ "id": copy, "machine": "box" }), false, window, cx);
+            this.run_as("page.machine", json!({ "id": copy, "machine": "box" }), false, window, cx);
             this.run_as("page.select", json!({ "id": copy }), false, window, cx);
             assert_eq!(this.code_filter.read(cx).text(cx), "machine:box kind:session", "the other terms stay");
             assert_eq!(this.scoped_machine().as_deref(), Some("box"), "new sessions, terminals and launchers start on the box");
-            this.run_as("page.scope", json!({}), false, window, cx);
+            this.run_as("page.machine", json!({}), false, window, cx);
             assert_eq!(this.code_filter.read(cx).text(cx), "kind:session", "All machines drops the term");
             assert_eq!(names(this, cx), ["api", "web"], "every machine's sessions");
             assert_eq!(this.scoped_machine(), None, "All machines: new things start on this computer");
@@ -14779,7 +14779,7 @@ mod tests {
             for machine in ["", "box"] {
                 this.documents.entry(machine.into()).or_default().available = true;
             }
-            this.run_as("page.scope", json!({ "machine": "box" }), false, window, cx);
+            this.run_as("page.machine", json!({ "machine": "box" }), false, window, cx);
             assert_eq!(this.scoped_machine().as_deref(), Some("box"));
 
             let made = this.run_as("tab.new", json!({}), false, window, cx);
@@ -14794,7 +14794,7 @@ mod tests {
             let made = this.run_as("space.new", json!({}), false, window, cx);
             assert_eq!(ran_on(&runs), Some(json!("box")), "a new space too: {made}");
 
-            this.run_as("page.scope", json!({}), false, window, cx);
+            this.run_as("page.machine", json!({}), false, window, cx);
             let made = this.run_as("tab.new", json!({ "machine": "" }), false, window, cx);
             assert_eq!(made["space"], "terminals", "All machines: this computer: {made}");
             assert_eq!(ran_on(&runs), Some(serde_json::Value::Null));
