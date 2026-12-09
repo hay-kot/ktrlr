@@ -81,7 +81,7 @@ impl Listing {
         let list = |key: &str| reply[key].as_array().into_iter().flatten().collect::<Vec<_>>();
         let sources = list("sources");
         Listing {
-            machines: list("machines").into_iter().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: non_empty(m, "error") }).collect(),
+            machines: MachineEntry::list(reply),
             workflows: list("workflows")
                 .into_iter()
                 .map(|w| {
@@ -109,7 +109,7 @@ impl Listing {
 
     /// The connection strip's lines, one per machine that gives no live rows.
     pub fn strip_lines(&self) -> Vec<String> {
-        self.machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
+        MachineEntry::strip_lines(&self.machines)
     }
 
     /// Every workflow, for the Filter dropdown's counts.

@@ -28,6 +28,17 @@ pub struct MachineEntry {
 }
 
 impl MachineEntry {
+    /// The `machines` of a panel reply: one row per machine, with the reason it gave none when it is down.
+    pub fn list(reply: &Value) -> Vec<MachineEntry> {
+        let error = |m: &Value| m["error"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        reply["machines"].as_array().into_iter().flatten().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: error(m) }).collect()
+    }
+
+    /// The connection strip's lines, one per machine that gives no live rows.
+    pub fn strip_lines(machines: &[MachineEntry]) -> Vec<String> {
+        machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
+    }
+
     /// Why the machine gave no live rows, for the connection strip. None while it answers.
     pub fn problem(&self) -> Option<String> {
         if self.error.is_none() && self.state == "connected" {
@@ -97,7 +108,7 @@ impl Listing {
         // The app keeps this machine's ids bare (`daemon::own_ids`), but the panel's ids are `<machine>/<id>` everywhere: inbox.open, tag.edit and the tab props take that form.
         let qualified = |v: &Value, key: &str| non_empty(v, key).map(|id| if id.contains('/') { id } else { format!("{}/{id}", text(v, "machine")) });
         Listing {
-            machines: list("machines").into_iter().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: non_empty(m, "error") }).collect(),
+            machines: MachineEntry::list(reply),
             inboxes: list("inboxes")
                 .into_iter()
                 .map(|i| InboxEntry {
@@ -128,7 +139,7 @@ impl Listing {
 
     /// The connection strip's lines, one per machine that gives no live rows.
     pub fn strip_lines(&self) -> Vec<String> {
-        self.machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
+        MachineEntry::strip_lines(&self.machines)
     }
 
     /// The unread items of the inboxes `filter` lets through.
