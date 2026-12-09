@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_tasks::{Comment, Item, ItemType, Status};
+use ktrlr_tasks::{Comment, GroupValue, Item, ItemType, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 pub(crate) const TOOLSET: &str = "tasks";
@@ -540,4 +541,207 @@ impl Op for TaskPrune {
     };
     type In = TaskPruneIn;
     type Out = TaskPruneOut;
+}
+
+fn parse_group_value(text: &str) -> Result<GroupValue, String> {
+    let (value, label) = match text.split_once(':') {
+        Some((value, label)) => (value, Some(label.to_owned())),
+        None => (text, None),
+    };
+    Ok(GroupValue { value: value.to_owned(), label })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TaskGroupSetIn {
+    /// The namespace: the part of a tag before its first slash, so `stage` for `stage/doing`. Compared without case; no slash or comma.
+    #[arg(index = 1)]
+    pub namespace: String,
+    /// The values in the order to show them. On the command line `value` or `value:Label`, so `todo:"To do"`.
+    /// A value is the part of a tag after the slash (no slash or comma) and compares without case; `namespace/value` is at most 40 characters.
+    #[arg(index = 2, required = true, num_args = 1.., value_name = "VALUE[:LABEL]", value_parser = parse_group_value)]
+    pub values: Vec<GroupValue>,
+    /// The machine whose record to set. Default: local.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = super::machines::LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for TaskGroupSetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        ktrlr_tasks::check_group(&self.namespace, &self.values).map(drop).map_err(|e| invalid(&e.to_string()))
+    }
+}
+
+/// A namespace record as one machine keeps it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskGroupOut {
+    /// The machine that holds the record: `local` for the daemon's own.
+    pub machine: String,
+    pub namespace: String,
+    pub values: Vec<GroupValue>,
+}
+
+pub struct TaskGroupSet;
+
+impl Op for TaskGroupSet {
+    const SPEC: Spec = Spec {
+        name: "task_group.set",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Declare the values of a tag namespace, in order",
+        guidance: "Replace the whole record of a namespace on one machine: the values to show, in order, each with an optional label. \
+                   The Tasks list grouped by tag:<namespace> and the board show its sections in that order, with the label, and keep an empty value as a faded section. \
+                   Values a task carries but the record leaves out come after the declared ones, by name. \
+                   Values and the namespace are stored in lowercase; a value spelled with capitals and given without a label keeps its spelling as the label. \
+                   machine picks the machine whose record to set (default local); the hub forwards the call there.",
+    };
+    type In = TaskGroupSetIn;
+    type Out = TaskGroupOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TaskGroupDeleteIn {
+    /// The namespace to stop declaring.
+    #[arg(index = 1)]
+    pub namespace: String,
+    /// The machine whose record to delete. Default: local.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = super::machines::LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for TaskGroupDeleteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        ktrlr_tasks::clean_namespace(&self.namespace).map(drop).map_err(|e| invalid(&e.to_string()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskGroupDeleteOut {
+    pub machine: String,
+    /// The namespace as the store keys it, in lowercase.
+    pub namespace: String,
+}
+
+pub struct TaskGroupDelete;
+
+impl Op for TaskGroupDelete {
+    const SPEC: Spec = Spec {
+        name: "task_group.delete",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Stop declaring a tag namespace",
+        guidance: "Delete the record of a namespace on one machine. Tasks keep their tags; a list grouped by that namespace goes back to name order. \
+                   A namespace nobody declared on that machine is not_found. machine picks the machine (default local).",
+    };
+    type In = TaskGroupDeleteIn;
+    type Out = TaskGroupDeleteOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TaskGroupListIn {
+    /// Only this machine's records: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for TaskGroupListIn {}
+
+/// One namespace with the order a view shows, merged over the machines that declare it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskGroupEntry {
+    pub namespace: String,
+    /// The values in the order to show them.
+    pub values: Vec<GroupValue>,
+    /// The machines that declare the namespace: local first, then the others by name.
+    pub machines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskGroupListOut {
+    /// One entry for each namespace, by name.
+    pub groups: Vec<TaskGroupEntry>,
+    /// Every machine the list asked, so a machine that is missing never looks like no records.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct TaskGroupList;
+
+impl Op for TaskGroupList {
+    const SPEC: Spec = Spec {
+        name: "task_group.list",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the declared tag namespaces with their value order",
+        guidance: "One entry for each namespace that any machine declares, with the values in the order a list shows them and the machines that declare it. \
+                   When one machine declares a namespace, its order is the order. When several do, the local machine's order wins and the values only the others declare follow, machine by machine in name order. \
+                   machines says how each machine answered; a machine that is offline or cannot answer adds no records and shows its error. machine narrows the list to one machine.",
+    };
+    type In = TaskGroupListIn;
+    type Out = TaskGroupListOut;
+}
+
+/// The order a view shows for a namespace that several machines declare. `declared` holds each machine's record, local first.
+/// The first machine's order stands; a value only a later machine has follows, in that machine's order, with the label it gave.
+pub fn merge_declared(declared: &[(String, Vec<GroupValue>)]) -> (Vec<GroupValue>, Vec<String>) {
+    let mut values: Vec<GroupValue> = Vec::new();
+    for (_, record) in declared {
+        for entry in record {
+            match values.iter_mut().find(|seen| seen.value == entry.value) {
+                Some(seen) if seen.label.is_none() => seen.label.clone_from(&entry.label),
+                Some(_) => {}
+                None => values.push(entry.clone()),
+            }
+        }
+    }
+    (values, declared.iter().map(|(machine, _)| machine.clone()).collect())
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    use crate::core::machines::LOCAL;
+
+    fn record(machine: &str, values: &[(&str, Option<&str>)]) -> (String, Vec<GroupValue>) {
+        (machine.to_owned(), values.iter().map(|(value, label)| GroupValue { value: (*value).to_owned(), label: label.map(str::to_owned) }).collect())
+    }
+
+    fn names(values: &[GroupValue]) -> Vec<&str> {
+        values.iter().map(|v| v.value.as_str()).collect()
+    }
+
+    #[test]
+    fn one_machines_order_stands_as_it_is() {
+        let (values, machines) = merge_declared(&[record("box", &[("b", None), ("a", None)])]);
+        assert_eq!((names(&values), machines), (vec!["b", "a"], vec!["box".to_owned()]));
+    }
+
+    #[test]
+    fn the_first_machines_order_wins_and_the_extras_of_the_others_follow_in_their_order() {
+        let (values, machines) = merge_declared(&[record("local", &[("todo", None), ("done", None)]), record("box", &[("done", None), ("review", None), ("todo", None), ("blocked", None)])]);
+        assert_eq!(names(&values), ["todo", "done", "review", "blocked"]);
+        assert_eq!(machines, ["local", "box"]);
+    }
+
+    #[test]
+    fn a_label_comes_from_the_first_machine_that_gives_one() {
+        let (values, _) = merge_declared(&[record("local", &[("todo", None), ("done", Some("Done here"))]), record("box", &[("todo", Some("To do")), ("done", Some("Done there"))])]);
+        assert_eq!(values.iter().map(|v| v.label.as_deref()).collect::<Vec<_>>(), [Some("To do"), Some("Done here")]);
+    }
+
+    #[test]
+    fn a_set_checks_its_namespace_and_values_before_any_machine_is_asked() {
+        let input =
+            |namespace: &str, values: &[&str]| TaskGroupSetIn { namespace: namespace.to_owned(), values: values.iter().map(|v| parse_group_value(v).unwrap()).collect(), machine: LOCAL.to_owned() };
+        assert!(input("stage", &["todo:To do", "doing"]).validate().is_ok());
+        for bad in [input("", &["a"]), input("a/b", &["a"]), input("a,b", &["a"]), input("stage", &["a/b"]), input("stage", &["a,b"]), input("stage", &["a", "A"]), input("stage", &[])] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_group_value("todo:To do: now").unwrap(), GroupValue { value: "todo".into(), label: Some("To do: now".into()) });
+    }
 }

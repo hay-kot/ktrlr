@@ -37,7 +37,7 @@ fn schemas_are_objects() {
 #[test]
 fn select_filters_by_toolset() {
     let catalog = Catalog::all();
-    assert_eq!(catalog.select(&["tasks".to_string()]).unwrap().iter().count(), 10);
+    assert_eq!(catalog.select(&["tasks".to_string()]).unwrap().iter().count(), 13);
     assert!(catalog.select(&["nope".to_string()]).is_err());
 }
 
@@ -63,7 +63,20 @@ fn task_inputs_build_from_the_command_line() {
 }
 
 #[test]
+fn a_task_group_builds_from_the_command_line() {
+    assert_eq!(
+        input(&["task", "group", "set", "stage", "todo:To do", "doing", "--machine", "box"]).unwrap(),
+        json!({ "namespace": "stage", "values": [{ "value": "todo", "label": "To do" }, { "value": "doing" }], "machine": "box" })
+    );
+    assert_eq!(input(&["task", "group", "delete", "stage"]).unwrap(), json!({ "namespace": "stage", "machine": "local" }));
+    assert_eq!(input(&["task", "group", "list"]).unwrap(), json!({}));
+}
+
+#[test]
 fn bad_command_lines_are_invalid() {
+    for args in [&["task", "group", "set", "a/b", "x"][..], &["task", "group", "set", "stage", "a,b"], &["task", "group", "set", "stage", "x/y"], &["task", "group", "delete", "a,b"]] {
+        assert_eq!(input(args).unwrap_err().kind(), ktrlr_proto::ErrorKind::Invalid, "{args:?}");
+    }
     for args in [
         &["task", "create", "  ", "--type", "epic"][..],
         &["task", "create", "x"],

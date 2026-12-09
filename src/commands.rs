@@ -663,6 +663,11 @@ pub const COMMANDS: &[Command] = &[
         "Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, archived, repo, machine, tag) when given; open false closes it. F does the same in the view.",
     ),
     cmd(
+        "tasks.display",
+        &[opt("open"), opt("list")],
+        "Open the shown tasks view's Display popover under its button (Group by, Show empty groups); list true also opens its Group by list. open false closes it.",
+    ),
+    cmd(
         "tasks.detail",
         &[opt("open")],
         "Close the shown tasks view's detail panel, or reopen it on the task it closed on. open true or false sets it; without it the panel flips. Esc and the panel's X close it too.",

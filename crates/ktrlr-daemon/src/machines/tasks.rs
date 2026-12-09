@@ -8,12 +8,14 @@
 //! parent of another machine is invalid. The hub strips the machine part before
 //! it forwards, so the remote runs the op on its own data.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ktrlr_kernel::tags;
 use ktrlr_ops::agent::tasks::TaskListIn;
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_ops::core::tasks::{TaskGroupEntry, TaskGroupListIn, merge_declared};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_tasks::{Item, Status, StatusFilter};
 use serde_json::{Value, json};
@@ -178,4 +180,31 @@ fn wanted(input: &TaskListIn, row: &Value) -> bool {
         && matches(&input.session_id, &item.session_id)
         && matches(&input.repo, &item.repo)
         && tags::contains_all(&item.tags, &input.tags)
+}
+
+/// `task_group.list`: every machine's declared namespaces, one entry for each namespace with the merged order.
+/// Records are not cached, so an offline machine declares nothing until it is back.
+pub(super) fn list_groups(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<TaskGroupListIn>(params.clone()) else { return Routed::Here(params) };
+    let own = json!({ "machine": LOCAL });
+    let keep = |_: &Value| true;
+    let how = Merge { method: "task_group.list", key: "groups", qualify_row: qualify::task_group_entry, cached: |_, _| None, keep: &keep };
+    Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(rows, machines)| json!({ "groups": merge_entries(rows), "machines": machines })))
+}
+
+/// One entry for each namespace, by name. `rows` come local first, then each machine's, each row naming the machine that declares it.
+fn merge_entries(rows: Vec<Value>) -> Vec<TaskGroupEntry> {
+    let mut by_namespace: BTreeMap<String, Vec<(String, Vec<ktrlr_tasks::GroupValue>)>> = BTreeMap::new();
+    for row in rows {
+        let Ok(entry) = serde_json::from_value::<TaskGroupEntry>(row) else { continue };
+        let machine = entry.machines.into_iter().next().unwrap_or_else(|| LOCAL.to_owned());
+        by_namespace.entry(entry.namespace).or_default().push((machine, entry.values));
+    }
+    by_namespace
+        .into_iter()
+        .map(|(namespace, declared)| {
+            let (values, machines) = merge_declared(&declared);
+            TaskGroupEntry { namespace, values, machines }
+        })
+        .collect()
 }

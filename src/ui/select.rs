@@ -125,6 +125,8 @@ pub struct Select {
     compact: bool,
     /// Why the whole control cannot be used now; it stays, faded, with this as its tooltip.
     disabled: Option<SharedString>,
+    /// The widest the list may grow past its trigger to fit its rows. None: as wide as the trigger.
+    list_max: Option<Pixels>,
     filter: Filter,
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -156,6 +158,7 @@ impl Select {
             searchable: false,
             compact: false,
             disabled: None,
+            list_max: None,
             filter: Rc::new(fuzzy_filter),
             focus: cx.focus_handle(),
             search,
@@ -212,6 +215,12 @@ impl Select {
         if let Some(filter) = filter {
             self.filter = filter;
         }
+    }
+
+    /// Lets the list grow wider than its trigger, up to `max`, so a row with a hint reads in full
+    /// beside a narrow control.
+    pub fn fit_list(&mut self, max: Pixels) {
+        self.list_max = Some(max);
     }
 
     pub fn set_compact(&mut self, compact: bool) {
@@ -398,6 +407,7 @@ impl Select {
         let rows_max = (popover::room(z(ROWS_MAX) + search, window.viewport_size(), Some(button), None) - search).max(z(ROWS_MIN));
         let chosen = self.selected.as_ref().map(|s| s.value.clone());
         let headers = group_headers(&rows);
+        let fitted = self.list_max.is_some();
         let body = if rows.is_empty() {
             div().px(z(10.0)).py(z(12.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(self.empty.clone()).into_any_element()
         } else {
@@ -450,7 +460,9 @@ impl Select {
                                 }),
                         )
                         .when_some(item.hint.clone(), |d, hint| {
-                            d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
+                            // A fitted list widens to show its hints whole; a fixed one keeps room for the label.
+                            let cap = |h: Div| if fitted { h } else { h.max_w(relative(0.4)) };
+                            d.child(cap(div().flex_none()).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
                         })
                         .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
                         .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(note)))
@@ -464,7 +476,10 @@ impl Select {
             popover::place(MenuAt::Below(button)).child(
                 popover_chrome(SharedString::from(format!("{}-popover", self.id)))
                     .debug_selector(|| format!("{}-popover", self.id))
-                    .w(button.size.width)
+                    .map(|d| match self.list_max {
+                        Some(max) => d.min_w(button.size.width).max_w(max.max(button.size.width)),
+                        None => d.w(button.size.width),
+                    })
                     .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         if !trigger.get().contains(&event.position) {
                             this.close(window, cx);
@@ -655,12 +670,12 @@ mod tests {
         assert_eq!(fuzzy_filter("github", &items).len(), 1);
     }
 
-    struct Host(gpui::Entity<super::Select>, f32);
+    struct Host(gpui::Entity<super::Select>, f32, f32);
 
     impl gpui::Render for Host {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             use gpui::{ParentElement as _, Styled as _, div};
-            div().size_full().child(div().absolute().top(px(self.1)).left(px(40.0)).w(px(300.0)).child(self.0.clone()))
+            div().size_full().child(div().absolute().top(px(self.1)).left(px(40.0)).w(px(self.2)).child(self.0.clone()))
         }
     }
 
@@ -672,7 +687,7 @@ mod tests {
             let window = cx.open_window(gpui::size(px(800.0), px(600.0)), |window, cx| {
                 let select = cx.new(|cx| super::Select::new("pick", window, cx));
                 select.update(cx, |s, cx| s.set_items((0..12).map(|i| item(&format!("v{i}"), &format!("Item {i}"))).collect(), cx));
-                Host(select, top)
+                Host(select, top, 300.0)
             });
             let host = window.root(cx).unwrap();
             let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -690,5 +705,34 @@ mod tests {
                 assert_eq!(list.bottom(), trigger.top() - px(crate::ui::popover::GAP), "no room below: above the trigger");
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_fitted_list_grows_past_a_narrow_trigger_to_its_rows_and_stops_at_its_max(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(ktrlr_shell::init);
+        let widths = |rows: Vec<super::SelectItem>, cx: &mut gpui::TestAppContext| {
+            let window = cx.open_window(gpui::size(px(800.0), px(600.0)), |window, cx| {
+                let select = cx.new(|cx| super::Select::new("fit", window, cx));
+                select.update(cx, |s, cx| {
+                    s.fit_list(px(260.0));
+                    s.set_items(rows, cx);
+                });
+                Host(select, 40.0, 100.0)
+            });
+            let host = window.root(cx).unwrap();
+            let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let select = cx.read(|cx| host.read(cx).0.clone());
+            cx.update(|window, app| select.update(app, |s, cx| s.open("", window, cx)));
+            cx.run_until_parked();
+            (cx.debug_bounds("fit").expect("the trigger laid out").size.width, cx.debug_bounds("fit-popover").expect("the popover laid out").size.width)
+        };
+        let (trigger, list) = widths(vec![item("a", "A")], cx);
+        assert_eq!(list, trigger, "short rows keep the trigger's width");
+        let (trigger, list) = widths(vec![item("stage", "stage").hint("6 values"), item("x", "Machine")], cx);
+        assert!(list > trigger && list <= px(260.0), "a long row widens the list up to its max: {list:?} beside {trigger:?}");
+        let (_, list) = widths(vec![item("long", &"a very long namespace ".repeat(8)).hint("6 values")], cx);
+        assert_eq!(list, px(260.0), "a row longer than the max stops at the max");
     }
 }

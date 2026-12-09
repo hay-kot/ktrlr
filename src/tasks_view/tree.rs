@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::group::{Display, Group, Seed, split_tag};
 use super::query::{Query, STATUSES, assigned_session};
+use crate::daemon::TaskGroups;
 use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +217,14 @@ impl Line {
 
 const HEADER_PREFIX: &str = "group:";
 
+/// A tag value as a section header: `in-review` reads "In review". A declared label is shown as
+/// written instead.
+pub fn tag_label(value: &str) -> String {
+    let spaced = value.replace(['-', '_'], " ");
+    let mut chars = spaced.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 /// The section key a cursor id stands for, when it is a band's.
 #[cfg(test)]
 fn header_key(cursor: &str) -> Option<&str> {
@@ -238,11 +247,13 @@ struct Section<'a> {
     epic: Option<&'a str>,
     /// Shows without a task when `Show empty groups` is on.
     optional: bool,
+    /// Always shows, with no task too: a value a machine declared for its tag namespace.
+    declared: bool,
 }
 
 impl<'a> Section<'a> {
     fn new(key: String, label: impl Into<String>) -> Self {
-        Section { key, label: label.into(), seed: Seed::default(), members: Vec::new(), epic: None, optional: false }
+        Section { key, label: label.into(), seed: Seed::default(), members: Vec::new(), epic: None, optional: false, declared: false }
     }
 
     fn seeded(mut self, seed: Seed) -> Self {
@@ -261,7 +272,7 @@ fn lowercase(text: &str) -> String {
 
 /// The sections of `group` over the tasks that match, in the order they show. A task shows in every
 /// section it belongs to; the section for tasks with no value is last.
-fn sections<'a>(items: &'a BTreeMap<String, Value>, group: &Group, matched: &[&'a str], segment: Segment, sessions: &BTreeMap<String, Value>) -> Vec<Section<'a>> {
+fn sections<'a>(items: &'a BTreeMap<String, Value>, group: &Group, matched: &[&'a str], segment: Segment, sessions: &BTreeMap<String, Value>, declared: &TaskGroups) -> Vec<Section<'a>> {
     let item = |id: &str| -> &'a Value { &items[id] };
     match group {
         Group::None => Vec::new(),
@@ -280,27 +291,47 @@ fn sections<'a>(items: &'a BTreeMap<String, Value>, group: &Group, matched: &[&'
             })
             .collect(),
         Group::Tag(namespace) => {
+            let record = declared.get(namespace).map(Vec::as_slice).unwrap_or_default();
+            let mut lanes: Vec<Section> = record
+                .iter()
+                .map(|lane| {
+                    let tag = format!("{namespace}/{}", lowercase(&lane.value));
+                    let mut section = Section::new(format!("tag:{tag}"), lane.label.clone().unwrap_or_else(|| tag_label(&lane.value))).seeded(Seed {
+                        note: Some(format!("tag {tag}")),
+                        tag: Some(tag),
+                        ..Seed::default()
+                    });
+                    section.declared = true;
+                    section
+                })
+                .collect();
+            let lane_of: HashMap<String, usize> = record.iter().enumerate().map(|(at, lane)| (lowercase(&lane.value), at)).collect();
             let mut values: BTreeMap<String, Section> = BTreeMap::new();
             let mut none = Section::new(format!("tag:{namespace}/"), format!("No {namespace}"));
             for &id in matched {
                 let mut own = BTreeSet::new();
                 for (found, value) in tags(item(id)).filter_map(split_tag) {
-                    if found == *namespace && own.insert(lowercase(value)) {
-                        let tag = format!("{namespace}/{value}");
-                        values
-                            .entry(lowercase(value))
-                            .or_insert_with(|| {
-                                Section::new(format!("tag:{namespace}/{}", lowercase(value)), value).seeded(Seed { note: Some(format!("tag {tag}")), tag: Some(tag), ..Seed::default() })
-                            })
-                            .members
-                            .push(id);
+                    if found != *namespace || !own.insert(lowercase(value)) {
+                        continue;
                     }
+                    if let Some(&at) = lane_of.get(&lowercase(value)) {
+                        lanes[at].members.push(id);
+                        continue;
+                    }
+                    let tag = format!("{namespace}/{value}");
+                    values
+                        .entry(lowercase(value))
+                        .or_insert_with(|| {
+                            Section::new(format!("tag:{namespace}/{}", lowercase(value)), tag_label(value)).seeded(Seed { note: Some(format!("tag {tag}")), tag: Some(tag), ..Seed::default() })
+                        })
+                        .members
+                        .push(id);
                 }
                 if own.is_empty() {
                     none.members.push(id);
                 }
             }
-            values.into_values().chain((!none.members.is_empty()).then_some(none)).collect()
+            lanes.into_iter().chain(values.into_values()).chain((!none.members.is_empty()).then_some(none)).collect()
         }
         Group::Repo => {
             let mut repos: BTreeMap<String, Section> = BTreeMap::new();
@@ -413,8 +444,9 @@ fn epic_section<'a>(items: &'a BTreeMap<String, Value>, id: &'a str) -> Section<
 /// shows for its children in the ungrouped tree has no place here. A task shows under its parent when
 /// the parent is in the same section; otherwise it is a top row of its own with `outside_parent` set.
 /// Status sections the segment cannot match are left out, and empty ones unless `display.show_empty`.
-/// A folded section keeps its band and count only. `sessions` are the daemon's, for the session group's names.
-pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>, display: &Display, sessions: &BTreeMap<String, Value>) -> Vec<Line> {
+/// A folded section keeps its band and count only. `sessions` are the daemon's, for the session group's names. A tag namespace a machine
+/// declared (`declared`) has a section for each declared value, in its order, even with no task.
+pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>, display: &Display, sessions: &BTreeMap<String, Value>, declared: &TaskGroups) -> Vec<Line> {
     if !display.grouped() {
         return rows(items, segment, query, collapsed).into_iter().map(Line::Task).collect();
     }
@@ -422,9 +454,9 @@ pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, c
     let matched: Vec<&str> = items.iter().filter(|(_, item)| segment.matches(text(item, "status")) && query.matches(item)).map(|(id, _)| id.as_str()).collect();
     let matched_set: HashSet<&str> = matched.iter().copied().collect();
     let mut out = Vec::new();
-    for section in sections(items, &display.group, &matched, segment, sessions) {
+    for section in sections(items, &display.group, &matched, segment, sessions, declared) {
         let own_epic = section.epic.is_some_and(|epic| matched_set.contains(epic));
-        if section.members.is_empty() && !(section.optional && display.show_empty) && !own_epic {
+        if section.members.is_empty() && !(section.optional && display.show_empty) && !section.declared && !own_epic {
             continue;
         }
         let folded = display.folded(&section.key);
@@ -622,7 +654,7 @@ mod tests {
     fn the_cursor_walks_the_visible_rows_and_folds_parents() {
         let items = items(&[("t-e", "", "open"), ("t-1", "t-e", "open"), ("t-2", "t-e", "open"), ("t-z", "", "open")]);
         let mut collapsed = HashSet::new();
-        let lines_now = |collapsed: &HashSet<String>| lines(&items, Segment::All, &Query::default(), collapsed, &Display::default(), &BTreeMap::new());
+        let lines_now = |collapsed: &HashSet<String>| lines(&items, Segment::All, &Query::default(), collapsed, &Display::default(), &BTreeMap::new(), &TaskGroups::new());
         // Roots newest first: t-z, t-e, then t-e's children.
         let lines = lines_now(&collapsed);
         assert_eq!(cursor_step(&lines, &collapsed, None, NavKey::Down), Nav::Move(0));
@@ -662,26 +694,26 @@ mod tests {
     #[test]
     fn sections_follow_in_progress_open_done_cancelled_and_hide_the_empty_ones() {
         let items = items(&[("t-d", "", "done"), ("t-o", "", "open"), ("t-c", "", "cancelled"), ("t-p", "", "in_progress")]);
-        let all = |display: &Display| lines(&items, Segment::All, &Query::default(), &HashSet::new(), display, &BTreeMap::new());
+        let all = |display: &Display| lines(&items, Segment::All, &Query::default(), &HashSet::new(), display, &BTreeMap::new(), &TaskGroups::new());
         assert_eq!(shape(&all(&open_all())), ["[status:in_progress]", "t-p/0", "[status:open]", "t-o/0", "[status:done]", "t-d/0", "[status:cancelled]", "t-c/0"]);
         let few = self::items(&[("t-o", "", "open")]);
-        let sparse = |display: &Display| shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), display, &BTreeMap::new()));
+        let sparse = |display: &Display| shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), display, &BTreeMap::new(), &TaskGroups::new()));
         assert_eq!(sparse(&by_status()), ["[status:open]", "t-o/0"], "empty sections are hidden");
         let show_empty = Display { show_empty: true, ..by_status() };
         assert_eq!(sparse(&show_empty), ["[status:in_progress]", "[status:open]", "t-o/0", "[status:done folded]", "[status:cancelled folded]"]);
-        assert_eq!(shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), &Display::default(), &BTreeMap::new())), ["t-o/0"], "no group: the plain tree");
+        assert_eq!(shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), &Display::default(), &BTreeMap::new(), &TaskGroups::new())), ["t-o/0"], "no group: the plain tree");
     }
 
     #[test]
     fn a_segment_filters_first_so_open_has_no_done_or_cancelled_sections() {
         let items = items(&[("t-d", "", "done"), ("t-o", "", "open"), ("t-c", "", "cancelled"), ("t-p", "", "in_progress"), ("t-w", "", "weird")]);
         let show_empty = Display { show_empty: true, ..open_all() };
-        let shown = |segment| shape(&lines(&items, segment, &Query::default(), &HashSet::new(), &show_empty, &BTreeMap::new()));
+        let shown = |segment| shape(&lines(&items, segment, &Query::default(), &HashSet::new(), &show_empty, &BTreeMap::new(), &TaskGroups::new()));
         assert_eq!(shown(Segment::Open), ["[status:in_progress]", "t-p/0", "[status:open]", "t-o/0"], "even with Show empty groups");
         assert_eq!(shown(Segment::Active), ["[status:in_progress]", "t-p/0"]);
         assert_eq!(shown(Segment::Done), ["[status:done]", "t-d/0", "[status:cancelled]", "t-c/0"]);
         assert_eq!(shown(Segment::All)[2..4], ["[status:open]", "t-w/0"], "an unknown status is open, newest first");
-        let query = |text| lines(&items, Segment::All, &parse(text), &HashSet::new(), &open_all(), &BTreeMap::new());
+        let query = |text| lines(&items, Segment::All, &parse(text), &HashSet::new(), &open_all(), &BTreeMap::new(), &TaskGroups::new());
         assert_eq!(shape(&query("status:done")), ["[status:done]", "t-d/0"], "the query filters too");
     }
 
@@ -689,7 +721,7 @@ mod tests {
     fn a_child_nests_under_a_parent_in_its_section_and_stands_alone_under_one_in_another() {
         let items = items(&[("t-e", "", "in_progress"), ("t-a", "t-e", "in_progress"), ("t-b", "t-e", "open"), ("t-c", "t-b", "open"), ("t-x", "t-gone", "open")]);
         let display = open_all();
-        let lines = lines(&items, Segment::All, &Query::default(), &HashSet::new(), &display, &BTreeMap::new());
+        let lines = lines(&items, Segment::All, &Query::default(), &HashSet::new(), &display, &BTreeMap::new(), &TaskGroups::new());
         assert_eq!(shape(&lines), ["[status:in_progress]", "t-e/0", "t-a/1", "[status:open]", "t-x/0", "t-b/0", "t-c/1"]);
         let row = |id: &str| {
             lines.iter().find_map(|l| match l {
@@ -703,7 +735,7 @@ mod tests {
         assert_eq!(row("t-e").unwrap().nested, 1, "t-b is in another section: one child shows under the epic");
         assert_eq!(row("t-e").unwrap().children, 2);
         // The parent filtered out by the segment: the child is a top row with the chip.
-        let open_only = super::lines(&items, Segment::Active, &Query::default(), &HashSet::new(), &display, &BTreeMap::new());
+        let open_only = super::lines(&items, Segment::Active, &Query::default(), &HashSet::new(), &display, &BTreeMap::new(), &TaskGroups::new());
         assert_eq!(shape(&open_only), ["[status:in_progress]", "t-e/0", "t-a/1"]);
         let done = self::items(&[("t-e", "", "done"), ("t-1", "t-e", "open")]);
         let under_done = lines_of(&done, Segment::Open, &display);
@@ -712,7 +744,7 @@ mod tests {
     }
 
     fn lines_of(items: &BTreeMap<String, Value>, segment: Segment, display: &Display) -> Vec<Line> {
-        lines(items, segment, &Query::default(), &HashSet::new(), display, &BTreeMap::new())
+        lines(items, segment, &Query::default(), &HashSet::new(), display, &BTreeMap::new(), &TaskGroups::new())
     }
 
     #[test]
@@ -770,7 +802,7 @@ mod tests {
     }
 
     fn grouped(items: &BTreeMap<String, Value>, group: Group, sessions: &BTreeMap<String, Value>) -> Vec<Line> {
-        lines(items, Segment::All, &Query::default(), &HashSet::new(), &Display { group, ..Display::default() }, sessions)
+        lines(items, Segment::All, &Query::default(), &HashSet::new(), &Display { group, ..Display::default() }, sessions, &TaskGroups::new())
     }
 
     fn headers(lines: &[Line]) -> Vec<(String, String, usize)> {
@@ -791,12 +823,12 @@ mod tests {
         let lines = grouped(&items, tag_stage(), &BTreeMap::new());
         assert_eq!(
             headers(&lines),
-            [("tag:stage/backlog".to_owned(), "Backlog".to_owned(), 1), ("tag:stage/review".to_owned(), "review".to_owned(), 2), ("tag:stage/".to_owned(), "No stage".to_owned(), 2)],
-            "by name without case, the label as first spelled, the tasks with no stage (t-4, t-5) last"
+            [("tag:stage/backlog".to_owned(), "Backlog".to_owned(), 1), ("tag:stage/review".to_owned(), "Review".to_owned(), 2), ("tag:stage/".to_owned(), "No stage".to_owned(), 2)],
+            "by name without case, the label from the first spelling with a capital, the tasks with no stage (t-4, t-5) last"
         );
         assert_eq!(shape(&lines), ["[tag:stage/backlog]", "t-2/0", "[tag:stage/review]", "t-3/0", "t-1/0", "[tag:stage/]", "t-5/0", "t-4/0"]);
         let other = grouped(&items, Group::Tag("area".into()), &BTreeMap::new());
-        assert_eq!(headers(&other).iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["ui", "No area"]);
+        assert_eq!(headers(&other).iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["Ui", "No area"]);
         let nothing = grouped(&self::items(&[("t-1", "", "open")]), tag_stage(), &BTreeMap::new());
         assert_eq!(shape(&nothing), ["[tag:stage/]", "t-1/0"], "a namespace nobody uses is one section of everything");
         assert!(headers(&grouped(&BTreeMap::new(), tag_stage(), &BTreeMap::new())).is_empty(), "no tasks: no sections");
@@ -911,10 +943,10 @@ mod tests {
         assert!(matches!(&lines[2], Line::Task(r) if r.outside_parent.is_none()), "a child of the epic names no parent: the band does");
         // A segment that leaves out the epic itself still shows its open children under its band.
         let done = with(items.clone(), "t-old", json!({"status": "done"}));
-        let open = super::lines(&done, Segment::Open, &Query::default(), &HashSet::new(), &Display { group: Group::Epic, ..Display::default() }, &BTreeMap::new());
+        let open = super::lines(&done, Segment::Open, &Query::default(), &HashSet::new(), &Display { group: Group::Epic, ..Display::default() }, &BTreeMap::new(), &TaskGroups::new());
         assert!(shape(&open).contains(&"[epic:t-old]".to_owned()));
         // The query narrows the children; an epic with none left and itself not matching has no band.
-        let narrowed = super::lines(&items, Segment::All, &parse("t-n2"), &HashSet::new(), &Display { group: Group::Epic, ..Display::default() }, &BTreeMap::new());
+        let narrowed = super::lines(&items, Segment::All, &parse("t-n2"), &HashSet::new(), &Display { group: Group::Epic, ..Display::default() }, &BTreeMap::new(), &TaskGroups::new());
         assert_eq!(shape(&narrowed), ["[epic:t-new]", "t-n2/0"]);
         assert!(matches!(&narrowed[1], Line::Task(r) if r.outside_parent.as_deref() == Some("t-n1")), "its parent is filtered out: the chip names it");
     }
@@ -942,5 +974,55 @@ mod tests {
         let tagged = grouped(&with(items(&[("t-1", "", "open")]), "t-1", json!({"tags": ["stage/Review"]})), tag_stage(), &BTreeMap::new());
         let Line::Header(review) = &tagged[0] else { panic!() };
         assert_eq!((review.seed.tag.as_deref(), review.seed.note.as_deref()), (Some("stage/Review"), Some("tag stage/Review")));
+    }
+    #[test]
+    fn a_tag_value_reads_as_a_header_with_a_capital_and_spaces() {
+        assert_eq!([tag_label("in-review"), tag_label("needs_info"), tag_label("pr"), tag_label("")], ["In review", "Needs info", "Pr", ""]);
+    }
+
+    fn declared(values: &[(&str, Option<&str>)]) -> TaskGroups {
+        let lanes = values.iter().map(|(value, label)| crate::daemon::DeclaredValue { value: (*value).to_owned(), label: label.map(str::to_owned) }).collect();
+        [("stage".to_owned(), lanes)].into()
+    }
+
+    fn grouped_declared(items: &BTreeMap<String, Value>, declared: &TaskGroups) -> Vec<Line> {
+        lines(items, Segment::All, &Query::default(), &HashSet::new(), &Display { group: tag_stage(), ..Display::default() }, &BTreeMap::new(), declared)
+    }
+
+    #[test]
+    fn a_declared_namespace_shows_its_values_in_order_with_labels_and_empty_lanes_faded() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "open"), ("t-3", "", "open"), ("t-4", "", "open"), ("t-5", "", "open")]);
+        let items = with(items, "t-1", json!({"tags": ["stage/review"]}));
+        let items = with(items, "t-2", json!({"tags": ["Stage/Doing"]}));
+        let items = with(items, "t-3", json!({"tags": ["stage/zzz"]}));
+        let items = with(items, "t-4", json!({"tags": ["stage/Aaa"]}));
+        let record = declared(&[("todo", Some("To do")), ("doing", None), ("review", Some("In review")), ("done", None)]);
+        let lines = grouped_declared(&items, &record);
+        assert_eq!(
+            headers(&lines),
+            [
+                ("tag:stage/todo".to_owned(), "To do".to_owned(), 0),
+                ("tag:stage/doing".to_owned(), "Doing".to_owned(), 1),
+                ("tag:stage/review".to_owned(), "In review".to_owned(), 1),
+                ("tag:stage/done".to_owned(), "Done".to_owned(), 0),
+                ("tag:stage/aaa".to_owned(), "Aaa".to_owned(), 1),
+                ("tag:stage/zzz".to_owned(), "Zzz".to_owned(), 1),
+                ("tag:stage/".to_owned(), "No stage".to_owned(), 1),
+            ],
+            "declared order and labels (a lane with none shows its value made readable), then undeclared values by name, then no stage"
+        );
+        let Line::Header(todo) = &lines[0] else { panic!() };
+        assert_eq!((todo.seed.tag.as_deref(), todo.count, todo.folded), (Some("stage/todo"), 0, false), "an empty lane takes a new task with its tag");
+    }
+
+    #[test]
+    fn declared_lanes_show_with_no_tasks_at_all_and_whatever_show_empty_says() {
+        let record = declared(&[("todo", None), ("done", None)]);
+        let none = BTreeMap::new();
+        assert_eq!(shape(&grouped_declared(&none, &record)), ["[tag:stage/todo]", "[tag:stage/done]"]);
+        let other = lines(&none, Segment::All, &Query::default(), &HashSet::new(), &Display { group: Group::Tag("area".into()), ..Display::default() }, &BTreeMap::new(), &record);
+        assert!(other.is_empty(), "another namespace is not affected");
+        let one = with(items(&[("t-1", "", "open")]), "t-1", json!({"tags": ["stage/done"]}));
+        assert_eq!(shape(&grouped_declared(&one, &record)), ["[tag:stage/todo]", "[tag:stage/done]", "t-1/0"]);
     }
 }

@@ -1,7 +1,8 @@
 use ktrlr_ops::agent::tasks::{TaskList, TaskListOut};
+use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::tasks::{
-    DEFAULT_PRUNE_AGE, PruneStatus, TaskArchive, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskNext, TaskPrune, TaskPruneOut, TaskRestore, TaskShow, TaskShowOut,
-    TaskUpdate, parse_age,
+    DEFAULT_PRUNE_AGE, PruneStatus, TaskArchive, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskGroupDelete, TaskGroupDeleteOut, TaskGroupEntry, TaskGroupList,
+    TaskGroupListOut, TaskGroupOut, TaskGroupSet, TaskNext, TaskPrune, TaskPruneOut, TaskRestore, TaskShow, TaskShowOut, TaskUpdate, parse_age,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use std::collections::BTreeMap;
@@ -27,6 +28,11 @@ pub(crate) fn publish_changes(hub: &mut EventHub, changes: Vec<Change>) {
             Err(e) => tracing::error!(error = %e, kind, "cannot serialize an event"),
         }
     }
+}
+
+/// Tells every subscriber that this machine's declared namespaces changed. The app and a hub read them again with `task_group.list`.
+fn publish_groups_changed(hub: &mut EventHub, namespace: &str) {
+    hub.publish(Topic::Tasks, "task_group.changed", serde_json::json!({ "machine": LOCAL, "namespace": namespace }));
 }
 
 /// A child takes the repo of the call's top item unless it names its own.
@@ -153,6 +159,26 @@ pub fn task_handlers(router: &mut Router) {
         let (comment, changes) = ctx.state.tasks.comment(&input.id, &input.message, input.props.unwrap_or_default()).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(comment)
+    });
+
+    router.bind::<TaskGroupSet>(|ctx, input| {
+        let group = ctx.state.tasks.set_task_group(&input.namespace, &input.values).map_err(store_error)?;
+        publish_groups_changed(&mut ctx.state.hub, &group.namespace);
+        Ok(TaskGroupOut { machine: LOCAL.to_owned(), namespace: group.namespace, values: group.values })
+    });
+
+    router.bind::<TaskGroupDelete>(|ctx, input| {
+        let namespace = ktrlr_tasks::clean_namespace(&input.namespace).map_err(store_error)?;
+        ctx.state.tasks.delete_task_group(&namespace).map_err(store_error)?;
+        publish_groups_changed(&mut ctx.state.hub, &namespace);
+        Ok(TaskGroupDeleteOut { machine: LOCAL.to_owned(), namespace })
+    });
+
+    // The hub merges the machines; this answers the daemon's own records, each as an entry of one machine.
+    router.bind::<TaskGroupList>(|ctx, _input| {
+        let groups = ctx.state.tasks.task_groups().map_err(store_error)?;
+        let groups = groups.into_iter().map(|group| TaskGroupEntry { namespace: group.namespace, values: group.values, machines: vec![LOCAL.to_owned()] }).collect();
+        Ok(TaskGroupListOut { groups, machines: Vec::new() })
     });
 
     router.bind::<TaskNext>(|ctx, input| {

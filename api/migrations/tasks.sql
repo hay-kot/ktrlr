@@ -27,3 +27,9 @@ CREATE INDEX task_blockers_blocked ON task_blockers(blocked_id);
 ALTER TABLE task_items ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';
 -- ktrlr migration 3
 ALTER TABLE task_items ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;
+-- ktrlr migration 4
+
+CREATE TABLE task_groups (
+  machine TEXT NOT NULL DEFAULT 'local', namespace TEXT NOT NULL, entries TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, PRIMARY KEY (machine, namespace));
+

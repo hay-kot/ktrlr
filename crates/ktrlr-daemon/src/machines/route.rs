@@ -79,6 +79,7 @@ const READS: &[&str] = &[
     "task.show",
     "task.list",
     "task.next",
+    "task_group.list",
     "memory.show",
     "memory.list",
     "memory.search",
@@ -203,6 +204,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "kv.list"
         | "session.prune"
         | "task.prune"
+        | "task_group.set"
+        | "task_group.delete"
         | "file.read"
         | "file.bytes"
         | "file.list"
@@ -213,6 +216,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
+        "task_group.list" => tasks::list_groups(inner, caller, params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
         _ if method.starts_with("memory.") => super::memory_route::route(inner, caller, method, params),
         _ if method.starts_with("plugin.")

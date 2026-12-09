@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::daemon::TaskGroups;
+
 /// What the list groups by. The string form (`key`) is what tabs, views and ops store, so a later
 /// group adds a variant and a string without changing what is saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,10 +85,13 @@ pub fn split_tag(tag: &str) -> Option<(String, &str)> {
     (!namespace.is_empty() && !value.is_empty()).then(|| (namespace.to_lowercase(), value))
 }
 
-/// The namespaces the tasks' tags use, by name, each with how many distinct values (compared without
-/// case) it has: the Display popover's Tag namespace list.
-pub fn namespaces<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<(String, usize)> {
+/// The namespaces the tasks' tags use or a machine declares, by name, each with how many distinct
+/// values (compared without case) it has: the Display popover's Tag namespace list.
+pub fn namespaces<'a>(tags: impl IntoIterator<Item = &'a str>, declared: &TaskGroups) -> Vec<(String, usize)> {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (namespace, values) in declared {
+        found.entry(namespace.to_lowercase()).or_default().extend(values.iter().map(|v| v.value.to_lowercase()));
+    }
     for (namespace, value) in tags.into_iter().filter_map(split_tag) {
         found.entry(namespace).or_default().insert(value.to_lowercase());
     }
@@ -152,6 +157,7 @@ fn starts_folded(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::DeclaredValue;
 
     #[test]
     fn a_group_round_trips_through_its_string_and_an_unknown_one_is_none() {
@@ -179,8 +185,20 @@ mod tests {
     #[test]
     fn the_popover_lists_the_namespaces_the_tags_use_with_their_distinct_values() {
         let tags = ["stage/review", "Stage/Review", "stage/doing", "area/ui", "area/ui/deep", "ui", "orchestrator"];
-        assert_eq!(namespaces(tags), [("area".to_owned(), 2), ("stage".to_owned(), 2)], "values compare without case; a tag with no slash has no namespace");
-        assert!(namespaces(["ui"]).is_empty());
+        let none = TaskGroups::new();
+        assert_eq!(namespaces(tags, &none), [("area".to_owned(), 2), ("stage".to_owned(), 2)], "values compare without case; a tag with no slash has no namespace");
+        assert!(namespaces(["ui"], &none).is_empty());
+    }
+
+    #[test]
+    fn a_declared_namespace_is_listed_with_no_task_and_its_values_join_the_count() {
+        let value = |v: &str| DeclaredValue { value: v.to_owned(), label: None };
+        let declared: TaskGroups = [("stage".to_owned(), vec![value("todo"), value("doing"), value("review")]), ("lane".to_owned(), vec![value("a")])].into();
+        assert_eq!(
+            namespaces(["Stage/Review", "stage/blocked", "area/ui"], &declared),
+            [("area".to_owned(), 1), ("lane".to_owned(), 1), ("stage".to_owned(), 4)],
+            "lane has no task; stage counts the declared values and the one undeclared value"
+        );
     }
 
     #[test]

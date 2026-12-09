@@ -9178,6 +9178,12 @@ impl AppWindow {
                 }
                 return;
             }
+            "tasks.display" => {
+                let open = a.get("open").and_then(Value::as_bool).unwrap_or(true);
+                let list = a.get("list").and_then(Value::as_bool).unwrap_or(false);
+                self.shown_tasks_view().update(cx, |view, cx| view.open_display(open, list, window, cx));
+                return;
+            }
             "feature.used" => {
                 let id = Self::arg(a, "id").unwrap_or_default().to_owned();
                 self.feature_used(&id, window, cx);

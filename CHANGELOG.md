@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Tasks
+
+#### Features
+
+- `ktrl task group set <namespace> <value[:Label]>...` declares the order and labels of a tag namespace, so a Tasks list grouped by `tag:stage` shows its sections in that order with their labels, and keeps a declared value with no tasks as a faded section. `ktrl task group list` and `ktrl task group delete` read and remove records, and `--machine` picks the machine that holds a record (the local machine's order wins when several declare one). Display > Group by also lists declared namespaces no task carries yet.
+- Tag sections read as words: `in-review` shows as "In review" unless the namespace declares a label. The Display popover lines up its controls, its Group by list widens so a namespace and its value count read in full, and `tasks.display {open?, list?}` opens it.
+
 ## [0.1.204] - 2026-12-09
 
 ### Sessions

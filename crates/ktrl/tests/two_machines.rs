@@ -3430,6 +3430,60 @@ fn two_machines_task_prune() {
     assert_eq!(machines.local.json(&["task", "show", "t-same0001"])["task"]["status"], "done", "the local task with the same id stays");
 }
 
+fn group_machines() -> Machines {
+    let machines = Machines::new();
+    machines.local.json(&["task", "group", "set", "stage", "todo:To do", "doing", "done"]);
+    machines.remote.json(&["task", "group", "set", "stage", "done", "review", "todo"]);
+    machines.remote.json(&["task", "group", "set", "area", "ui", "api"]);
+    machines.link(json!({}));
+    machines
+}
+
+fn values(group: &Value) -> Vec<&str> {
+    group["values"].as_array().unwrap().iter().map(|v| v["value"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn two_machines_task_group_set() {
+    let machines = group_machines();
+    let set = machines.local.json(&["task", "group", "set", "stage", "a", "b:Bee", "--machine", REMOTE]);
+    assert_eq!((set["machine"].as_str(), set["namespace"].as_str()), (Some(REMOTE), Some("stage")), "{set}");
+    let there = machines.remote.json(&["task", "group", "list"]);
+    let stage = there["groups"].as_array().unwrap().iter().find(|g| g["namespace"] == "stage").unwrap();
+    assert_eq!(values(stage), ["a", "b"], "box's record is replaced whole: {there}");
+    let here = machines.local.json(&["task", "group", "list", "--machine", "local"]);
+    assert_eq!(values(&here["groups"][0]), ["todo", "doing", "done"], "the local record does not change: {here}");
+}
+
+#[test]
+fn two_machines_task_group_delete() {
+    let machines = group_machines();
+    let deleted = machines.local.json(&["task", "group", "delete", "stage", "--machine", REMOTE]);
+    assert_eq!((deleted["machine"].as_str(), deleted["namespace"].as_str()), (Some(REMOTE), Some("stage")), "{deleted}");
+    let there = machines.remote.json(&["task", "group", "list"]);
+    assert_eq!(there["groups"].as_array().unwrap().iter().map(|g| g["namespace"].as_str().unwrap()).collect::<Vec<_>>(), ["area"], "{there}");
+    let here = machines.local.json(&["task", "group", "list", "--machine", "local"]);
+    assert_eq!(here["groups"].as_array().unwrap().len(), 1, "the local stage stays: {here}");
+    let again = machines.local.run(&["task", "group", "delete", "stage", "--machine", REMOTE]);
+    assert_eq!(again.status.code(), Some(3), "a namespace box does not declare is not_found: {}", stderr(&again));
+}
+
+#[test]
+fn two_machines_task_group_list() {
+    let machines = group_machines();
+    let listed = machines.local.json(&["task", "group", "list"]);
+    let groups = listed["groups"].as_array().unwrap();
+    assert_eq!(groups.iter().map(|g| g["namespace"].as_str().unwrap()).collect::<Vec<_>>(), ["area", "stage"], "{listed}");
+    assert_eq!((values(&groups[0]), groups[0]["machines"].clone()), (vec!["ui", "api"], json!([REMOTE])), "one machine declares it: its order stands: {listed}");
+    assert_eq!(values(&groups[1]), ["todo", "doing", "done", "review"], "local wins, box's extra value follows: {listed}");
+    assert_eq!(groups[1]["machines"], json!(["local", REMOTE]), "{listed}");
+    assert_eq!(groups[1]["values"][0]["label"], "To do", "{listed}");
+    let machines_asked: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(machines_asked, [("local", "connected"), (REMOTE, "connected")], "{listed}");
+    let only_box = machines.local.json(&["task", "group", "list", "--machine", REMOTE]);
+    assert_eq!(values(&only_box["groups"][1]), ["done", "review", "todo"], "a machine filter shows that machine's own order: {only_box}");
+}
+
 #[test]
 fn a_wait_on_a_machine_that_goes_offline_answers_at_once_and_says_so() {
     let f = Fixture::new(State::Active, State::Active);

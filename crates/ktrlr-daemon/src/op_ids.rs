@@ -43,7 +43,7 @@ pub fn takes_key(method: &str) -> bool {
             .filter(|op| op.spec.effect == Effect::Write)
             .map(|op| op.spec.name)
             .filter(|name| {
-                ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review.", "branch."].iter().any(|prefix| name.starts_with(prefix))
+                ["session.", "conversation.", "run.", "task.", "task_group.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review.", "branch."].iter().any(|prefix| name.starts_with(prefix))
                     || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete", "workflow.run"].contains(name)
             })
             .collect()

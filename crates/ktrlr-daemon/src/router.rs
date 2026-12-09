@@ -290,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn a_declared_namespace_is_set_listed_and_deleted_and_each_change_is_published() {
+        let mut f = Fixture::new();
+        let sub = f.state.hub.subscribe(Vec::new(), 64);
+        let set = f.call("task_group.set", json!({"namespace": "Stage", "values": [{"value": "todo", "label": "To do"}, {"value": "Doing"}]})).unwrap();
+        assert_eq!(set, json!({"machine": "local", "namespace": "stage", "values": [{"value": "todo", "label": "To do"}, {"value": "doing", "label": "Doing"}]}));
+        let listed = f.call("task_group.list", json!({})).unwrap();
+        assert_eq!(listed["groups"], json!([{"namespace": "stage", "values": set["values"], "machines": ["local"]}]));
+        f.call("task_group.set", json!({"namespace": "stage", "values": [{"value": "only"}]})).unwrap();
+        assert_eq!(f.call("task_group.list", json!({})).unwrap()["groups"][0]["values"], json!([{"value": "only"}]), "a set replaces the record");
+        assert_eq!(f.call("task_group.delete", json!({"namespace": "STAGE"})).unwrap(), json!({"machine": "local", "namespace": "stage"}));
+        assert_eq!(f.call("task_group.list", json!({})).unwrap()["groups"], json!([]));
+        assert_eq!(f.call("task_group.delete", json!({"namespace": "stage"})).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(f.call("task_group.set", json!({"namespace": "a/b", "values": [{"value": "x"}]})).unwrap_err().kind(), ErrorKind::Invalid);
+        let mut events = Vec::new();
+        while let Ok(line) = sub.rx.try_recv() {
+            events.push((line["params"]["type"].as_str().unwrap().to_string(), line["params"]["data"].clone()));
+        }
+        let changed = ("task_group.changed".to_string(), json!({"machine": "local", "namespace": "stage"}));
+        assert_eq!(events, [changed.clone(), changed.clone(), changed], "two sets and a delete publish; the refused calls do not");
+    }
+
+    #[test]
     fn task_delete_removes_a_leaf_and_refuses_a_parent() {
         let mut f = Fixture::new();
         let epic = f.epic();

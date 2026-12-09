@@ -121,6 +121,30 @@ impl Tasks {
     }
 }
 
+/// One value of a declared tag namespace, in the order the daemon's `task_group.list` gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredValue {
+    /// Lowercase, the part of a tag after the namespace.
+    pub value: String,
+    pub label: Option<String>,
+}
+
+/// The declared tag namespaces of every machine as the hub merged them, by lowercase namespace.
+pub type TaskGroups = BTreeMap<String, Vec<DeclaredValue>>;
+
+/// Reads a `task_group.list` reply.
+fn parse_task_groups(reply: &Value) -> TaskGroups {
+    reply["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|group| {
+            let values = group["values"].as_array()?.iter().filter_map(|v| Some(DeclaredValue { value: v["value"].as_str()?.to_owned(), label: v["label"].as_str().map(str::to_owned) })).collect();
+            Some((group["namespace"].as_str()?.to_owned(), values))
+        })
+        .collect()
+}
+
 /// The machine a record names. A record without one is this daemon's own: only the hub's own rows can lack it.
 pub(crate) fn machine_of(record: &Value) -> &str {
     record["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(LOCAL_MACHINE)
@@ -745,6 +769,7 @@ struct Shared {
     /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
     review_changes: HashMap<String, u64>,
     tasks: Tasks,
+    task_groups: TaskGroups,
     sessions: Sessions,
     runs: Runs,
     workspaces: Workspaces,
@@ -864,6 +889,7 @@ impl Shared {
             reviews: ReviewSummaries::default(),
             review_changes: HashMap::new(),
             tasks: Tasks::default(),
+            task_groups: TaskGroups::new(),
             sessions: Sessions::default(),
             runs: Runs::default(),
             workspaces: Workspaces::default(),
@@ -981,6 +1007,8 @@ impl Shared {
             self.runs.apply(&machine, seq, &kind, data);
         } else if kind.starts_with("task.") {
             self.tasks.apply(&machine, seq, &kind, data);
+        } else if kind == "task_group.changed" {
+            request_task_groups();
         } else if kind.starts_with("workspace.") {
             self.workspaces.apply(&machine, seq, &data);
         } else if kind == "schedule.changed" {
@@ -1041,6 +1069,7 @@ impl Shared {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
             request_group_kv();
+            request_task_groups();
             let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
             if let Some(name) = removed {
@@ -1639,6 +1668,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-group-kv".into()).spawn(group_kv_loop) {
         tracing::warn!("cannot start the group colours thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-task-groups".into()).spawn(task_groups_loop) {
+        tracing::warn!("cannot start the task groups thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-notifications".into()).spawn(notification_loop) {
         tracing::warn!("cannot start the notifications thread: {e}");
     }
@@ -1711,6 +1743,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     });
     request_stale_refresh();
     request_group_kv();
+    request_task_groups();
     request_asks();
     // Rows appended while the stream was down count as news; the first connect only learns where the history ends.
     request_notification_fetch();
@@ -1885,6 +1918,33 @@ pub fn asks_of(session: &str) -> Vec<Value> {
 /// Whether `ask` (the app's id) is still pending.
 pub fn ask_pending(id: &str) -> bool {
     shared().asks.contains_key(id)
+}
+
+static TASK_GROUPS_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_task_groups() {
+    let _ = TASK_GROUPS_REFRESH.0.try_send(());
+}
+
+/// The snapshot carries no declared namespaces, so the hub's merged `task_group.list` is read when the stream starts, when a
+/// `task_group.changed` comes from any machine and when a link changes. Its own connection keeps a slow machine from holding up `call`.
+/// A list that fails keeps what the app already has.
+fn task_groups_loop() {
+    while TASK_GROUPS_REFRESH.1.recv_blocking().is_ok() {
+        let listed = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("task_group.list", json!({})));
+        match listed {
+            Ok(reply) => {
+                let groups = parse_task_groups(&reply);
+                change(|s| s.task_groups = groups);
+            }
+            Err(e) => tracing::info!("task_group.list: {}", e.message),
+        }
+    }
+}
+
+/// The declared tag namespaces, as the Tasks list orders its tag sections.
+pub fn task_groups() -> TaskGroups {
+    shared().task_groups.clone()
 }
 
 fn request_group_kv() {

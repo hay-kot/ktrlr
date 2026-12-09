@@ -3,7 +3,7 @@
 //! the hub rewrites both to the machine's name before anything leaves it.
 
 use ktrlr_ops::core::machines::LOCAL;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// `box` and `s-1a2b` as `box/s-1a2b`. A remote's own `local/s-1a2b` becomes `box/s-1a2b` too.
 /// For `local`, the hub's own records on their way out (Hayden, approval #15): a plain id gets `local/`, and one that already
@@ -102,6 +102,13 @@ pub(crate) fn ask_row(machine: &str, row: &mut Value) {
     }
     qualify_field(machine, row, "id");
     qualify_field(machine, row, "session");
+}
+
+/// A `task_group.list` entry of `machine`: it names that machine as the one that declares it.
+pub(crate) fn task_group_entry(machine: &str, entry: &mut Value) {
+    if machine != LOCAL {
+        entry["machines"] = json!([machine]);
+    }
 }
 
 pub(crate) fn tag_row(machine: &str, row: &mut Value) {
@@ -472,6 +479,11 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_field(machine, data, "item");
             qualify_ids(machine, data, "inboxes");
         }
+        "task_group.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -738,6 +750,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             | "kv.get"
             | "kv.set"
             | "kv.delete"
+            | "task_group.set"
+            | "task_group.delete"
             | "file.read"
             | "file.bytes"
             | "file.list"

@@ -317,7 +317,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Sessions
     } else if event.kind.starts_with("run.") {
         Topic::Runs
-    } else if event.kind.starts_with("task.") {
+    } else if event.kind.starts_with("task.") || event.kind == "task_group.changed" {
         Topic::Tasks
     } else if event.kind.starts_with("workspace.") || event.kind.starts_with("schedule.") {
         Topic::Workspaces

@@ -27,7 +27,7 @@ impl TasksView {
         progress: &HashMap<String, (usize, usize)>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display, &self.sessions);
+        let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display, &self.sessions, &self.declared);
         let many = many_machines(items, &super::linked_machines());
         let empty = loaded && lines.is_empty();
         let list = div()

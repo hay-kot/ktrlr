@@ -527,7 +527,7 @@ fn reopening_a_file_keeps_data_and_refuses_a_newer_version() {
 
     rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
     match TaskStore::open(&path) {
-        Err(TaskError::Open(ktrlr_kernel::db::OpenError::TooNew { found: 99, known: 3 })) => {}
+        Err(TaskError::Open(ktrlr_kernel::db::OpenError::TooNew { found: 99, known: 4 })) => {}
         other => panic!("expected TooNew, got {:?}", other.map(|_| ())),
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -882,4 +882,68 @@ fn moving_open_work_under_an_archived_parent_brings_it_back_into_view() {
     s.update(&open.id, move_to(&old)).unwrap();
     assert!(s.get(&done.id).unwrap().archived_at.is_none());
     assert!(s.get(&old.id).unwrap().archived_at.is_none());
+}
+
+fn group_value(value: &str, label: Option<&str>) -> GroupValue {
+    GroupValue { value: value.into(), label: label.map(String::from) }
+}
+
+#[test]
+fn a_declared_namespace_keeps_its_value_order_and_labels() {
+    let mut s = store();
+    assert!(s.task_groups().unwrap().is_empty());
+    let set = s.set_task_group("stage", &[group_value("todo", Some("To do")), group_value("doing", None), group_value("done", Some("Done"))]).unwrap();
+    assert_eq!(s.task_groups().unwrap(), vec![set.clone()]);
+    assert_eq!(set.values.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["todo", "doing", "done"]);
+    assert_eq!(set.values[0].label.as_deref(), Some("To do"));
+    assert_eq!(set.values[1].label, None);
+}
+
+#[test]
+fn setting_a_namespace_again_replaces_the_whole_record() {
+    let mut s = store();
+    s.set_task_group("stage", &[group_value("a", None), group_value("b", None)]).unwrap();
+    s.set_task_group("stage", &[group_value("c", None)]).unwrap();
+    let groups = s.task_groups().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].values, vec![group_value("c", None)]);
+}
+
+#[test]
+fn namespaces_and_values_compare_without_case_and_the_spelling_becomes_the_label() {
+    let mut s = store();
+    s.set_task_group("Stage", &[group_value("Todo", None), group_value("DOING", Some("In flight"))]).unwrap();
+    let group = &s.task_groups().unwrap()[0];
+    assert_eq!(group.namespace, "stage");
+    assert_eq!(group.values, vec![group_value("todo", Some("Todo")), group_value("doing", Some("In flight"))]);
+    s.set_task_group("STAGE", &[group_value("x", None)]).unwrap();
+    assert_eq!(s.task_groups().unwrap().len(), 1, "STAGE is the record of stage");
+    s.delete_task_group("Stage").unwrap();
+    assert!(s.task_groups().unwrap().is_empty());
+    assert!(matches!(s.delete_task_group("stage"), Err(TaskError::NotFound(_))));
+}
+
+#[test]
+fn a_namespace_and_its_values_must_fit_in_a_tag() {
+    let mut s = store();
+    let refused = |s: &mut TaskStore, ns: &str, values: &[GroupValue]| matches!(s.set_task_group(ns, values), Err(TaskError::Invalid(_)));
+    assert!(refused(&mut s, "", &[group_value("a", None)]));
+    assert!(refused(&mut s, "a/b", &[group_value("a", None)]));
+    assert!(refused(&mut s, "a,b", &[group_value("a", None)]));
+    assert!(refused(&mut s, "stage", &[]));
+    assert!(refused(&mut s, "stage", &[group_value("", None)]));
+    assert!(refused(&mut s, "stage", &[group_value("a/b", None)]));
+    assert!(refused(&mut s, "stage", &[group_value("a,b", None)]));
+    assert!(refused(&mut s, "stage", &[group_value("a", None), group_value("A", None)]));
+    assert!(refused(&mut s, "stage", &[group_value(&"x".repeat(35), None)]), "stage/ plus 35 is 41");
+    s.set_task_group("stage", &[group_value(&"x".repeat(34), None)]).unwrap();
+    assert!(s.task_groups().unwrap().len() == 1);
+}
+
+#[test]
+fn declared_namespaces_belong_to_the_local_machine() {
+    let mut s = store();
+    s.set_task_group("stage", &[group_value("a", None)]).unwrap();
+    let machines: Vec<String> = s.conn_for_test().prepare("SELECT machine FROM task_groups").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(machines, ["local"]);
 }

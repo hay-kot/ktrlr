@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use ktrlr_kernel::{Timestamp, random_id};
+use ktrlr_kernel::{LOCAL_MACHINE, Timestamp, random_id};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, params};
 use serde_json::{Map, Value};
 
+use crate::groups::{GroupValue, TaskGroup, check_group, clean_namespace};
 use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError};
 use crate::tags;
 
@@ -14,7 +15,7 @@ const ITEM_PREFIX: &str = "t-";
 const COMMENT_PREFIX: &str = "tc-";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, MACHINE_V2, ARCHIVED_V3];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, MACHINE_V2, ARCHIVED_V3, GROUPS_V4];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE task_items (
@@ -46,6 +47,13 @@ const MACHINE_V2: &str = "ALTER TABLE task_items ADD COLUMN machine TEXT NOT NUL
 
 // 0 means not archived.
 const ARCHIVED_V3: &str = "ALTER TABLE task_items ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;";
+
+// A declared tag namespace and its values in order (a JSON list of {value, label}). The key is lowercase.
+const GROUPS_V4: &str = "
+CREATE TABLE task_groups (
+  machine TEXT NOT NULL DEFAULT 'local', namespace TEXT NOT NULL, entries TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, PRIMARY KEY (machine, namespace));
+";
 
 const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props, machine, archived_at";
 
@@ -132,6 +140,39 @@ impl TaskStore {
         changes.extend(collect_changes(&tx, None, &before)?);
         tx.commit()?;
         Ok((root, refs, changes))
+    }
+
+    /// The namespaces this machine declares, by name.
+    pub fn task_groups(&self) -> Result<Vec<TaskGroup>, TaskError> {
+        let mut stmt = self.conn.prepare("SELECT namespace, entries FROM task_groups WHERE machine = ? ORDER BY namespace")?;
+        let rows = stmt.query_map([LOCAL_MACHINE], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (namespace, entries) = row?;
+            let values: Vec<GroupValue> = serde_json::from_str(&entries).map_err(|e| TaskError::Invalid(format!("task_groups holds bad JSON for {namespace:?}: {e}")))?;
+            Ok(TaskGroup { namespace, values })
+        })
+        .collect()
+    }
+
+    /// Replaces the whole record of `namespace`, creating it when it is new. Answers the record as kept.
+    pub fn set_task_group(&mut self, namespace: &str, values: &[GroupValue]) -> Result<TaskGroup, TaskError> {
+        let group = check_group(namespace, values)?;
+        let entries = serde_json::to_string(&group.values).expect("group values serialize");
+        self.conn.execute(
+            "INSERT INTO task_groups (machine, namespace, entries, updated_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (machine, namespace) DO UPDATE SET entries = excluded.entries, updated_at = excluded.updated_at",
+            params![LOCAL_MACHINE, group.namespace, entries, (self.clock)().0],
+        )?;
+        Ok(group)
+    }
+
+    pub fn delete_task_group(&mut self, namespace: &str) -> Result<(), TaskError> {
+        let namespace = clean_namespace(namespace)?;
+        let removed = self.conn.execute("DELETE FROM task_groups WHERE machine = ? AND namespace = ?", params![LOCAL_MACHINE, namespace])?;
+        if removed == 0 {
+            return Err(TaskError::NotFound(format!("no namespace {namespace:?} is declared")));
+        }
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Result<Item, TaskError> {

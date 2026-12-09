@@ -20,7 +20,7 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
-use crate::daemon::{self, LOCAL_MACHINE, machine_of};
+use crate::daemon::{self, LOCAL_MACHINE, TaskGroups, machine_of};
 use crate::new_session::machine_label;
 use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
@@ -85,6 +85,11 @@ pub enum TasksEvent {
 
 impl EventEmitter<TasksEvent> for TasksView {}
 
+/// The Display popover's width, its label column, and how wide its Group by list may grow.
+const DISPLAY_WIDTH: f32 = 320.0;
+const DISPLAY_LABELS: f32 = 128.0;
+const DISPLAY_LIST_MAX: f32 = 280.0;
+
 pub struct TasksView {
     /// The page tab it belongs to, for its view switcher. None: a tasks pane in a session.
     page: Option<String>,
@@ -102,6 +107,8 @@ pub struct TasksView {
     query: Entity<QueryField>,
     /// The daemon's sessions as of this render, for the session chips.
     sessions: BTreeMap<String, Value>,
+    /// The tag namespaces a machine declared, as of this render: the order and labels of a tag group's sections.
+    declared: TaskGroups,
     collapsed: HashSet<String>,
     selected: Option<String>,
     /// The row the arrow keys are on; the detail follows `selected`, not this, until Enter.
@@ -264,10 +271,10 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
     Some(MachineSelect { items: entries, selected, locked: None })
 }
 
-/// The Group by select's rows: the fixed groups, then one per tag namespace the tasks use with how many
-/// values it has. `current` is listed even when no task has its namespace, so a saved view keeps its choice.
-fn group_items(items: &BTreeMap<String, Value>, current: &Group) -> Vec<SelectItem> {
-    let mut found = group::namespaces(items.values().flat_map(|item| item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)));
+/// The Group by select's rows: the fixed groups, then one per tag namespace the tasks use or a machine declared, with how many
+/// values it has. `current` is listed even when nothing has its namespace, so a saved view keeps its choice.
+fn group_items(items: &BTreeMap<String, Value>, current: &Group, declared: &TaskGroups) -> Vec<SelectItem> {
+    let mut found = group::namespaces(items.values().flat_map(|item| item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)), declared);
     if let Group::Tag(namespace) = current
         && !found.iter().any(|(n, _)| n == namespace)
     {
@@ -432,7 +439,9 @@ impl TasksView {
         let group_select = cx.new(|cx| {
             let mut select = Select::new("tasks-group", window, cx);
             select.set_compact(true);
-            select.set_items(group_items(&BTreeMap::new(), &Group::None), cx);
+            // A namespace row carries its value count as a hint, which the control's width would cut.
+            select.fit_list(z(DISPLAY_LIST_MAX));
+            select.set_items(group_items(&BTreeMap::new(), &Group::None, &TaskGroups::new()), cx);
             select.set_selected(Some(group_item(&Group::None)), cx);
             select
         });
@@ -452,6 +461,7 @@ impl TasksView {
         let watch = daemon::watch_view(cx, |this, cx| this.changed(cx));
         TasksView {
             sessions: BTreeMap::new(),
+            declared: TaskGroups::new(),
             page: None,
             mode: Mode::List,
             segment: Segment::Open,
@@ -774,7 +784,7 @@ impl TasksView {
     /// The list lines as the keys see them: the same query, segment, grouping and folds the list draws.
     fn visible_lines(&self, cx: &App) -> Vec<tree::Line> {
         let items = daemon::with_tasks(|t| t.items.clone());
-        tree::lines(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed, &self.display, &self.sessions)
+        tree::lines(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed, &self.display, &self.sessions, &self.declared)
     }
 
     /// An arrow, Home, End, Page or Enter key on the list: moves the cursor, folds, or opens the
@@ -892,6 +902,19 @@ impl TasksView {
         Ok(())
     }
 
+    /// `tasks.display`: opens the Display popover, with its Group by list when `list`, or closes it.
+    pub fn open_display(&mut self, open: bool, list: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.display_open = open;
+        let select = self.group_select.clone();
+        match (open && list, select.read(cx).is_open()) {
+            // The list hangs from its control, which only has bounds once the popover drew a frame.
+            (true, false) => window.on_next_frame(move |window, cx| select.update(cx, |select, cx| select.open("", window, cx))),
+            (false, true) => select.update(cx, |select, cx| select.close(window, cx)),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// F: opens the filter below its button, or closes it.
     fn toggle_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.toggle_filter(point(px(0.0), px(0.0)), window, cx));
@@ -899,7 +922,7 @@ impl TasksView {
 
     /// Puts the Group by select's rows on the tag namespaces the tasks have, touching it only when they differ.
     fn sync_group_rows(&mut self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) {
-        let wanted = group_items(items, &self.display.group);
+        let wanted = group_items(items, &self.display.group, &self.declared);
         if wanted != self.group_rows {
             self.group_select.update(cx, |select, cx| select.set_items(wanted.clone(), cx));
             self.group_rows = wanted;
@@ -1053,8 +1076,18 @@ impl TasksView {
         }
         let button = self.anchors.bounds("display");
         let at = self.anchors.below("display", point(px(0.0), px(0.0)));
+        // Two columns: the labels never wrap or run under a control, and the controls start on one line.
         let row = |label: &'static str, control: AnyElement| {
-            div().flex().items_center().justify_between().gap(z(12.0)).h(z(36.0)).px(z(8.0)).text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(label).child(control)
+            div()
+                .flex()
+                .items_center()
+                .gap(z(12.0))
+                .h(z(36.0))
+                .px(z(8.0))
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("foreground"))
+                .child(div().flex_none().w(z(DISPLAY_LABELS)).whitespace_nowrap().child(label))
+                .child(div().flex_1().min_w_0().flex().items_center().child(control))
         };
         let weak = cx.entity().downgrade();
         let show_empty = Switch::new("tasks-show-empty", self.display.show_empty).label("Show empty groups").on_change(move |on, _, cx| {
@@ -1065,7 +1098,7 @@ impl TasksView {
             .ok();
         });
         let body = ui::select::popover_chrome("tasks-display-popover")
-            .w(z(280.0))
+            .w(z(DISPLAY_WIDTH))
             .p(z(6.0))
             // A pick in the Group by list is a click outside this box too, and the button toggles the popover itself.
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1075,7 +1108,7 @@ impl TasksView {
                 this.display_open = false;
                 cx.notify();
             }))
-            .child(row("Group by", div().w(z(130.0)).child(self.group_select.clone()).into_any_element()))
+            .child(row("Group by", div().w_full().child(self.group_select.clone()).into_any_element()))
             .child(row("Show empty groups", show_empty.into_any_element()))
             .child(row("Sub-group", div().text_color(c("dim")).child("None").into_any_element()).opacity(tokens::fade::DISABLED).id("tasks-subgroup").tooltip(tip("Sub-groups are not available yet")));
         Some(deferred(ui::popover::place(at).child(body)).with_priority(ui::select::POPOVER_PRIORITY - 1).into_any_element())
@@ -1195,6 +1228,7 @@ impl Render for TasksView {
         let query = query::parse(&self.query_text(cx));
         let (loaded, items) = daemon::with_tasks(|t| (t.loaded, t.items.clone()));
         self.sessions = daemon::with_sessions(|s| s.items.clone());
+        self.declared = daemon::task_groups();
         let selected = self.selected.as_ref().and_then(|id| items.get(id).cloned());
         if self.selected.is_some() && selected.is_none() && loaded {
             self.selected = None;
@@ -1303,8 +1337,8 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>, row: &str) -> 
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        NewTask, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, session_shown,
-        without_newline_before,
+        NewTask, TaskGroups, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task,
+        session_shown, without_newline_before,
     };
     use crate::ui::Tone;
     use gpui::Keystroke;
@@ -1476,7 +1510,10 @@ mod tests {
         use crate::tasks_view::group::Group;
         let items = tasks(vec![json!({"id": "t-1", "tags": ["stage/a", "stage/b", "area/ui"]}), json!({"id": "t-2", "tags": ["Stage/A", "ui"]})]);
         let rows = |current: &Group| {
-            group_items(&items, current).into_iter().map(|i| (i.value.to_string(), i.label.to_string(), i.hint.map(|h| h.to_string()), i.group.map(|g| g.to_string()))).collect::<Vec<_>>()
+            group_items(&items, current, &TaskGroups::new())
+                .into_iter()
+                .map(|i| (i.value.to_string(), i.label.to_string(), i.hint.map(|h| h.to_string()), i.group.map(|g| g.to_string())))
+                .collect::<Vec<_>>()
         };
         let listed = rows(&Group::None);
         assert_eq!(listed[..6].iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["none", "status", "epic", "repo", "machine", "session"]);
@@ -1485,6 +1522,16 @@ mod tests {
         assert_eq!(listed[6..], [namespace("tag:area", "area", "1 value"), namespace("tag:stage", "stage", "2 values")], "by name; values compare without case");
         let saved = rows(&Group::Tag("lane".into()));
         assert_eq!(saved[6..].iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["tag:area", "tag:lane", "tag:stage"], "a saved view's namespace stays listed before any task has it");
+    }
+
+    #[test]
+    fn the_group_select_lists_a_declared_namespace_no_task_carries() {
+        use crate::daemon::DeclaredValue;
+        use crate::tasks_view::group::Group;
+        let declared: TaskGroups = [("lane".to_owned(), vec![DeclaredValue { value: "a".into(), label: None }, DeclaredValue { value: "b".into(), label: None }])].into();
+        let rows = group_items(&BTreeMap::new(), &Group::None, &declared);
+        let lane = rows.iter().find(|i| i.value == "tag:lane").expect("lane is listed");
+        assert_eq!(lane.hint.as_ref().map(|h| h.to_string()), Some("2 values".to_owned()));
     }
 
     #[test]

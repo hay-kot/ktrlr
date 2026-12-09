@@ -51745,6 +51745,341 @@
     },
     {
       "effect": "write",
+      "guidance": "Delete the record of a namespace on one machine. Tasks keep their tags; a list grouped by that namespace goes back to name order. A namespace nobody declared on that machine is not_found. machine picks the machine (default local).",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose record to delete. Default: local.",
+            "type": "string"
+          },
+          "namespace": {
+            "description": "The namespace to stop declaring.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "title": "TaskGroupDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task_group.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "namespace": {
+            "description": "The namespace as the store keys it, in lowercase.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "namespace"
+        ],
+        "title": "TaskGroupDeleteOut",
+        "type": "object"
+      },
+      "summary": "Stop declaring a tag namespace",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "read",
+      "guidance": "One entry for each namespace that any machine declares, with the values in the order a list shows them and the machines that declare it. When one machine declares a namespace, its order is the order. When several do, the local machine's order wins and the values only the others declare follow, machine by machine in name order. machines says how each machine answered; a machine that is offline or cannot answer adds no records and shows its error. machine narrows the list to one machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's records: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "TaskGroupListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task_group.list",
+      "output_schema": {
+        "$defs": {
+          "GroupValue": {
+            "description": "One value of a declared namespace.",
+            "properties": {
+              "label": {
+                "description": "What a list shows for it. Absent: the value as a task spells it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "The part of the tag after the namespace and the slash, in lowercase: `doing` for `stage/doing`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "TaskGroupEntry": {
+            "description": "One namespace with the order a view shows, merged over the machines that declare it.",
+            "properties": {
+              "machines": {
+                "description": "The machines that declare the namespace: local first, then the others by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "values": {
+                "description": "The values in the order to show them.",
+                "items": {
+                  "$ref": "#/$defs/GroupValue"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "namespace",
+              "values",
+              "machines"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "groups": {
+            "description": "One entry for each namespace, by name.",
+            "items": {
+              "$ref": "#/$defs/TaskGroupEntry"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no records.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "TaskGroupListOut",
+        "type": "object"
+      },
+      "summary": "List the declared tag namespaces with their value order",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
+      "guidance": "Replace the whole record of a namespace on one machine: the values to show, in order, each with an optional label. The Tasks list grouped by tag:<namespace> and the board show its sections in that order, with the label, and keep an empty value as a faded section. Values a task carries but the record leaves out come after the declared ones, by name. Values and the namespace are stored in lowercase; a value spelled with capitals and given without a label keeps its spelling as the label. machine picks the machine whose record to set (default local); the hub forwards the call there.",
+      "input_schema": {
+        "$defs": {
+          "GroupValue": {
+            "description": "One value of a declared namespace.",
+            "properties": {
+              "label": {
+                "description": "What a list shows for it. Absent: the value as a task spells it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "The part of the tag after the namespace and the slash, in lowercase: `doing` for `stage/doing`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose record to set. Default: local.",
+            "type": "string"
+          },
+          "namespace": {
+            "description": "The namespace: the part of a tag before its first slash, so `stage` for `stage/doing`. Compared without case; no slash or comma.",
+            "type": "string"
+          },
+          "values": {
+            "description": "The values in the order to show them. On the command line `value` or `value:Label`, so `todo:\"To do\"`.\nA value is the part of a tag after the slash (no slash or comma) and compares without case; `namespace/value` is at most 40 characters.",
+            "items": {
+              "$ref": "#/$defs/GroupValue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "namespace",
+          "values"
+        ],
+        "title": "TaskGroupSetIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task_group.set",
+      "output_schema": {
+        "$defs": {
+          "GroupValue": {
+            "description": "One value of a declared namespace.",
+            "properties": {
+              "label": {
+                "description": "What a list shows for it. Absent: the value as a task spells it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "The part of the tag after the namespace and the slash, in lowercase: `doing` for `stage/doing`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A namespace record as one machine keeps it.",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the record: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/$defs/GroupValue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "namespace",
+          "values"
+        ],
+        "title": "TaskGroupOut",
+        "type": "object"
+      },
+      "summary": "Declare the values of a tag namespace, in order",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
       "guidance": "A pass-through with nothing added: the daemon of the machine runs `hc <args>` in its own core session and answers its exit code, stdout and stderr. With a session or terminal, that terminal's address goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put; other commands run as given. A path in the arguments (`put`) is a path on the machine hc runs on. Nothing is piped to hc's stdin.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
