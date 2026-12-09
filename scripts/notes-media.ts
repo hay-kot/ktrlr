@@ -68,7 +68,7 @@ async function clip(scene: string, v: string) {
     // Composite after capture so image conversion cannot disturb the frame cadence.
     for (let i = 0; i < pointers.length; i++) {
       const p = pointers[i];
-      if (!["arrow", "pointer", "grab"].includes(p.cursor) || !Number.isInteger(p.x) || !Number.isInteger(p.y)) throw new Error("invalid pointer telemetry");
+      if (!["arrow", "pointer", "grab"].includes(p.cursor) || !Number.isInteger(p.x) || !Number.isInteger(p.y)) throw new Error("invalid pointer position");
       const frame = join(frames, `${String(i).padStart(3, "0")}.png`);
       const hotspot = p.cursor === "arrow" ? [2, 2] : p.cursor === "pointer" ? [12, 2] : [13, 16];
       const x = Math.max(0, p.x - hotspot[0]), y = Math.max(0, p.y - hotspot[1]);

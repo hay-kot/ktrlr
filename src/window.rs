@@ -1413,7 +1413,6 @@ impl AppWindow {
                 let Ok(core) = this.update(cx, |this, _| this.core.clone()) else { break };
                 core.closed().await;
                 tracing::warn!("lost the core; reconnecting");
-                crate::telemetry::count("core_lost");
                 let mut failures = 0u32;
                 let notice = crate::wsl::active().map(|_| mods::new_overlay_id());
                 let fresh = loop {
@@ -1460,29 +1459,7 @@ impl AppWindow {
         } else {
             w.update_success = crate::update_notes::changed();
         }
-        crate::telemetry::window_open();
         w
-    }
-
-    /// What telemetry.rs counts: how much is open, never what's in it.
-    fn observe(&self) {
-        if !crate::telemetry::collecting() {
-            return;
-        }
-        let m = &self.model;
-        let agents: Vec<&model::Agent> = m.agents.iter().filter(|(a, _)| self.live.contains_key(*a) && m.status(a).is_some()).map(|(_, a)| a).collect();
-        crate::telemetry::observe(crate::telemetry::Observation {
-            foreground: self.window_active,
-            agents_working: agents.iter().filter(|a| a.word.as_deref() == Some("working")).count(),
-            agents: agents.iter().map(|a| a.app.clone()).collect(),
-            spaces: m.spaces.len(),
-            tabs: m.spaces.iter().map(|p| p.tabs.len()).sum(),
-            terminals: m.spaces.iter().flat_map(|p| &p.tabs).map(|c| model::addresses(&c.root).len()).sum(),
-            layout: self.layout_name.clone(),
-            mods: self.visible().1.into_iter().map(|(_, i)| i.name).collect(),
-            theme: settings::get().theme.clone(),
-            welcome: mods::shared("frame.welcomed").and_then(|v| v.as_str().map(str::to_owned)),
-        });
     }
 
     /// Asked for: Settings > Updates at its release notes, which list every release. After an
@@ -1685,7 +1662,6 @@ impl AppWindow {
         let settings_changed = s_stamp.is_none() || s_stamp != self.watched.settings;
         if settings_changed {
             let loaded = settings::load_person();
-            crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
             match loaded {
                 Ok(p) => {
                     self.option_projection_dirty = true;
@@ -6505,9 +6481,6 @@ impl AppWindow {
         if let Some(arg) = crate::commands::missing(command, &args) {
             return json!({ "error": format!("{name} needs {arg}") });
         }
-        if person {
-            crate::telemetry::command(command.name);
-        }
         if name == "space.new" {
             let machine = new_space_machine(&args, person, self.scoped_machine(), &self.model);
             if !args.is_object() { args = json!({}); }
@@ -9790,9 +9763,6 @@ impl AppWindow {
         // With file events the disk is only checked now and then, in case one
         // was missed.
         self.polls += 1;
-        if self.polls.is_multiple_of(25) {
-            self.observe();
-        }
         if self.file_events.is_none() || self.polls.is_multiple_of(25) {
             self.reload_config(window, cx);
             self.check_layout_file(window, cx);

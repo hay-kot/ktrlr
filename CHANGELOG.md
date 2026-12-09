@@ -9,6 +9,12 @@
 - A codex session or chat that the daemon starts now runs `codex --no-daemon`, as the new-tab menu does. Before, it joined your shared Codex daemon, and its commands ran as the terminal that first started that daemon, without the session's own `ktrl` access.
 - Starting a stopped session brings its agent back in the Conversation View, resuming the same conversation, instead of switching it to a terminal. The view keeps showing the conversation while the session is stopped.
 
+### Settings
+
+#### Improvements
+
+- Ktrlr no longer collects a usage report, and Settings has no Privacy page. It never had a server to send a report to. Mods lose `telemetry()`, and a `"telemetry"` key left in settings.json is ignored.
+
 ## [0.1.189] - 2026-12-09
 
 ### Drive

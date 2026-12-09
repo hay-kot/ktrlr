@@ -175,7 +175,6 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
         ("updates".into(), update),
         ("soundProblem".into(), Value::Null),
-        ("telemetry".into(), json!({"enabled":true,"setting":true,"sends":true,"off_because":null,"endpoint":"https://invalid.example", "draft":{},"queued":[],"last_sent":null})),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
         ("placement".into(), Value::Null),
         ("home".into(), json!("/fixture")), ("appHome".into(), json!("/fixture/app")), ("modDir".into(), json!("/fixture/app/mods/fixture")), ("paletteEntries".into(), json!([])), ("inkOn".into(), json!("#ffffff")), ("tint".into(), json!("#e5a33a14")), ("shell".into(), crate::ui::shell::spec()), ("spawnNext".into(), Value::Null),
@@ -2044,7 +2043,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for section in ["look", "alerts", "privacy", "updates"] {
+    for section in ["look", "alerts", "updates"] {
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();

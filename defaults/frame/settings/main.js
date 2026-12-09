@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
 import { SideWidth, versionHeader, releaseItems } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -67,7 +67,6 @@ const SECTIONS = [
   { id: "features", title: "Features", icon: "layers", group: "core" },
   { id: "drive", title: "Drive", icon: "drive", group: "core" },
   { id: "updates", title: "Updates", icon: "refresh", group: "system" },
-  { id: "privacy", title: "Privacy", icon: "shield", group: "system" },
   { id: "plugins", title: "All plugins", icon: "puzzle", group: "plugins" },
 ];
 
@@ -223,7 +222,6 @@ export default class Settings extends View {
     this.configMachine = "local";
     this.loaded = false;
     this.raw = null;
-    this.showData = false;
     // Wide enough for a plugin's title with its id after it.
     this.nav = new SideWidth({ key: "settings.nav", width: 214, min: 140, maxShare: 0.4 });
     this.navQuery = ""; // the nav's filter text
@@ -2479,7 +2477,6 @@ export default class Settings extends View {
       : this.section === "keyboard" ? this.keyboard(t)
       : this.section === "machines" ? this.machines(t)
       : this.section === "alerts" ? this.alerts(t, cx)
-      : this.section === "privacy" ? this.privacy(t)
       : this.section === "config" ? this.configSection(t, cx)
       : this.updates(t),
       ...(this.section === "updates" ? [this.releaseNotesBlock(t, cx)] : []),
@@ -3152,32 +3149,7 @@ export default class Settings extends View {
     return block;
   }
 
-  // Privacy --------------------------------------------------------------
-
-  // A report as it goes out, one line per line of JSON.
-  report(t, id, title, about, report) {
-    const lines = JSON.stringify(report, null, 2).split("\n");
-    return v_flex()
-      .w_full()
-      .px(16)
-      .py(12)
-      .gap(4)
-      .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about)))
-      .child(
-        v_flex()
-          .id(id)
-          .mt(4)
-          .w_full()
-          .min_w(0)
-          .p(10)
-          .rounded(RADIUS.lg)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.background)
-          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(l || " "))),
-      );
-  }
+  // Features -------------------------------------------------------------
 
   featureToggles(t) {
     // Experimental features will change: the badge says so next to the name.
@@ -3207,41 +3179,6 @@ export default class Settings extends View {
       this.row(t, named(f), f.about, this.toggle(t, `st-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled }))),
     );
     return this.group(t, "Features", rows, "Turn on what you use. What a feature adds shows or goes at once; agents can use every feature either way.");
-  }
-
-  privacy(t) {
-    const s = telemetry();
-    const on = s ? s.setting : this.person.telemetry !== false;
-    const at = (secs) => new Date(secs * 1000).toLocaleString();
-    const why = s?.off_because ? `Off for now: ${s.off_because} is set where Ktrlr started.` : null;
-    const rows = [
-      this.row(
-          t,
-          "Share anonymous usage data",
-          why ?? "Once a day: which agents and features you use, how many sessions and tabs, your system and Ktrlr's version. Never what's in your terminals, never names of files, folders or projects.",
-          this.toggle(t, "st-telemetry", on, (_e, cx) =>
-            this.change((p) => {
-              if (on) p.telemetry = false;
-              else delete p.telemetry;
-            }, cx),
-          ),
-      ),
-      this.row(
-          t,
-          "What we send",
-          s && !s.sends ? "This build never sends: it's built from source. You can still see what a release would send." : "Exactly what leaves your computer, word for word.",
-          this.button(t, "st-telemetry-show", this.showData ? "Hide" : "Show", (_e, cx) => {
-            this.showData = !this.showData;
-            cx.notify();
-          }),
-      ),
-    ];
-    if (!this.showData) return this.group(t, "Usage data", rows);
-    if (!s?.enabled) return this.group(t, "Usage data", rows, "Nothing is collected or sent while it's off.");
-    rows.push(...s.queued.map((r, i) => this.report(t, `st-tq-${i}`, `Waiting to send: ${r.day}`, "Sent as is, soon.", r)));
-    if (s.draft) rows.push(this.report(t, "st-td", "Today so far", "A draft: it changes until the day ends (UTC), then goes out once.", s.draft));
-    if (s.last_sent) rows.push(this.report(t, "st-tl", `Last sent: ${s.last_sent.report.day}`, `Sent ${at(s.last_sent.at)}.`, s.last_sent.report));
-    return this.group(t, "Usage data", rows);
   }
 
   // ----------------------------------------------------------------------

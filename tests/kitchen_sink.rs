@@ -292,19 +292,6 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "checking": false
             }),
         ),
-        (
-            "telemetry",
-            json!({
-                "enabled": false,
-                "setting": false,
-                "sends": false,
-                "off_because": "test",
-                "endpoint": "https://invalid.example",
-                "draft": {},
-                "queued": [],
-                "last_sent": null
-            }),
-        ),
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),

@@ -30,7 +30,7 @@ The default app home is `~/.config/ktrlr`, including on macOS and Windows (under
 `XDG_CONFIG_HOME` changes the config root. `KTRLR_APP_HOME` selects an app home directly and takes precedence.
 
 This folder holds your settings, keys, layouts, mods, generated agent guide and API types.
-It also holds mod data, shared state, window positions, this screen's focus and zoom, update notes and cached media, images pasted into the conversation view (`attachments`), the Ktrlr Cloud token, and telemetry while enabled.
+It also holds mod data, shared state, window positions, this screen's focus and zoom, update notes and cached media, images pasted into the conversation view (`attachments`), and the Ktrlr Cloud token.
 Mods may store sensitive data here. Ktrlr does not encrypt this folder.
 The [installed guide's file map](../defaults/AGENTS.md#the-files) explains the files.
 
@@ -82,26 +82,8 @@ Nothing uploads by itself.
 While a server is set, the daemon pulls the comment threads of documents it pushed every 5 minutes (`cloud.pull_minutes`; 0 pulls only when asked).
 The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-deploy.md) covers running your own.
 
-## Telemetry
+## Usage data
 
-ktrlr has no telemetry server yet, so no build sends anything. The app still collects a daily report you can inspect, and sends it only when `KTRLR_TELEMETRY_URL` names a server.
-Reports include app and core versions, OS and architecture, bucketed usage time and counts, known agent names, built-in layout names, mod counts, app command names, and fixed event counters.
-Custom layout names become `custom`; custom mod names are not sent.
-Terminal text, prompts, file contents, folder paths and free-text names are not included.
-
-Turn it off in **Settings → Privacy**. That page also lets you inspect the report.
-Or set this field in your existing `settings.json`:
-
-```json
-{
-  "telemetry": false
-}
-```
-
-Turning it off deletes the local install ID and unsent reports. It cannot recall reports already sent.
-For one run, set `DO_NOT_TRACK=1` or `KTRLR_TELEMETRY=0`. CI environments disable collection too.
-Ordinary source builds collect locally while enabled but do not send, unless pointed at a test endpoint with `KTRLR_TELEMETRY_URL`.
-
-Telemetry being off does not stop update checks or mod network requests.
+ktrlr collects no usage data and has no analytics or telemetry. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev. The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
 
 [Back to Ktrlr](../README.md)

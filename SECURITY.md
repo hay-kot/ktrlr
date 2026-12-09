@@ -6,4 +6,4 @@ Include the Ktrlr version, OS, what you found, steps to reproduce it, and the im
 
 Only the latest release is supported.
 
-For how Ktrlr handles trusted mods, updates and telemetry, see [security and privacy](docs/security.md).
+For how Ktrlr handles trusted mods, updates and network use, see [security and privacy](docs/security.md).

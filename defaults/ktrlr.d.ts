@@ -826,22 +826,6 @@ export function releaseNotes(): Promise<{ version: string; date: string; items: 
 /** Record only spotlight versions actually shown expanded, never collapsed headlines. */
 export function presentUpdateNotes(versions: string[]): null;
 
-/** Anonymous usage data (one report per day, never terminal content). `enabled`: collecting now;
- *  `setting`: settings.json's `telemetry`; `off_because`: an env var that turns it off for this run
- *  (DO_NOT_TRACK, KTRLR_TELEMETRY, CI); `sends`: false for a build from source (it never sends).
- *  `draft`: today's report so far; `queued`: finished days waiting to go, exactly as they'll be
- *  sent; `last_sent`: the last one the server took (`at`: unix seconds). Null until it starts. */
-export function telemetry(): {
-  enabled: boolean;
-  setting: boolean;
-  off_because: string | null;
-  sends: boolean;
-  endpoint: string;
-  draft: Record<string, unknown> | null;
-  queued: Record<string, unknown>[];
-  last_sent: { at: number; report: Record<string, unknown> } | null;
-} | null;
-
 /** What the app runs with: the shown layout's look (theme name, fonts, sizes, terminal
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped

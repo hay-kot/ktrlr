@@ -17,7 +17,7 @@ These are true today and safe to say anywhere.
 - Agent workspaces and chats: a folder that pre-configures an agent with MCP servers and skills. Workspaces can run on a cron schedule.
 - The window is files. Layouts arrange it and mods (JavaScript on QuickJS) draw its panels. Save a file and the window reloads. A broken edit keeps the last good version.
 - `ktrlr --skill` prints a guide so an agent can change the window for you.
-- No telemetry server. No build sends usage data.
+- No telemetry. ktrlr collects no usage data and sends none.
 
 Limits to state plainly, not hide:
 
@@ -110,7 +110,7 @@ Against herdr-app (checked on herdr.dev 2026-12-05; check again at each upstream
 - The `ktrl` daemon: tasks, runs, workspaces, schedules and pins, with CLI and MCP from one op catalog.
 - Pages (Code, Chats, Tasks, Runs) and saved views.
 - Agent workspaces and chats.
-- No telemetry sent. herdr-app releases send a daily usage report by default. State our fact; do not attack theirs.
+- No telemetry. herdr-app releases send a daily usage report by default. State our fact; do not attack theirs.
 
 Shared with herdr-app, so not differentiators: the agents list and its four states, SSH machines, terminals that outlive the window, layouts and mods, the agent guide. Say "ktrlr has", never "only ktrlr has".
 
@@ -134,7 +134,7 @@ Do not claim:
 - `api/ktrl-ops.json`: the checked-in op catalog.
 - `defaults/AGENTS.md`: the 2,300-line guide the app writes for agents on every start.
 - The changelog: 38 releases between 2026-12-04 and 2026-12-05. That shows pace, but it also shows youth. Use with care.
-- Telemetry stance: no server, the report is inspectable in Settings, and `docs/security.md` lists what a report would hold.
+- Telemetry stance: there is none. ktrlr collects no usage data, and `docs/security.md` says so.
 
 ## Words
 

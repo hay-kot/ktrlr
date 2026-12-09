@@ -34,12 +34,12 @@ These names belong to herdr-core, herdr infrastructure or upstream history, so t
 
 - `herdr-core`, `hc`, `Herdr Core.app`, `dev.herdr.core`, every `HC_*` variable and the OSC protocols (7501, 7577 and others).
 - `HERDR_RELEASES_URL`: core's installer reads it.
-- Every `herdr.dev` URL (`releases.`, `telemetry.`, `media.`) and every `github.com/herdrdev/*` link.
+- `releases.herdr.dev`, for the herdr-core download only, and every `github.com/herdrdev/*` link.
 - `HERDR:` markers in `vendor/` and in `crates/ktrlr-shell`: they label patches against gpui and gpui-kit, as `vendor/PATCHES.md` describes.
 - `vendor/` as a whole.
 - `scripts/bench_compare.py`: it measures the separate herdr 1.x TUI.
 
-The self-updater (`src/update.rs`) reads ktrlr's GitHub releases (`KTRLR_RELEASES_URL` overrides) and never herdr's app or core feeds: the core follows the app's pin. Telemetry sends only when `KTRLR_TELEMETRY_URL` names a server, and herdr's feedback feature is removed, so no build reports to herdr.dev.
+The self-updater (`src/update.rs`) reads ktrlr's GitHub releases (`KTRLR_RELEASES_URL` overrides) and never herdr's app or core feeds: the core follows the app's pin. herdr's telemetry and feedback features are removed, so no build reports to herdr.dev.
 
 ## herdr-core
 

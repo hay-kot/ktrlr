@@ -197,7 +197,7 @@ test("the nav groups its pages under headings, and a group with no shown page go
     const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
     const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
     expect(groups.map((g) => g.id)).toEqual(["st-g-app", "st-g-machines", "st-g-core", "st-g-system", "st-g-plugins"]);
-    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features"], ["st-s-updates", "st-s-privacy"], ["st-s-plugins"]]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features"], ["st-s-updates"], ["st-s-plugins"]]);
     expect([...renderedItems(control(tree, "st-gh-core")!)]).toContain("Core features");
     expect(texts(control(tree, "st-s-config")!)).toContain("Paths");
     expect(texts(control(tree, "st-s-plugins")!)).toContain("All plugins");
@@ -224,7 +224,7 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   expect(walk(1, 1)).toBe("config");
   expect(walk(1, 1)).toBe("features");
   expect(walk(1, 10)).toBe("plugins");
-  expect(walk(-1, 3)).toBe("drive");
+  expect(walk(-1, 2)).toBe("drive");
   expect(walk(-1, 10)).toBe("setup");
 });
 

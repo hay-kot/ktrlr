@@ -107,7 +107,7 @@ Installed releases check for updates in the background and download a new app be
 Settings → Updates shows what is available. What's New opens after an update; you can open it again from the command palette.
 Builds from source do not update themselves.
 
-No build sends usage telemetry: ktrlr has no telemetry server yet. Settings → Privacy shows what a report would hold.
+ktrlr collects no usage data and sends nothing to herdr. The only herdr server it reaches is the herdr-core download.
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
 ## Community

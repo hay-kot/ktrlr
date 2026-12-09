@@ -729,9 +729,6 @@ pub struct Person {
     /// The panels' font (their sizes follow zoom).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
-    /// Anonymous usage data (telemetry.rs). On unless set to false.
-    #[serde(skip_serializing_if = "is_true")]
-    pub telemetry: bool,
     /// Allow terminal programs (including remote ones) to copy text locally.
     #[serde(skip_serializing_if = "is_true")]
     pub clipboard_write: bool,
@@ -930,7 +927,6 @@ impl Default for Person {
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             ui_font: None,
-            telemetry: true,
             clipboard_write: true,
             copy_on_select: true,
             machine_update_prompt: true,
@@ -1468,18 +1464,6 @@ fn migrate_sound_files(person: &mut Person, text: &str) {
         .map(str::to_owned);
 }
 
-/// The value of settings.json's own `telemetry`, read even when the file has
-/// another problem: an explicit `false` always counts.
-pub fn telemetry_setting(person: &Result<Person, String>) -> bool {
-    match person {
-        Ok(p) => p.telemetry,
-        Err(_) => {
-            let raw = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-            raw.and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool)).unwrap_or(true)
-        }
-    }
-}
-
 pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
 }
@@ -1861,13 +1845,24 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// ktrlr dropped its usage report (t-udef0zre). A settings.json that still says `"telemetry": false` loads, and a write keeps
+    /// the key as it keeps any key it does not own.
+    #[test]
+    fn a_settings_file_from_before_the_usage_report_went_still_loads() {
+        let raw = r#"{"zoom":1.25,"telemetry":false}"#;
+        let person: Person = serde_json::from_str(raw).unwrap();
+        assert_eq!(person.zoom, 1.25);
+        let saved: serde_json::Value = serde_json::from_str(&person_text(&person, raw).unwrap()).unwrap();
+        assert_eq!(saved["telemetry"], false);
+    }
+
     #[test]
     fn zoom_writes_preserve_mod_preferences_and_clear_unset_app_fields() {
-        let raw = r#"{"zoom":1,"font":"custom","telemetry":false,"worktrees":{"directory":"~/Developer/worktrees","future":true},"another_mod":{"enabled":true}}"#;
+        let raw = r#"{"zoom":1,"font":"custom","clipboard_write":false,"worktrees":{"directory":"~/Developer/worktrees","future":true},"another_mod":{"enabled":true}}"#;
         let mut person: Person = serde_json::from_str(raw).unwrap();
         person.zoom = 1.5;
         person.font = None;
-        person.telemetry = true;
+        person.clipboard_write = true;
         let mut latest: serde_json::Value = serde_json::from_str(raw).unwrap();
         latest["layouts"] = serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
         let saved: serde_json::Value = serde_json::from_str(&person_text(&person, &latest.to_string()).unwrap()).unwrap();
@@ -1876,7 +1871,7 @@ mod tests {
         assert_eq!(saved["worktrees"], serde_json::json!({"directory":"~/Developer/worktrees","future":true}));
         assert_eq!(saved["another_mod"], serde_json::json!({"enabled":true}));
         assert!(saved.get("font").is_none());
-        assert!(saved.get("telemetry").is_none());
+        assert!(saved.get("clipboard_write").is_none());
         assert_eq!(serde_json::from_value::<Person>(saved).unwrap().zoom, 1.5);
         for broken in ["{", "null", "[]", r#"{"zoom":"big"}"#] {
             assert!(person_text(&person, broken).is_err());
@@ -2082,7 +2077,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, machine_update_prompt: false, editor: crate::editor::Editor::Zed, editor_line: crate::editor::EditorLine::Colon, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, drive: Drive { reader: Reader { text_size: 15.0, ..Reader::default() } }, ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), clipboard_write: false, copy_on_select: false, machine_update_prompt: false, editor: crate::editor::Editor::Zed, editor_line: crate::editor::EditorLine::Colon, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, drive: Drive { reader: Reader { text_size: 15.0, ..Reader::default() } }, ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

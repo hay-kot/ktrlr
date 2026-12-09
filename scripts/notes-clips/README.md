@@ -25,7 +25,7 @@ modifiers and smooth pointer movement. Coordinates are relative to the
 Output: `/var/tmp/ktrlr-notes-media/<version>/<scene>.webp`.
 Override the base with `KTRLR_NOTES_MEDIA_DIR`. Launch the app with that
 same variable to preview CHANGELOG images pointing at the final URLs:
-`https://media.herdr.dev/<version>/<scene>.webp`. No CHANGELOG rewrite needed.
+`https://<media host>/<version>/<scene>.webp`. No CHANGELOG rewrite needed.
 
 `just notes-check <version>` checks every image in that CHANGELOG entry
 for HTTP 200 and an image content type. An entry without media

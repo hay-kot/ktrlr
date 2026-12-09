@@ -154,7 +154,6 @@ import {
   fonts,
   updates,
   presentUpdateNotes,
-  telemetry,
   settings,
   keys,
   openOverlay,
@@ -508,7 +507,6 @@ export default class KitchenSink extends View {
     void fonts();
     void updates();
     presentUpdateNotes(["0.1.18"]);
-    void telemetry();
     void settings();
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });

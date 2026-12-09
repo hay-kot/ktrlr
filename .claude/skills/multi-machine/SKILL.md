@@ -49,7 +49,7 @@ The app is a view over its local daemon. The daemon owns the data and reaches th
 
 - The app never opens a store, scans folders, runs git or reads domain config. It does not link the store crates. If a view needs something, add an op.
 - Mods follow the same rule. `exec("git", …, { on })` reaches the right machine but is not an op: it polls and cannot be merged (hc-b988hobu). Do not add new ones.
-- App state is the app's own: layouts, keys, settings, features, mods, window placement, update, telemetry, the local core binary. That may use the disk in `src/`, and `tests/multi_machine.rs` lists each file with its class.
+- App state is the app's own: layouts, keys, settings, features, mods, window placement, update, the local core binary. That may use the disk in `src/`, and `tests/multi_machine.rs` lists each file with its class.
 - Caller identity is a token the owning daemon issues (`KTRLR_SESSION`), never a cwd, a path or a PID. It must name its machine (hc-vitci58d).
 
 ### 7. Home-only things are named as such

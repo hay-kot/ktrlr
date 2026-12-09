@@ -76,7 +76,6 @@ mod inbox_view;
 mod flow_view;
 mod tasks_view;
 mod ui;
-mod telemetry;
 mod features;
 mod terminal;
 mod tab_label;
@@ -248,7 +247,6 @@ fn main() {
     // Mods' first exec should not wait for the person's shell to start.
     core_bin::start_login_env();
 
-    telemetry::clock();
     // A first start sizes the app to the screen and the system's text size.
     let fresh = !settings::path().exists();
     // The core people installed; without one, the setup screen installs it.
@@ -277,7 +275,6 @@ fn main() {
         update::after_update(core.clone());
     }
     update::start();
-    telemetry::start(settings::telemetry_setting(&person));
     bench::start();
     for problem in mods::write_workspace() {
         eprintln!("ktrlr: cannot set up {}: {problem}", mods::app_dir().display());
@@ -316,7 +313,6 @@ fn main() {
                     }
                 }
                 mods::finish_shared();
-                telemetry::quit();
                 let _ = update::apply();
                 async {}
             })
