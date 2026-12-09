@@ -10,6 +10,7 @@
 //! machine's core. Each CLI has an adapter: claude (`claude.rs`), codex (`codex.rs`, coding sessions only: a chat's
 //! workspace command is a template codex has no resume form for) and pi (`pi.rs`).
 
+pub(crate) mod adapter;
 pub(crate) mod attachments;
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -35,6 +36,7 @@ use serde_json::{Map, Value, json};
 use sessions::view::{AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
 use sessions::{Kind, Session, State as SessionState};
 
+use self::adapter::{AgentAdapter, Fold};
 use self::attachments::Attachments;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec, update_record};
 use crate::{Inner, Router, State, lock};
@@ -112,11 +114,7 @@ pub(crate) enum Agent {
 
 impl Agent {
     fn as_str(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Codex => "codex",
-            Agent::Pi => "pi",
-        }
+        self.adapter().name()
     }
 
     /// The adapter for a session's agent command, if it has one.
@@ -124,55 +122,19 @@ impl Agent {
         Self::named(&program(command))
     }
 
-    /// The permission modes `conversation.mode` offers. pi has no permission system.
-    fn modes(self) -> &'static [&'static str] {
+    /// The one place that picks an agent's behaviour by variant.
+    pub(crate) fn adapter(self) -> &'static dyn AgentAdapter {
         match self {
-            Agent::Claude => claude::MODES,
-            Agent::Codex => codex::MODES,
-            Agent::Pi => &[],
-        }
-    }
-
-    /// `line` (the agent's command, or a chat's agent line) set to start in `mode`.
-    fn with_mode(self, line: &str, mode: Option<&str>, structured: bool) -> String {
-        match self {
-            Agent::Claude => claude::with_mode(line, mode, structured),
-            Agent::Codex => codex::with_mode(line, mode),
-            Agent::Pi => line.to_owned(),
-        }
-    }
-
-    /// `line` set to start with the session's mode, model and effort.
-    fn with_settings(self, line: &str, settings: &Settings, structured: bool) -> String {
-        let chosen = match self {
-            Agent::Claude => claude::with_choice(line, settings.model, settings.effort),
-            Agent::Codex => codex::with_choice(line, settings.model, settings.effort),
-            Agent::Pi => pi::with_choice(line, settings.model, settings.effort),
-        };
-        self.with_mode(&chosen, settings.mode, structured)
-    }
-
-    /// The model and effort a command line's flags name.
-    fn command_choice(self, command: &str) -> (Option<String>, Option<String>) {
-        match self {
-            Agent::Claude => claude::command_choice(command),
-            Agent::Codex => codex::command_choice(command),
-            Agent::Pi => pi::command_choice(command),
-        }
-    }
-
-    fn command_mode(self, command: &str) -> Option<String> {
-        match self {
-            Agent::Claude => claude::command_mode(command),
-            Agent::Codex => codex::command_mode(command),
-            Agent::Pi => None,
+            Agent::Claude => &claude::Adapter,
+            Agent::Codex => &codex::Adapter,
+            Agent::Pi => &pi::Adapter,
         }
     }
 }
 
 /// What a session asks of its agent at launch, from its props.
 #[derive(Default)]
-struct Settings<'a> {
+pub(crate) struct Settings<'a> {
     mode: Option<&'a str>,
     model: Option<&'a str>,
     effort: Option<&'a str>,
@@ -366,32 +328,15 @@ impl Agent {
             _ => None,
         }
     }
-
-    /// Flags and options that take a value in the next word, so that word is never read as a flag.
-    fn valued_options(self) -> &'static [&'static str] {
-        match self {
-            Agent::Claude => &[
-                "--model", "--effort", "--permission-mode", "--append-system-prompt", "--system-prompt", "--add-dir", "--mcp-config", "--settings", "--allowedTools", "--allowed-tools", "--disallowedTools",
-                "--disallowed-tools", "--name", "-n", "--agent", "--plugin-dir", "--output-format", "--input-format", "--fallback-model",
-            ],
-            Agent::Pi => &["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export"],
-            Agent::Codex => &[
-                "-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image", "--add-dir", "--enable", "--disable", "--local-provider",
-            ],
-        }
-    }
 }
 
-/// The words of `line` that carry a continue, resume or session flag, the agent's own conversation selector.
-/// Words after `--` and values of other options are never flags.
-fn resume_words(line: &str, agent: Agent) -> (Vec<std::ops::Range<usize>>, Vec<bool>) {
+/// claude's and pi's resume words: `--continue`, `-c`, `--resume` (claude's takes an optional value, pi's has none),
+/// `--session-id`, and for pi `--session`.
+pub(crate) fn session_flag_words(line: &str, valued: &[&str], is_pi: bool) -> (Vec<std::ops::Range<usize>>, Vec<bool>) {
     let words = shell_word_ranges(line);
     let text = |i: usize| &line[words[i].clone()];
     let mut drop = vec![false; words.len()];
-    let valued = agent.valued_options();
     let mut i = 0;
-    let mut subcommand_seen = false;
-    let mut after_resume = false;
     while i < words.len() {
         let word = text(i);
         if word == "--" {
@@ -399,41 +344,23 @@ fn resume_words(line: &str, agent: Agent) -> (Vec<std::ops::Range<usize>>, Vec<b
         }
         let name = word.split_once('=').map_or(word, |(name, _)| name);
         let has_value = word.contains('=');
-        match agent {
-            Agent::Codex => {
-                if valued.contains(&word) {
-                    i += 1;
-                } else if after_resume && matches!(word, "--last" | "--all") {
-                    drop[i] = true;
-                } else if i > 0 && !word.starts_with('-') && !subcommand_seen {
-                    subcommand_seen = true;
-                    after_resume = word == "resume";
-                    drop[i] = after_resume;
-                } else if after_resume && !word.starts_with('-') {
-                    drop[i] = true;
-                }
+        if matches!(word, "--continue" | "-c") {
+            drop[i] = true;
+        } else if matches!(name, "--resume" | "-r") && !(has_value && name == "-r") {
+            drop[i] = true;
+            // claude's value is optional and pi has none; a following flag or the end is no value.
+            if !is_pi && !has_value && words.get(i + 1).is_some_and(|_| !text(i + 1).starts_with('-')) {
+                drop[i + 1] = true;
+                i += 1;
             }
-            Agent::Claude | Agent::Pi => {
-                let is_pi = agent == Agent::Pi;
-                if matches!(word, "--continue" | "-c") {
-                    drop[i] = true;
-                } else if matches!(name, "--resume" | "-r") && !(has_value && name == "-r") {
-                    drop[i] = true;
-                    // claude's value is optional and pi has none; a following flag or the end is no value.
-                    if !is_pi && !has_value && words.get(i + 1).is_some_and(|_| !text(i + 1).starts_with('-')) {
-                        drop[i + 1] = true;
-                        i += 1;
-                    }
-                } else if name == "--session-id" || (is_pi && name == "--session") {
-                    drop[i] = true;
-                    if !has_value && i + 1 < words.len() {
-                        drop[i + 1] = true;
-                        i += 1;
-                    }
-                } else if valued.contains(&word) {
-                    i += 1;
-                }
+        } else if name == "--session-id" || (is_pi && name == "--session") {
+            drop[i] = true;
+            if !has_value && i + 1 < words.len() {
+                drop[i + 1] = true;
+                i += 1;
             }
+        } else if valued.contains(&word) {
+            i += 1;
         }
         i += 1;
     }
@@ -444,97 +371,15 @@ fn resume_words(line: &str, agent: Agent) -> (Vec<std::ops::Range<usize>>, Vec<b
 /// a `resume` subcommand), which ktrlr sets itself. The agent refuses two of them ("--session-id cannot be
 /// combined with --continue"). Everything else stays byte for byte.
 pub(crate) fn without_resume_flags(line: &str, agent: Agent) -> String {
-    let (words, drop) = resume_words(line, agent);
+    let (words, drop) = agent.adapter().resume_words(line);
     cut_words(line, &words, &drop)
 }
 
 /// The flags `without_resume_flags` would drop from a profile's command, as written.
 pub(crate) fn resume_flags_in(line: &str, program: &str) -> Vec<String> {
     let Some(agent) = Agent::named(program) else { return Vec::new() };
-    let (words, drop) = resume_words(line, agent);
+    let (words, drop) = agent.adapter().resume_words(line);
     words.iter().zip(&drop).filter(|(_, d)| **d).map(|(w, _)| line[w.clone()].to_owned()).collect()
-}
-
-/// One process's side of its CLI's protocol: folds what it says into items and writes what we say.
-enum Driver {
-    Claude(claude::Fold),
-    Codex(codex::Fold),
-    Pi(pi::Fold),
-}
-
-impl Driver {
-    fn stop_hook_running(&self) -> bool {
-        matches!(self, Driver::Claude(fold) if fold.stop_hook_running())
-    }
-
-    fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
-        match self {
-            Driver::Claude(fold) => {
-                let (changed, signal) = fold.apply(items, record);
-                (changed, signal, Vec::new())
-            }
-            Driver::Codex(fold) => fold.apply(items, record),
-            Driver::Pi(fold) => fold.apply(items, record),
-        }
-    }
-
-    fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        match self {
-            Driver::Claude(_) => vec![claude::user_message(text, attachments)],
-            Driver::Codex(fold) => fold.send(text, attachments),
-            Driver::Pi(fold) => fold.send(text, attachments),
-        }
-    }
-
-    /// `held` is what `asking` kept for the request: claude's tool input, codex's request id.
-    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Value {
-        match self {
-            Driver::Claude(_) => claude::answer(request, held, allow, message, answers),
-            Driver::Codex(_) if held["questions"] == true => codex::answer_questions(&held["id"], answers),
-            Driver::Codex(_) => codex::answer(&held["id"], allow),
-            // pi never asks, so nothing is held to answer; the runtime refuses an answer before it gets here.
-            Driver::Pi(_) => Value::Null,
-        }
-    }
-
-    fn interrupt(&mut self) -> Option<Value> {
-        match self {
-            Driver::Claude(_) => Some(claude::interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))),
-            Driver::Codex(fold) => fold.interrupt(),
-            Driver::Pi(fold) => fold.interrupt(),
-        }
-    }
-
-    /// What the agent said about its models since the last call.
-    fn take_news(&mut self) -> ModelNews {
-        match self {
-            Driver::Claude(fold) => std::mem::take(&mut fold.news),
-            Driver::Codex(fold) => std::mem::take(&mut fold.news),
-            Driver::Pi(fold) => std::mem::take(&mut fold.news),
-        }
-    }
-
-    /// The records that switch the running agent to `model` and `effort`, for the agents that take them at once.
-    /// claude takes an effort only at launch, so it gets the model alone.
-    fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
-        match self {
-            Driver::Claude(_) => model.map(|m| claude::set_model(&format!("{MODEL_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), m)).into_iter().collect(),
-            Driver::Codex(fold) => {
-                fold.choose(model, effort);
-                Vec::new()
-            }
-            Driver::Pi(fold) => fold.choose(model, effort),
-        }
-    }
-
-    /// What an answer to `request` needs later, kept when the tool asks.
-    fn held_for(&self, request: &str, tool_input: Value) -> Value {
-        match self {
-            Driver::Claude(_) => tool_input,
-            Driver::Codex(_) => json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "questions": tool_input.get("questions").is_some() }),
-            Driver::Pi(_) => Value::Null,
-        }
-    }
 }
 
 /// A running structured process. `generation` tells its reader thread apart from a later process of the same session.
@@ -557,8 +402,8 @@ struct Conversation {
     agent: Option<Agent>,
     process: Option<Process>,
     /// The running process's protocol state; replaced with each process.
-    driver: Option<Driver>,
-    /// Open approvals: request id to what the answer needs (`Driver::held_for`).
+    driver: Option<Box<dyn Fold>>,
+    /// Open approvals: request id to what the answer needs (`Fold::held_for`).
     asking: BTreeMap<String, Value>,
     /// When each streaming item last went out.
     sent_at: HashMap<String, Instant>,
@@ -743,7 +588,7 @@ fn held_ids(session: &Session, except: &ConvKey) -> Vec<String> {
 }
 
 /// A conversation and the session as it sees it.
-struct Slot {
+pub(crate) struct Slot {
     key: ConvKey,
     /// `as_slot` of the session record.
     session: Session,
@@ -881,7 +726,7 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         turn_started_at: conversation.and_then(|c| c.turn_started_at),
         activity: conversation.and_then(|c| c.activity.clone()),
         mode: mode_of(session).map(str::to_owned),
-        modes: conversation.and_then(|c| c.agent).map(|a| a.modes().iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default(),
+        modes: conversation.and_then(|c| c.agent).map(|a| a.adapter().modes().iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default(),
         model: settings.model.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_model.clone())),
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
@@ -995,7 +840,7 @@ const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
-    let command = Agent::Codex.with_settings(&codex_command(inner, session, command).map_err(|e| e.message)?, &settings_of(session), true);
+    let command = Agent::Codex.adapter().with_settings(&codex_command(inner, session, command).map_err(|e| e.message)?, &settings_of(session), true);
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -1091,7 +936,7 @@ fn in_turn(status: ConversationStatus) -> bool {
 /// The refusal of a change that would end a claude process while a Stop hook it started still runs: the hook is the
 /// process's child, so it ends too, and an `asyncRewake` hook's wake never comes (t-tiwztlr7).
 fn stop_hook_conflict(conversation: &Conversation, session: &str, change: &str, hint: &str) -> Result<(), RpcError> {
-    if !conversation.driver.as_ref().is_some_and(Driver::stop_hook_running) {
+    if !conversation.driver.as_ref().is_some_and(|d| d.stop_hook_running()) {
         return Ok(());
     }
     Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {session} is waiting on a Stop hook, and {change} ends its claude process, which ends the hook before it can wake the agent")).hint(hint))
@@ -1162,10 +1007,10 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
     let launched = terminal.filter(|_| key.terminal.is_some()).and_then(|t| t.labels.get(AGENT_SESSION_LABEL)).cloned();
     let known = session.agent_session_id.clone().or(launched).filter(|id| agent != Agent::Codex || has_transcript(inner, session, agent, id));
     let id = known.or_else(|| guess_id(inner, &slot, agent, terminal));
-    let mode = id.as_deref().and_then(|id| history_mode(inner, session, agent, id)).or_else(|| mode_of(session).map(str::to_owned)).or_else(|| agent.command_mode(command));
+    let mode = id.as_deref().and_then(|id| history_mode(inner, session, agent, id)).or_else(|| mode_of(session).map(str::to_owned)).or_else(|| agent.adapter().command_mode(command));
     let known_models = inner.state().conversations.by_key.get(key).map(|c| c.models.clone()).unwrap_or_default();
     let (history_model, history_effort) = id.as_deref().map_or((None, None), |id| history_choice(inner, session, agent, id, &known_models));
-    let (command_model, command_effort) = agent.command_choice(command);
+    let (command_model, command_effort) = agent.adapter().command_choice(command);
     let settings = settings_of(session);
     let model = history_model.or_else(|| settings.model.map(str::to_owned)).or(command_model);
     let effort = history_effort.or_else(|| settings.effort.map(str::to_owned)).or(command_effort);
@@ -1229,32 +1074,27 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     let settings = settings_of(&session);
     let line = match (&session.agent_session_id, session.kind) {
         (Some(id), Kind::Code) if has_transcript(inner, &session, agent, id) => {
-            let command = agent.with_settings(&command, &settings, false);
-            match agent {
-                Agent::Claude => claude::terminal_line(&command, id),
-                Agent::Codex => codex::terminal_line(&command, id),
-                Agent::Pi => pi::terminal_line(&command, id),
-            }
+            let command = agent.adapter().with_settings(&command, &settings, false);
+            agent.adapter().terminal_line(&command, id)
         }
         // An extra agent that has not written its conversation yet starts it under the id it holds.
         (Some(id), Kind::Code) if key.terminal.is_some() => {
-            let command = agent.with_settings(&command, &settings, false);
-            fresh_line(agent, &command, id).unwrap_or(command)
+            let command = agent.adapter().with_settings(&command, &settings, false);
+            agent.adapter().fresh_line(&command, id).unwrap_or(command)
         }
         // codex names its own thread, so a chat's id is codex's only once codex wrote that thread.
-        (Some(id), Kind::Chat) if agent == Agent::Codex => {
+        (Some(id), Kind::Chat) if agent.adapter().names_own_thread() => {
             let resume = has_transcript(inner, &session, agent, id);
             match crate::chats::agent_line(inner, &session, id, resume)? {
-                (line, false) if resume => codex::terminal_line(&agent.with_settings(&line, &settings, false), id),
-                (line, _) => agent.with_settings(&line, &settings, false),
+                (line, false) if resume => agent.adapter().terminal_line(&agent.adapter().with_settings(&line, &settings, false), id),
+                (line, _) => agent.adapter().with_settings(&line, &settings, false),
             }
         }
         (Some(id), Kind::Chat) => match crate::chats::agent_line(inner, &session, id, true)? {
-            (line, true) => agent.with_settings(&line, &settings, false),
-            (line, false) if agent == Agent::Pi => pi::terminal_line(&agent.with_settings(&line, &settings, false), id),
-            (line, false) => claude::terminal_line(&agent.with_settings(&line, &settings, false), id),
+            (line, true) => agent.adapter().with_settings(&line, &settings, false),
+            (line, false) => agent.adapter().terminal_line(&agent.adapter().with_settings(&line, &settings, false), id),
         },
-        _ => agent.with_settings(&command, &settings, false),
+        _ => agent.adapter().with_settings(&command, &settings, false),
     };
     let argv = match session.kind {
         Kind::Code => agent_sessions::agent_argv(&agent_sessions::login_shell(), &line, None),
@@ -1276,21 +1116,13 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     Ok(())
 }
 
-/// The line that starts `agent` on a new conversation under `id`, for the agents that take one up front (claude, pi).
-fn fresh_line(agent: Agent, line: &str, id: &str) -> Option<String> {
-    match agent {
-        Agent::Claude | Agent::Pi => Some(format!("{} --session-id {id}", without_resume_flags(line, agent))),
-        Agent::Codex => None,
-    }
-}
-
 /// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
 /// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
 /// any other program: codex picks its own thread id.
 pub(crate) fn launch_line(command: &str) -> Option<(String, String)> {
     let agent = Agent::named(&program(command))?;
     let id = sessions::new_uuid();
-    Some((fresh_line(agent, command, &id)?, id))
+    Some((agent.adapter().fresh_line(command, &id)?, id))
 }
 
 /// Moves the agent transcripts of `chats` from where the agent filed them for working folder `from` to where it files them for
@@ -1526,7 +1358,7 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
     let pending = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
-        conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)).zip(conversation.driver.as_mut().and_then(Driver::interrupt))
+        conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)).zip(conversation.driver.as_mut().and_then(|d| d.interrupt()))
     };
     if let Some((stdin, record)) = pending {
         write_record(&stdin, &record)?;
@@ -1577,32 +1409,31 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
 fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<ConversationView, RpcError> {
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
-    if agent.modes().is_empty() {
+    if agent.adapter().modes().is_empty() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no permission modes", agent.as_str())));
     }
-    if !agent.modes().contains(&input.mode.as_str()) {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {}", agent.as_str(), input.mode)).hint(format!("one of: {}", agent.modes().join(", "))));
+    if !agent.adapter().modes().contains(&input.mode.as_str()) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {}", agent.as_str(), input.mode)).hint(format!("one of: {}", agent.adapter().modes().join(", "))));
     }
     let (stdin, stopped) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
         conversation.error = None;
         conversation.mode_before = mode_of(session).map(str::to_owned);
-        match agent {
-            Agent::Claude => (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), None),
+        if agent.adapter().sets_mode_live() {
+            (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), None)
+        } else {
             // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
-            _ => {
-                if in_turn(conversation.status) {
-                    return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
-                }
-                let process = conversation.process.take();
-                if process.is_some() {
-                    conversation.driver = None;
-                    conversation.status = ConversationStatus::Stopped;
-                    conversation.asking.clear();
-                }
-                (None, process)
+            if in_turn(conversation.status) {
+                return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
             }
+            let process = conversation.process.take();
+            if process.is_some() {
+                conversation.driver = None;
+                conversation.status = ConversationStatus::Stopped;
+                conversation.asking.clear();
+            }
+            (None, process)
         }
     };
     stop_process(stopped);
@@ -1651,7 +1482,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         let current = settings.model.or(conversation.seen_model.as_deref());
         check_choice(agent, &conversation.models, current, model, effort)?;
         // claude takes an effort only at launch, so a changed one needs a new process. The relaunch has the model too.
-        let restart = agent == Agent::Claude && effort.is_some_and(|e| settings.effort.or(conversation.seen_effort.as_deref()) != Some(e)) && conversation.process.is_some();
+        let restart = agent.adapter().effort_needs_restart() && effort.is_some_and(|e| settings.effort.or(conversation.seen_effort.as_deref()) != Some(e)) && conversation.process.is_some();
         if restart && in_turn(conversation.status) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the effort when its turn ends"));
         }
@@ -1715,51 +1546,8 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Arc<M
         return Ok(stdin);
     }
     let settings = settings_of(session);
-    let (line, mut driver) = match agent {
-        Agent::Claude => {
-            let (id, resume) = match &session.agent_session_id {
-                Some(id) => (id.clone(), has_transcript(inner, session, agent, id)),
-                None => (sessions::new_uuid(), false),
-            };
-            if session.agent_session_id.as_deref() != Some(id.as_str()) {
-                let id = id.clone();
-                update_slot(inner, key, move |_, held| *held = Some(id))?;
-            }
-            let line = match session.kind {
-                Kind::Code => claude::line(&agent.with_settings(&agent_sessions::wired(inner, command), &settings, true), &id, resume),
-                Kind::Chat => match crate::chats::agent_line(inner, session, &id, resume)? {
-                    (line, true) => format!("{} {}", agent.with_settings(&line, &settings, true), claude::STRUCTURED_FLAGS),
-                    (line, false) => claude::line(&agent.with_settings(&line, &settings, true), &id, resume),
-                },
-            };
-            (line, Driver::Claude(claude::Fold::default()))
-        }
-        Agent::Pi => {
-            let id = session.agent_session_id.clone().unwrap_or_else(sessions::new_uuid);
-            if session.agent_session_id.is_none() {
-                let id = id.clone();
-                update_slot(inner, key, move |_, held| *held = Some(id))?;
-            }
-            let line = match session.kind {
-                Kind::Code => pi::line(&agent.with_settings(&agent_sessions::wired(inner, command), &settings, true), &id),
-                Kind::Chat => match crate::chats::agent_line(inner, session, &id, true)? {
-                    (line, true) => format!("{} {}", agent.with_settings(&line, &settings, true), pi::STRUCTURED_FLAGS),
-                    (line, false) => pi::line(&agent.with_settings(&line, &settings, true), &id),
-                },
-            };
-            (line, Driver::Pi(pi::Fold::default()))
-        }
-        Agent::Codex => {
-            let resume = session.agent_session_id.clone().filter(|id| has_transcript(inner, session, agent, id));
-            let command = agent.with_settings(&codex_command(inner, session, command)?, &settings, true);
-            (codex::line(&command), Driver::Codex(codex::Fold::new(resume, &session.path, &command)))
-        }
-    };
-    let opening = match &mut driver {
-        Driver::Codex(fold) => fold.start(),
-        Driver::Pi(fold) => fold.start(),
-        Driver::Claude(_) => vec![claude::initialize(&format!("{}{}", claude::INITIALIZE_REQUEST, REQUESTS.fetch_add(1, Ordering::Relaxed)))],
-    };
+    let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
+    let opening = driver.start();
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1838,10 +1626,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let Some(driver) = conversation.driver.as_mut() else { return };
-    let claude = matches!(driver, Driver::Claude(_));
+    let claude = driver.agent() == Agent::Claude;
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
     let news = driver.take_news();
-    let codex = matches!(driver, Driver::Codex(_));
+    let codex = driver.agent() == Agent::Codex;
     let mut status_moved = false;
     // claude names its mode at start and after each change; it refuses a `set_permission_mode` with an error reply.
     let mut mode_seen = (claude && record["type"] == "system").then(|| record["permissionMode"].as_str().map(str::to_owned)).flatten();

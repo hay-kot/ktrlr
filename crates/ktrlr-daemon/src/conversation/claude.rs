@@ -2,13 +2,19 @@
 //! The wire is JSONL both ways. Tested against claude 2.1.337; the records this reads are the
 //! ones the Agent SDK reads, and anything else is skipped, so a newer claude degrades to fewer items.
 
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use ktrlr_proto::RpcError;
 use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
+use super::adapter::{self, AgentAdapter, Fold as FoldApi};
 use super::attachments::Attachments;
-use super::{ModelNews, Signal, Transcript, skills};
+use super::{Agent, Inner, MODEL_REQUEST, ModelNews, REQUESTS, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -232,12 +238,6 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
-    /// Whether a Stop hook claude started is still running. Ending the process now ends the hook, and an
-    /// `asyncRewake` hook's wake is lost with it.
-    pub(crate) fn stop_hook_running(&self) -> bool {
-        self.stop_hooks_running > 0
-    }
-
     /// Applies one record. Answers the ids of the items it changed and what the runtime has to do.
     pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal) {
         if record["type"] == "system" && record["hook_event"] == "Stop" {
@@ -693,6 +693,114 @@ pub(crate) fn clip(text: &str) -> String {
         end -= 1;
     }
     format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
+}
+
+/// claude's side of `AgentAdapter`.
+pub(crate) struct Adapter;
+
+impl AgentAdapter for Adapter {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn modes(&self) -> &'static [&'static str] {
+        MODES
+    }
+
+    fn with_mode(&self, line: &str, mode: Option<&str>, structured: bool) -> String {
+        with_mode(line, mode, structured)
+    }
+
+    fn with_choice(&self, line: &str, model: Option<&str>, effort: Option<&str>) -> String {
+        with_choice(line, model, effort)
+    }
+
+    fn command_choice(&self, command: &str) -> (Option<String>, Option<String>) {
+        command_choice(command)
+    }
+
+    fn command_mode(&self, command: &str) -> Option<String> {
+        command_mode(command)
+    }
+
+    fn valued_options(&self) -> &'static [&'static str] {
+        &[
+            "--model", "--effort", "--permission-mode", "--append-system-prompt", "--system-prompt", "--add-dir", "--mcp-config", "--settings", "--allowedTools", "--allowed-tools", "--disallowedTools",
+            "--disallowed-tools", "--name", "-n", "--agent", "--plugin-dir", "--output-format", "--input-format", "--fallback-model",
+        ]
+    }
+
+    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
+        super::session_flag_words(line, self.valued_options(), false)
+    }
+
+    fn terminal_line(&self, line: &str, id: &str) -> String {
+        terminal_line(line, id)
+    }
+
+    fn fresh_line(&self, line: &str, id: &str) -> Option<String> {
+        Some(format!("{} --session-id {id}", super::without_resume_flags(line, Agent::Claude)))
+    }
+
+    fn sets_mode_live(&self) -> bool {
+        true
+    }
+
+    fn effort_needs_restart(&self) -> bool {
+        true
+    }
+
+    fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
+        let (id, held) = adapter::held_id(inner, slot)?;
+        let resume = held && super::has_transcript(inner, &slot.session, Agent::Claude, &id);
+        let line = adapter::structured_line(self, inner, slot, settings, &id, resume, STRUCTURED_FLAGS, line)?;
+        Ok((line, Box::new(Fold::default())))
+    }
+}
+
+impl FoldApi for Fold {
+    fn agent(&self) -> Agent {
+        Agent::Claude
+    }
+
+    fn start(&mut self) -> Vec<Value> {
+        vec![initialize(&format!("{INITIALIZE_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
+    }
+
+    fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        let (changed, signal) = Fold::apply(self, items, record);
+        (changed, signal, Vec::new())
+    }
+
+    fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
+        vec![user_message(text, attachments)]
+    }
+
+    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
+        answer(request, held, allow, message, answers)
+    }
+
+    fn interrupt(&mut self) -> Option<Value> {
+        Some(interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed))))
+    }
+
+    fn take_news(&mut self) -> ModelNews {
+        std::mem::take(&mut self.news)
+    }
+
+    /// claude takes an effort only at launch, so it gets the model alone.
+    fn choose(&mut self, model: Option<&str>, _effort: Option<&str>) -> Vec<Value> {
+        model.map(|m| set_model(&format!("{MODEL_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), m)).into_iter().collect()
+    }
+
+    fn held_for(&self, _request: &str, tool_input: Value) -> Value {
+        tool_input
+    }
+
+    /// Ending the process now ends the hook, and an `asyncRewake` hook's wake is lost with it.
+    fn stop_hook_running(&self) -> bool {
+        self.stop_hooks_running > 0
+    }
 }
 
 #[cfg(test)]

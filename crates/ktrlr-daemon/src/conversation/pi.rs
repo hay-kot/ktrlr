@@ -4,13 +4,18 @@
 //!
 //! pi runs tools without asking (`docs/security.md`), so a pi conversation has no approvals.
 
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use ktrlr_proto::RpcError;
 use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
+use super::adapter::{self, AgentAdapter, Fold as FoldApi};
 use super::attachments::Attachments;
-use super::{ModelNews, Signal, Transcript, skills};
+use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
@@ -305,13 +310,59 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
+    fn update(&mut self, items: &mut Transcript, event: &Value) -> Vec<String> {
+        let Some(message) = &self.streaming else { return Vec::new() };
+        let Some(index) = event["contentIndex"].as_u64().and_then(|i| usize::try_from(i).ok()) else { return Vec::new() };
+        let kind = match event["type"].as_str().unwrap_or_default() {
+            "text_start" | "text_delta" | "text_end" => ItemKind::Assistant,
+            "thinking_start" | "thinking_delta" | "thinking_end" => ItemKind::Thinking,
+            "toolcall_start" => {
+                let Some(id) = event["id"].as_str() else { return Vec::new() };
+                let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+                tool.name = event["toolName"].as_str().unwrap_or_default().to_owned();
+                return vec![id.to_owned()];
+            }
+            "toolcall_end" => {
+                let call = &event["toolCall"];
+                let Some(id) = call["id"].as_str() else { return Vec::new() };
+                let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+                tool.name = call["name"].as_str().unwrap_or_default().to_owned();
+                tool.input = call["arguments"].clone();
+                return vec![id.to_owned()];
+            }
+            _ => return Vec::new(),
+        };
+        let Some(id) = block_id(message, index) else { return Vec::new() };
+        let item = items.entry(&id, || Item { streaming: true, ..new_item(&id, kind) });
+        match event["type"].as_str().unwrap_or_default() {
+            "text_delta" | "thinking_delta" => item.text.push_str(event["delta"].as_str().unwrap_or_default()),
+            "text_end" | "thinking_end" => {
+                item.text = event["content"].as_str().unwrap_or_default().to_owned();
+                item.streaming = false;
+            }
+            _ => {}
+        }
+        // A thinking block that stays empty (a provider that hides its reasoning) is not worth a row.
+        if kind == ItemKind::Thinking && !item.streaming && item.text.trim().is_empty() {
+            return Vec::new();
+        }
+        vec![id]
+    }
+
+}
+
+impl FoldApi for Fold {
+    fn agent(&self) -> Agent {
+        Agent::Pi
+    }
+
     /// The records that ask pi for its model and its models.
-    pub(crate) fn start(&mut self) -> Vec<Value> {
+    fn start(&mut self) -> Vec<Value> {
         vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), json!({ "id": "commands-1", "type": "get_commands" })]
     }
 
     /// The records that switch pi's model and thinking level, which it does at once. `model` is `provider/id`.
-    pub(crate) fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
+    fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
         self.requests += 1;
         let mut out = Vec::new();
         if let Some((provider, id)) = model.and_then(|m| m.split_once('/')) {
@@ -324,7 +375,7 @@ impl Fold {
     }
 
     /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
-    pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+    fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let mut replies = Vec::new();
         let (changed, signal) = match record["type"].as_str().unwrap_or_default() {
             "agent_start" => {
@@ -391,48 +442,9 @@ impl Fold {
         (changed, signal, replies)
     }
 
-    fn update(&mut self, items: &mut Transcript, event: &Value) -> Vec<String> {
-        let Some(message) = &self.streaming else { return Vec::new() };
-        let Some(index) = event["contentIndex"].as_u64().and_then(|i| usize::try_from(i).ok()) else { return Vec::new() };
-        let kind = match event["type"].as_str().unwrap_or_default() {
-            "text_start" | "text_delta" | "text_end" => ItemKind::Assistant,
-            "thinking_start" | "thinking_delta" | "thinking_end" => ItemKind::Thinking,
-            "toolcall_start" => {
-                let Some(id) = event["id"].as_str() else { return Vec::new() };
-                let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
-                tool.name = event["toolName"].as_str().unwrap_or_default().to_owned();
-                return vec![id.to_owned()];
-            }
-            "toolcall_end" => {
-                let call = &event["toolCall"];
-                let Some(id) = call["id"].as_str() else { return Vec::new() };
-                let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
-                tool.name = call["name"].as_str().unwrap_or_default().to_owned();
-                tool.input = call["arguments"].clone();
-                return vec![id.to_owned()];
-            }
-            _ => return Vec::new(),
-        };
-        let Some(id) = block_id(message, index) else { return Vec::new() };
-        let item = items.entry(&id, || Item { streaming: true, ..new_item(&id, kind) });
-        match event["type"].as_str().unwrap_or_default() {
-            "text_delta" | "thinking_delta" => item.text.push_str(event["delta"].as_str().unwrap_or_default()),
-            "text_end" | "thinking_end" => {
-                item.text = event["content"].as_str().unwrap_or_default().to_owned();
-                item.streaming = false;
-            }
-            _ => {}
-        }
-        // A thinking block that stays empty (a provider that hides its reasoning) is not worth a row.
-        if kind == ItemKind::Thinking && !item.streaming && item.text.trim().is_empty() {
-            return Vec::new();
-        }
-        vec![id]
-    }
-
     /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a
     /// follow-up, it waits for the run to finish, the way claude queues a message sent mid-turn.
-    pub(crate) fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
+    fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         self.requests += 1;
         let (images, unread) = prompt_images(&attachments.images);
         let rest = Attachments { images: unread, files: attachments.files.clone() };
@@ -446,9 +458,62 @@ impl Fold {
         vec![prompt]
     }
 
-    pub(crate) fn interrupt(&mut self) -> Option<Value> {
+    fn interrupt(&mut self) -> Option<Value> {
         self.requests += 1;
         Some(json!({ "id": format!("abort-{}", self.requests), "type": "abort" }))
+    }
+
+    /// pi never asks, so nothing is held to answer; the runtime refuses an answer before it gets here.
+    fn answer(&self, _request: &str, _held: &Value, _allow: bool, _message: Option<&str>, _answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
+        Value::Null
+    }
+
+    fn take_news(&mut self) -> ModelNews {
+        std::mem::take(&mut self.news)
+    }
+
+    fn held_for(&self, _request: &str, _tool_input: Value) -> Value {
+        Value::Null
+    }
+}
+
+/// pi's side of `AgentAdapter`.
+pub(crate) struct Adapter;
+
+impl AgentAdapter for Adapter {
+    fn name(&self) -> &'static str {
+        "pi"
+    }
+
+    fn with_choice(&self, line: &str, model: Option<&str>, effort: Option<&str>) -> String {
+        with_choice(line, model, effort)
+    }
+
+    fn command_choice(&self, command: &str) -> (Option<String>, Option<String>) {
+        command_choice(command)
+    }
+
+    fn valued_options(&self) -> &'static [&'static str] {
+        &["--model", "--thinking", "--mode", "--name", "-n", "--session-dir", "--provider", "--api-key", "--system-prompt", "--append-system-prompt", "--fork", "--export"]
+    }
+
+    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
+        super::session_flag_words(line, self.valued_options(), true)
+    }
+
+    fn terminal_line(&self, line: &str, id: &str) -> String {
+        terminal_line(line, id)
+    }
+
+    fn fresh_line(&self, line: &str, id: &str) -> Option<String> {
+        Some(terminal_line(line, id))
+    }
+
+    fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
+        let (id, _) = adapter::held_id(inner, slot)?;
+        // pi opens the folder's session with that id or creates it, so every launch resumes.
+        let line = adapter::structured_line(self, inner, slot, settings, &id, true, STRUCTURED_FLAGS, |agent, id, _| line(agent, id))?;
+        Ok((line, Box::new(Fold::default())))
     }
 }
 

@@ -5,17 +5,21 @@
 //! codex picks the conversation id itself (`thread/start`), so the first id comes back in a reply: the fold queues
 //! messages sent before it and the runtime stores the id as the session's `agent_session_id` when it arrives.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use std::sync::Arc;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use ktrlr_proto::RpcError;
 use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::claude::clip;
+use super::adapter::{AgentAdapter, Fold as FoldApi};
 use super::attachments::Attachments;
-use super::{ModelNews, Signal, Transcript};
+use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
 
 /// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
 /// the subcommand, so the command's `-c` overrides (the ktrl MCP wiring) still apply.
@@ -243,26 +247,11 @@ impl Fold {
         Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), paging: false, settings, model, effort, news: ModelNews::default(), skills: HashMap::new() }
     }
 
-    /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
-    pub(crate) fn choose(&mut self, model: Option<&str>, effort: Option<&str>) {
-        if let Some(model) = model {
-            self.model = Some(model.to_owned());
-        }
-        if let Some(effort) = effort {
-            self.effort = Some(effort.to_owned());
-        }
-    }
-
     fn request(&mut self, method: &str, params: Value, pending: Pending) -> Value {
         let id = self.next;
         self.next += 1;
         self.pending.insert(id, pending);
         json!({ "id": id, "method": method, "params": params })
-    }
-
-    /// The records that open the conversation: the handshake, then the thread once codex answers it.
-    pub(crate) fn start(&mut self) -> Vec<Value> {
-        vec![self.request("initialize", initialize_params(), Pending::Initialize)]
     }
 
     /// A resumed thread's turns come in pages (`excludeTurns`, then `thread/turns/list`): codex deprecates the whole
@@ -291,17 +280,6 @@ impl Fold {
         queued.iter().map(|(text, attachments)| self.turn_start(thread, text, attachments)).collect()
     }
 
-    /// A message from the person: a new turn, or queued until the thread is known and its history is in.
-    pub(crate) fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
-        match self.thread.clone().filter(|_| !self.paging) {
-            Some(thread) => vec![self.turn_start(&thread, text, attachments)],
-            None => {
-                self.queued.push((text.to_owned(), attachments.clone()));
-                Vec::new()
-            }
-        }
-    }
-
     fn turn_start(&mut self, thread: &str, text: &str, attachments: &Attachments) -> Value {
         let mut input = input_items(text, attachments);
         input.extend(skill_items(text, &self.skills));
@@ -313,24 +291,6 @@ impl Fold {
             params["effort"] = json!(effort);
         }
         self.request("turn/start", params, Pending::Turn)
-    }
-
-    pub(crate) fn interrupt(&mut self) -> Option<Value> {
-        let (thread, turn) = (self.thread.clone()?, self.turn.clone()?);
-        Some(self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other))
-    }
-
-    /// Applies one record. Answers the ids of the items it changed, what the runtime has to do, and the records to send back.
-    pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
-        match (record.get("method").and_then(Value::as_str), record.get("id")) {
-            (Some(method), Some(id)) => self.server_request(items, method, id, &record["params"]),
-            (Some(method), None) => {
-                let (changed, signal) = self.notification(items, method, &record["params"]);
-                (changed, signal, Vec::new())
-            }
-            (None, Some(id)) => self.reply(items, id, record),
-            (None, None) => (Vec::new(), Signal::None, Vec::new()),
-        }
     }
 
     fn reply(&mut self, items: &mut Transcript, id: &Value, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
@@ -477,6 +437,146 @@ impl Fold {
             }
             _ => (Vec::new(), Signal::None),
         }
+    }
+}
+
+impl FoldApi for Fold {
+    fn agent(&self) -> Agent {
+        Agent::Codex
+    }
+
+    /// The records that open the conversation: the handshake, then the thread once codex answers it.
+    fn start(&mut self) -> Vec<Value> {
+        vec![self.request("initialize", initialize_params(), Pending::Initialize)]
+    }
+
+    /// Applies one record. Answers the ids of the items it changed, what the runtime has to do, and the records to send back.
+    fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        match (record.get("method").and_then(Value::as_str), record.get("id")) {
+            (Some(method), Some(id)) => self.server_request(items, method, id, &record["params"]),
+            (Some(method), None) => {
+                let (changed, signal) = self.notification(items, method, &record["params"]);
+                (changed, signal, Vec::new())
+            }
+            (None, Some(id)) => self.reply(items, id, record),
+            (None, None) => (Vec::new(), Signal::None, Vec::new()),
+        }
+    }
+
+    /// A message from the person: a new turn, or queued until the thread is known and its history is in.
+    fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
+        match self.thread.clone().filter(|_| !self.paging) {
+            Some(thread) => vec![self.turn_start(&thread, text, attachments)],
+            None => {
+                self.queued.push((text.to_owned(), attachments.clone()));
+                Vec::new()
+            }
+        }
+    }
+
+    fn interrupt(&mut self) -> Option<Value> {
+        let (thread, turn) = (self.thread.clone()?, self.turn.clone()?);
+        Some(self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other))
+    }
+
+    /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
+    fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
+        if let Some(model) = model {
+            self.model = Some(model.to_owned());
+        }
+        if let Some(effort) = effort {
+            self.effort = Some(effort.to_owned());
+        }
+        Vec::new()
+    }
+
+    fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
+        if held["questions"] == true { answer_questions(&held["id"], answers) } else { answer(&held["id"], allow) }
+    }
+
+    fn take_news(&mut self) -> ModelNews {
+        std::mem::take(&mut self.news)
+    }
+
+    fn held_for(&self, request: &str, tool_input: Value) -> Value {
+        json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "questions": tool_input.get("questions").is_some() })
+    }
+}
+
+/// codex's side of `AgentAdapter`.
+pub(crate) struct Adapter;
+
+impl AgentAdapter for Adapter {
+    fn name(&self) -> &'static str {
+        "codex"
+    }
+
+    fn modes(&self) -> &'static [&'static str] {
+        MODES
+    }
+
+    fn with_mode(&self, line: &str, mode: Option<&str>, _structured: bool) -> String {
+        with_mode(line, mode)
+    }
+
+    fn with_choice(&self, line: &str, model: Option<&str>, effort: Option<&str>) -> String {
+        with_choice(line, model, effort)
+    }
+
+    fn command_choice(&self, command: &str) -> (Option<String>, Option<String>) {
+        command_choice(command)
+    }
+
+    fn command_mode(&self, command: &str) -> Option<String> {
+        command_mode(command)
+    }
+
+    fn valued_options(&self) -> &'static [&'static str] {
+        &["-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image", "--add-dir", "--enable", "--disable", "--local-provider"]
+    }
+
+    fn resume_words(&self, line: &str) -> (Vec<Range<usize>>, Vec<bool>) {
+        let words = super::shell_word_ranges(line);
+        let text = |i: usize| &line[words[i].clone()];
+        let mut drop = vec![false; words.len()];
+        let valued = self.valued_options();
+        let mut i = 0;
+        let mut subcommand_seen = false;
+        let mut after_resume = false;
+        while i < words.len() {
+            let word = text(i);
+            if word == "--" {
+                break;
+            }
+            if valued.contains(&word) {
+                i += 1;
+            } else if after_resume && matches!(word, "--last" | "--all") {
+                drop[i] = true;
+            } else if i > 0 && !word.starts_with('-') && !subcommand_seen {
+                subcommand_seen = true;
+                after_resume = word == "resume";
+                drop[i] = after_resume;
+            } else if after_resume && !word.starts_with('-') {
+                drop[i] = true;
+            }
+            i += 1;
+        }
+        (words, drop)
+    }
+
+    fn terminal_line(&self, line: &str, id: &str) -> String {
+        terminal_line(line, id)
+    }
+
+    fn names_own_thread(&self) -> bool {
+        true
+    }
+
+    fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
+        let (session, command) = (&slot.session, slot.command.as_str());
+        let resume = session.agent_session_id.clone().filter(|id| super::has_transcript(inner, session, Agent::Codex, id));
+        let command = self.with_settings(&super::codex_command(inner, session, command)?, settings, true);
+        Ok((line(&command), Box::new(Fold::new(resume, &session.path, &command))))
     }
 }
 
