@@ -663,6 +663,11 @@ pub struct SessionOpenIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
+    /// With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does. The agent resumes it
+    /// when its transcript exists and no running agent of the session holds it; otherwise the agent starts a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub resume: Option<String>,
     /// The `ktrlr.tab` label to give the terminal, which decides the app tab that adopts it. Default: `<session id>:<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -683,6 +688,14 @@ impl Validate for SessionOpenIn {
         }
         if self.tab.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(invalid("tab cannot be empty"));
+        }
+        if let Some(id) = &self.resume {
+            if id.trim().is_empty() {
+                return Err(invalid("resume cannot be empty"));
+            }
+            if self.terminal != "agent" || !self.argv.is_empty() {
+                return Err(invalid("resume continues the session's agent: give it with terminal agent and no argv"));
+            }
         }
         Ok(())
     }

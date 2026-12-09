@@ -44451,6 +44451,13 @@
             },
             "type": "array"
           },
+          "resume": {
+            "description": "With terminal `agent`: the agent conversation id to continue, as a reopened agent tab does. The agent resumes it\nwhen its transcript exists and no running agent of the session holds it; otherwise the agent starts a new one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "anyOf": [
               {

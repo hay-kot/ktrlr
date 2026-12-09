@@ -80,7 +80,10 @@ impl AppWindow {
         let label = |key: &str| self.live.get(addr).and_then(|r| r["labels"].get(key)).and_then(Value::as_str).map(str::to_owned);
         let role = row.as_ref().and_then(|r| r["role"].as_str().map(str::to_owned)).or_else(|| label("ktrlr.role"));
         let name = row.as_ref().and_then(|r| r["name"].as_str().map(str::to_owned)).or_else(|| label("ktrlr.terminal"));
-        Respawn::of_session_terminal(role.as_deref(), name.as_deref(), label("ktrlr.agent_session").as_deref())
+        // Only an extra agent carries its conversation id; the main one's is the session's own.
+        let main_conversation = || crate::daemon::with_sessions(|d| d.items.get(session)?["agent_session_id"].as_str().map(str::to_owned));
+        let resume = label("ktrlr.agent_session").or_else(|| (label("ktrlr.agent_slot").as_deref() != Some("extra")).then(main_conversation).flatten());
+        Respawn::of_session_terminal(role.as_deref(), name.as_deref(), resume.as_deref())
     }
 
     /// `tab.reopen`: brings back the newest closed thing. An entry that can't come back (its session is gone, its page
@@ -160,7 +163,7 @@ impl AppWindow {
         let mut first_error = None;
         for (pane, old) in leaves {
             let started = match terminals.get(&old) {
-                Some(Respawn::Session { terminal, .. }) if session.is_some() => self.respawn_in_session(terminal, &space.id, &tab_id, on.as_deref()),
+                Some(Respawn::Session { terminal, resume }) if session.is_some() => self.respawn_in_session(terminal, resume.as_deref(), &space.id, &tab_id, on.as_deref()),
                 Some(Respawn::Shell { folder }) => self.spawn(Program::shell(), folder.clone(), true, &space.id, &tab_id, on.as_deref(), None, window),
                 _ => self.spawn(Program::shell(), space.folder.clone(), true, &space.id, &tab_id, on.as_deref(), None, window),
             };
@@ -208,15 +211,17 @@ impl AppWindow {
         let space = self.model.space_of(id).filter(|s| !s.is_window_space()).ok_or_else(|| format!("no tab {id:?} to duplicate"))?;
         let at = space.tabs.iter().position(|t| t.id == id).ok_or_else(|| format!("no tab {id:?}"))?;
         let tab = &space.tabs[at];
-        let copy = self.closed_tab(space, at + 1, &tab.name, tab.root.clone());
+        let mut copy = self.closed_tab(space, at + 1, &tab.name, tab.root.clone());
+        copy.terminals = std::mem::take(&mut copy.terminals).into_iter().map(|(addr, again)| (addr, again.fresh())).collect();
         self.reopen_tab(copy, window)
     }
 
     /// A session's terminal again, by name; a launch terminal the session no longer has starts as a shell.
-    fn respawn_in_session(&mut self, terminal: &str, session: &str, tab: &str, on: Option<&str>) -> Result<Spawned, String> {
+    /// `resume` is the agent's conversation to continue; the daemon starts a new one when it cannot.
+    fn respawn_in_session(&mut self, terminal: &str, resume: Option<&str>, session: &str, tab: &str, on: Option<&str>) -> Result<Spawned, String> {
         let program = |name: &str| Program { argv: None, env: Default::default(), name: name.to_owned(), role: if name == "agent" { "agent" } else { "shell" }, agent: None };
-        match self.spawn_in_session(program(terminal), session, tab, on, None) {
-            Err(_) if !matches!(terminal, "agent" | "shell") => self.spawn_in_session(program("shell"), session, tab, on, None),
+        match self.spawn_in_session(program(terminal), session, tab, on, None, resume) {
+            Err(_) if !matches!(terminal, "agent" | "shell") => self.spawn_in_session(program("shell"), session, tab, on, None, None),
             r => r,
         }
     }

@@ -81,6 +81,15 @@ impl Respawn {
         let resume = resume.filter(|_| terminal == "agent").filter(|id| !id.is_empty()).map(str::to_owned);
         Respawn::Session { terminal, resume }
     }
+
+    /// The same start with no conversation to continue, for a copy of a tab whose agent still runs: two agents on one
+    /// conversation would write over each other's transcript.
+    pub fn fresh(self) -> Respawn {
+        match self {
+            Respawn::Session { terminal, .. } => Respawn::Session { terminal, resume: None },
+            shell => shell,
+        }
+    }
 }
 
 /// `shell` and the names `session.open` makes unique from it (`shell-2`).
@@ -152,6 +161,9 @@ mod tests {
         assert_eq!(again(Some("shell"), Some("shell-3"), None), Respawn::Session { terminal: "shell".into(), resume: None });
         assert_eq!(again(Some("shell"), Some("server"), Some("x")), Respawn::Session { terminal: "server".into(), resume: None }, "only an agent resumes");
         assert_eq!(again(None, None, None), Respawn::Session { terminal: "shell".into(), resume: None });
+        assert_eq!(again(Some("agent"), Some("claude"), Some("c-1")).fresh(), Respawn::Session { terminal: "agent".into(), resume: None }, "a copy starts its own conversation");
+        let shell = Respawn::Shell { folder: "/w".into() };
+        assert_eq!(shell.clone().fresh(), shell);
         assert!(!is_shell_name("shell-"));
         assert!(!is_shell_name("shellfish"));
     }

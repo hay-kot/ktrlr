@@ -1420,7 +1420,8 @@ The main ones:
   or stopped session or chat, newest first, through the last 20, which survive a
   restart; its views come back as they were and new terminals start where the
   ended ones were: a session's agent, shell or launch terminal, a plain one as a
-  shell in its folder), `tab.close_others {id?}` and `tab.close_right {id?}`
+  shell in its folder; an agent continues its conversation when no running agent
+  holds it, through `ktrl session open <id> agent --resume <conversation id>`), `tab.close_others {id?}` and `tab.close_right {id?}`
   (close the space's other tabs, or those after it, each as `tab.close` does),
   `tab.duplicate {id?}` (a copy after it with its splits and views; its
   terminals start new, a session's agent as a second agent),

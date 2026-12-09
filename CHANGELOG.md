@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- A reopened agent tab continues the agent's conversation instead of starting a new one, when the agent's transcript of it exists and no other running agent of the session has it. A duplicated tab's agent still starts a new conversation. `ktrl session open <id> agent --resume <conversation id>` does the same from the command line.
+
 ### Drive
 
 #### Fixes

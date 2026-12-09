@@ -5967,7 +5967,7 @@ impl AppWindow {
     fn spawn(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<Spawned, String> {
         self.require_document(on)?;
         if self.session_item(space).is_some() {
-            return self.spawn_in_session(program, space, ctx, on, size);
+            return self.spawn_in_session(program, space, ctx, on, size, None);
         }
         let Program { argv, env, .. } = program;
         let argv = argv.unwrap_or_default();
@@ -6007,8 +6007,11 @@ impl AppWindow {
         }
     }
 
-    fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>) -> Result<Spawned, String> {
+    fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, resume: Option<&str>) -> Result<Spawned, String> {
         let mut params = json!({ "session": session, "terminal": program.name, "tab": crate::mirror::local(ctx, on) });
+        if let Some(id) = resume {
+            params["resume"] = json!(id);
+        }
         if let Some(argv) = program.argv.filter(|a| !a.is_empty()) {
             // session.open takes no env: a launcher's goes in front, as env(1) reads it.
             let env = program.env.iter().map(|(k, v)| format!("{k}={v}"));

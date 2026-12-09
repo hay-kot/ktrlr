@@ -1268,9 +1268,6 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     Ok(address)
 }
 
-/// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
-/// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
-/// any other program: codex picks its own thread id.
 /// `line` with the flags its agent's terminal launch always carries (`AgentAdapter::terminal_flags`) put after the
 /// program word, each one the line leaves out. A line that runs no agent ktrlr knows stays as it is.
 pub(crate) fn with_terminal_flags(line: &str) -> String {
@@ -1281,6 +1278,16 @@ pub(crate) fn with_terminal_flags(line: &str) -> String {
     format!("{} {}{}", &line[..end], missing.join(" "), &line[end..])
 }
 
+/// The line that runs `command` in its terminal on conversation `id` again. None when `command` runs no agent ktrlr
+/// knows, or the agent has no transcript of `id`, so the caller starts a new conversation instead.
+pub(crate) fn resume_line(inner: &Inner, session: &Session, command: &str, id: &str) -> Option<String> {
+    let agent = Agent::of(command)?;
+    has_transcript(inner, session, agent, id).then(|| agent.adapter().terminal_line(command, id))
+}
+
+/// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
+/// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
+/// any other program: codex picks its own thread id.
 pub(crate) fn launch_line(command: &str) -> Option<(String, String)> {
     let agent = Agent::named(&program(command))?;
     let id = sessions::new_uuid();

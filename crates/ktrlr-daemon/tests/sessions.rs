@@ -8709,6 +8709,43 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
 }
 
 #[test]
+fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_holds_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("again");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create_id(&mut conn, json!({"name": "again", "path": folder, "agent": claude.to_string_lossy()}));
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("c-old.jsonl"), "").unwrap();
+    let opened = |conn: &mut Conn, params: Value| {
+        let address = conn.call("session.open", params).unwrap()["terminal"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+        h.fake.terminals().into_iter().find(|t| t.address.ends_with(&address)).unwrap()
+    };
+
+    let resumed = opened(&mut conn, json!({"session": id, "terminal": "agent", "resume": "c-old"}));
+    assert!(resumed.argv.join(" ").contains("--resume c-old"), "the agent continues its conversation: {:?}", resumed.argv);
+    assert_eq!(resumed.labels.get("ktrlr.agent_session").map(String::as_str), Some("c-old"), "a later close records the id again");
+
+    let twin = opened(&mut conn, json!({"session": id, "terminal": "agent", "resume": "c-old"}));
+    let fresh = twin.labels["ktrlr.agent_session"].clone();
+    assert!(fresh != "c-old" && twin.argv.join(" ").contains(&format!("--session-id {fresh}")), "a conversation a running agent holds starts anew: {:?}", twin.argv);
+
+    let missing = opened(&mut conn, json!({"session": id, "terminal": "agent", "resume": "c-none"}));
+    assert!(!missing.argv.join(" ").contains("--resume"), "a conversation with no transcript starts anew: {:?}", missing.argv);
+
+    for params in [json!({"session": id, "terminal": "shell", "resume": "c-old"}), json!({"session": id, "terminal": "agent", "resume": " "})] {
+        assert_eq!(kind(&conn.call("session.open", params.clone()).unwrap_err()), "invalid", "{params}");
+    }
+}
+
+#[test]
 fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_restart() {
     use std::os::unix::fs::PermissionsExt;
     let mut h = Harness::start();

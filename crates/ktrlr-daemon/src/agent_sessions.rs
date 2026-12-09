@@ -1008,6 +1008,14 @@ fn unique_name(session: &Session, taken: &[Terminal], wanted: &str) -> String {
     (2..).map(|n| format!("{wanted}-{n}")).find(|candidate| !names.contains(&candidate.as_str())).expect("an unbounded range has a free name")
 }
 
+/// Whether a running agent of the session holds conversation `id`: an extra agent terminal launched on it, or the main
+/// agent (in its terminal or in the conversation view) when it runs. A second process on one conversation would write
+/// over the first one's transcript.
+fn holds_conversation(session: &Session, taken: &[Terminal], main_runs: bool, id: &str) -> bool {
+    let extra = taken.iter().any(|t| is_live(t) && t.labels.get(AGENT_SESSION_LABEL).is_some_and(|held| held == id));
+    extra || (main_runs && session.agent_session_id.as_deref() == Some(id))
+}
+
 fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
     if !matches!(session.state, SessionState::Active | SessionState::Stopped) {
@@ -1036,7 +1044,12 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
             }
             "agent" => {
                 let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
-                let line = match extra_agent.then(|| crate::conversation::launch_line(agent)).flatten() {
+                let resumed = input
+                    .resume
+                    .as_deref()
+                    .filter(|id| !holds_conversation(&session, &taken, extra_agent, id))
+                    .and_then(|id| Some((crate::conversation::resume_line(inner, &session, agent, id)?, id.to_owned())));
+                let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(agent)).flatten()) {
                     Some((line, id)) => {
                         launch_id = Some(id);
                         line
