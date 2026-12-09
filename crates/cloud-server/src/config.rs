@@ -4,18 +4,13 @@
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tracing_subscriber::EnvFilter;
 
 pub const FILE: &str = "cloud.json";
 pub const ERROR_FILE: &str = "cloud.error";
-
-/// Editors save in several steps (truncate, write, rename); one load after the burst is enough.
-const DEBOUNCE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -297,30 +292,16 @@ impl Reloader {
         Reloader { dir: dir.to_path_buf(), current, applied, shared }
     }
 
-    /// Starts the watch and a task that reloads once per burst of edits. The watch covers the folder, because an
-    /// editor that saves by renaming a new file over `cloud.json` ends a watch of the old file.
-    pub fn start(mut self) -> anyhow::Result<notify::RecommendedWatcher> {
-        let (tx, mut rx) = mpsc::unbounded_channel::<()>();
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            // Only cloud.json counts: a reload writes cloud.error into the same folder, and reacting to it would loop.
-            if let Ok(event) = event
-                && event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == FILE))
-            {
-                let _ = tx.send(());
-            }
-        })?;
-        watcher.watch(&self.dir, RecursiveMode::NonRecursive)?;
-        tokio::spawn(async move {
-            // An edit between the first load and the live watch produced no event, so read once now.
-            self.reload();
-            while rx.recv().await.is_some() {
-                while tokio::time::timeout(DEBOUNCE, rx.recv()).await.is_ok_and(|e| e.is_some()) {}
-                if !self.reload() {
-                    return;
-                }
-            }
-        });
-        Ok(watcher)
+    /// Starts the watch, which reloads once per burst of edits: within about a second also when FSEvents is slow to
+    /// start the watch or delivers its events late (ktrlr-config-watch). An edit that reaches the reload twice, through
+    /// a file event and through the stat check, applies once: a reload that finds the current config sends nothing.
+    pub fn start(self) -> std::io::Result<ktrlr_config_watch::Watch> {
+        self.watch_files(true)
+    }
+
+    fn watch_files(mut self, file_events: bool) -> std::io::Result<ktrlr_config_watch::Watch> {
+        let dir = self.dir.clone();
+        ktrlr_config_watch::start("cloud-config-watch", &dir, FILE, file_events, move || self.reload())
     }
 
     /// False when the server is gone.
@@ -377,6 +358,35 @@ fn clear_error(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gate's busy Mac delivered no FSEvents for a cloud.json edit (t-z19ynwph): with the file events off, only the
+    /// stat check can apply these, and each edit applies once.
+    #[test]
+    fn an_edit_applies_once_without_a_file_event() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), r#"{"listen": "127.0.0.1:0"}"#).unwrap();
+        let current = Arc::new(load(dir.path()).unwrap());
+        let (applied_tx, mut applied) = mpsc::unbounded_channel();
+        let (shared, _) = watch::channel(current.clone());
+        let _watch = Reloader::new(dir.path(), current, applied_tx, shared).watch_files(false).unwrap();
+        let next = |applied: &mut mpsc::UnboundedReceiver<Applied>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if let Ok(applied) = applied.try_recv() {
+                    return applied.config;
+                }
+                assert!(std::time::Instant::now() < deadline, "the edit never applied");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        for url in ["https://one.example.com", "https://two.example.com"] {
+            std::fs::write(dir.path().join(FILE), format!(r#"{{"listen": "127.0.0.1:0", "public_url": "{url}"}}"#)).unwrap();
+            assert_eq!(next(&mut applied).public_url.as_deref(), Some(url));
+        }
+        // Two stat checks later: a second reload of the same content would have sent by now.
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert!(applied.try_recv().is_err(), "one edit applies once");
+    }
 
     #[test]
     fn an_https_server_warns_about_a_missing_proxy_list_and_logged_mail() {

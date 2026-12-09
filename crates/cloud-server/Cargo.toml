@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 ktrlr-cloud-proto = { path = "../cloud-proto" }
+ktrlr-config-watch = { path = "../config-watch" }
 anyhow = "1"
 base64 = "0.22"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio", "query", "tracing"] }
@@ -22,7 +23,6 @@ jiff = "1.0"
 # rustls with ring, as the rest of the workspace; webpki roots, so a container needs no system CA bundle.
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "rustls-tls"] }
 memory-serve = "2.4"
-notify = "7"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

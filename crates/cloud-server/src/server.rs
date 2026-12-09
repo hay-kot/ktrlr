@@ -30,7 +30,7 @@ pub struct Server {
     /// The outbox and the sweeper: stopped with the server.
     workers: Vec<JoinHandle<()>>,
     live: Hub,
-    _watcher: notify::RecommendedWatcher,
+    _watcher: ktrlr_config_watch::Watch,
 }
 
 impl Server {

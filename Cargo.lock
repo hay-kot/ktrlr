@@ -4768,10 +4768,10 @@ dependencies = [
  "getrandom 0.3.4",
  "jiff",
  "ktrlr-cloud-proto",
+ "ktrlr-config-watch",
  "ktrlr-kernel",
  "lettre",
  "memory-serve",
- "notify",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4781,6 +4781,15 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ktrlr-config-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -4807,6 +4816,7 @@ dependencies = [
  "jsonschema",
  "ktrlr-cloud-proto",
  "ktrlr-cloud-server",
+ "ktrlr-config-watch",
  "ktrlr-core-client",
  "ktrlr-drive",
  "ktrlr-flows",

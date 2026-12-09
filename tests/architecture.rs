@@ -117,6 +117,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
         "ktrlr-daemon",
         &[
             "ktrlr-cloud-proto",
+            "ktrlr-config-watch",
             "ktrlr-core-client",
             "ktrlr-ops",
             "ktrlr-proto",
@@ -175,7 +176,9 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // Ktrlr Cloud: a separate server the daemon calls over HTTP. It may link shared leaf crates, never the daemon,
     // ops or a domain store (.hive/design-docs/2026-12-07-ktrlr-cloud.md, "Crate placement").
     ("ktrlr-cloud-proto", &[]),
-    ("ktrlr-cloud-server", &["ktrlr-cloud-proto"]),
+    ("ktrlr-cloud-server", &["ktrlr-cloud-proto", "ktrlr-config-watch"]),
+    // The config file watch the daemon and the cloud server share: a leaf, no workspace crate.
+    ("ktrlr-config-watch", &[]),
 ];
 
 /// Outside crates that open a store. The app links none of them.

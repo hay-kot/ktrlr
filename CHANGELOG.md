@@ -75,6 +75,10 @@
 
 - Ktrlr Cloud draws the new `ktrlr-chart` kinds as the app does: bar, line over categories, histogram and stat tiles, and threshold lines.
 
+#### Fixes
+
+- An edit to `cloud.json` now applies within about a second on a busy computer, also when the file watch is slow to start or its events come late.
+
 ### Platforms
 
 #### Features
