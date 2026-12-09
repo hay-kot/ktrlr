@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Fixes
+
+- A plugin input, inbox or Drive value used in a chat or session node's prompt is no longer read as template syntax: a value that holds `{{` or `{%` reaches the prompt as written. `{{ inputs.<key> }}` also works inside `{% if %}` and filters now.
+
 ## [0.1.202] - 2026-12-09
 
 ### Sessions

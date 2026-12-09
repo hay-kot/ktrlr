@@ -25,7 +25,7 @@ use ktrlr_ops::agent::plugin_bindings::{
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::plugin_db::Binding;
 use crate::plugins::{self, Bindable, check_this_machine};
@@ -615,31 +615,34 @@ fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: boo
     }
 }
 
-/// Fills in the plugin references of a start node's prompt: `{{inputs.<key>}}` and on the machine that binds them
-/// `{{inbox.<key>}}` (the inbox id) and `{{drive.<key>}}` (the folder). Every other `{{...}}` stays for the message template.
-pub(crate) fn render_refs(inner: &Inner, plugin: Option<&str>, text: &str, here: bool) -> Result<String, String> {
-    let mut out = String::new();
-    let mut rest = text;
+/// The plugin values a start node's prompt reads, as context for its template: `inputs.<key>` and, on the machine that binds them,
+/// `inbox.<key>` (the inbox id) and `drive.<key>` (the folder). They go into the context and the template renders once, so a value
+/// that holds `{{` or `{%` stays text and is never read as template syntax.
+pub(crate) fn plugin_refs(inner: &Inner, plugin: Option<&str>, template: &str, here: bool) -> Result<Map<String, Value>, String> {
+    let mut refs = Map::new();
     let mut found: Option<Bindable> = None;
-    while let Some(open) = rest.find("{{") {
-        let Some(close) = rest[open + 2..].find("}}") else { break };
-        let inside = rest[open + 2..open + 2 + close].trim();
-        let reference = inside.split_once('.').filter(|(kind, key)| matches!(*kind, "inputs" | "inbox" | "drive") && !key.is_empty());
-        out.push_str(&rest[..open]);
-        match reference {
-            Some((kind, key)) => {
-                let Some(name) = plugin else { return Err(format!("{{{{{inside}}}}} needs the workflow to belong to a plugin")) };
-                if found.is_none() {
-                    found = Some(plugins::bindable(inner).into_iter().find(|candidate| candidate.name == name).ok_or_else(|| format!("plugin {name} does not load on this machine"))?);
-                }
-                out.push_str(&prompt_ref(inner, found.as_ref().expect("set above"), kind, key, here)?);
-            }
-            None => out.push_str(&rest[open..open + 2 + close + 2]),
+    for path in ::inbox::template::variables(template)? {
+        let mut segments = path.splitn(3, '.');
+        let (Some(kind @ ("inputs" | "inbox" | "drive")), Some(key)) = (segments.next(), segments.next()) else { continue };
+        let Some(name) = plugin else { return Err(format!("{{{{{kind}.{key}}}}} needs the workflow to belong to a plugin")) };
+        if found.is_none() {
+            found = Some(plugins::bindable(inner).into_iter().find(|candidate| candidate.name == name).ok_or_else(|| format!("plugin {name} does not load on this machine"))?);
         }
-        rest = &rest[open + 2 + close + 2..];
+        let value = prompt_ref(inner, found.as_ref().expect("set above"), kind, key, here)?;
+        refs.entry(kind).or_insert_with(|| Value::Object(Map::new())).as_object_mut().expect("an object").insert(key.to_owned(), Value::String(value));
     }
-    out.push_str(rest);
-    Ok(out)
+    Ok(refs)
+}
+
+/// `message` with the plugin values of `refs` on top: a plugin's `inputs`, `inbox` and `drive` win over the message's fields of
+/// those names, as the plugin's references always have.
+pub(crate) fn with_refs(message: &Value, refs: Map<String, Value>) -> Value {
+    if refs.is_empty() {
+        return message.clone();
+    }
+    let mut context = message.as_object().cloned().unwrap_or_default();
+    context.extend(refs);
+    Value::Object(context)
 }
 
 /// The plugin's declared inputs and this machine's values of them, as text that changes when either does.

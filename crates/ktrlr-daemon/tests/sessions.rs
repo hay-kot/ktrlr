@@ -6982,7 +6982,7 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     std::fs::write(lab.join("workspaces/ops/agent-workspace.yaml"), format!("version: 6\nname: Ops\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
     std::fs::write(
         lab.join("plugin.yaml"),
-        "schema: 1\ninputs:\n  repo: { type: string, default: me/infra }\n  days: { type: number, default: 7 }\ninboxes:\n  - { key: log, title: Lab log }\n  - { key: builds, title: Lab builds }\n",
+        "schema: 1\ninputs:\n  repo: { type: string, default: me/infra }\n  days: { type: number, default: 7 }\n  note: { type: string, default: \"{{ session.repo.owner }} {% if true %}x{% endif %}\" }\ninboxes:\n  - { key: log, title: Lab log }\n  - { key: builds, title: Lab builds }\n",
     )
     .unwrap();
     wait_until("the plugin's inboxes to be bound", || {
@@ -6993,7 +6993,7 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     let log = bound["bindings"].as_array().unwrap().iter().find(|row| row["binding"] == "inbox.log").unwrap()["target"].as_str().unwrap().to_owned();
 
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}]"#);
-    let chat = "  - id: triage\n    type: chat\n    max_live: 3\n    workspace: $workspace.ops\n    prompt: \"Check {{inputs.repo}}, post to {{inbox.log}}: {{title}}\"\n";
+    let chat = "  - id: triage\n    type: chat\n    max_live: 3\n    workspace: $workspace.ops\n    prompt: \"Check {{inputs.repo}} ({{ inputs.note }}), post to {{inbox.log}}: {{title}}\"\n";
     let text = exec_workflow(&h, EXEC_LISTING, "5s", "$inbox.builds").replace("wires:\n", &format!("{chat}wires:\n  - {{ from: builds, to: triage }}\n"));
     std::fs::write(lab.join("workflows/triage.yaml"), text).unwrap();
     wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:triage").is_some());
@@ -7009,7 +7009,7 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     assert_eq!(started["workspace"], "local/workspace/lab:ops", "{started}");
     let agent = chat_terminals(&h).into_iter().last().unwrap();
     let line = agent.argv.last().unwrap();
-    assert!(line.contains(&format!("Check me/infra, post to {log}: Build 2")), "{line}");
+    assert!(line.contains(&format!("Check me/infra ({{{{ session.repo.owner }}}} {{% if true %}}x{{% endif %}}), post to {log}: Build 2")), "an input's value stays text: {line}");
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
     assert_eq!(env.get("KTRLR_INBOX_LOG"), Some(&log));
     assert_eq!(env.get("KTRLR_INPUT_REPO").map(String::as_str), Some("me/infra"));

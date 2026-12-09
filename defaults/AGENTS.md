@@ -5159,7 +5159,9 @@ use as a release.
   `KTRLR_WORKSPACE_PATH`. A chat or session node of the plugin's workflow names a
   workspace of its plugin as `workspace: $workspace.<name>`, and its `prompt` may use
   `{{inputs.<key>}}`, and when the chat runs on this machine `{{inbox.<key>}}` (the
-  inbox id) and `{{drive.<key>}}` (the folder). A `cron` node of the plugin
+  inbox id) and `{{drive.<key>}}` (the folder). They are values of the prompt's
+  template, like the message's fields, so they work in `{% if %}` and filters
+  too, and a value that holds `{{` or `{%` stays text. A `cron` node of the plugin
   may take its schedule from an input (`schedule: $inputs.when`, an input of type
   `cron` or `string`): each machine's value applies, and a new value applies live;
   no value and no default refuses the workflow with the reason. `workflow put` refuses

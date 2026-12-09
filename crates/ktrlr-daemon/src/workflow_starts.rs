@@ -198,8 +198,8 @@ fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start:
         params.insert("agent".into(), json!(agent));
     }
     if let Some(prompt) = &start.prompt {
-        let prompt = crate::plugin_bindings::render_refs(inner, plugin, prompt, machine == LOCAL)?;
-        let prompt = template::render(&prompt, message).map_err(|error| format!("prompt template: {error}"))?;
+        let refs = crate::plugin_bindings::plugin_refs(inner, plugin, prompt, machine == LOCAL)?;
+        let prompt = template::render(prompt, &crate::plugin_bindings::with_refs(message, refs)).map_err(|error| format!("prompt template: {error}"))?;
         params.insert("prompt".into(), json!(prompt));
     }
     if !start.tags.is_empty() {
@@ -213,8 +213,8 @@ fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start:
 fn start_chat(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<String, String> {
     let started_as = format!("the \"{}\" node of the workflow \"{}\"", job.node, job.workflow_name);
     let workspace = crate::plugin_bindings::workspace_key(plugin, &chat.workspace)?;
-    let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
-    let text = template::render(&text, message).map_err(|error| format!("prompt template: {error}"))?;
+    let refs = crate::plugin_bindings::plugin_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
+    let text = template::render(&chat.prompt, &crate::plugin_bindings::with_refs(message, refs)).map_err(|error| format!("prompt template: {error}"))?;
     let prompt = unattended::prompt(&started_as, &workspace, &text, "A chat left active counts against the node's max_live, so it holds up the next one.");
     let chat = unattended::Chat { name: crate::actions::session_name(title, &job.node), machine, workspace: &workspace, prompt, props };
     unattended::start_chat(inner, chat).map_err(|e| e.message)

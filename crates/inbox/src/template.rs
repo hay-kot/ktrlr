@@ -8,6 +8,7 @@
 //! rendering empty. `or`, `if` and `default` still test a missing value as false. A null prints empty, a bool as `true` or `false`,
 //! and a list or map as JSON. A render has a fuel budget, so a runaway loop ends with an error instead of holding the daemon.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use minijinja::value::{Serde, ValueKind};
@@ -39,6 +40,13 @@ fn format_value(out: &mut Output, state: &mut State, value: &Value) -> Result<()
 /// Checks that `template` parses, for a config file to refuse a broken one when it loads.
 pub fn check(template: &str) -> Result<(), String> {
     ENV.template_from_str(template).map(|_| ()).map_err(|error| describe(&error))
+}
+
+/// The dotted paths `template` reads from its context, such as `inputs.repo` and `item.url`, wherever they appear: printed,
+/// in a condition or through a filter. A name the template sets itself (`{% set x = ... %}`, a loop variable) is left out.
+pub fn variables(template: &str) -> Result<BTreeSet<String>, String> {
+    let parsed = ENV.template_from_str(template).map_err(|error| describe(&error))?;
+    Ok(parsed.undeclared_variables(true).into_iter().collect())
 }
 
 /// Renders `template` over `context`. Errors name the problem and where it is, such as an undefined value or a syntax error.
@@ -111,6 +119,13 @@ mod tests {
         }
         assert_eq!(check("{{ item.url }} {% if x %}y{% endif %}"), Ok(()));
         assert_eq!(check("plain text"), Ok(()));
+    }
+
+    #[test]
+    fn variables_lists_the_paths_a_template_reads() {
+        let read = variables("{{ inputs.repo }} {% if inputs.notes %}{{ item.url | upper }}{% endif %}{% set x = 1 %}{{ x }}").unwrap();
+        assert_eq!(read.into_iter().collect::<Vec<_>>(), ["inputs.notes", "inputs.repo", "item.url"]);
+        assert!(variables("{{ x").is_err());
     }
 
     #[test]
