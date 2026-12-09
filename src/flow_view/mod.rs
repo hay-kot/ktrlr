@@ -886,7 +886,7 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
         view.update(visual, |v, cx| v.seed(&workflow(Some("Triage.")), cx));
-        let mut draw = |visual: &mut gpui::VisualTestContext| {
+        let draw = |visual: &mut gpui::VisualTestContext| {
             visual.update(|window, cx| window.draw(cx).clear(cx));
             visual.run_until_parked();
             (visual.debug_bounds("flow-canvas").expect("the canvas draws").size.width, visual.debug_bounds("flow-side-edge").is_some())

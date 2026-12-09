@@ -126,7 +126,7 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
 
 /// Whether the `###` heading just read is an area: the next line with text is a `####` kind under it. Without one it is
 /// a kind itself, as in releases before v0.1.176.
-fn opens_area<'a>(mut rest: impl Iterator<Item = &'a str>) -> bool {
+fn opens_area<'a>(rest: impl Iterator<Item = &'a str>) -> bool {
     rest.map(str::trim).find(|line| !line.is_empty()).is_some_and(|line| line.starts_with("#### "))
 }
 

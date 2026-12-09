@@ -255,8 +255,9 @@ fn main() {
 
     // A first start sizes the app to the screen and the system's text size.
     let fresh = !settings::path().exists();
+    // Writes the default settings.json on a first start.
+    let _ = settings::load_person();
     // The core people installed; without one, the setup screen installs it.
-    let person = settings::load_person();
     let choices = settings::load_connection_choices().unwrap_or_default();
     wsl::init(choices.wsl);
     let core: Result<std::sync::Arc<core_client::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {

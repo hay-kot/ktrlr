@@ -161,6 +161,7 @@ impl PluginPicker {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn is_naming(&self) -> bool {
         self.naming
     }

@@ -74,10 +74,6 @@ impl Query {
         self.rules.iter().any(|(negated, key, values)| !negated && *key == Key::Is && values.iter().any(|v| v == "unused"))
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.words.is_empty()
-    }
-
     pub fn matches(&self, row: &MemoryRow) -> bool {
         let rules = self.rules.iter().all(|(negated, key, values)| {
             let hit = match key {
@@ -207,7 +203,6 @@ mod tests {
         let lesson = row("Build through just", "repo/acme/app", "lesson", "active", "agent");
         assert!(passes("JUST build", &lesson) && !passes("just cargo", &lesson));
         assert!(passes("kind:lesson just", &lesson) && !passes("kind:hazard just", &lesson));
-        assert!(Query::parse("").is_empty() && !Query::parse("x").is_empty());
         assert!(!passes("nope:x", &lesson), "an unknown qualifier is a word, and no title has it");
     }
 
