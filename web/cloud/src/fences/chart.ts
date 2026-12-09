@@ -215,11 +215,20 @@ export function runs(values: (number | null)[]): number[][] {
   return out;
 }
 
-/** The smallest and largest value drawn, or undefined when every value is a gap. */
-export function valueRange(series: ChartSeries[]): [number, number] | undefined {
+/**
+ * The smallest and largest value of the series not in hidden, at indices from to to inclusive, or
+ * undefined when every such value is a gap.
+ */
+export function valueRange(
+  series: ChartSeries[],
+  hidden: ReadonlySet<number> = new Set(),
+  from = 0,
+  to = Number.POSITIVE_INFINITY,
+): [number, number] | undefined {
   let range: [number, number] | undefined;
-  for (const s of series) {
-    for (const v of s.values) {
+  for (const [index, s] of series.entries()) {
+    if (hidden.has(index)) continue;
+    for (const v of s.values.slice(from, to + 1)) {
       if (v === null) continue;
       range = range ? [Math.min(range[0], v), Math.max(range[1], v)] : [v, v];
     }

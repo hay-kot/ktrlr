@@ -5,7 +5,9 @@
 
 mod source;
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use regex::Regex;
 use source::{files, test_lines};
@@ -46,6 +48,14 @@ fn strays(file: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files git tracks, so the scan skips build output and local tools under scanned folders (the site's
+/// copy of the docs, a `site/.venv`, `node_modules`), whose text ktrlr does not ship.
+fn tracked(root: &Path) -> HashSet<PathBuf> {
+    let out = Command::new("git").arg("-C").arg(root).args(["ls-files", "-z"]).output().expect("git runs");
+    assert!(out.status.success(), "git ls-files: {}", String::from_utf8_lossy(&out.stderr));
+    out.stdout.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| root.join(String::from_utf8_lossy(name).as_ref())).collect()
+}
+
 #[test]
 fn no_analytics_and_no_herdr_host_but_the_core_download() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -65,9 +75,8 @@ fn no_analytics_and_no_herdr_host_but_the_core_download() {
             files(&root.join(dir), ext, &mut paths);
         }
     }
-    // site/docs/docs is the site build's copy of the docs (gitignored): its sources are scanned.
-    let copies = root.join("site/docs/docs");
-    paths.retain(|path| !path.starts_with(&copies) && !path.components().any(|c| c.as_os_str() == "node_modules" || c.as_os_str() == "target"));
+    let tracked = tracked(root);
+    paths.retain(|path| tracked.contains(path));
     paths.extend(["README.md", "SECURITY.md", "justfile", "build.rs"].map(|file| root.join(file)));
     assert!(paths.len() > 300, "the scan found the sources: {}", paths.len());
     let found: Vec<String> = paths

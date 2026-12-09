@@ -128,6 +128,17 @@ describe("parseChart", () => {
     );
     expect(valueRange(chart.series)).toEqual([-1, 10]);
   });
+
+  test("the value range leaves out hidden series and values outside the zoom", () => {
+    const chart = parseChart(
+      "title: T\nstart: 0\nstep: 1\nseries:\n  - name: a\n    values: [3, null, 7, -1]\n  - name: b\n    values: [10, 2, 2, 2]\n",
+    );
+    expect(valueRange(chart.series, new Set([1]))).toEqual([-1, 7]);
+    expect(valueRange(chart.series, new Set(), 1, 2)).toEqual([2, 7]);
+    expect(valueRange(chart.series, new Set([0]), 1, 3)).toEqual([2, 2]);
+    expect(valueRange(chart.series, new Set([0, 1]))).toBeUndefined();
+    expect(valueRange(chart.series, new Set([1]), 1, 1)).toBeUndefined();
+  });
 });
 
 describe("axes", () => {

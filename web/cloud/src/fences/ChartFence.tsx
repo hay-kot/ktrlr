@@ -52,9 +52,13 @@ export function ChartFence(props: { data: ChartData }) {
     return span === 0 ? plotWidth() / 2 : ((props.data.times[index]! - t0()) / span) * plotWidth();
   };
 
-  // The y range spans every series, shown or not, so hiding one never rescales the rest.
+  // Like the app, the y range fits the shown series over the zoomed span. With every series hidden
+  // it keeps the last range, so the empty plot does not jump.
+  let lastRange: [number, number] | undefined;
   const axis = createMemo(() => {
-    const range = valueRange(props.data.series) ?? [0, 1];
+    const [from, to] = view();
+    const range = valueRange(props.data.series, hidden(), from, to) ?? lastRange ?? [0, 1];
+    lastRange = range;
     const target = Math.max(2, Math.round(PLOT_HEIGHT / Y_TICK_SPACING));
     return yAxis(range[0], range[1], props.data.area, target);
   });

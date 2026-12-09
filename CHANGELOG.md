@@ -21,6 +21,12 @@
 - A chart zooms: drag across the plot to show that stretch, with the y axis fitted to it, Shift+scroll to pan along, and a double-click or Esc to show every value again. The mouse wheel alone still scrolls the document.
 - `ktrl drive read` reads a document over 2 MiB a page at a time: `--offset` and `--length` print that stretch of the text, ending on a whole line, with the offset of the next page. It works for documents on other machines too.
 
+### Cloud
+
+#### Fixes
+
+- A chart in Ktrlr Cloud now fits its y axis to what it shows, as the app does: hiding a series or zooming in rescales the axis to the values still drawn.
+
 ### Memory
 
 #### Fixes
