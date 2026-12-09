@@ -314,7 +314,7 @@ fn mods_run_a_shell_only_where_listed() {
 /// App files that still name an agent program, and how many times. Which agent can do what is the daemon's to say
 /// (`.hive/workflows/2026-12-08-agent-generic-review.md`); the app shows what it is sent. These may only shrink.
 const APP_AGENT_NAMES: &[(&str, usize, &str)] = &[
-    ("src/conversation_view.rs", 1, "mode_info's codex auto label, until the daemon sends mode labels (F4)"),
+    ("src/conversation_view.rs", 1, "fallback for a daemon older than mode_info"),
     ("src/programs.rs", 3, "the new-session menu lists agents first, in this order"),
 ];
 

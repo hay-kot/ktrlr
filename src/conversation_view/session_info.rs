@@ -38,7 +38,7 @@ pub(super) struct Subagent {
 pub(super) fn lineage(items: &[Value]) -> (Vec<Subagent>, usize) {
     let calls: Vec<&Value> = items
         .iter()
-        .filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(i["tool"]["name"].as_str().unwrap_or_default()) == ToolKind::Agent)
+        .filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent)
         .collect();
     let running = calls.iter().filter(|i| is_live(i)).count();
     let shown = calls

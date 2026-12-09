@@ -222,7 +222,29 @@ impl ToolKind {
     }
 }
 
-fn tool_kind(name: &str) -> ToolKind {
+/// A tool call's kind: the daemon's `tool.kind`, else the app's own guess from the tool's name, which a daemon older
+/// than the field needs.
+fn tool_kind(tool: &Value) -> ToolKind {
+    tool["kind"].as_str().and_then(kind_from_wire).unwrap_or_else(|| kind_by_name(tool["name"].as_str().unwrap_or_default()))
+}
+
+fn kind_from_wire(kind: &str) -> Option<ToolKind> {
+    Some(match kind {
+        "shell" => ToolKind::Shell,
+        "read" => ToolKind::Read,
+        "write" => ToolKind::Write,
+        "edit" => ToolKind::Edit,
+        "grep" => ToolKind::Grep,
+        "glob" => ToolKind::Glob,
+        "web" => ToolKind::Web,
+        "todo" => ToolKind::Todo,
+        "agent" => ToolKind::Agent,
+        "skill" => ToolKind::Skill,
+        _ => return None,
+    })
+}
+
+fn kind_by_name(name: &str) -> ToolKind {
     match name.to_ascii_lowercase().as_str() {
         "bash" | "shell" | "commandexecution" | "exec_command" | "local_shell" => ToolKind::Shell,
         "read" | "read_file" => ToolKind::Read,
@@ -251,8 +273,8 @@ fn path_of(input: &Value) -> &str {
 }
 
 /// A tool card's kind, title and dim hint: the words a person scans, never the input's JSON.
-fn tool_header(name: &str, input: &Value) -> (ToolKind, String, String) {
-    let kind = tool_kind(name);
+fn tool_header(tool: &Value) -> (ToolKind, String, String) {
+    let (kind, name, input) = (tool_kind(tool), tool["name"].as_str().unwrap_or_default(), &tool["input"]);
     let s = |key: &str| input[key].as_str().unwrap_or_default();
     let (title, hint) = match kind {
         ToolKind::Shell => {
@@ -411,7 +433,7 @@ struct RunLine {
 
 fn summarize_run(items: &[Value]) -> RunLine {
     let items = &own_items(items)[..];
-    let working = items.iter().filter(|i| tool_kind(i["tool"]["name"].as_str().unwrap_or_default()) == ToolKind::Agent && is_live(i)).count();
+    let working = items.iter().filter(|i| tool_kind(&i["tool"]) == ToolKind::Agent && is_live(i)).count();
     if working > 0 {
         return RunLine { live: true, failed: false, text: format!("Waiting on {}", plural(working, "subagent", "subagents")) };
     }
@@ -459,7 +481,7 @@ fn run_overview(items: &[Value]) -> String {
     let (mut files, mut searches, mut commands, mut agents) = (0, 0, 0, 0);
     let mut edited: Vec<&str> = Vec::new();
     for item in items.iter().filter(|i| i["kind"] == "tool") {
-        match tool_kind(item["tool"]["name"].as_str().unwrap_or_default()) {
+        match tool_kind(&item["tool"]) {
             ToolKind::Read => files += 1,
             ToolKind::Grep | ToolKind::Glob => searches += 1,
             ToolKind::Shell => commands += 1,
@@ -1546,7 +1568,7 @@ impl ConversationView {
             "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
             _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
         };
-        let (kind, mut title, mut hint) = tool_header(tool["name"].as_str().unwrap_or_default(), &tool["input"]);
+        let (kind, mut title, mut hint) = tool_header(tool);
         if kind == ToolKind::Skill && hint.is_empty() {
             hint = self.skill_description(tool["input"]["skill"].as_str().unwrap_or_default()).unwrap_or_default();
         }
@@ -2063,8 +2085,7 @@ impl ConversationView {
         if view["modes"].as_array().is_none_or(Vec::is_empty) {
             return None;
         }
-        let agent = view["agent"].as_str().unwrap_or_default();
-        let info = view["mode"].as_str().map(|m| mode_info(agent, m));
+        let info = view["mode"].as_str().map(|m| mode_info(view, m));
         let risky = info.as_ref().is_some_and(|i| i.risky);
         let tip = match (can_write, &info) {
             (false, _) => "Permission mode: switch to the conversation view to change it".to_owned(),
@@ -2396,15 +2417,29 @@ fn jumps_on(keystroke: &Keystroke) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 struct ModeInfo {
     label: SharedString,
-    hint: &'static str,
+    hint: SharedString,
     cycles: bool,
     risky: bool,
 }
 
-/// claude's and codex's modes by the word their CLI uses (both have an `auto`). A mode the app does not know yet shows
-/// as its word.
-fn mode_info(agent: &str, mode: &str) -> ModeInfo {
-    let info = |label: &'static str, hint, cycles, risky| ModeInfo { label: label.into(), hint, cycles, risky };
+/// How the view's agent shows `mode`: the daemon's `mode_info` entry for it, else the app's own table.
+fn mode_info(view: &Value, mode: &str) -> ModeInfo {
+    let sent = view["mode_info"].as_array().into_iter().flatten().find(|i| i["value"] == mode);
+    match sent {
+        Some(i) => ModeInfo {
+            label: i["label"].as_str().unwrap_or(mode).to_owned().into(),
+            hint: i["hint"].as_str().unwrap_or_default().to_owned().into(),
+            cycles: i["cycles"].as_bool().unwrap_or_default(),
+            risky: i["risky"].as_bool().unwrap_or_default(),
+        },
+        None => known_mode_info(view["agent"].as_str().unwrap_or_default(), mode),
+    }
+}
+
+/// claude's and codex's modes by the word their CLI uses (both have an `auto`), for a daemon older than `mode_info`.
+/// A mode the app does not know yet shows as its word.
+fn known_mode_info(agent: &str, mode: &str) -> ModeInfo {
+    let info = |label: &'static str, hint: &'static str, cycles, risky| ModeInfo { label: label.into(), hint: hint.into(), cycles, risky };
     match (agent, mode) {
         (_, "default") => info("Default", "asks before edits and commands", true, false),
         (_, "acceptEdits") => info("Accept edits", "edits files without asking", true, false),
@@ -2415,7 +2450,7 @@ fn mode_info(agent: &str, mode: &str) -> ModeInfo {
         (_, "bypassPermissions") => info("Bypass permissions", "never asks", false, true),
         (_, "read-only") => info("Read only", "asks before any change", true, false),
         (_, "full-access") => info("Full access", "no sandbox, never asks", false, true),
-        _ => ModeInfo { label: mode.to_owned().into(), hint: "", cycles: false, risky: false },
+        _ => ModeInfo { label: mode.to_owned().into(), hint: SharedString::default(), cycles: false, risky: false },
     }
 }
 
@@ -2525,11 +2560,11 @@ fn model_entries(view: &Value) -> Vec<ui::MenuEntry> {
 
 /// The mode menu: every mode the agent offers, the current one checked.
 fn mode_entries(view: &Value) -> Vec<ui::MenuEntry> {
-    let (agent, current) = (view["agent"].as_str().unwrap_or_default(), view["mode"].as_str());
+    let current = view["mode"].as_str();
     modes_of(view)
         .into_iter()
         .map(|mode| {
-            let info = mode_info(agent, mode);
+            let info = mode_info(view, mode);
             ui::MenuEntry::item(mode.to_owned(), info.label, info.risky.then_some(Icon::Alert), current == Some(mode)).hint(info.hint)
         })
         .collect()
@@ -2541,8 +2576,7 @@ fn next_mode(view: &Value) -> Option<&str> {
     if view["view"] != "conversation" {
         return None;
     }
-    let agent = view["agent"].as_str().unwrap_or_default();
-    let cycle: Vec<&str> = modes_of(view).into_iter().filter(|m| mode_info(agent, m).cycles).collect();
+    let cycle: Vec<&str> = modes_of(view).into_iter().filter(|m| mode_info(view, m).cycles).collect();
     let at = view["mode"].as_str().and_then(|m| cycle.iter().position(|c| *c == m));
     cycle.get(at.map_or(0, |i| i + 1) % cycle.len().max(1)).copied()
 }
@@ -2665,7 +2699,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, words_width, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary};
+    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, known_mode_info, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, words_width, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2718,9 +2752,24 @@ mod tests {
             })
             .collect();
         assert_eq!(checked, [("Default".into(), false), ("Accept edits".into(), false), ("Plan".into(), true), ("Bypass permissions".into(), false)]);
-        assert!(mode_info("claude", "bypassPermissions").risky && mode_info("codex", "full-access").risky && !mode_info("claude", "plan").risky);
-        assert_eq!(mode_info("claude", "someNewMode").label, "someNewMode", "a mode the app does not know shows as its word");
+        assert!(known_mode_info("claude", "bypassPermissions").risky && known_mode_info("codex", "full-access").risky && !known_mode_info("claude", "plan").risky);
+        assert_eq!(known_mode_info("claude", "someNewMode").label, "someNewMode", "a mode the app does not know shows as its word");
         assert!(mode_entries(&json!({"view": "conversation"})).is_empty(), "pi offers no modes");
+    }
+
+    #[test]
+    fn the_daemons_mode_labels_win_over_the_apps_own() {
+        let sent = json!([
+            {"value": "plan", "label": "Planning", "hint": "thinks first", "cycles": false, "risky": true},
+            {"value": "default", "label": "Ask", "hint": "", "cycles": true, "risky": false},
+        ]);
+        let view = json!({"view": "conversation", "agent": "claude", "mode": "default", "modes": ["default", "plan", "acceptEdits"], "mode_info": sent});
+        let info = mode_info(&view, "plan");
+        assert_eq!((info.label.as_ref(), info.hint.as_ref(), info.cycles, info.risky), ("Planning", "thinks first", false, true));
+        assert_eq!(mode_info(&view, "acceptEdits").label, "Accept edits", "a mode the daemon did not describe falls back to the app's table");
+        assert_eq!(next_mode(&view), Some("acceptEdits"), "Shift+Tab follows the daemon's cycles flag");
+        let older = json!({"view": "conversation", "agent": "claude", "mode": "plan", "modes": ["plan"]});
+        assert_eq!(mode_info(&older, "plan").label, "Plan", "a daemon older than mode_info gets the app's table");
     }
 
     #[test]
@@ -2785,7 +2834,7 @@ mod tests {
         assert_eq!(summarize_run(&items[1..4]).text, "Waiting on 2 subagents");
         let done = [task("t1", "ok"), child];
         assert_eq!(run_overview(&done), "1 subagent");
-        assert_eq!(tool_header("Task", &json!({"description": "Find the limiter", "subagent_type": "Explore"})), (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into()));
+        assert_eq!(tool_header(&json!({"name": "Task", "input": {"description": "Find the limiter", "subagent_type": "Explore"}})), (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into()));
     }
 
     #[test]
@@ -2876,7 +2925,7 @@ mod tests {
 
     #[test]
     fn a_tool_header_names_what_the_call_did() {
-        let header = |name, input| tool_header(name, &input);
+        let header = |name: &str, input| tool_header(&json!({"name": name, "input": input}));
         assert_eq!(header("Bash", json!({"command": "bun test\nx", "description": "Run the tests"})), (ToolKind::Shell, "Run the tests".into(), "bun test".into()));
         assert_eq!(header("commandExecution", json!({"command": "ls -la\nx"})), (ToolKind::Shell, "ls -la".into(), String::new()));
         assert_eq!(header("Read", json!({"file_path": "a.ts", "offset": 10, "limit": 32})), (ToolKind::Read, "Read  a.ts".into(), "L10-42".into()));
@@ -2889,6 +2938,15 @@ mod tests {
         assert_eq!(header("TodoWrite", json!({})).1, "Todos");
         assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "mcp__db__query".into(), "select 1".into()));
         assert_eq!(header("Skill", json!({"skill": "review", "args": "PR 12\nmore"})), (ToolKind::Skill, "Skill  review".into(), "PR 12".into()));
+    }
+
+    #[test]
+    fn the_daemons_tool_kind_wins_over_the_tool_name() {
+        let call = json!({"name": "run_tests", "kind": "shell", "input": {"command": "bun test"}});
+        assert_eq!(tool_header(&call), (ToolKind::Shell, "bun test".into(), String::new()));
+        assert_eq!(tool_header(&json!({"name": "Bash", "kind": "read", "input": {"path": "a.ts"}})).0, ToolKind::Read);
+        assert_eq!(tool_header(&json!({"name": "Bash", "kind": "telepathy", "input": {}})).0, ToolKind::Shell, "a kind this app does not know falls back to the name");
+        assert_eq!(run_overview(&[json!({"id": "x", "kind": "tool", "tool": {"name": "run_tests", "kind": "shell", "input": {}, "status": "ok"}})]), "ran 1 command");
     }
 
     #[test]
