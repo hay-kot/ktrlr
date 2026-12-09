@@ -14,6 +14,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::config::{Config, Policy, checked_email, normalize_email, policy_for};
 use crate::store::{Store, new_id};
+use crate::usercontent::constant_time_eq;
 
 pub const CODE_DIGITS: u32 = 8;
 pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
@@ -511,10 +512,6 @@ pub(crate) fn rfc3339(ms: i64) -> String {
 
 fn sha256_hex(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Eight uniform digits: rejection sampling keeps every code equally likely.
