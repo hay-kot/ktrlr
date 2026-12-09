@@ -980,11 +980,13 @@ impl AppWindow {
 
     fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let runtime = ShellRuntime::new(cx).map_err(|e| tracing::error!("script runtime failed, mods are off: {e:#}")).ok();
+        crate::launch_log::mark("ctor_runtime", "");
         if let (Some(runtime), Some(events)) = (&runtime, &file_events) {
             runtime.set_source_revision_provider(events.revision_provider());
         }
-        mods::note_fonts(cx);
+        settings::await_fonts();
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        crate::launch_log::mark("ctor_seen", "");
         let mut w = AppWindow {
             core,
             runtime,
@@ -1187,6 +1189,7 @@ impl AppWindow {
                 this.refresh_snapshot_mods(cx);
             }
         }));
+        crate::launch_log::mark("ctor_struct", "");
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             // macOS: the red button hides the app instead, so alerts keep ringing;
@@ -1203,17 +1206,22 @@ impl AppWindow {
             true
         });
         settings::install_themes();
+        crate::launch_log::mark("ctor_themes", "");
         crate::programs::install_icons();
+        crate::launch_log::mark("ctor_icons", "");
         install_layouts();
+        crate::launch_log::mark("ctor_layouts", "");
         for changed in crate::renames::migrate_home(&mods::app_dir()) {
             tracing::info!("rewrote old names: {changed}");
         }
         let missing = w.load_initial_layout(window, cx);
+        crate::launch_log::mark("ctor_initial_layout", "");
         #[cfg(target_os = "macos")]
         crate::macos::refresh_menus(cx);
         w.publish(cx);
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
+        crate::launch_log::mark("ctor_publish", "");
         if let Some((n, gone)) = missing {
             let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Ktrlr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
@@ -1535,6 +1543,7 @@ impl AppWindow {
                 }
             }
         }));
+        crate::launch_log::mark("ctor_tasks", "");
         Self::note_core(&w.core);
         if let Some(prefetched) = crate::launch_prefetch::take(&w.core, LAUNCH_LAYOUT_WAIT) {
             crate::launch_log::mark("layout_read", "prefetched");
@@ -1547,6 +1556,7 @@ impl AppWindow {
         crate::launch_prefetch::detach_all(&w.core, std::mem::take(&mut w.launch_terminals));
         crate::launch_log::mark("views_built", "constructor");
         w.restore_focus(window, cx);
+        crate::launch_log::mark("ctor_focus", "");
         // The first time the app opens: the frame's welcome (it sets
         // "frame.welcomed" when you start or skip).
         cx.defer_in(window, |this, window, cx| this.open_kept_windows(window, cx));
@@ -1565,6 +1575,7 @@ impl AppWindow {
         } else {
             w.update_success = crate::update_notes::changed();
         }
+        crate::launch_log::mark("ctor_end", "");
         w
     }
 
@@ -1739,7 +1750,7 @@ impl AppWindow {
         self.refresh_option_projection();
         // A layout's fonts arrive with its mod: added since the start, they load now.
         if settings::load_home_fonts(cx) {
-            mods::note_fonts(cx);
+            settings::note_fonts(cx.text_system().all_font_names());
         }
         let s = settings::Settings::compose(&self.person, &self.shown_chrome().look, self.system_dark);
         let problems = s.problems();

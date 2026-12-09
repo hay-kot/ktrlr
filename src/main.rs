@@ -152,6 +152,7 @@ fn prepare_wsl_check() -> Result<(), String> {
     }
     let Ok(choices) = settings::load_connection_choices() else { return Ok(()) };
     wsl::init(choices.wsl);
+    launch_log::mark("connection_choices", "");
     if let Some(distro) = wsl::active() {
         // A check runs real mod operations. Never fall back to an unvalidated `hc`.
         let bin = core_bin::find(choices.core.as_deref())?.ok_or_else(|| format!("No guest herdr-core found in WSL ({distro}); install it in Setup before checking mods."))?;
@@ -246,6 +247,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     core_bin::fill_path();
     init_logging();
+    launch_log::mark("logging", "");
 
     update::leave_install_folder();
     if update::apply_on_startup() {
@@ -253,58 +255,65 @@ fn main() {
     }
     // Mods' first exec should not wait for the person's shell to start.
     core_bin::start_login_env();
+    launch_log::mark("apply_on_startup", "");
 
     // A first start sizes the app to the screen and the system's text size.
     let fresh = !settings::path().exists();
     // Writes the default settings.json on a first start.
     let _ = settings::load_person();
+    launch_log::mark("settings", "");
     // The core people installed; without one, the setup screen installs it.
     let choices = settings::load_connection_choices().unwrap_or_default();
     wsl::init(choices.wsl);
-    let core: Result<std::sync::Arc<core_client::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
-        Err(error) => Err(setup::Need::Connect(error)),
-        Ok(None) => Err(setup::Need::Install),
+    // Starting the core and its hello take tens of milliseconds: they run beside the rest of the start, until the
+    // app is built.
+    let connecting: Result<std::thread::JoinHandle<CoreStart>, CoreStart> = match core_bin::find(choices.core.as_deref()) {
+        Err(error) => Err(Err(setup::Need::Connect(error))),
+        Ok(None) => Err(Err(setup::Need::Install)),
         Ok(Some(bin)) => {
             core_bin::use_core(bin);
-            let connected = core_bin::connect();
-            launch_log::mark("core_connected", if connected.is_ok() { "ok" } else { "error" });
-            match connected {
-                // One that can't serve this app gets the screen that fixes it.
-                Ok(core) => core_client::compat::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
-                Err(e) => {
-                    eprintln!("ktrlr: {e:#}");
-                    Err(setup::Need::connection(e))
-                }
-            }
+            std::thread::Builder::new().name("core-connect".into()).spawn(connect_core).map_err(|_| connect_core())
         }
     };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
+    launch_log::mark("cli_link", "");
     daemon::start();
-    if let Ok(core) = &core {
-        launch_prefetch::start(core.clone());
-        update::after_update(core.clone());
-    }
+    launch_log::mark("daemon_thread", "");
     update::start();
+    launch_log::mark("update_start", "");
     bench::start();
     for problem in mods::write_workspace() {
         eprintln!("ktrlr: cannot set up {}: {problem}", mods::app_dir().display());
     }
+    launch_log::mark("mods_workspace", "");
 
     let app = gpui_platform::application()
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
         .with_assets(ktrlr_shell::AppAssets::new(mods::app_dir()).following_links().redirecting(mods::plugin_asset));
     // Registered before run: a link that launches the app arrives during launch, before any window.
     app.on_open_urls(file_link::deliver);
+    launch_log::mark("app_built", "");
+    let core = connecting.map_or_else(|ready| ready, |thread| thread.join().unwrap_or_else(|_| Err(setup::Need::Connect("connecting to herdr-core failed unexpectedly".into()))));
+    launch_log::mark("core_joined", "");
+    if let Ok(core) = &core {
+        launch_prefetch::start(core.clone());
+        update::after_update(core.clone());
+    }
     app.run(move |cx| {
+        launch_log::mark("app_running", "");
         let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             tracing::warn!("bundled fonts not loaded: {e:#}");
         }
-        settings::note_fonts(cx.text_system().all_font_names());
+        launch_log::mark("fonts_bundled", "");
         settings::load_home_fonts(cx);
+        launch_log::mark("fonts_home", "");
+        settings::list_fonts_in_background(cx.text_system().clone());
         mods::init(cx);
+        launch_log::mark("mods_init", "");
         markdown::mermaid::Diagrams::install(cx);
+        launch_log::mark("mermaid", "");
         // Not restarted for it: the update goes in when the app quits.
         cx.on_app_quit(|cx| {
             if let Some(active) = wsl::active()
@@ -330,6 +339,7 @@ fn main() {
         .detach();
         #[cfg(target_os = "macos")]
         macos::init(cx);
+        launch_log::mark("macos_init", "");
         if fresh {
             let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
             let zoom = settings::first_zoom(width);
@@ -338,6 +348,7 @@ fn main() {
             }
         }
         let requests = mods::install_policy();
+        launch_log::mark("mods_policy", "");
         if let Some(tx) = mods::request_sender() {
             control::listen(tx);
         }
@@ -346,6 +357,21 @@ fn main() {
             Err(need) => setup::open(need, requests, cx),
         }
     });
+}
+
+type CoreStart = Result<std::sync::Arc<core_client::Core>, setup::Need>;
+
+fn connect_core() -> CoreStart {
+    let connected = core_bin::connect();
+    launch_log::mark("core_connected", if connected.is_ok() { "ok" } else { "error" });
+    match connected {
+        // One that can't serve this app gets the screen that fixes it.
+        Ok(core) => core_client::compat::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
+        Err(e) => {
+            eprintln!("ktrlr: {e:#}");
+            Err(setup::Need::connection(e))
+        }
+    }
 }
 
 /// The main window, on a connected core.

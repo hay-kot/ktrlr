@@ -1622,14 +1622,63 @@ pub fn ui_font_size() -> f32 {
 
 /// Font families on this machine (the bundled ones and the home's included).
 static FONTS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+/// The launch's font listing (`list_fonts_in_background`), until `await_fonts` takes it.
+static FONT_LISTING: FontListing = FontListing::new();
 
+/// The font families for `terminal_font` and for mods (`mods::note_fonts`).
 pub fn note_fonts(names: Vec<String>) {
+    crate::mods::note_fonts(&names);
     *FONTS.lock().unwrap() = Some(names.into_iter().map(|n| n.to_lowercase()).collect());
+}
+
+/// Lists the fonts on a thread of its own: the listing takes CoreText about 60 ms, which ran on the main thread
+/// before the window could open. Start it once the bundled and home fonts are added; `await_fonts` takes the result.
+pub fn list_fonts_in_background(text_system: std::sync::Arc<gpui::TextSystem>) {
+    if let Err(names) = FONT_LISTING.start(move || text_system.all_font_names()) {
+        note_fonts(names);
+    }
+}
+
+/// Waits for the launch's font listing, if it has not been taken yet. Anything that reads the font lists before the
+/// first frame calls this first, so no text is shaped with a font the machine lacks.
+pub fn await_fonts() {
+    if let Some(names) = FONT_LISTING.take() {
+        note_fonts(names);
+    }
+}
+
+/// One font listing on its own thread, taken once.
+struct FontListing(Mutex<Option<std::thread::JoinHandle<Vec<String>>>>);
+
+impl FontListing {
+    const fn new() -> Self {
+        FontListing(Mutex::new(None))
+    }
+
+    /// Starts `list`; when no thread can start, runs it here and returns its names.
+    fn start(&self, list: impl FnOnce() -> Vec<String> + Send + 'static) -> Result<(), Vec<String>> {
+        let list = std::sync::Arc::new(Mutex::new(Some(list)));
+        let on_thread = list.clone();
+        let spawned = std::thread::Builder::new().name("font-list".into()).spawn(move || on_thread.lock().unwrap().take().map(|list| list()).unwrap_or_default());
+        match spawned {
+            Ok(handle) => {
+                *self.0.lock().unwrap() = Some(handle);
+                Ok(())
+            }
+            Err(_) => Err(list.lock().unwrap().take().map(|list| list()).unwrap_or_default()),
+        }
+    }
+
+    /// The listing's names, once: waits for the thread if it still runs.
+    fn take(&self) -> Option<Vec<String>> {
+        let handle = self.0.lock().unwrap().take()?;
+        handle.join().ok()
+    }
 }
 
 /// Font files the home brings: `fonts/` and each mod's `fonts/` (a layout's
 /// look travels with its mod, as Ktrlr 98's does). Loads the ones not loaded
-/// yet; true when any was.
+/// yet; true when any was, and then the font lists need `note_fonts` again.
 pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
     static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let home = crate::mods::app_dir();
@@ -1656,7 +1705,6 @@ pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
         tracing::warn!("fonts in {} not loaded: {e:#}", home.display());
     }
     FONTS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    note_fonts(cx.text_system().all_font_names());
     true
 }
 
@@ -1671,6 +1719,7 @@ pub fn fonts_added() -> u64 {
 /// The terminal font, or the bundled default when this machine lacks it:
 /// the platform's own fallback is proportional and breaks the grid.
 pub fn terminal_font() -> String {
+    await_fonts();
     let family = get().font_family.clone();
     match FONTS.lock().unwrap().as_ref() {
         Some(have) if !have.contains(&family.to_lowercase()) => DEFAULT_FONT.into(),
@@ -1707,6 +1756,26 @@ pub const DEFAULT_UI_FONT: &str = "Inter";
 
 #[cfg(test)]
 mod tests {
+    /// The launch lists fonts beside the rest of the start; the first reader waits for that listing and takes it once.
+    #[test]
+    fn a_font_listing_is_waited_for_and_taken_once() {
+        let listing = super::FontListing::new();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        listing
+            .start(move || {
+                wait.recv().unwrap();
+                vec!["JetBrains Mono".to_owned()]
+            })
+            .unwrap();
+        let reader = std::thread::scope(|s| {
+            let reader = s.spawn(|| listing.take());
+            release.send(()).unwrap();
+            reader.join().unwrap()
+        });
+        assert_eq!(reader, Some(vec!["JetBrains Mono".to_owned()]), "the reader waits for the listing");
+        assert_eq!(listing.take(), None, "taken once");
+    }
+
     #[test]
     fn switch_settings_default_flip_survive_a_save_and_take_only_true_or_false() {
         use super::*;
