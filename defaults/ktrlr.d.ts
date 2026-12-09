@@ -298,6 +298,9 @@ export interface SpaceInfo {
     behind_base: number;
     /** Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push. */
     ahead_base: number;
+    /** Commits on HEAD that no remote-tracking branch has: what a push sends. Unlike `ahead`, it leaves out commits origin
+     *  has already, such as main merged in after a push. Absent without origin's copy of `base`, or from an older daemon. */
+    unpushed?: number;
     /** The one git step due: "commit", "push", "catch_up" or "up_to_date". Absent from an older daemon: unknown. */
     next?: "commit" | "push" | "catch_up" | "up_to_date" } | null;
   /** The pull request of the session's branch, from its forge (`forges` in daemon.json):

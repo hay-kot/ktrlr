@@ -76,6 +76,9 @@ test("the branch item words the due step: uncommitted, N to push, N behind origi
   expect(gitPhrase({ next: "push", ahead: null, ahead_base: 4 })).toBe("4 to push");
   expect(gitPhrase({ next: "push", ahead: 0, ahead_base: 4 })).toBe("4 to push");
   expect(gitPhrase({ next: "push", ahead: 0, ahead_base: 0 })).toBe("to push");
+  // What a push sends, not what the upstream lacks: main merged in after a push is on origin already.
+  expect(gitPhrase({ next: "push", ahead: 2948, unpushed: 1 })).toBe("1 to push");
+  expect(gitPhrase({ next: "push", ahead: 2948, unpushed: 0 })).toBe("to push");
   expect(gitPhrase({ next: "catch_up", behind_base: 2, base: "main" })).toBe("2 behind main");
   expect(gitPhrase({ next: "catch_up", behind: 1, behind_base: 5, base: "trunk" })).toBe("1 behind origin");
   expect(gitPhrase({ next: "catch_up", behind: 0, behind_base: 5, base: "trunk" })).toBe("5 behind trunk");

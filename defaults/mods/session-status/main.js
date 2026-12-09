@@ -42,6 +42,10 @@ function hostBadge(t, machine) {
     .child(machine);
 }
 
+// Commits a push sends. `unpushed` leaves out what origin has already, such as main merged in after a push, which `ahead`
+// counts; an older daemon sends only `ahead`.
+const toPush = (git) => git?.unpushed ?? (git?.ahead || git?.ahead_base || 0);
+
 // The words after the branch for the step git.next says is due.
 // Null when nothing is due, and for a daemon that sends no next: that is unknown, not up to date.
 function gitPhrase(git) {
@@ -51,7 +55,7 @@ function gitPhrase(git) {
     case "commit":
       return "uncommitted";
     case "push":
-      return counted(count("ahead") ?? count("ahead_base"), "to push");
+      return counted(toPush(git) || null, "to push");
     case "catch_up":
       return count("behind") ? counted(count("behind"), "behind origin") : counted(count("behind_base"), `behind ${git.base || "main"}`);
     default:

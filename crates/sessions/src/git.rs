@@ -158,6 +158,10 @@ pub struct GitStatus {
     /// Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.
     #[serde(default)]
     pub ahead_base: u32,
+    /// Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`
+    /// is not that count: it also counts commits the branch took in after it was pushed, such as main merged in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<u32>,
     /// The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<NextStep>,
@@ -292,6 +296,7 @@ fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Durat
     }
     if let Some((behind, ahead)) = repo.base_counts(&default) {
         (status.base, status.behind_base, status.ahead_base) = (Some(default.clone()), behind, ahead);
+        status.unpushed = unpushed(path, timeout);
     }
     let detached = porcelain.lines().any(|line| line == "# branch.head (detached)");
     status.next = Some(next_step(&status, !detached));
@@ -303,7 +308,15 @@ fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Durat
 /// A read from `git status` alone: the entries and upstream counts are new, the line and base counts are `previous`'s.
 fn status_only(path: &Path, porcelain: &str, previous: &StatusRead, stamped: u64, now: Instant) -> StatusRead {
     let kept = &previous.status;
-    let mut status = GitStatus { additions: kept.additions, deletions: kept.deletions, base: kept.base.clone(), behind_base: kept.behind_base, ahead_base: kept.ahead_base, ..parse_status(porcelain) };
+    let mut status = GitStatus {
+        additions: kept.additions,
+        deletions: kept.deletions,
+        base: kept.base.clone(),
+        behind_base: kept.behind_base,
+        ahead_base: kept.ahead_base,
+        unpushed: kept.unpushed,
+        ..parse_status(porcelain)
+    };
     let detached = porcelain.lines().any(|line| line == "# branch.head (detached)");
     status.next = Some(next_step(&status, !detached));
     let fingerprint = fingerprint(path, porcelain, &previous.merge_base, previous.places.as_ref().map(|p| p.index.as_path()));
@@ -408,6 +421,11 @@ fn counts_and_base(path: &Path, repo: &gitdiff::Repo<'_>, branch: &str, index: O
     }
     .ok()??;
     Some((parse_shortstat(&stat), base))
+}
+
+fn unpushed(path: &Path, timeout: Duration) -> Option<u32> {
+    let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").timeout(timeout).run(&["rev-list", "--count", "HEAD", "--not", "--remotes"]).ok()?;
+    out.success.then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok()).flatten()
 }
 
 /// `git diff --shortstat`: " 3 files changed, 10 insertions(+), 5 deletions(-)".
@@ -1031,8 +1049,9 @@ mod tests {
         commit(&checkout, "work");
         assert_eq!((read().ahead, read().ahead_base, read().next), (None, 1, Some(NextStep::Push)), "no upstream yet");
 
+        assert_eq!(read().unpushed, Some(1));
         run(&checkout, &["push", "-q", "-u", "origin", "feat/x"]);
-        assert_eq!((read().ahead, read().next), (Some(0), Some(NextStep::UpToDate)));
+        assert_eq!((read().ahead, read().unpushed, read().next), (Some(0), Some(0), Some(NextStep::UpToDate)));
 
         commit(&seed, "main moved");
         run(&seed, &["push", "-q", &bare.to_string_lossy(), "main"]);
@@ -1048,6 +1067,24 @@ mod tests {
         commit(local.path(), "one");
         let alone = status(local.path()).unwrap();
         assert_eq!((alone.base, alone.next), (None, Some(NextStep::UpToDate)), "a checkout without origin has nothing to push to or catch up with");
+    }
+
+    #[test]
+    fn main_merged_into_a_pushed_branch_counts_as_ahead_but_only_the_merge_is_unpushed() {
+        let (_root, bare, checkout) = origin_and_clone();
+        let seed = bare.parent().unwrap().join("seed");
+        let commit = |dir: &Path, message: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+        commit(&checkout, "work");
+        run(&checkout, &["push", "-q", "-u", "origin", "feat/x"]);
+        for message in ["main 1", "main 2", "main 3"] {
+            commit(&seed, message);
+        }
+        run(&seed, &["push", "-q", &bare.to_string_lossy(), "main"]);
+        run(&checkout, &["fetch", "-q", "origin"]);
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", "origin/main"]);
+        let read = status(&checkout).unwrap();
+        assert_eq!((read.ahead, read.unpushed, read.next), (Some(4), Some(1), Some(NextStep::Push)), "origin has main's 3 commits already");
     }
 
     #[test]

@@ -12,6 +12,7 @@
 
 #### Fixes
 
+- The status bar and the branch selector now count only the commits a push sends. Before, a branch that took in main after it was pushed showed every merged main commit as "to push", for example "2948 to push" for a branch with one new commit. Each session's `git` record has a new `unpushed` count.
 - Cmd+Shift+T (Reopen closed tab) now works on a Mac whose keys.json was never edited, and the tab menu shows its key. The new default did not reach keys files from before it.
 
 ### Drive

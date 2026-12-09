@@ -42956,6 +42956,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -43796,6 +43805,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -44618,6 +44636,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -45493,6 +45520,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -46293,6 +46329,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -46921,6 +46966,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -47549,6 +47603,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -48878,6 +48941,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -49524,6 +49596,15 @@
                   }
                 ],
                 "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              },
+              "unpushed": {
+                "description": "Commits on HEAD that no remote-tracking branch has: what a push sends. None without origin's copy of `base`. `ahead`\nis not that count: it also counts commits the branch took in after it was pushed, such as main merged in.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [

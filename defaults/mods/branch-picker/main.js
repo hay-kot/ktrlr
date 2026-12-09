@@ -65,10 +65,14 @@ function agentButtonState({ session, dirty, sending }) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+// Commits a push sends. `unpushed` leaves out what origin has already, such as main merged in after a push, which `ahead`
+// counts; an older daemon sends only `ahead`.
+const toPush = (git) => git?.unpushed ?? (git?.ahead || git?.ahead_base || 0);
+
 // The facts line under the branch: "3 uncommitted · 2 to push · 0 behind main".
 function factsLine(git) {
   const base = git.base || "main";
-  return `${git.dirty ?? 0} uncommitted · ${git.ahead ?? git.ahead_base ?? 0} to push · ${git.behind_base ?? 0} behind ${base}`;
+  return `${git.dirty ?? 0} uncommitted · ${toPush(git)} to push · ${git.behind_base ?? 0} behind ${base}`;
 }
 
 // The Push and Catch up rows for the session's git record. A row that cannot run keeps its place, faded, with `hint` saying why.
@@ -85,7 +89,7 @@ function actionRows(git, busy) {
   if (dirty) return [{ ...push, hint: "Commit first" }, { ...catchUp, hint: "Commit first" }];
   const rows = [push, catchUp];
   if (git.next === "push") {
-    const count = git.ahead ?? git.ahead_base;
+    const count = toPush(git);
     rows[PUSH] = { ...push, label: count > 0 ? `Push ${plural(count, "commit")}` : "Push", hint: git.ahead === null ? "" : "origin", enabled: true };
   } else if (git.next === "catch_up") {
     rows[PUSH] = { ...push, hint: "Catch up first" };

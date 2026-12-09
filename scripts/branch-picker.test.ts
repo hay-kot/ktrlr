@@ -185,6 +185,9 @@ test("the header names the branch with its counts, and a long branch is cut and 
 test("without an upstream the push count is the base count, and a base other than main is named", async () => {
   const p = await picker({}, undefined, { session: "box/s-1" }, { ...GIT, ahead: null, ahead_base: 5, base: "trunk", behind_base: 1 });
   expect(rowOf(p, "branch-facts").text()).toBe("0 uncommitted · 5 to push · 1 behind trunk");
+  const merged = await picker({}, undefined, { session: "box/s-1" }, { ...GIT, ahead: 2948, unpushed: 1, next: "push" });
+  expect(rowOf(merged, "branch-facts").text()).toBe("0 uncommitted · 1 to push · 0 behind main");
+  expect(rowOf(merged, "branch-push").text()).toContain("Push 1 commit");
 });
 
 test("uncommitted work puts the focus in the commit field and fades Push and Catch up with their reason", async () => {
