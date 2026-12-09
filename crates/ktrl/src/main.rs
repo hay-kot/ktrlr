@@ -232,7 +232,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         input["cwd"] = json!(cwd.to_string_lossy());
     }
-    let reply = connect(&paths, caller)?.call(op.spec.name, with_key(input, matches))?;
+    let waits_for_answer = matches!(op.spec.name, "ask.create" | "ask.wait") && input.get("wait").is_none_or(Value::is_null);
+    let mut client = connect(&paths, caller)?;
+    let mut reply = client.call(op.spec.name, with_key(input, matches))?;
+    // A shell has no tool timeout, so `ktrl ask create` waits until the person answers, as `--wait` alone would not.
+    while waits_for_answer && reply["status"] == "pending" {
+        reply = client.call("ask.wait", json!({ "id": reply["id"] }))?;
+    }
     // `$(ktrl drive path)` wants the bare path, not a JSON string.
     if op.spec.name == "drive.path" && !leaf_flag(matches, "json") {
         println!("{}", reply["root"].as_str().unwrap_or_default());

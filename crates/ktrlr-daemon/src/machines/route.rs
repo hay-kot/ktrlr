@@ -66,6 +66,8 @@ const BY_SESSION: &[&str] = &[
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[
     "tag.list",
+    "ask.wait",
+    "ask.list",
     "session.show",
     "session.read",
     "session.risk",
@@ -160,6 +162,11 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "session.update" => by_reference(inner, method, "id", params),
         "tag.edit" | "tag.set" => by_reference(inner, method, "id", params),
         "tag.list" => list_tags(inner, caller, params),
+        "ask.list" => list_asks(inner, caller, params),
+        // An ask goes to its session's machine; one with no session to the machine it names.
+        "ask.create" if params.get("session").and_then(Value::as_str).is_some() => by_reference(inner, method, "session", params),
+        "ask.create" => by_machine(inner, method, params),
+        "ask.wait" | "ask.answer" | "ask.cancel" => by_reference(inner, method, "id", params),
         "run.list" => list_runs(inner, caller, params),
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
@@ -286,6 +293,9 @@ fn hc_wait(params: &Value) -> Duration {
 fn send_wait(method: &str, params: &Value) -> Duration {
     if method == "terminal.hc" {
         return hc_wait(params);
+    }
+    if matches!(method, "ask.create" | "ask.wait") {
+        return Duration::from_secs_f64(params["wait"].as_f64().unwrap_or(ktrlr_ops::agent::asks::DEFAULT_WAIT_S).clamp(0.0, ktrlr_ops::agent::asks::MAX_WAIT_S));
     }
     if method == "session.send" && params["wait"].as_bool() == Some(true) {
         Duration::from_secs_f64(params["timeout"].as_f64().unwrap_or(DEFAULT_SEND_WAIT).clamp(0.0, 86_400.0))
@@ -492,6 +502,7 @@ pub(super) fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) ->
         // A fetch from a slow source runs longer than the link's deadline; the machine bounds it with its own git limits.
         "plugin.install" | "plugin.update" | "plugin_source.trust" | "plugin.catalog" | "plugin.versions" | "plugin.check_updates" => ::plugins::fetch::OP_LIMIT,
         "terminal.hc" => hc_wait(&params),
+        "ask.create" => send_wait(method, &params),
         _ => Duration::ZERO,
     };
     Routed::Done(forward(inner, &machine, method, params, wait))
@@ -788,6 +799,19 @@ fn list_tags(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
     let keep = |_: &Value| true;
     let how = Merge { method: "tag.list", key: "tags", qualify_row: qualify::tag_row, cached: |_, _| None, keep: &keep };
     Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(tags, machines)| json!({ "tags": tags, "machines": machines })))
+}
+
+fn list_asks(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<ktrlr_ops::agent::asks::AskListIn>(params.clone()) else { return Routed::Here(params) };
+    // A session names its machine, so only that machine is asked.
+    let (wanted, own) = match input.session.as_deref().map(|s| split(inner, s)) {
+        Some((Target::There(machine), id)) => (Some(machine), json!({ "session": format!("{LOCAL}/{id}"), "all": input.all })),
+        Some((Target::Here, id)) => (Some(LOCAL.to_owned()), json!({ "session": id, "all": input.all })),
+        None => (input.machine.clone(), json!({ "all": input.all })),
+    };
+    let keep = |_: &Value| true;
+    let how = Merge { method: "ask.list", key: "asks", qualify_row: qualify::ask_row, cached: |_, _| None, keep: &keep };
+    Routed::Done(merged(inner, caller, wanted.as_deref(), &own, &own, &how).map(|(asks, machines)| json!({ "asks": asks, "machines": machines })))
 }
 
 /// What differs between the lists the hub merges: the rows' key in a reply, how a remote's row is qualified, where its cached rows are, and which of them a filter keeps.

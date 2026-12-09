@@ -27,6 +27,8 @@ pub const MAX_LINE: usize = 16 << 20;
 pub const SESSION_WAIT_DEFAULT_S: f64 = 300.0;
 /// Seconds a `session.send` or `terminal.send` with `wait` waits when the call gives no timeout: herdr-core's default.
 pub const SEND_WAIT_DEFAULT_S: f64 = 180.0;
+/// Seconds `ask.create` and `ask.wait` hold their reply when the call gives no `wait`.
+pub const ASK_WAIT_DEFAULT_S: f64 = 50.0;
 
 /// The text of a panic's payload, for a panic hook that logs it: `panic!` with a literal gives a `&str`, with a format a
 /// `String`; anything else (`panic_any`) has no text.
@@ -40,6 +42,7 @@ pub fn held_reply(method: &str, params: &Value) -> Option<std::time::Duration> {
     let seconds = match method {
         "session.wait" => params["timeout"].as_f64().unwrap_or(SESSION_WAIT_DEFAULT_S),
         "session.send" | "terminal.send" if params["wait"].as_bool() == Some(true) => params["timeout"].as_f64().unwrap_or(SEND_WAIT_DEFAULT_S),
+        "ask.create" | "ask.wait" => params["wait"].as_f64().unwrap_or(ASK_WAIT_DEFAULT_S),
         _ => return None,
     };
     Some(std::time::Duration::from_secs_f64(seconds.clamp(0.0, 86_400.0)))

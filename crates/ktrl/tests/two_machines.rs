@@ -6151,3 +6151,71 @@ fn two_machines_plugin_remove() {
     let sources = g.f.machines.local.json(&["plugin", "source", "list", "--machine", REMOTE]);
     assert_eq!(sources["sources"][0]["removed"], json!(["graveyard"]), "{sources}");
 }
+
+/// A pending ask on the remote machine's session, made by the remote's own `ktrl`: its id as the hub names it.
+fn remote_ask(f: &Fixture) -> String {
+    let made = f.machines.remote.json(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No", "--session", SAME_ID, "--wait", "0"]);
+    let id = made["id"].as_str().unwrap().strip_prefix("local/").unwrap().to_owned();
+    format!("{REMOTE}/{id}")
+}
+
+#[test]
+fn two_machines_ask_create() {
+    let f = Fixture::new(State::Active, State::Active);
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let made = local.json(&["ask", "create", "Which store?", "--option", "Join table", "--option", "JSON column", "--session", &Fixture::qualified(), "--wait", "0"]);
+    assert_eq!((made["machine"].as_str(), made["session"].as_str(), made["status"].as_str()), (Some(REMOTE), Some(Fixture::qualified().as_str()), Some("pending")), "{made}");
+    assert!(made["id"].as_str().unwrap().starts_with("box/ask-"), "{made}");
+    let there = remote.json(&["ask", "list"]);
+    assert_eq!(there["asks"][0]["question"], "Which store?", "the ask lives on the session's machine: {there}");
+    assert!(local.json(&["ask", "list", "--machine", "local"])["asks"].as_array().unwrap().is_empty());
+    // The hub raises its own needs row from the machine's event, so the bell of the app on this side shows it.
+    wait_for("the hub's needs row for box's ask", || {
+        local.json(&["notification", "list", "--unread"])["notifications"].as_array().unwrap().iter().any(|row| row["source"] == "ask" && row["machine"] == REMOTE && row["session"] == SAME_ID)
+    });
+}
+
+#[test]
+fn two_machines_ask_wait() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let pending = f.machines.local.json(&["ask", "wait", &id, "--wait", "0"]);
+    assert_eq!((pending["id"].as_str(), pending["status"].as_str()), (Some(id.as_str()), Some("pending")), "{pending}");
+    f.machines.remote.json(&["ask", "answer", id.strip_prefix("box/").unwrap(), "Yes"]);
+    let answered = f.machines.local.json(&["ask", "wait", &id, "--wait", "10"]);
+    assert_eq!((answered["status"].as_str(), answered["answer"].clone()), (Some("answered"), json!(["Yes"])), "{answered}");
+}
+
+#[test]
+fn two_machines_ask_answer() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let answered = f.machines.local.json(&["ask", "answer", &id, "No"]);
+    assert_eq!((answered["id"].as_str(), answered["status"].as_str()), (Some(id.as_str()), Some("answered")), "{answered}");
+    let there = f.machines.remote.json(&["ask", "list", "--all"]);
+    assert_eq!(there["asks"][0]["answer"], json!(["No"]), "{there}");
+    wait_for("the hub's row for the answered ask is read", || {
+        f.machines.local.json(&["notification", "list", "--unread"])["notifications"].as_array().unwrap().iter().all(|row| row["source"] != "ask")
+    });
+}
+
+#[test]
+fn two_machines_ask_cancel() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    let cancelled = f.machines.local.json(&["ask", "cancel", &id]);
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+    assert_eq!(f.machines.remote.json(&["ask", "list", "--all"])["asks"][0]["status"], "cancelled");
+}
+
+#[test]
+fn two_machines_ask_list() {
+    let f = Fixture::new(State::Active, State::Active);
+    let id = remote_ask(&f);
+    f.machines.local.json(&["ask", "create", "Here?", "--option", "Yes", "--option", "No", "--session", &format!("local/{SAME_ID}"), "--wait", "0"]);
+    let both = f.machines.local.json(&["ask", "list"]);
+    let rows: Vec<(&str, &str)> = both["asks"].as_array().unwrap().iter().map(|a| (a["machine"].as_str().unwrap(), a["question"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("local", "Here?"), (REMOTE, "Ship it?")], "{both}");
+    let only_box = f.machines.local.json(&["ask", "list", "--session", &Fixture::qualified()]);
+    assert_eq!(only_box["asks"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect::<Vec<_>>(), [id.as_str()]);
+}

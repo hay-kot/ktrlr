@@ -730,6 +730,876 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "answer lists the picked labels; text that is no label counts as the person's own answer, which an ask with other false refuses. A single-pick ask takes one label. An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "answer": {
+            "description": "The picked option labels, and typed text when the ask takes other answers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "answer"
+        ],
+        "title": "AskAnswerIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "ask.answer",
+      "output_schema": {
+        "$defs": {
+          "AskOption": {
+            "description": "One option of an ask.",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "AskStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "answered"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "Waiting for the person.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Skipped by the person, or its session stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "An ask as the daemon keeps it.",
+        "properties": {
+          "answer": {
+            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "header": {
+            "description": "A short tag the card and the strip show before the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`ask-` and eight characters; with its machine (`box/ask-1a2b3c4d`) off this machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine of the session: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "multi": {
+            "description": "The person may pick several options.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Why it was cancelled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "$ref": "#/$defs/AskOption"
+            },
+            "type": "array"
+          },
+          "other": {
+            "description": "The person may type an answer of their own.",
+            "type": "boolean"
+          },
+          "question": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The session that asks, when the caller was one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/AskStatus"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "question",
+          "options",
+          "other",
+          "status",
+          "created_at"
+        ],
+        "title": "Ask",
+        "type": "object"
+      },
+      "summary": "Answer an ask",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "An ask that is already settled fails with kind conflict. Marks its notification read.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "AskCancelIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "ask.cancel",
+      "output_schema": {
+        "$defs": {
+          "AskOption": {
+            "description": "One option of an ask.",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "AskStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "answered"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "Waiting for the person.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Skipped by the person, or its session stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "An ask as the daemon keeps it.",
+        "properties": {
+          "answer": {
+            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "header": {
+            "description": "A short tag the card and the strip show before the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`ask-` and eight characters; with its machine (`box/ask-1a2b3c4d`) off this machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine of the session: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "multi": {
+            "description": "The person may pick several options.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Why it was cancelled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "$ref": "#/$defs/AskOption"
+            },
+            "type": "array"
+          },
+          "other": {
+            "description": "The person may type an answer of their own.",
+            "type": "boolean"
+          },
+          "question": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The session that asks, when the caller was one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/AskStatus"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "question",
+          "options",
+          "other",
+          "status",
+          "created_at"
+        ],
+        "title": "Ask",
+        "type": "object"
+      },
+      "summary": "Skip an ask: the agent's wait ends with status cancelled",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. The reply holds up to wait seconds (default 50) for the answer. Status answered: answer has the picked labels and any text the person typed. Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. Status cancelled: the person skipped it; go on without it or ask in text. ktrl ask create keeps waiting by itself until the person answers.",
+      "input_schema": {
+        "$defs": {
+          "AskOption": {
+            "description": "One option of an ask.",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "header": {
+            "description": "A short tag shown before the question, such as `Storage`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine of the session. Default: local, the daemon's own machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "multi": {
+            "description": "Let the person pick several options.",
+            "type": "boolean"
+          },
+          "options": {
+            "default": [],
+            "description": "The options to pick from, 2 to 8. On the command line `--option \"Label\"` or `--option \"Label::what it means\"`.",
+            "items": {
+              "$ref": "#/$defs/AskOption"
+            },
+            "type": "array"
+          },
+          "other": {
+            "description": "Whether the person may type an answer of their own. Default: true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "question": {
+            "description": "The question, one or two sentences.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session that asks: `s-1a2b`, or with its machine, `box/s-1a2b`. Default: the caller's own session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait": {
+            "description": "Seconds to wait for the answer before the reply says pending. Default 50; 0 answers at once.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "AskCreateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "ask.create",
+      "output_schema": {
+        "$defs": {
+          "AskOption": {
+            "description": "One option of an ask.",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "AskStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "answered"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "Waiting for the person.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Skipped by the person, or its session stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "An ask as the daemon keeps it.",
+        "properties": {
+          "answer": {
+            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "header": {
+            "description": "A short tag the card and the strip show before the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`ask-` and eight characters; with its machine (`box/ask-1a2b3c4d`) off this machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine of the session: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "multi": {
+            "description": "The person may pick several options.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Why it was cancelled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "$ref": "#/$defs/AskOption"
+            },
+            "type": "array"
+          },
+          "other": {
+            "description": "The person may type an answer of their own.",
+            "type": "boolean"
+          },
+          "question": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The session that asks, when the caller was one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/AskStatus"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "question",
+          "options",
+          "other",
+          "status",
+          "created_at"
+        ],
+        "title": "Ask",
+        "type": "object"
+      },
+      "summary": "Ask the person a question with options to pick, and wait for the answer",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Pending asks of every machine, oldest first; all adds the ones settled in the last hour. A daemon keeps asks in memory: a restart drops them, and the agent's wait ends with it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "all": {
+            "description": "Settled asks too, for the hour the daemon keeps them.",
+            "type": "boolean"
+          },
+          "machine": {
+            "description": "Only this machine's asks. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Only this session's asks: `s-1a2b`, or with its machine, `box/s-1a2b`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "AskListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "ask.list",
+      "output_schema": {
+        "$defs": {
+          "Ask": {
+            "description": "An ask as the daemon keeps it.",
+            "properties": {
+              "answer": {
+                "description": "The picked labels and any typed text, in that order. Empty until answered.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "header": {
+                "description": "A short tag the card and the strip show before the question.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`ask-` and eight characters; with its machine (`box/ask-1a2b3c4d`) off this machine.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine of the session: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "multi": {
+                "description": "The person may pick several options.",
+                "type": "boolean"
+              },
+              "note": {
+                "description": "Why it was cancelled.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/AskOption"
+                },
+                "type": "array"
+              },
+              "other": {
+                "description": "The person may type an answer of their own.",
+                "type": "boolean"
+              },
+              "question": {
+                "type": "string"
+              },
+              "session": {
+                "description": "The session that asks, when the caller was one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "settled_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/AskStatus"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "question",
+              "options",
+              "other",
+              "status",
+              "created_at"
+            ],
+            "type": "object"
+          },
+          "AskOption": {
+            "description": "One option of an ask.",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "AskStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "answered"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "Waiting for the person.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Skipped by the person, or its session stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "asks": {
+            "description": "Oldest first.",
+            "items": {
+              "$ref": "#/$defs/Ask"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "asks"
+        ],
+        "title": "AskListOut",
+        "type": "object"
+      },
+      "summary": "List the asks waiting for the person",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answers the ask once the person answers or skips it, or after wait seconds (default 50) with status pending: call it again then. An ask the daemon no longer knows (it restarted, or the ask settled over an hour ago) fails with kind not_found.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "Seconds to wait for the answer before the reply says pending. Default 50; 0 answers at once.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "AskWaitIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "ask.wait",
+      "output_schema": {
+        "$defs": {
+          "AskOption": {
+            "description": "One option of an ask.",
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "type": "object"
+          },
+          "AskStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "answered"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "Waiting for the person.",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "description": "Skipped by the person, or its session stopped.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "An ask as the daemon keeps it.",
+        "properties": {
+          "answer": {
+            "description": "The picked labels and any typed text, in that order. Empty until answered.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "header": {
+            "description": "A short tag the card and the strip show before the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`ask-` and eight characters; with its machine (`box/ask-1a2b3c4d`) off this machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine of the session: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "multi": {
+            "description": "The person may pick several options.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Why it was cancelled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "items": {
+              "$ref": "#/$defs/AskOption"
+            },
+            "type": "array"
+          },
+          "other": {
+            "description": "The person may type an answer of their own.",
+            "type": "boolean"
+          },
+          "question": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The session that asks, when the caller was one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/AskStatus"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "question",
+          "options",
+          "other",
+          "status",
+          "created_at"
+        ],
+        "title": "Ask",
+        "type": "object"
+      },
+      "summary": "Wait for the answer to an ask",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answers the session's checkout, on its machine: the current branch or the detached commit, whether it has uncommitted changes, and its local and remote branches for branch.switch.",
       "input_schema": {

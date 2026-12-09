@@ -14,6 +14,7 @@ const INSTRUCTIONS: &str = "These tools are the ktrl daemon's op catalog, one to
 Task ids start with t- and comment ids with tc-; session ids start with s-. \
 To drive coding sessions: session_list for their agents' status, session_read for what an agent shows, session_send to message it (wait to block until its turn ends), session_wait to sleep until sessions reach a status. \
 Props are free-form client data: the daemon stores them and does not read them. \
+To have the person choose before you go on, call ask_create with the question and 2 to 8 options: they answer from wherever they are, and ask_wait keeps waiting while it is pending. \
 ktrlr draws fenced blocks in your replies and Markdown files: ktrlr-chart for numbers, mermaid for diagrams, ktrlr-tree for files, ktrlr-calls for call paths, ktrlr-forge for PRs and issues; the ktrlr-render skill has the keys and an example of each.";
 
 struct Server {

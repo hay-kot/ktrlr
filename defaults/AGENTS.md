@@ -3411,6 +3411,23 @@ unavailable (exit 5) with the reason and both paths.
   skill). A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
+- Asks: a question an agent puts to the person, with options, from any agent
+  and any view. `ktrl ask create "How should tags be stored?" --option "Join
+  table::easy to filter" --option "JSON column" [--header Storage] [--multi]
+  [--other false] [--session <id>] [--wait <s>]` (2 to 8 options; the caller's
+  own session by default) waits until the person answers and prints the ask:
+  `status` answered, with `answer` (the picked labels, then any typed text), or
+  cancelled when the person skipped it or the session stopped. With `--wait`,
+  or as the MCP tool `ask_create` (default 50 s, under codex's tool timeout), it
+  answers `status` pending after that long: `ktrl ask wait <id> [--wait <s>]`
+  (or `ask_wait`) keeps waiting. `ktrl ask answer <id> <label>...` and
+  `ktrl ask cancel <id>` settle one, from a script or another agent. `ktrl ask
+  list [--session <id>] [--machine <m>] [--all]` lists the pending ones of
+  every machine (`--all` adds those settled in the last hour). The person sees
+  each pending ask as a card in the conversation view, a strip over the
+  session's agent terminal and a `needs` row in the bell (source `ask`), and
+  can answer from any of them; an answer marks the row read. A daemon keeps
+  asks in memory, so a restart drops them. Event: `ask.changed` (the ask).
 - The new-session dialog (`session.new`) is the person's way to make one. It is
   part of the app, not a mod. Its Chats segment starts a chat instead (see "Chats"). A closed select shows the repository (owner/repo,
   from `repo.list`); it opens a searchable list on click or when you type

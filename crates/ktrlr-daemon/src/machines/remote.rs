@@ -313,7 +313,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     if event.machine != LOCAL_MACHINE {
         return;
     }
-    let topic = if event.kind.starts_with("session.") || event.kind.starts_with("diff.") || event.kind.starts_with("conversation.") {
+    let topic = if event.kind.starts_with("session.") || event.kind.starts_with("diff.") || event.kind.starts_with("conversation.") || event.kind.starts_with("ask.") {
         Topic::Sessions
     } else if event.kind.starts_with("run.") {
         Topic::Runs
@@ -343,6 +343,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     match topic {
         // A diff event names a session but changes nothing the hub caches about it.
         Topic::Sessions if event.kind.starts_with("session.") => apply_to_cache(&mut state, machine, &event.kind, &event.data),
+        Topic::Sessions if event.kind == "ask.changed" => crate::asks::remote_event(&mut state, machine, &event.data),
         Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
         // The event carries the machine's whole list, so the cache is replaced, not patched.
         Topic::Workspaces => {

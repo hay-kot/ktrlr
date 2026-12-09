@@ -50,6 +50,11 @@ fn read(state: &mut State, input: &NotificationReadIn) -> Result<NotificationRea
         ReadSelection::Target { machine, target } => ReadWhich::Target { machine, target },
         ReadSelection::All => ReadWhich::All,
     };
+    mark_read(state, which).map(|changed| NotificationReadOut { changed })
+}
+
+/// Marks rows read and tells subscribers. Answers how many were unread.
+pub(crate) fn mark_read(state: &mut State, which: ReadWhich) -> Result<u64, RpcError> {
     let changed = state.sessions.mark_notifications_read(which, Timestamp::now()).map_err(store_error)?;
     let mut by_machine: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     for row in &changed {
@@ -58,7 +63,7 @@ fn read(state: &mut State, input: &NotificationReadIn) -> Result<NotificationRea
     for (machine, ids) in by_machine {
         publish(state, machine, "read", &ids);
     }
-    Ok(NotificationReadOut { changed: changed.len() as u64 })
+    Ok(changed.len() as u64)
 }
 
 /// The app with the newest input report, or None before any report.

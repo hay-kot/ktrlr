@@ -838,6 +838,7 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
     in_step(run, "Stop terminals", |step| {
         kill_terminals(inner, session)?;
         crate::conversation::stop_session(inner, &session.id);
+        crate::asks::session_ended(inner, &session.id);
         step.log("ended the session's terminals");
         Ok::<_, RpcError>(())
     })?;

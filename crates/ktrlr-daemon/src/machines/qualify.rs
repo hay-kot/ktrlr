@@ -95,6 +95,15 @@ pub(crate) fn tag_item(machine: &str, row: &mut Value) {
 }
 
 /// A `tag.list` row of `machine`.
+/// An ask names its machine, and its id and session are that machine's.
+pub(crate) fn ask_row(machine: &str, row: &mut Value) {
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, row, "id");
+    qualify_field(machine, row, "session");
+}
+
 pub(crate) fn tag_row(machine: &str, row: &mut Value) {
     set_machine(&mut row["machine"], machine);
 }
@@ -367,6 +376,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             }
             qualify_field(machine, data, "session");
         }
+        "ask.changed" => ask_row(machine, data),
         "diff.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -548,6 +558,11 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "plugin.migration",
     // Its group `id` names a section (`data`), not a record; `reply` sets the machine.
     "daemon.paths",
+    "ask.create",
+    "ask.wait",
+    "ask.answer",
+    "ask.cancel",
+    "ask.list",
     "conversation.show",
     "conversation.switch",
     "conversation.send",
@@ -751,6 +766,12 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             set_machine(slot, machine);
         }
         qualify_field(machine, reply, "session");
+    } else if method == "ask.list" {
+        for row in reply.get_mut("asks").and_then(Value::as_array_mut).into_iter().flatten() {
+            ask_row(machine, row);
+        }
+    } else if method.starts_with("ask.") {
+        ask_row(machine, reply);
     } else if method.starts_with("conversation.") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
@@ -1192,6 +1213,16 @@ mod tests {
             found |= has_id_field(value, defs, seen);
         }
         found
+    }
+
+    #[test]
+    fn a_linked_machines_ask_names_it_in_its_id_session_and_machine() {
+        let mut event = json!({"id": "ask-1", "machine": "local", "session": "s-1", "question": "q"});
+        event_data("box", "ask.changed", &mut event);
+        assert_eq!((event["id"].as_str(), event["session"].as_str(), event["machine"].as_str()), (Some("box/ask-1"), Some("box/s-1"), Some("box")));
+        let mut listed = json!({"asks": [{"id": "ask-2", "machine": "local"}]});
+        reply("box", "ask.list", &mut listed);
+        assert_eq!(listed["asks"][0]["id"], "box/ask-2");
     }
 
     #[test]

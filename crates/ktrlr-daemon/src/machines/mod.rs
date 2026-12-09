@@ -50,6 +50,12 @@ pub(crate) use drive_route::send_comments as drive_send_comments;
 pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
 use link::{Progress, Wake};
 pub(crate) use remote::remote_snapshots;
+
+/// A linked machine's session name, from the hub's copy of its sessions.
+pub(crate) fn cached_session_name(state: &crate::State, machine: &str, id: &str) -> Option<String> {
+    let (_, rows) = remote::cached_sessions(state, machine)?;
+    rows.into_iter().find(|row| row["id"].as_str() == Some(id)).and_then(|row| row["name"].as_str().map(str::to_owned))
+}
 pub(crate) use route::{Routed, forward, route};
 pub(crate) use session_wait::wait as session_wait;
 

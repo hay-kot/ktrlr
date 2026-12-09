@@ -1,0 +1,313 @@
+//! Asks: a question an agent puts to the person, with options to pick, held by the daemon of the session's machine.
+//! Every surface answers the same record: the conversation view's card, the strip over an agent's terminal, the bell.
+
+use clap::Args;
+use ktrlr_kernel::Timestamp;
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::core::tasks::is_false;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "sessions";
+
+/// Seconds `ask.create` and `ask.wait` hold their reply for an answer when the call gives no `wait`. Below codex's
+/// 60 s MCP tool timeout, so the agent gets `pending` back, not a timeout.
+pub const DEFAULT_WAIT_S: f64 = ktrlr_proto::ASK_WAIT_DEFAULT_S;
+/// The longest `wait` a call may ask for.
+pub const MAX_WAIT_S: f64 = 3600.0;
+/// The most options an ask may offer.
+pub const MAX_OPTIONS: usize = 8;
+/// The longest question, in characters.
+pub const MAX_QUESTION: usize = 2000;
+/// The longest option label, header and typed answer, in characters.
+pub const MAX_LABEL: usize = 200;
+pub const MAX_HEADER: usize = 24;
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// One option of an ask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AskOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStatus {
+    /// Waiting for the person.
+    #[default]
+    Pending,
+    Answered,
+    /// Skipped by the person, or its session stopped.
+    Cancelled,
+}
+
+/// An ask as the daemon keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Ask {
+    /// `ask-` and eight characters; with its machine (`box/ask-1a2b3c4d`) off this machine.
+    pub id: String,
+    /// The machine of the session: `local` for the daemon's own.
+    pub machine: String,
+    /// The session that asks, when the caller was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub question: String,
+    /// A short tag the card and the strip show before the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub options: Vec<AskOption>,
+    /// The person may pick several options.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi: bool,
+    /// The person may type an answer of their own.
+    pub other: bool,
+    pub status: AskStatus,
+    /// The picked labels and any typed text, in that order. Empty until answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answer: Vec<String>,
+    /// Why it was cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<Timestamp>,
+}
+
+fn parse_option(text: &str) -> Result<AskOption, String> {
+    Ok(match text.split_once("::") {
+        Some((label, description)) => AskOption { label: label.trim().to_owned(), description: Some(description.trim().to_owned()).filter(|d| !d.is_empty()) },
+        None => AskOption { label: text.trim().to_owned(), description: None },
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AskCreateIn {
+    /// The machine of the session. Default: local, the daemon's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The session that asks: `s-1a2b`, or with its machine, `box/s-1a2b`. Default: the caller's own session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// The question, one or two sentences.
+    #[arg(index = 1)]
+    pub question: String,
+    /// A short tag shown before the question, such as `Storage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub header: Option<String>,
+    /// The options to pick from, 2 to 8. On the command line `--option "Label"` or `--option "Label::what it means"`.
+    #[serde(default)]
+    #[arg(long = "option", value_name = "LABEL[::DESCRIPTION]", value_parser = parse_option)]
+    pub options: Vec<AskOption>,
+    /// Let the person pick several options.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub multi: bool,
+    /// Whether the person may type an answer of their own. Default: true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub other: Option<bool>,
+    /// Seconds to wait for the answer before the reply says pending. Default 50; 0 answers at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub wait: Option<f64>,
+}
+
+fn check_wait(wait: Option<f64>) -> Result<(), RpcError> {
+    match wait {
+        Some(w) if !(0.0..=MAX_WAIT_S).contains(&w) => Err(invalid(format!("wait is 0 to {MAX_WAIT_S} seconds"))),
+        _ => Ok(()),
+    }
+}
+
+impl Validate for AskCreateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let question = self.question.trim();
+        if question.is_empty() || question.chars().count() > MAX_QUESTION {
+            return Err(invalid(format!("question is 1 to {MAX_QUESTION} characters")));
+        }
+        if self.header.as_deref().is_some_and(|h| h.chars().count() > MAX_HEADER) {
+            return Err(invalid(format!("header is at most {MAX_HEADER} characters")));
+        }
+        if self.options.len() < 2 || self.options.len() > MAX_OPTIONS {
+            return Err(invalid(format!("give 2 to {MAX_OPTIONS} options")).hint("for a yes or no question, give the options Yes and No"));
+        }
+        for (n, option) in self.options.iter().enumerate() {
+            let label = option.label.trim();
+            if label.is_empty() || label.chars().count() > MAX_LABEL {
+                return Err(invalid(format!("option {} needs a label of 1 to {MAX_LABEL} characters", n + 1)));
+            }
+            if self.options[..n].iter().any(|o| o.label.trim() == label) {
+                return Err(invalid(format!("option {label:?} is listed twice")));
+            }
+        }
+        check_wait(self.wait)
+    }
+}
+
+/// The reply of `ask.create` and `ask.wait`.
+pub type AskOut = Ask;
+
+pub struct AskCreate;
+
+impl Op for AskCreate {
+    const SPEC: Spec = Spec {
+        name: "ask.create",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Ask the person a question with options to pick, and wait for the answer",
+        guidance: "Use it when you need the person to choose before you go on: a design choice, an approval (options Yes and No), anything you would otherwise stop and ask in text. \
+                   The person sees it wherever they are: as a card in the conversation view, as a strip over your terminal, and in the notification bell. \
+                   The reply holds up to wait seconds (default 50) for the answer. Status answered: answer has the picked labels and any text the person typed. \
+                   Status pending: the person has not answered yet; call ask.wait with the id (the ask_wait tool) to keep waiting, and do not ask again. \
+                   Status cancelled: the person skipped it; go on without it or ask in text. \
+                   ktrl ask create keeps waiting by itself until the person answers.",
+    };
+    type In = AskCreateIn;
+    type Out = AskOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AskWaitIn {
+    /// The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub id: String,
+    /// Seconds to wait for the answer before the reply says pending. Default 50; 0 answers at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub wait: Option<f64>,
+}
+
+impl Validate for AskWaitIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_wait(self.wait)
+    }
+}
+
+pub struct AskWait;
+
+impl Op for AskWait {
+    const SPEC: Spec = Spec {
+        name: "ask.wait",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Wait for the answer to an ask",
+        guidance: "Answers the ask once the person answers or skips it, or after wait seconds (default 50) with status pending: call it again then. \
+                   An ask the daemon no longer knows (it restarted, or the ask settled over an hour ago) fails with kind not_found.",
+    };
+    type In = AskWaitIn;
+    type Out = AskOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AskAnswerIn {
+    /// The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub id: String,
+    /// The picked option labels, and typed text when the ask takes other answers.
+    #[arg(index = 2, required = true)]
+    pub answer: Vec<String>,
+}
+
+impl Validate for AskAnswerIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let answer: Vec<&str> = self.answer.iter().map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
+        if answer.is_empty() {
+            return Err(invalid("give at least one answer").hint("ask.cancel skips an ask"));
+        }
+        if answer.iter().any(|a| a.chars().count() > MAX_QUESTION) {
+            return Err(invalid(format!("an answer is at most {MAX_QUESTION} characters")));
+        }
+        Ok(())
+    }
+}
+
+pub struct AskAnswer;
+
+impl Op for AskAnswer {
+    const SPEC: Spec = Spec {
+        name: "ask.answer",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Answer an ask",
+        guidance: "answer lists the picked labels; text that is no label counts as the person's own answer, which an ask with other false refuses. \
+                   A single-pick ask takes one label. An ask that is already answered or cancelled fails with kind conflict. Marks its notification read.",
+    };
+    type In = AskAnswerIn;
+    type Out = Ask;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AskCancelIn {
+    /// The ask's id, `ask-1a2b3c4d`, or with its machine, `box/ask-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub id: String,
+}
+
+impl Validate for AskCancelIn {}
+
+pub struct AskCancel;
+
+impl Op for AskCancel {
+    const SPEC: Spec = Spec {
+        name: "ask.cancel",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Skip an ask: the agent's wait ends with status cancelled",
+        guidance: "An ask that is already settled fails with kind conflict. Marks its notification read.",
+    };
+    type In = AskCancelIn;
+    type Out = Ask;
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AskListIn {
+    /// Only this machine's asks. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only this session's asks: `s-1a2b`, or with its machine, `box/s-1a2b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// Settled asks too, for the hour the daemon keeps them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub all: bool,
+}
+
+impl Validate for AskListIn {}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct AskListOut {
+    /// Oldest first.
+    pub asks: Vec<Ask>,
+}
+
+pub struct AskList;
+
+impl Op for AskList {
+    const SPEC: Spec = Spec {
+        name: "ask.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the asks waiting for the person",
+        guidance: "Pending asks of every machine, oldest first; all adds the ones settled in the last hour. A daemon keeps asks in memory: a restart drops them, and the agent's wait ends with it.",
+    };
+    type In = AskListIn;
+    type Out = AskListOut;
+}

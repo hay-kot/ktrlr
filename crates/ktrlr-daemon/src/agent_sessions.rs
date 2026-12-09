@@ -902,6 +902,7 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     }
     kill_terminals(inner, &session)?;
     crate::conversation::stop_session(inner, &session.id);
+    crate::asks::session_ended(inner, &session.id);
     // A start brings back the main agent in the view it was stopped in, as it brings back its terminal. Extra agents
     // are not launch terminals, so their conversations end with the stop.
     let mut session = session;
@@ -1090,6 +1091,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still being created", session.id)).hint(hint));
     }
     crate::conversation::forget(inner, &session.id);
+    crate::asks::session_ended(inner, &session.id);
     crate::conversation::delete_attachments(inner, &session.id);
     if session.kind == Kind::Chat {
         chats::delete(inner, &session)?;

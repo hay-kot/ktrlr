@@ -8,6 +8,7 @@ mod agent_sessions;
 mod agent_wiring;
 mod agent_workspaces;
 mod agents;
+mod asks;
 mod built_in;
 mod chats;
 mod claude_trust;
@@ -119,6 +120,7 @@ pub fn all_handlers(router: &mut Router) {
     kv::kv_handlers(router);
     session_handlers(router);
     conversation::conversation_handlers(router);
+    asks::ask_handlers(router);
     diff::diff_handlers(router);
     reviews::review_handlers(router);
     memories::memory_handlers(router);
@@ -255,6 +257,8 @@ pub struct State {
     pub(crate) live: agent_sessions::LiveSessions,
     /// The conversation view's agent processes and items, by session.
     pub(crate) conversations: conversation::Conversations,
+    /// The asks of this machine's sessions, and the rows this hub raised for linked machines' asks.
+    pub(crate) asks: asks::Asks,
     /// The links to other machines, as the link threads report them.
     pub(crate) links: machines::LinkTable,
     /// Why the newest edit of `daemon.json` was refused; None when it applied.
@@ -283,6 +287,7 @@ impl State {
             user: config::login_name(),
             live: Default::default(),
             conversations: Default::default(),
+            asks: Default::default(),
             links: Default::default(),
             config_error: None,
             workspace_rows: Vec::new(),

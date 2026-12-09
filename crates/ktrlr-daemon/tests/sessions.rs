@@ -10253,3 +10253,42 @@ fn the_installed_folder_follows_a_live_daemon_json_edit() {
         elsewhere.join("hay-kot/graveyard/plugin.yaml").is_file()
     });
 }
+
+#[test]
+fn an_agents_ask_waits_for_the_persons_answer_and_raises_a_needs_row_that_the_answer_reads() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("ask");
+    let id = create_id(&mut conn, json!({"name": "ask", "path": folder}));
+    let options = json!([{"label": "Join table", "description": "easy to filter"}, {"label": "JSON column"}]);
+
+    let mut agent = conn_as(&h, Some(&id), None);
+    let pending = agent.call("ask.create", json!({"question": "How should tags be stored?", "header": "Storage", "options": options, "wait": 0})).unwrap();
+    assert_eq!((pending["status"].as_str(), pending["session"].as_str()), (Some("pending"), Some(format!("local/{}", bare(&id)).as_str())), "the caller's own session asks: {pending}");
+    let ask = pending["id"].as_str().unwrap().to_owned();
+    let listed = conn.call("ask.list", json!({})).unwrap();
+    assert_eq!(listed["asks"].as_array().unwrap().iter().map(|a| a["id"].clone()).collect::<Vec<_>>(), [json!(ask)]);
+    let rows = conn.call("notification.list", json!({"unread": true})).unwrap();
+    let row = rows["notifications"].as_array().unwrap().iter().find(|r| r["source"] == "ask").cloned().expect("a needs row for the ask");
+    assert_eq!((row["level"].as_str(), row["title"].as_str(), row["body"].as_str()), (Some("needs"), Some("ask asks: Storage"), Some("How should tags be stored?")));
+
+    let waiter = {
+        let ask = ask.clone();
+        let mut agent = conn_as(&h, Some(&id), None);
+        std::thread::spawn(move || agent.call("ask.wait", json!({"id": ask, "wait": 20})).unwrap())
+    };
+    let refused = conn.call("ask.answer", json!({"id": ask, "answer": ["Join table", "JSON column"]})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "a single-pick ask takes one answer");
+    conn.call("ask.answer", json!({"id": ask, "answer": ["Join table"]})).unwrap();
+    let answered = waiter.join().unwrap();
+    assert_eq!((answered["status"].as_str(), answered["answer"].clone()), (Some("answered"), json!(["Join table"])), "{answered}");
+    assert_eq!(kind(&conn.call("ask.cancel", json!({"id": ask})).unwrap_err()), "conflict", "a settled ask stays settled");
+    let rows = conn.call("notification.list", json!({"unread": true})).unwrap();
+    assert!(rows["notifications"].as_array().unwrap().iter().all(|r| r["source"] != "ask"), "the answer read the row: {rows}");
+    assert!(conn.call("ask.list", json!({})).unwrap()["asks"].as_array().unwrap().is_empty());
+
+    let second = agent.call("ask.create", json!({"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let ended = conn.call("ask.wait", json!({"id": second["id"], "wait": 0})).unwrap();
+    assert_eq!((ended["status"].as_str(), ended["note"].as_str()), (Some("cancelled"), Some("the session stopped")));
+}
