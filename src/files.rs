@@ -431,18 +431,11 @@ fn start_folder(root: &Path, generation: Arc<()>, stopped: std::sync::mpsc::Rece
                 // Rescan off the notify callback thread: adding watches blocks on it.
                 match watch_directories(&root) {
                     Ok(next) => {
-                        // A removed inode can return at the same path before this batch
-                        // finishes. Its descendants also lost their inotify watches.
-                        let replaced = |path: &PathBuf| path.ancestors().any(|p| removed.contains(p));
-                        for path in &directories {
-                            if !next.contains(path) || replaced(path) {
-                                let _ = watcher.unwatch(path);
-                            }
+                        let (stale, fresh) = rewatch(&directories, &next, &removed);
+                        for path in &stale {
+                            let _ = watcher.unwatch(path);
                         }
-                        for path in &next {
-                            if directories.contains(path) && !replaced(path) {
-                                continue;
-                            }
+                        for path in &fresh {
                             if let Err(e) = watcher.watch(path, folder_watch_mode()) {
                                 tracing::warn!("cannot watch {}: {e}; live folder updates unavailable, use periodic refresh", path.display());
                                 remove_folder(&root, &generation);
@@ -468,6 +461,16 @@ fn start_folder(root: &Path, generation: Arc<()>, stopped: std::sync::mpsc::Rece
         }
     });
     Ok(())
+}
+
+/// The watches a rescan drops and the ones it adds, going from `directories` to `next`. A removed inode can return at the same
+/// path before the batch finishes, and its descendants lost their inotify watches with it, so those are watched again.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn rewatch(directories: &HashSet<PathBuf>, next: &HashSet<PathBuf>, removed: &HashSet<PathBuf>) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+    let replaced = |path: &PathBuf| path.ancestors().any(|p| removed.contains(p));
+    let stale = directories.iter().filter(|path| !next.contains(*path) || replaced(path)).cloned().collect();
+    let fresh = next.iter().filter(|path| !directories.contains(*path) || replaced(path)).cloned().collect();
+    (stale, fresh)
 }
 
 fn remove_folder(root: &Path, generation: &Arc<()>) {
@@ -726,8 +729,12 @@ mod tests {
         start_folder(root, generation, stopped).unwrap();
     }
 
+    /// Only bounds a hang: a test waits on what it can see. Tests that need real delivery run on Linux; the rest inject their
+    /// changes (`deliver_pending`).
+    const DELIVERY: std::time::Duration = std::time::Duration::from_secs(120);
+
     fn wait_for_change(root: &Path, path: &Path) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + DELIVERY;
         loop {
             let changes = block_on_until(next_change(root.to_string_lossy().into_owned()), deadline).unwrap();
             if invalidates(&changes, path) {
@@ -761,7 +768,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn new_directories_and_changed_ignore_rules_update_live_watches() {
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
         let root = test_repo("dynamic");
         std::fs::create_dir_all(root.join("target/deep")).unwrap();
         std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
@@ -771,7 +778,7 @@ mod tests {
         // Delivery follows watch registration, not an assumed backend delay.
         wait_for_change(&root, &root.join("fresh/nested"));
         std::fs::write(root.join("fresh/nested/file"), "one").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + DELIVERY;
         loop {
             if folders().get(&root).unwrap().pending.iter().any(|p| p.ends_with("nested/file")) {
                 break;
@@ -786,7 +793,7 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "").unwrap();
         wait_for_change(&root, &root.join(".gitignore"));
         std::fs::write(root.join("target/deep/now-visible"), "yes").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + DELIVERY;
         loop {
             if folders().get(&root).unwrap().pending.iter().any(|p| p.ends_with("now-visible")) {
                 break;
@@ -810,8 +817,12 @@ mod tests {
         assert!(second.as_mut().poll(&mut context).is_pending());
         drop(first);
         assert_eq!(folders().get(&root).unwrap().waiters.len(), 1);
-        std::fs::write(root.join("changed"), "yes").unwrap();
-        assert!(invalidates(&block_on(second).unwrap(), &root.join("changed")));
+        let generation = folders().get(&root).unwrap().generation.clone();
+        assert!(deliver_pending(&root, &generation, HashSet::from([root.join("changed").to_string_lossy().into_owned()])));
+        // A late batch from git init, which ran before the watch, can reach the waiter first.
+        if !invalidates(&block_on(second).unwrap(), &root.join("changed")) {
+            wait_for_change(&root, &root.join("changed"));
+        }
         folders().remove(&root);
         std::fs::remove_dir_all(root).unwrap();
         let root = test_repo("cancel-quiet");
@@ -962,16 +973,49 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The rename and replace cases below with injected events, so every platform runs the logic that keeps a renamed or replaced
+    /// directory and its descendants watched.
+    #[test]
+    fn renamed_or_replaced_directories_are_watched_again_with_their_descendants() {
+        let root = Path::new("/project");
+        let directories = HashSet::from([root.to_path_buf(), root.join("sub"), root.join("sub/deep"), root.join("other")]);
+        let renamed = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::From))).add_path(root.join("sub"));
+        let deleted = notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(root.join("sub"));
+        for event in [renamed, deleted] {
+            let (mut pending, mut removed) = (HashSet::new(), HashSet::new());
+            assert!(collect_event(event, root, &directories, &mut pending, &mut removed), "a rename or a removed directory rescans");
+            assert_eq!(removed, HashSet::from([root.join("sub")]));
+            assert!(invalidates(&pending.into_iter().collect::<Vec<_>>(), &root.join("sub/deep/after")));
+
+            // The same path came back before the rescan, or moved away for good.
+            for next in [directories.clone(), HashSet::from([root.to_path_buf(), root.join("other")])] {
+                let (stale, fresh) = rewatch(&directories, &next, &removed);
+                assert_eq!(stale, HashSet::from([root.join("sub"), root.join("sub/deep")]), "the old inodes' watches go");
+                let back: HashSet<_> = next.iter().filter(|path| path.starts_with(root.join("sub"))).cloned().collect();
+                assert_eq!(fresh, back, "whatever is at the path now is watched, descendants too");
+            }
+        }
+        let created = notify::Event::new(notify::EventKind::Create(notify::event::CreateKind::File)).add_path(root.join("sub/deep/after"));
+        let (mut pending, mut removed) = (HashSet::new(), HashSet::new());
+        assert!(!collect_event(created, root, &directories, &mut pending, &mut removed), "a file in a watched directory needs no rescan");
+        assert_eq!(pending, HashSet::from(["/project/sub/deep/after".to_owned()]));
+        assert_eq!(rewatch(&directories, &directories, &removed), (HashSet::new(), HashSet::new()));
+    }
+
+    /// Real delivery: Linux only, as for the test of changes between waits.
+    #[cfg(target_os = "linux")]
     #[test]
     fn renamed_directory_and_descendants_keep_reporting_changes() {
         check_replaced_directory(true);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn replaced_directory_and_descendants_keep_reporting_changes() {
         check_replaced_directory(false);
     }
 
+    #[cfg(target_os = "linux")]
     fn check_replaced_directory(rename: bool) {
         let root = test_repo(if rename { "renamed" } else { "replaced" });
         std::fs::create_dir_all(root.join("sub/deep")).unwrap();
@@ -996,7 +1040,7 @@ mod tests {
 
     /// Drives a future to its end on this thread (the tests have no executor).
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
-        block_on_until(f, std::time::Instant::now() + std::time::Duration::from_secs(10))
+        block_on_until(f, std::time::Instant::now() + DELIVERY)
     }
 
     fn block_on_until<F: std::future::Future>(f: F, deadline: std::time::Instant) -> F::Output {
@@ -1020,6 +1064,30 @@ mod tests {
         }
     }
 
+    /// The registry half of the test below, with injected batches, so every platform runs it.
+    #[test]
+    fn a_folder_keeps_the_changes_that_land_between_waits() {
+        let dir = test_repo("between-injected");
+        let path = dir.to_string_lossy().into_owned();
+        let mut first = Box::pin(next_change(path.clone()));
+        assert!(first.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        let generation = folders().get(&dir).unwrap().generation.clone();
+        let inject = |name: &str| assert!(deliver_pending(&dir, &generation, HashSet::from([dir.join(name).to_string_lossy().into_owned()])));
+        inject("a.md");
+        // A late batch from git init, which ran before the watch, can reach the waiter first.
+        if !invalidates(&block_on(first).unwrap(), &dir.join("a.md")) {
+            wait_for_change(&dir, &dir.join("a.md"));
+        }
+        inject("b.md");
+        assert!(folders().get(&dir).unwrap().waiters.is_empty(), "b.md landed while nobody waited");
+        wait_for_change(&dir, &dir.join("b.md"));
+        folders().remove(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Real delivery end to end. Linux only: under heavy disk load fseventsd delivered events minutes late, past any bound a
+    /// test can wait.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_watched_folder_reports_changes_and_misses_none_between_waits() {
         let dir = test_repo("between-waits");
