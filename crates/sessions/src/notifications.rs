@@ -212,41 +212,43 @@ mod tests {
         assert_eq!(store.notifications(None, 10, false, None, None).unwrap(), [row]);
     }
 
-    #[test]
-    fn deliver_to_round_trips_and_rows_before_it_keep_their_data() {
+    /// A sessions.db from before `column` was added, with one notification row written then, opened again by the store.
+    fn store_before(column: &str, dropped: &[&str]) -> (tempfile::TempDir, SessionStore) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
         {
             let store = SessionStore::open(&path).unwrap();
-            store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE notifications DROP COLUMN deliver_to; ALTER TABLE notifications DROP COLUMN target_url; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
-            store.conn.pragma_update(None, "user_version", crate::store::migration_index("ADD COLUMN deliver_to") as u32).unwrap();
+            let drops: String = dropped.iter().map(|c| format!("ALTER TABLE notifications DROP COLUMN {c}; ")).collect();
+            store
+                .conn
+                .execute_batch(&format!(
+                    "ALTER TABLE sessions DROP COLUMN source_item; {drops}INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');"
+                ))
+                .unwrap();
+            store.conn.pragma_update(None, "user_version", crate::store::migration_index(&format!("ADD COLUMN {column}")) as u32).unwrap();
         }
-        let mut store = SessionStore::open(&path).unwrap();
-        let mut new = raised("local", "new", NotificationTarget::default());
-        new.deliver_to = Some("app-bbbb".into());
-        let stored = store.append_notification(&new, Timestamp(2)).unwrap();
-        assert_eq!(stored.deliver_to.as_deref(), Some("app-bbbb"));
-        let rows = store.notifications(None, 10, false, None, None).unwrap();
-        assert_eq!(rows.iter().map(|n| (n.title.as_str(), n.deliver_to.as_deref())).collect::<Vec<_>>(), [("new", Some("app-bbbb")), ("old", None)]);
-        assert!(serde_json::to_value(&rows[1]).unwrap().get("deliver_to").is_none());
+        let store = SessionStore::open(&path).unwrap();
+        (dir, store)
     }
 
     #[test]
-    fn target_url_round_trips_and_rows_before_it_keep_their_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
-        {
-            let store = SessionStore::open(&path).unwrap();
-            store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE notifications DROP COLUMN target_url; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
-            store.conn.pragma_update(None, "user_version", crate::store::migration_index("ADD COLUMN target_url") as u32).unwrap();
+    fn added_notification_columns_round_trip_and_rows_before_them_keep_their_data() {
+        type Field = fn(&Notification) -> Option<&str>;
+        let mut deliver = raised("local", "new", NotificationTarget::default());
+        deliver.deliver_to = Some("app-bbbb".into());
+        let open = raised("local", "new", NotificationTarget::default()).opening(Some("https://example.com/pr/1".into()));
+        let cases: [(&str, &[&str], NewNotification, Field, &str); 2] = [
+            ("deliver_to", &["deliver_to", "target_url"], deliver, |n| n.deliver_to.as_deref(), "app-bbbb"),
+            ("target_url", &["target_url"], open, |n| n.target_url.as_deref(), "https://example.com/pr/1"),
+        ];
+        for (column, dropped, new, field, value) in cases {
+            let (_dir, mut store) = store_before(column, dropped);
+            let stored = store.append_notification(&new, Timestamp(2)).unwrap();
+            assert_eq!(field(&stored), Some(value), "{column}");
+            let rows = store.notifications(None, 10, false, None, None).unwrap();
+            assert_eq!(rows.iter().map(|n| (n.title.as_str(), field(n))).collect::<Vec<_>>(), [("new", Some(value)), ("old", None)], "{column}");
+            assert!(serde_json::to_value(&rows[1]).unwrap().get(column).is_none(), "{column}: an old row leaves the key out");
         }
-        let mut store = SessionStore::open(&path).unwrap();
-        let new = raised("local", "new", NotificationTarget::default()).opening(Some("https://example.com/pr/1".into()));
-        let stored = store.append_notification(&new, Timestamp(2)).unwrap();
-        assert_eq!(stored.target_url.as_deref(), Some("https://example.com/pr/1"));
-        let rows = store.notifications(None, 10, false, None, None).unwrap();
-        assert_eq!(rows.iter().map(|n| (n.title.as_str(), n.target_url.as_deref())).collect::<Vec<_>>(), [("new", Some("https://example.com/pr/1")), ("old", None)]);
-        assert!(serde_json::to_value(&rows[1]).unwrap().get("target_url").is_none());
     }
 
     #[test]
