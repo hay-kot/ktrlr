@@ -3,7 +3,7 @@ Ktrlr Cloud image third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: 3a79491eb195e2b8d847cb0d209a5d499b937d6eae758d2f9e1a205f90a35dbf Cargo.lock
-Input-SHA256: 2b1159e5f1af74d4f5fe179b881f224eb61f1cb0c6dd849da16f11a50511c18e Cargo.toml
+Input-SHA256: 5dbfa96ec80b58ef3073c2c8d36ca1eae23a4bfd9609765874b77b48717f9ca2 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: e084d0f9f28a946e19852828c5983fb67034311c11759468e4ecd709ac340324 crates/cloud-proto/Cargo.toml
@@ -4106,7 +4106,7 @@ limitations under the License.
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
   ktrlr-cloud-proto 0.1.0
-  ktrlr-cloud-server 0.1.191
+  ktrlr-cloud-server 0.1.192
   anyhow 1.0.104 — https://github.com/dtolnay/anyhow
   async-trait 0.1.92 — https://github.com/dtolnay/async-trait
   itoa 1.0.18 — https://github.com/dtolnay/itoa
