@@ -551,27 +551,40 @@ mod tests {
         assert_eq!(forgotten.nodes["agents"].auto, Some(true));
     }
 
+    fn shipped_code() -> Node {
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        node(serde_json::from_str(&text).unwrap())
+    }
+
+    fn section_ids(root: &Node) -> Vec<String> {
+        child_ids(root.find("sidebar-lists").unwrap())
+    }
+
+    /// The person moved `section` to the top of the sidebar while the file was `before`, and saved it.
+    fn saved_reorder(before: &Node, section: &str) -> State {
+        let mut reordered = before.clone();
+        assert!(move_to(&mut reordered, section, 0));
+        let mut saved = State::between(before, &reordered);
+        saved.file = serde_json::to_value(before).ok();
+        saved
+    }
+
     #[test]
     fn the_sections_someone_reordered_take_the_shipped_order_once_it_changes() {
-        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let shipped = node(serde_json::from_str(&text).unwrap());
-        let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
+        let shipped = shipped_code();
+        assert_eq!(section_ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
 
         // The order the file had before: Sessions second, Agents after Spaces.
         let mut before = shipped.clone();
         let old_order = ["pinned", "sessions", "terminals", "spaces", "agents", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"].map(String::from).to_vec();
         reorder(before.find_mut("sidebar-lists").unwrap(), &old_order);
-        let mut reordered = before.clone();
-        assert!(move_to(&mut reordered, "chats", 0));
-        let mut saved = State::between(&before, &reordered);
-        saved.file = serde_json::to_value(&before).ok();
+        let saved = saved_reorder(&before, "chats");
 
         let mut loaded = saved.clone();
         loaded.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         loaded.apply(&mut shown);
-        assert_eq!(ids(&shown), ids(&shipped), "the shipped order wins over the saved one, one time");
+        assert_eq!(section_ids(&shown), section_ids(&shipped), "the shipped order wins over the saved one, one time");
 
         let mut again = State::between(&shipped, &shown);
         again.file = serde_json::to_value(&shipped).ok();
@@ -582,7 +595,7 @@ mod tests {
         moved.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         moved.apply(&mut shown);
-        assert_eq!(ids(&shown).first().map(String::as_str), Some("chats"), "a move made on the new order is kept");
+        assert_eq!(section_ids(&shown).first().map(String::as_str), Some("chats"), "a move made on the new order is kept");
         assert!(again.nodes.is_empty());
     }
 
@@ -675,8 +688,7 @@ mod tests {
 
     #[test]
     fn the_code_page_keeps_its_agents_section() {
-        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let root = node(serde_json::from_str(&text).unwrap());
+        let root = shipped_code();
         let lists = root.find("sidebar-lists").expect("the Code page's sidebar sections");
         let agents = lists.children().iter().find(|n| n.id == "agents").expect("an Agents section");
         assert!(!agents.hidden);
@@ -685,52 +697,46 @@ mod tests {
 
     #[test]
     fn pinned_shows_first_for_someone_who_had_reordered_the_sidebar_sections() {
-        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let shipped = node(serde_json::from_str(&text).unwrap());
-        let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(ids(&shipped).first().map(String::as_str), Some("pinned"), "the shipped Code page lists Pinned first");
+        let shipped = shipped_code();
+        assert_eq!(section_ids(&shipped).first().map(String::as_str), Some("pinned"), "the shipped Code page lists Pinned first");
 
         // The file as it was before Pinned, and the person's order saved on it.
         let mut before = shipped.clone();
         before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "pinned");
-        let mut reordered = before.clone();
-        assert!(move_to(&mut reordered, "chats", 0));
-        let mut saved = State::between(&before, &reordered);
-        saved.file = serde_json::to_value(&before).ok();
+        let saved = saved_reorder(&before, "chats");
         assert_eq!(saved.nodes["sidebar-lists"].order.as_deref().map(<[String]>::len), Some(before.find("sidebar-lists").unwrap().children().len()));
 
         let mut loaded = saved.clone();
         loaded.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         loaded.apply(&mut shown);
-        assert_eq!(ids(&shown), ids(&shipped), "the file adding a section wins over the saved order, so Pinned is first");
+        assert_eq!(section_ids(&shown), section_ids(&shipped), "the file adding a section wins over the saved order, so Pinned is first");
 
         let mut unversioned = saved;
         unversioned.file = None;
         let mut shown = shipped.clone();
         unversioned.apply(&mut shown);
-        assert_ne!(ids(&shown).first().map(String::as_str), Some("pinned"), "clicks saved without the file they were made on cannot tell a new section from an old one: it goes after the named ones");
+        assert_ne!(
+            section_ids(&shown).first().map(String::as_str),
+            Some("pinned"),
+            "clicks saved without the file they were made on cannot tell a new section from an old one: it goes after the named ones"
+        );
     }
 
     #[test]
     fn chats_shows_last_for_someone_who_had_reordered_the_sidebar_sections() {
-        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let shipped = node(serde_json::from_str(&text).unwrap());
-        let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(ids(&shipped).last().map(String::as_str), Some("chats"), "the shipped Code page lists Chats last");
+        let shipped = shipped_code();
+        assert_eq!(section_ids(&shipped).last().map(String::as_str), Some("chats"), "the shipped Code page lists Chats last");
         assert!(shipped.find("chats").unwrap().collapsed, "the library starts folded");
 
         let mut before = shipped.clone();
         before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "chats");
-        let mut reordered = before.clone();
-        assert!(move_to(&mut reordered, "agents", 0));
-        let mut saved = State::between(&before, &reordered);
-        saved.file = serde_json::to_value(&before).ok();
+        let mut saved = saved_reorder(&before, "agents");
 
         saved.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         saved.apply(&mut shown);
-        assert_eq!(ids(&shown), ids(&shipped), "the file adding a section wins over the saved order, so Chats is last");
+        assert_eq!(section_ids(&shown), section_ids(&shipped), "the file adding a section wins over the saved order, so Chats is last");
     }
 
     #[test]

@@ -3876,34 +3876,26 @@ mod tests {
     }
 
     /// A pane restored with the window opens before the daemon answers. The daemon's next news (its connect) reads the
-    /// reviews again, though no review changed.
+    /// reviews and the branch refs again, though neither changed.
     #[gpui::test]
-    fn reviews_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
+    fn reviews_and_branch_refs_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
         let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
         *fake.no_daemon.lock().unwrap() = true;
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
-        cx.read(|cx| assert!(view.read(cx).cards.is_empty(), "no daemon, no cards"));
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.cards.is_empty(), "no daemon, no cards");
+            assert_eq!((v.refs.len(), v.refs_failed), (0, true));
+        });
         *spare.no_daemon.lock().unwrap() = false;
         view.update(cx, |v, cx| v.on_daemon_news(cx));
         cx.run_until_parked();
         cx.read(|cx| {
             let v = view.read(cx);
             assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
+            assert_eq!((v.refs.clone(), v.refs_failed), (vec!["refs/remotes/origin/dev".to_owned()], false));
         });
-    }
-
-    #[gpui::test]
-    fn branch_refs_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
-        let fake = Fake { changes: changed(2), ..Fake::default() };
-        *fake.no_daemon.lock().unwrap() = true;
-        let spare = fake.spare();
-        let (view, cx) = open(cx, fake);
-        cx.read(|cx| assert_eq!((view.read(cx).refs.len(), view.read(cx).refs_failed), (0, true)));
-        *spare.no_daemon.lock().unwrap() = false;
-        view.update(cx, |v, cx| v.on_daemon_news(cx));
-        cx.run_until_parked();
-        cx.read(|cx| assert_eq!((view.read(cx).refs.clone(), view.read(cx).refs_failed), (vec!["refs/remotes/origin/dev".to_owned()], false)));
     }
 
     #[gpui::test]

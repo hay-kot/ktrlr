@@ -14370,18 +14370,9 @@ mod tests {
         assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/home/me/.config/ktrlr/workflows/wf-1.yaml:4"));
     }
 
-    #[test]
-    fn the_sessions_filter_lives_in_the_scope_bar() {
-        in_own_process("sessions_search");
-    }
-
-    /// t-rjx45255: the filter sits in the scope bar for good; / and Cmd+F give it the keyboard, Esc clears it and then leaves it.
-    #[gpui::test]
-    fn sessions_search(cx: &mut gpui::TestAppContext) {
+    /// A window with the scope bar over the sessions tree, one local session in it, and the keyboard on the tree.
+    fn open_sessions_filter<'a>(cx: &'a mut gpui::TestAppContext) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
-        if !running_alone("sessions_search") {
-            return;
-        }
         let layout =
             json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
@@ -14394,6 +14385,21 @@ mod tests {
             this.sync(window, cx);
             window.focus(&this.session_tree_focus, cx);
         });
+        (view, cx)
+    }
+
+    #[test]
+    fn the_sessions_filter_lives_in_the_scope_bar() {
+        in_own_process("sessions_search");
+    }
+
+    /// t-rjx45255: the filter sits in the scope bar for good; / and Cmd+F give it the keyboard, Esc clears it and then leaves it.
+    #[gpui::test]
+    fn sessions_search(cx: &mut gpui::TestAppContext) {
+        if !running_alone("sessions_search") {
+            return;
+        }
+        let (view, cx) = open_sessions_filter(cx);
         cx.simulate_keystrokes("/");
         view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "/ gives the field the keyboard"));
         cx.simulate_input("repo:a/app");
@@ -14451,22 +14457,10 @@ mod tests {
     /// first. A binding or interceptor on space must not swallow it.
     #[gpui::test]
     fn sessions_filter_space(cx: &mut gpui::TestAppContext) {
-        use serde_json::json;
         if !running_alone("sessions_filter_space") {
             return;
         }
-        let layout =
-            json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
-        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
-        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
-        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []})]);
-        view.update_in(cx, |this, window, cx| {
-            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
-            this.documents.entry(String::new()).or_default().available = true;
-            this.sync(window, cx);
-            window.focus(&this.session_tree_focus, cx);
-        });
+        let (view, cx) = open_sessions_filter(cx);
         cx.simulate_keystrokes("/");
         let typed = "kind:chat kind:inbox";
         for ch in typed.chars() {
