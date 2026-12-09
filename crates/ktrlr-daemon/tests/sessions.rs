@@ -436,6 +436,10 @@ fn create(conn: &mut Conn, mut params: Value) -> Result<Value, Value> {
     conn.call("session.create", params)
 }
 
+fn create_id(conn: &mut Conn, params: Value) -> String {
+    create(conn, params).unwrap()["id"].as_str().unwrap().to_owned()
+}
+
 fn wait_for_state(conn: &mut Conn, session: &str, state: &str) -> Value {
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -566,7 +570,7 @@ fn session_wait_answers_when_an_agent_reaches_a_status_or_the_timeout_passes() {
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let folder = h.folder("w");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     agent_status(&h, 1, "working");
     wait_for_status(&mut conn, &id, "working");
@@ -635,7 +639,7 @@ fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let folder = h.folder("w");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
     let screen = |text: &str| h.fake.core.lock().unwrap().screens.insert(agent.clone(), text.to_owned());
     screen("● hi\n❯ \n  main · opus · 117k/1m 12%\n");
@@ -675,7 +679,7 @@ fn an_agents_input_box_is_on_its_view_and_on_a_fresh_read() {
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let folder = h.folder("w");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
     let rule = "─".repeat(40);
     let screen = |body: &str| h.fake.core.lock().unwrap().screens.insert(agent.clone(), format!("● hi\n{rule}\n{body}\n{rule}\n  main · opus\n"));
@@ -749,8 +753,7 @@ fn updating_a_session_renames_it_merges_props_and_tells_subscribers() {
 fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let created = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true, "tags": ["Bug"]})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true, "tags": ["Bug"]}));
 
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
@@ -978,8 +981,7 @@ fn stopping_a_session_ends_its_terminals_and_keeps_its_name_and_checkout() {
     let mut conn = h.conn();
     let mut sub = h.conn();
     let folder = h.folder("work");
-    let created = create(&mut conn, json!({"name": "Fix menu", "path": folder})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "Fix menu", "path": folder}));
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
     let stopped = conn.call("session.stop", json!({"session": "fix menu"})).unwrap();
@@ -1006,8 +1008,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let created = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex --yolo", "prompt": "first message", "terminal": ["api", "ui"]})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder, "agent": "codex --yolo", "prompt": "first message", "terminal": ["api", "ui"]}));
     let id = bare(&id).to_owned();
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict", "an active session is not started");
 
@@ -1037,8 +1038,7 @@ fn a_session_whose_last_terminal_ends_is_stopped_not_failed_or_deleted() {
     let mut conn = h.conn();
     let mut sub = h.conn();
     let folder = h.folder("work");
-    let created = create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
@@ -1070,8 +1070,7 @@ fn opening_a_terminal_in_a_stopped_session_makes_it_active_with_that_terminal_an
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let created = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex", "terminal": ["api"]})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder, "agent": "codex", "terminal": ["api"]}));
     let id = bare(&id).to_owned();
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     end_all_terminals(&h);
@@ -1114,8 +1113,7 @@ fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let created = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true, "terminal": ["api"]})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder, "no_agent": true, "terminal": ["api"]}));
     let id = bare(&id).to_owned();
 
     let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["htop", "-d", "5"]})).unwrap();
@@ -1139,8 +1137,7 @@ fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
 fn a_session_without_an_agent_restarts_with_its_shells_only() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let created = create(&mut conn, json!({"name": "plain", "path": h.folder("w"), "no_agent": true, "terminal": ["one", "two"]})).unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "plain", "path": h.folder("w"), "no_agent": true, "terminal": ["one", "two"]}));
     conn.call("session.stop", json!({"session": id})).unwrap();
     conn.call("session.start", json!({"session": id})).unwrap();
     assert_eq!(terminal_names(&h), ["one", "two"]);
@@ -1152,7 +1149,7 @@ fn a_stopped_session_whose_folder_is_gone_cannot_start_but_can_be_deleted() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("doomed");
-    let id = create(&mut conn, json!({"name": "gone", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "gone", "path": folder, "no_agent": true}));
     conn.call("session.stop", json!({"session": id})).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     let error = conn.call("session.start", json!({"session": id})).unwrap_err();
@@ -1219,7 +1216,7 @@ fn recycle_refuses_a_checkout_with_work_in_it_until_forced() {
 fn a_stopped_session_can_be_recycled() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true}));
     conn.call("session.stop", json!({"session": id})).unwrap();
     assert_eq!(conn.call("session.recycle", json!({"session": id})).unwrap()["state"], "recycled");
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
@@ -1316,7 +1313,7 @@ fn deleting_an_adopted_folder_only_forgets_it() {
     let folder = h.folder("mine");
     std::fs::write(Path::new(&folder).join("work.txt"), "keep me").unwrap();
     git(Path::new(&folder), &["commit", "-q", "--allow-empty", "-m", "mine"]);
-    let id = create(&mut conn, json!({"name": "adopted", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "adopted", "path": folder}));
 
     let out = conn.call("session.delete", json!({"session": id})).unwrap();
     assert_eq!(out, json!({"id": id, "removed": false}), "no risk check and no removal for a folder the daemon did not make");
@@ -3073,10 +3070,10 @@ fn session_show_without_a_session_shows_the_callers_own_else_the_one_at_cwd() {
     let h = Harness::start();
     let mut conn = h.conn();
     let outer = h.folder("outer");
-    let a = create(&mut conn, json!({"name": "a", "path": outer, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let a = create_id(&mut conn, json!({"name": "a", "path": outer, "no_agent": true}));
     let inner = Path::new(&outer).join("inner");
     std::fs::create_dir_all(inner.join("deep")).unwrap();
-    let b = create(&mut conn, json!({"name": "b", "path": inner.to_str().unwrap(), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let b = create_id(&mut conn, json!({"name": "b", "path": inner.to_str().unwrap(), "no_agent": true}));
 
     let mut agent = conn_as(&h, Some(&h.caller_token(&a)), None);
     assert_eq!(agent.call("session.show", json!({"cwd": inner.to_str().unwrap()})).unwrap()["id"], a.as_str(), "the caller's own session wins over cwd");
@@ -3154,7 +3151,7 @@ fn a_code_session_start_after_a_stop_mints_a_new_token() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     let first = token_of(&h, &id);
     conn.call("session.stop", json!({"session": &id})).unwrap();
     conn.call("session.start", json!({"session": &id})).unwrap();
@@ -4503,7 +4500,7 @@ fn drive_show_harness() -> (Harness, String) {
     wait_for_drive_project(&mut conn, "local/drive/acme/app");
     let folder = h.folder("work");
     git(Path::new(&folder), &["remote", "add", "origin", "https://github.com/acme/app.git"]);
-    let id = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder, "no_agent": true}));
     (h, id)
 }
 
@@ -4672,8 +4669,8 @@ fn live_names(conn: &mut Conn, session: &str) -> Vec<String> {
 fn terminals_started_in_a_sessions_space_by_external_tools_belong_to_it() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
-    let other = create(&mut conn, json!({"name": "o", "path": h.folder("o"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true}));
+    let other = create_id(&mut conn, json!({"name": "o", "path": h.folder("o"), "no_agent": true}));
     let (id, other) = (bare(&id).to_owned(), bare(&other).to_owned());
     let tab = format!("{id}:svx.web");
     let web = add_terminal(&h, &["svx", "run"], &[("ktrlr.space", &id), ("ktrlr.tab", &tab), ("ktrlr.keep", "0")]);
@@ -4702,7 +4699,7 @@ fn terminals_started_in_a_sessions_space_by_external_tools_belong_to_it() {
 fn recycling_a_session_ends_its_space_only_terminals() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true}));
     let id = bare(&id).to_owned();
     let tab = format!("{id}:svx.web");
     add_terminal(&h, &["svx"], &[("ktrlr.space", &id), ("ktrlr.tab", &tab)]);
@@ -4718,7 +4715,7 @@ fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("w");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
 
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
@@ -4781,7 +4778,7 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
         Some("code.example.com"),
         r#"{"number":7,"url":"https://code.example.com/o/r/pull/7","state":"OPEN","isDraft":true,"title":"Fix it","additions":12,"deletions":3,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}"#,
     );
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
@@ -4821,7 +4818,7 @@ fn sessions_on_github_share_one_pull_request_lookup_per_poll() {
         if name == "c" {
             git(Path::new(&folder), &["checkout", "-q", "-b", "other"]);
         }
-        ids.push(create(&mut conn, json!({"name": name, "path": folder})).unwrap()["id"].as_str().unwrap().to_owned());
+        ids.push(create_id(&mut conn, json!({"name": name, "path": folder})));
     }
     wait_until("both sessions on main to show the pull request", || ids[..2].iter().all(|id| conn.call("session.show", json!({"session": id})).unwrap()["pr"]["number"] == 5));
     assert_eq!(conn.call("session.show", json!({"session": ids[2]})).unwrap()["pr"], Value::Null, "another branch has none");
@@ -4865,7 +4862,7 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
     let folder = h.folder("w");
     git(Path::new(&folder), &["remote", "add", "origin", "git@code.example.com:o/r.git"]);
     fake_gitea(&h, "main", "s3cret");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
@@ -5297,7 +5294,7 @@ fn a_file_comment_fits_binary_deleted_and_renamed_files_and_goes_out_by_path() {
         std::fs::remove_file(work.join("moved.txt")).unwrap();
         std::fs::write(work.join("renamed.txt"), moved.replace("zeta", "ZETA")).unwrap();
     });
-    let id = create(&mut conn, json!({"name": "Reviewed", "path": folder, "agent": "claude"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "Reviewed", "path": folder, "agent": "claude"}));
     let changes = conn.call("diff.changes", json!({"session": id})).unwrap();
     let renamed = changes["files"].as_array().unwrap().iter().find(|f| f["path"] == "renamed.txt").cloned().unwrap_or_default();
     assert_eq!((renamed["status"].as_str(), renamed["old_path"].as_str()), (Some("renamed"), Some("moved.txt")), "{changes}");
@@ -5963,7 +5960,7 @@ fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
     sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == prs.as_str() && data["parent"] == work.as_str());
     let bots = id(&conn.call("inbox_folder.create", json!({"name": "Bots", "parent": prs})).unwrap());
     conn.call("tag.edit", json!({"kind": "folder", "id": work, "add": ["work"]})).unwrap();
-    let inbox = id(&conn.call("inbox.create", json!({"title": "Renovate", "folder": bots})).unwrap());
+    conn.call("inbox.create", json!({"title": "Renovate", "folder": bots})).unwrap();
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
     let parent_of = |listed: &Value, folder: &str| listed["folders"].as_array().unwrap().iter().find(|f| f["id"] == folder).unwrap()["parent"].clone();
@@ -7964,7 +7961,7 @@ fn a_person_or_an_agent_approves_a_memory_and_recall_ranks_it_first() {
     assert_eq!(conn.call("memory.show", json!({"id": older})).unwrap()["memory"]["score"], 0, "an approval leaves the score alone");
 
     let folder = h.folder("work");
-    let session = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let session = create_id(&mut conn, json!({"name": "s", "path": folder, "agent": "codex"}));
     let token = token_of(&h, &session);
     let mut agent = conn_as(&h, Some(&h.caller_token(&session)), Some(&token));
     let by_agent = agent.call("memory.approve", json!({"id": newer})).unwrap();
@@ -8399,7 +8396,7 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     let claude = bin.join("claude");
     std::fs::write(&claude, STUB_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let id = create(&mut conn, json!({"name": "two", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "two", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let slots = |h: &Harness| {
         let mut slots: Vec<(String, String)> =
@@ -8452,7 +8449,7 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     let claude = bin.join("claude");
     std::fs::write(&claude, STUB_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let id = create(&mut conn, json!({"name": "extra", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "extra", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let agent = |h: &Harness, name: &str| h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.terminal"] == name);
     let main = agent(&h, "claude").unwrap();
@@ -9127,7 +9124,7 @@ fn stopping_a_session_ends_each_agents_conversation_process_and_what_it_started(
     for (name, stub) in [("claude", STUB_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI)] {
         let agent = agent_with_a_tool(&bin, name, stub);
         let folder = h.folder(&format!("stop-{name}"));
-        let id = create(&mut conn, json!({"name": format!("stop-{name}"), "path": folder, "agent": agent.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+        let id = create_id(&mut conn, json!({"name": format!("stop-{name}"), "path": folder, "agent": agent.to_string_lossy()}));
         conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
         conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
         let running = conversation_until(&mut conn, &id, |v| matches!(v["status"].as_str(), Some("blocked" | "idle" | "working")));
@@ -9161,7 +9158,7 @@ fn a_stopped_session_starts_its_conversation_view_agent_again_resuming_its_conve
     let claude = bin.join("claude");
     std::fs::write(&claude, STUB_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let id = create(&mut conn, json!({"name": "resume", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_id(&mut conn, json!({"name": "resume", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
     conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
