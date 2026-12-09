@@ -11926,7 +11926,8 @@ fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String>
             Some(n) => terminals.iter().find(|t| t["role"] == "agent" && t["name"] == n),
         };
         let Some(program) = agent.and_then(|t| t["name"].as_str()) else { return Some(format!("{name} has no agent running to show as a conversation. Start it first.")) };
-        if agent.is_some_and(|t| t["conversation"] == true) {
+        // A daemon older than the flag sends none: let its conversation.show decide.
+        if agent.is_some_and(|t| t.get("conversation").is_none_or(|c| *c == true)) {
             return None;
         }
         Some(format!("{name} runs {program}, which has no conversation view."))
@@ -21614,7 +21615,7 @@ export default class Probe extends View { render() { return div().child("probe")
         // An agent the view cannot drive is refused before the daemon, naming the session, its agent and what works.
         crate::daemon::set_sessions_for_test(vec![json!({
             "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws",
-            "terminals": [{"name": "aider", "role": "agent", "address": "t1"}],
+            "terminals": [{"name": "aider", "role": "agent", "address": "t1", "conversation": false}],
         })]);
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
         fake.calls.lock().unwrap().clear();

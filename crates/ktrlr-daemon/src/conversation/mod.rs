@@ -835,8 +835,10 @@ pub(crate) fn terminal_has_view(name: &str) -> bool {
     Agent::named(&program.to_lowercase()).is_some()
 }
 
+/// The adapter key of an agent command: its terminal name lowercased, so a session row's `conversation` flag
+/// (`terminal_has_view`, read from that name) and the adapter always agree, the claude default included.
 fn program(command: &str) -> String {
-    ::workspaces::command::program(command)
+    agent_name(command).to_lowercase()
 }
 
 fn claude_config_dir(inner: &Inner) -> Option<PathBuf> {

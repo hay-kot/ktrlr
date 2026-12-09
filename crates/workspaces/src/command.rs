@@ -1,5 +1,5 @@
-//! Which program an agent command line runs. Every place that keys behaviour on the agent (claude's folder trust,
-//! pi's reopen rule, the conversation adapter, wiring) reads it here, so `FOO=1 claude` is claude everywhere.
+//! Which program an agent command line runs. The daemon's terminal names (`agent_sessions::agent_name`) and the
+//! workspace rules (claude's folder trust, pi's reopen rule) split the line here, so `FOO=1 claude` is claude in both.
 
 use std::path::Path;
 
@@ -37,6 +37,8 @@ pub fn program_word(command: &str) -> Option<&str> {
 /// The agent `command` runs: its program's file name, lowercased. Empty when the line names no program.
 pub fn program(command: &str) -> String {
     let Some(word) = program_word(command) else { return String::new() };
+    let word = word.replace(['\'', '"'], "");
+    let word = word.as_str();
     Path::new(word).file_name().and_then(|s| s.to_str()).unwrap_or(word).to_lowercase()
 }
 
@@ -52,5 +54,6 @@ mod tests {
         assert_eq!(program("  codex"), "codex");
         assert_eq!(program(""), "");
         assert_eq!(program("A=1"), "");
+        assert_eq!(program("\"/opt/My Tools/claude\" --x"), "claude", "a quoted program word");
     }
 }
