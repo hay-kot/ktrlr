@@ -233,6 +233,27 @@ fn workspace() -> Vec<Manifest> {
     out
 }
 
+/// Workspace crates that `just test` leaves out of its package lists, and why.
+const NOT_IN_JUST_TEST: &[(&str, &str)] =
+    &[("ktrlr-shell", "its tests fail on macOS and Windows; the Linux recipe names it itself"), ("ghostty-sys", "bindings to vendored ghostty, with no tests of their own")];
+
+/// A crate in neither of the justfile's package lists never runs its tests in `just test` or the gate.
+#[test]
+fn just_test_runs_every_workspace_crate() {
+    let justfile = read(&root().join("justfile"));
+    let mut listed: BTreeSet<String> = BTreeSet::from(["ktrlr".to_owned()]);
+    for line in justfile.lines().filter(|line| line.starts_with("ktrl_pkgs :=") || line.starts_with("lib_pkgs :=")) {
+        let value = line.split_once(":=").unwrap().1.trim().trim_matches('"');
+        listed.extend(value.split_whitespace().filter(|word| *word != "-p").map(str::to_owned));
+    }
+    let skipped: BTreeMap<&str, &str> = NOT_IN_JUST_TEST.iter().copied().collect();
+    let missing: Vec<String> = workspace().into_iter().map(|m| m.name).filter(|name| !listed.contains(name) && !skipped.contains_key(name.as_str())).collect();
+    assert!(missing.is_empty(), "add these to lib_pkgs or ktrl_pkgs in the justfile, or to NOT_IN_JUST_TEST with a reason: {missing:?}");
+    for (name, _) in NOT_IN_JUST_TEST {
+        assert!(!listed.contains(*name), "{name} is in a package list now; drop it from NOT_IN_JUST_TEST");
+    }
+}
+
 #[test]
 fn every_crate_links_only_the_workspace_crates_its_role_allows() {
     let crates = workspace();
