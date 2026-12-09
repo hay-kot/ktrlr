@@ -18,6 +18,12 @@
 
 - A gemini, copilot or opencode conversation now resumes: back in the terminal with the agent's own resume flag, and back in the conversation view or after a restart through the agent's replay, which replaces the earlier items instead of adding to them. A codex resume no longer leaves the earlier items beside its replay in the app.
 
+### Tasks
+
+#### Features
+
+- The Tasks list can also group by a tag namespace (`tag:stage` sections `stage/backlog`, `stage/review` and so on by value, with `No stage` last), by epic, repo, machine or session. Display > Group by lists the namespaces your tasks use. A task with two values of one namespace shows in both sections. The + on a section makes a task with that tag, repo, machine, session or epic.
+
 ### Machines
 
 #### Features

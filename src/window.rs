@@ -17654,7 +17654,7 @@ mod tests {
         let id = crate::pages::load(&crate::pages::kinds()).active.expect("a Tasks tab");
         assert_eq!((tab(&id).query.as_deref(), tab(&id).mode.as_deref()), (Some("tag:orchestrator"), Some("board")), "tasks.open writes the tab");
         view.update_in(cx, |this, window, cx| {
-            let refused = this.run_as("tasks.open", json!({ "group": "tag:stage" }), false, window, cx);
+            let refused = this.run_as("tasks.open", json!({ "group": "tag:" }), false, window, cx);
             assert!(refused["error"].as_str().is_some_and(|e| e.contains("group")), "a group that does not exist is refused: {refused}");
             this.run_as("tasks.open", json!({ "group": "status", "show_empty": true }), false, window, cx);
         });
@@ -17691,7 +17691,11 @@ mod tests {
         assert_eq!(parse(json!({})), Ok((None, None)));
         assert_eq!(parse(json!({ "group": "status", "show_empty": false })), Ok((Some(Group::Status), Some(false))));
         assert_eq!(parse(json!({ "group": "none" })), Ok((Some(Group::None), None)));
-        assert!(parse(json!({ "group": "tag:stage" })).unwrap_err().contains("none, status"));
+        assert_eq!(parse(json!({ "group": "tag:Stage" })), Ok((Some(Group::Tag("stage".into())), None)), "a tag namespace is any name, lowercase");
+        assert_eq!(parse(json!({ "group": "repo" })), Ok((Some(Group::Repo), None)));
+        assert!(parse(json!({ "group": "tag:" })).unwrap_err().contains("none, status, epic, repo, machine, session, tag:<namespace>"));
+        assert!(parse(json!({ "group": "tag:a/b" })).is_err(), "a namespace has no slash");
+        assert!(parse(json!({ "group": "lane" })).is_err());
         assert!(parse(json!({ "group": 3 })).is_err());
         assert!(parse(json!({ "show_empty": "yes" })).is_err());
     }

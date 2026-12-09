@@ -266,8 +266,12 @@ mod tests {
         v.save("code", None, Some("C"), "", None, Some("status"), true, None).unwrap();
         assert_eq!((v.code[0].group.clone(), v.code[0].show_empty), (None, false), "Code has no groups");
         assert_eq!(v.problems(), None);
-        v.tasks[0].group = Some("tag:stage".into());
+        v.tasks[0].group = Some("lane".into());
         assert!(v.problems().unwrap().contains("group"), "settings.json can't name a group that does not exist");
+        v.tasks[0].group = Some("tag:".into());
+        assert!(v.problems().unwrap().contains("group"), "a tag group needs its namespace");
+        v.tasks[0].group = Some("tag:stage".into());
+        assert_eq!(v.problems(), None, "any tag namespace is a group");
         v.tasks[0].group = Some("status".into());
         assert_eq!(v.problems(), None);
         v.code[0].group = Some("status".into());

@@ -2,28 +2,42 @@
 //! sections the person folded. A tab keeps them beside its query and mode, and a saved view keeps
 //! the first two.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the list groups by. The string form (`key`) is what tabs, views and ops store, so a later
-/// group (`tag:<namespace>`, `repo`) adds a variant and a string without changing what is saved.
+/// group adds a variant and a string without changing what is saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Group {
     /// One tree, no sections.
     #[default]
     None,
     Status,
+    /// Each epic is a section of the tasks under it.
+    Epic,
+    Repo,
+    Machine,
+    /// The session a task is assigned to.
+    Session,
+    /// One section per value of a tag namespace (`stage/review` is the value `review` of `stage`). The
+    /// namespace is lowercase, as tags compare without case.
+    Tag(String),
 }
 
 impl Group {
-    /// The groups the Display popover offers, with their labels.
-    pub const ALL: [(Group, &'static str); 2] = [(Group::None, "None"), (Group::Status, "Status")];
+    /// The groups the Display popover lists before the tag namespaces, with their labels.
+    pub const FIXED: [(Group, &'static str); 6] =
+        [(Group::None, "None"), (Group::Status, "Status"), (Group::Epic, "Epic"), (Group::Repo, "Repo"), (Group::Machine, "Machine"), (Group::Session, "Session")];
 
     pub fn key(&self) -> String {
         match self {
-            Group::None => "none",
-            Group::Status => "status",
+            Group::None => "none".to_owned(),
+            Group::Status => "status".to_owned(),
+            Group::Epic => "epic".to_owned(),
+            Group::Repo => "repo".to_owned(),
+            Group::Machine => "machine".to_owned(),
+            Group::Session => "session".to_owned(),
+            Group::Tag(namespace) => format!("tag:{namespace}"),
         }
-        .to_owned()
     }
 
     /// The group a stored string names; a string no group has (a later version's, a typo) is none.
@@ -31,28 +45,69 @@ impl Group {
         Self::known(key).unwrap_or_default()
     }
 
-    /// The group `key` names, or None when it is not a group.
+    /// The group `key` names, or None when it is not a group. A tag group takes any namespace: a name
+    /// with no `/`, since the namespace is what comes before a tag's first one.
     pub fn known(key: &str) -> Option<Group> {
-        match key.trim() {
-            "none" => Some(Group::None),
-            "status" => Some(Group::Status),
-            _ => None,
+        let key = key.trim();
+        if let Some(namespace) = key.strip_prefix("tag:") {
+            let namespace = namespace.trim();
+            return (!namespace.is_empty() && !namespace.contains('/')).then(|| Group::Tag(namespace.to_lowercase()));
         }
+        Self::FIXED.iter().find(|(group, _)| group.key() == key).map(|(group, _)| group.clone())
     }
 
-    pub fn label(&self) -> &'static str {
-        Self::ALL.iter().find(|(g, _)| g == self).map_or("None", |(_, label)| label)
+    pub fn label(&self) -> String {
+        match self {
+            Group::Tag(namespace) => format!("Tag: {namespace}"),
+            fixed => Self::FIXED.iter().find(|(g, _)| g == fixed).map_or("None", |(_, label)| label).to_owned(),
+        }
     }
 
     /// The names `known` takes, for an error message.
     pub fn names() -> String {
-        Self::ALL.iter().map(|(g, _)| g.key()).collect::<Vec<_>>().join(", ")
+        let fixed = Self::FIXED.iter().map(|(g, _)| g.key()).collect::<Vec<_>>().join(", ");
+        format!("{fixed}, tag:<namespace>")
     }
 
     /// The stored form: none is not stored.
     pub fn stored(&self) -> Option<String> {
         (*self != Group::None).then(|| self.key())
     }
+}
+
+/// A tag split at its first `/`: the lowercase namespace and the value as written. A tag with no `/`,
+/// or nothing on one side of it, belongs to no namespace.
+pub fn split_tag(tag: &str) -> Option<(String, &str)> {
+    let (namespace, value) = tag.split_once('/')?;
+    let (namespace, value) = (namespace.trim(), value.trim());
+    (!namespace.is_empty() && !value.is_empty()).then(|| (namespace.to_lowercase(), value))
+}
+
+/// The namespaces the tasks' tags use, by name, each with how many distinct values (compared without
+/// case) it has: the Display popover's Tag namespace list.
+pub fn namespaces<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (namespace, value) in tags.into_iter().filter_map(split_tag) {
+        found.entry(namespace).or_default().insert(value.to_lowercase());
+    }
+    found.into_iter().map(|(namespace, values)| (namespace, values.len())).collect()
+}
+
+/// What a section's + puts on the task it makes, beyond the title: the composer holds it until the
+/// task is created or the selection moves. Each field is the one thing its group stands for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seed {
+    pub status: Option<&'static str>,
+    /// A tag, `stage/review`.
+    pub tag: Option<String>,
+    pub repo: Option<String>,
+    pub machine: Option<String>,
+    /// The session id as the daemon keeps it for a task: the new task is assigned to it.
+    pub session: Option<String>,
+    /// The epic the new task goes under.
+    pub parent: Option<String>,
+    /// What the composer's label says the task gets: "Done", "tag stage/review".
+    pub note: Option<String>,
 }
 
 /// How a tab shows its list apart from the query and the segment.
@@ -100,13 +155,32 @@ mod tests {
 
     #[test]
     fn a_group_round_trips_through_its_string_and_an_unknown_one_is_none() {
-        for (group, _) in Group::ALL {
+        let tag = Group::Tag("stage".into());
+        for group in Group::FIXED.iter().map(|(g, _)| g.clone()).chain([tag.clone()]) {
             assert_eq!(Group::parse(&group.key()), group);
         }
-        assert_eq!(Group::parse("tag:stage"), Group::None, "a later version's group reads as none");
-        assert_eq!(Group::known("tag:stage"), None);
+        assert_eq!(tag.key(), "tag:stage");
+        assert_eq!(Group::parse("tag:Stage"), tag, "a namespace compares without case");
+        assert_eq!(Group::known(" tag: stage "), Some(tag.clone()));
+        assert_eq!(Group::parse("lane"), Group::None, "a later version's group reads as none");
+        assert_eq!((Group::known("tag:"), Group::known("tag:a/b"), Group::known("tag"), Group::known("lane")), (None, None, None, None));
         assert_eq!(Group::known(" status "), Some(Group::Status));
-        assert_eq!((Group::None.stored(), Group::Status.stored().as_deref()), (None, Some("status")));
+        assert_eq!((Group::None.stored(), Group::Status.stored().as_deref(), tag.stored().as_deref()), (None, Some("status"), Some("tag:stage")));
+        assert_eq!(Group::names(), "none, status, epic, repo, machine, session, tag:<namespace>");
+    }
+
+    #[test]
+    fn a_namespace_is_what_comes_before_a_tags_first_slash() {
+        assert_eq!(split_tag("Stage/Review"), Some(("stage".to_owned(), "Review")));
+        assert_eq!(split_tag("a/b/c"), Some(("a".to_owned(), "b/c")));
+        assert_eq!((split_tag("ui"), split_tag("/x"), split_tag("x/")), (None, None, None));
+    }
+
+    #[test]
+    fn the_popover_lists_the_namespaces_the_tags_use_with_their_distinct_values() {
+        let tags = ["stage/review", "Stage/Review", "stage/doing", "area/ui", "area/ui/deep", "ui", "orchestrator"];
+        assert_eq!(namespaces(tags), [("area".to_owned(), 2), ("stage".to_owned(), 2)], "values compare without case; a tag with no slash has no namespace");
+        assert!(namespaces(["ui"]).is_empty());
     }
 
     #[test]

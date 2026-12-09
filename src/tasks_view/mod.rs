@@ -29,7 +29,7 @@ use crate::ui::list_nav::{ByKeyboard, Nav, nav_key};
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem, Switch};
-use group::{Display, Group};
+use group::{Display, Group, Seed};
 use query::Field;
 use tree::Segment;
 
@@ -95,8 +95,10 @@ pub struct TasksView {
     /// The Display popover is open, hanging from its toolbar button.
     display_open: bool,
     group_select: Entity<Select>,
-    /// The status the next task made in the composer gets: a section's + sets it.
-    new_status: Option<&'static str>,
+    /// What the next task made in the composer gets besides its title: a section's + sets it.
+    seed: Seed,
+    /// The Group by select's rows as last set: the namespaces follow the tasks, so they are compared before they are set again.
+    group_rows: Vec<SelectItem>,
     query: Entity<QueryField>,
     /// The daemon's sessions as of this render, for the session chips.
     sessions: BTreeMap<String, Value>,
@@ -262,13 +264,33 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
     Some(MachineSelect { items: entries, selected, locked: None })
 }
 
-/// The Group by select's rows.
-fn group_items() -> Vec<SelectItem> {
-    Group::ALL.iter().map(|(group, _)| group_item(group)).collect()
+/// The Group by select's rows: the fixed groups, then one per tag namespace the tasks use with how many
+/// values it has. `current` is listed even when no task has its namespace, so a saved view keeps its choice.
+fn group_items(items: &BTreeMap<String, Value>, current: &Group) -> Vec<SelectItem> {
+    let mut found = group::namespaces(items.values().flat_map(|item| item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)));
+    if let Group::Tag(namespace) = current
+        && !found.iter().any(|(n, _)| n == namespace)
+    {
+        found.push((namespace.clone(), 0));
+        found.sort();
+    }
+    let fixed = Group::FIXED.iter().map(|(group, _)| group_item(group));
+    let namespaces = found.into_iter().map(|(namespace, values)| {
+        let hint = match values {
+            1 => "1 value".to_owned(),
+            n => format!("{n} values"),
+        };
+        SelectItem::new(Group::Tag(namespace.clone()).key(), namespace).hint(hint).group("Tag namespace")
+    });
+    fixed.chain(namespaces).collect()
 }
 
 fn group_item(group: &Group) -> SelectItem {
-    SelectItem::new(group.key(), group.label())
+    let item = SelectItem::new(group.key(), group.label());
+    match group {
+        Group::Tag(_) => item.group("Tag namespace"),
+        _ => item,
+    }
 }
 
 /// What the new-task field holds: the title, with `repo:owner/name` and `tag:a,b` written anywhere in it, as in the search box.
@@ -321,6 +343,20 @@ fn create_params(field: &str, items: &BTreeMap<String, Value>, linked: &[Value],
         params["tags"] = json!(typed.tags);
     }
     Ok(params)
+}
+
+/// Puts what a section's + stands for on a `task.create` input. A repo typed in the title wins.
+fn apply_seed(params: &mut Value, seed: &Seed, typed_repo: bool) {
+    if let Some(repo) = seed.repo.as_deref().filter(|_| !typed_repo) {
+        params["repo"] = json!(repo);
+    }
+    if let Some(tag) = &seed.tag {
+        let mut tags = params["tags"].as_array().cloned().unwrap_or_default();
+        if !tags.iter().any(|t| t.as_str().is_some_and(|t| t.eq_ignore_ascii_case(tag))) {
+            tags.push(json!(tag));
+        }
+        params["tags"] = json!(tags);
+    }
 }
 
 /// N puts the keyboard in the new-task field, unless a key press is typing.
@@ -396,7 +432,7 @@ impl TasksView {
         let group_select = cx.new(|cx| {
             let mut select = Select::new("tasks-group", window, cx);
             select.set_compact(true);
-            select.set_items(group_items(), cx);
+            select.set_items(group_items(&BTreeMap::new(), &Group::None), cx);
             select.set_selected(Some(group_item(&Group::None)), cx);
             select
         });
@@ -422,7 +458,8 @@ impl TasksView {
             display: Display::default(),
             display_open: false,
             group_select,
-            new_status: None,
+            seed: Seed::default(),
+            group_rows: Vec::new(),
             query,
             collapsed: HashSet::new(),
             selected: None,
@@ -509,7 +546,7 @@ impl TasksView {
     }
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
-        self.new_status = None;
+        self.seed = Seed::default();
         self.selected = Some(id.clone());
         self.load_detail(id, cx);
         cx.notify();
@@ -545,7 +582,7 @@ impl TasksView {
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
-        self.new_status = None;
+        self.seed = Seed::default();
         if let Some(id) = self.selected.take() {
             self.last_shown = Some(id);
         }
@@ -653,25 +690,32 @@ impl TasksView {
         let items = daemon::with_tasks(|t| t.items.clone());
         let query = query::parse(&self.query_text(cx));
         let scope_repo = (query.repo.len() == 1).then(|| query.repo[0].clone());
-        let scope_session = query.session().map(str::to_owned);
+        let seed = self.seed.clone();
+        let scope_session = seed.session.clone().or_else(|| query.session().map(str::to_owned));
+        // A section under an epic makes tasks of that epic, whatever is selected.
+        let parent = seed.parent.clone().or_else(|| self.selected.clone());
         // A task assigned to a session must live on that session's machine.
-        let chosen = match (&scope_session, &self.selected) {
-            (Some(session), None) => crate::address::machine_name(session).to_owned(),
+        let chosen = match (&scope_session, &seed.machine, &parent) {
+            (Some(session), _, None) => crate::address::machine_name(session).to_owned(),
+            (None, Some(machine), None) => machine.clone(),
             _ => self.machine_chosen.clone(),
         };
-        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &chosen, scope_repo.as_deref()) {
-            Ok(params) => params,
+        let params = match create_params(&title, &items, &linked_machines(), parent.as_deref(), &chosen, scope_repo.as_deref()) {
+            Ok(mut params) => {
+                apply_seed(&mut params, &seed, new_task(&title).repo.is_some());
+                params
+            }
             Err(why) => {
                 self.error = Some(why);
                 cx.notify();
                 return;
             }
         };
-        if let Some(parent) = &self.selected {
+        if let Some(parent) = &parent {
             self.collapsed.remove(parent);
         }
         // task.create takes no status: a section's + sets it with an update, as a scoped pane assigns its session.
-        let status = self.new_status;
+        let status = seed.status;
         self.send(
             "task.create",
             params,
@@ -730,7 +774,7 @@ impl TasksView {
     /// The list lines as the keys see them: the same query, segment, grouping and folds the list draws.
     fn visible_lines(&self, cx: &App) -> Vec<tree::Line> {
         let items = daemon::with_tasks(|t| t.items.clone());
-        tree::lines(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed, &self.display)
+        tree::lines(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed, &self.display, &self.sessions)
     }
 
     /// An arrow, Home, End, Page or Enter key on the list: moves the cursor, folds, or opens the
@@ -781,9 +825,14 @@ impl TasksView {
         self.scope_changed(cx);
     }
 
-    /// A section's +: the composer takes the section's status for the next task and the keyboard.
-    fn new_in_status(&mut self, status: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_status = (status != "open").then_some(status);
+    /// A section's +: the composer takes what the section stands for on the next task, and the keyboard.
+    /// The selection goes, so the new task lands in the section as its own row (an epic section's +
+    /// makes a child of that epic) and never as a hidden child of whatever row was selected.
+    fn new_in(&mut self, seed: Seed, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            self.deselect(cx);
+        }
+        self.seed = seed;
         self.new_title.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
@@ -846,6 +895,15 @@ impl TasksView {
     /// F: opens the filter below its button, or closes it.
     fn toggle_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.toggle_filter(point(px(0.0), px(0.0)), window, cx));
+    }
+
+    /// Puts the Group by select's rows on the tag namespaces the tasks have, touching it only when they differ.
+    fn sync_group_rows(&mut self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) {
+        let wanted = group_items(items, &self.display.group);
+        if wanted != self.group_rows {
+            self.group_select.update(cx, |select, cx| select.set_items(wanted.clone(), cx));
+            self.group_rows = wanted;
+        }
     }
 
     /// Keeps the machine picker in step with what the daemon knows. It is touched only when it would change, because a select that notifies in every render never lets the window rest.
@@ -1142,11 +1200,16 @@ impl Render for TasksView {
             self.selected = None;
             self.detail = None;
         }
-        self.sync_machine_select(&items, selected.as_ref(), cx);
-        let noun = composer_noun(selected.as_ref());
+        // The task the composer's next one goes under: a section of an epic names it, else the selection.
+        let parent = self.seed.parent.as_ref().and_then(|id| items.get(id)).or(selected.as_ref()).cloned();
+        self.sync_machine_select(&items, parent.as_ref(), cx);
+        if self.display_open {
+            self.sync_group_rows(&items, cx);
+        }
+        let noun = composer_noun(parent.as_ref());
         if self.composer_noun != noun {
             self.composer_noun = noun;
-            let placeholder = composer_placeholder(selected.as_ref());
+            let placeholder = composer_placeholder(parent.as_ref());
             self.new_title.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
         if self.last_shown.as_ref().is_some_and(|id| !items.contains_key(id)) && loaded {
@@ -1155,7 +1218,7 @@ impl Render for TasksView {
         let counts = tree::segment_counts(&items, &query);
         let progress = tree::progress(&items);
         let body = match self.mode {
-            Mode::List => self.list(&items, &query, loaded, selected.as_ref(), &progress, cx).into_any_element(),
+            Mode::List => self.list(&items, &query, loaded, selected.as_ref(), parent.as_ref(), &progress, cx).into_any_element(),
             Mode::Board => self.board(&items, &query, selected.as_ref(), &progress, cx).into_any_element(),
         };
         let linked = linked_machines();
@@ -1202,13 +1265,20 @@ pub(super) fn composer_placeholder(selected: Option<&Value>) -> String {
     format!("New {}  (N)  repo:owner/name tag:a,b", composer_noun(selected))
 }
 
+/// What a task's session is called: its name, or its id when the app has no row for it.
+fn session_name(item: &Value, sessions: &BTreeMap<String, Value>) -> String {
+    let id = text(item, "session_id");
+    let session = query::assigned_session(item).and_then(|key| sessions.get(&key));
+    session.map(|s| text(s, "name")).filter(|n| !n.is_empty()).unwrap_or(id).to_owned()
+}
+
 fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<SessionShown> {
     let key = query::assigned_session(item)?;
     let id = text(item, "session_id");
     let Some(session) = sessions.get(&key) else {
         return Some(SessionShown { key, label: id.to_owned(), tone: ui::Tone::Outline });
     };
-    let name = Some(text(session, "name")).filter(|n| !n.is_empty()).unwrap_or(id);
+    let name = session_name(item, sessions);
     let (state, tone) = match text(session, "state") {
         "active" => {
             let status = AgentStatus::parse(text(session, "status")).unwrap_or(AgentStatus::Idle);
@@ -1220,9 +1290,9 @@ fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Ses
 }
 
 /// The chip for a task's session, live from the daemon's sessions: a click shows the session.
-fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Stateful<Div>> {
+fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>, row: &str) -> Option<Stateful<Div>> {
     let shown = session_shown(item, sessions)?;
-    let element_id = SharedString::from(format!("tasks-session-{}-{}", text(item, "id"), shown.key));
+    let element_id = SharedString::from(format!("tasks-session-{row}-{}", shown.key));
     let key = shown.key.clone();
     Some(ui::chip(shown.label, Some(Icon::Terminal), shown.tone).id(element_id).cursor_pointer().on_click(move |_, _, _| {
         crate::mods::request(crate::mods::Request::Run { name: "space.select".into(), args: json!({ "id": key }) });
@@ -1233,7 +1303,8 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Stat
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        NewTask, assignable, create_params, detail_after, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, session_shown, without_newline_before,
+        NewTask, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, session_shown,
+        without_newline_before,
     };
     use crate::ui::Tone;
     use gpui::Keystroke;
@@ -1398,5 +1469,43 @@ mod tests {
         assert_eq!(shown("s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)), "a bare id on another machine's task is that machine's session");
         assert_eq!(shown("s-gone", "local"), Some(("s-gone".into(), "s-gone".into(), Tone::Outline)), "unknown: the id, outlined");
         assert_eq!(shown("", "local"), None);
+    }
+
+    #[test]
+    fn the_group_select_lists_the_fixed_groups_then_the_tag_namespaces_with_their_value_counts() {
+        use crate::tasks_view::group::Group;
+        let items = tasks(vec![json!({"id": "t-1", "tags": ["stage/a", "stage/b", "area/ui"]}), json!({"id": "t-2", "tags": ["Stage/A", "ui"]})]);
+        let rows = |current: &Group| {
+            group_items(&items, current).into_iter().map(|i| (i.value.to_string(), i.label.to_string(), i.hint.map(|h| h.to_string()), i.group.map(|g| g.to_string()))).collect::<Vec<_>>()
+        };
+        let listed = rows(&Group::None);
+        assert_eq!(listed[..6].iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["none", "status", "epic", "repo", "machine", "session"]);
+        assert!(listed[..6].iter().all(|r| r.3.is_none()), "the fixed groups have no heading");
+        let namespace = |value: &str, label: &str, hint: &str| (value.to_owned(), label.to_owned(), Some(hint.to_owned()), Some("Tag namespace".to_owned()));
+        assert_eq!(listed[6..], [namespace("tag:area", "area", "1 value"), namespace("tag:stage", "stage", "2 values")], "by name; values compare without case");
+        let saved = rows(&Group::Tag("lane".into()));
+        assert_eq!(saved[6..].iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["tag:area", "tag:lane", "tag:stage"], "a saved view's namespace stays listed before any task has it");
+    }
+
+    #[test]
+    fn a_sections_plus_adds_its_tag_and_repo_to_the_new_task_and_a_typed_repo_wins() {
+        use crate::tasks_view::group::Seed;
+        let base = json!({"title": "x", "parent_id": "t-1", "repo": "parent/repo", "tags": ["ui"]});
+        let seed = Seed { repo: Some("org/r".into()), tag: Some("stage/review".into()), ..Seed::default() };
+        let mut params = base.clone();
+        apply_seed(&mut params, &seed, false);
+        assert_eq!((params["repo"].as_str(), params["tags"].clone()), (Some("org/r"), json!(["ui", "stage/review"])), "the section's repo beats the parent's");
+        let mut typed = base.clone();
+        apply_seed(&mut typed, &seed, true);
+        assert_eq!(typed["repo"], "parent/repo", "a repo typed in the title is already in the params and stays");
+        let mut again = json!({"title": "x", "tags": ["Stage/Review"]});
+        apply_seed(&mut again, &seed, false);
+        assert_eq!(again["tags"], json!(["Stage/Review"]), "a tag the task already has is not added twice");
+        let mut plain = json!({"title": "x"});
+        apply_seed(&mut plain, &Seed::default(), false);
+        assert_eq!(plain, json!({"title": "x"}), "a none section adds nothing");
+        let mut bare = json!({"title": "x"});
+        apply_seed(&mut bare, &Seed { tag: Some("stage/a".into()), ..Seed::default() }, false);
+        assert_eq!(bare["tags"], json!(["stage/a"]));
     }
 }

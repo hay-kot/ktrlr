@@ -2,12 +2,12 @@
 //! segments, its tree order and its status columns
 //! (`cmd/desktop/frontend/src/lib/tasksPresentation.ts`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::group::Display;
-use super::query::{Query, STATUSES};
+use super::group::{Display, Group, Seed, split_tag};
+use super::query::{Query, STATUSES, assigned_session};
 use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +88,21 @@ pub struct Row {
     /// Finished and all descendants, whatever the filter.
     pub done: usize,
     pub total: usize,
+    /// Grouped: the key of the section this row is drawn in. A task with two values of a tag namespace
+    /// is drawn in both, so its id alone does not say which row the keyboard is on. Empty ungrouped.
+    pub section: String,
 }
+
+impl Row {
+    /// What the keyboard cursor holds on this row, and the element id suffix that tells its copies apart:
+    /// the task's id, with the section's key in front when the list is grouped.
+    pub fn line_key(&self) -> String {
+        if self.section.is_empty() { self.id.clone() } else { format!("{}{SECTION_SEPARATOR}{}", self.section, self.id) }
+    }
+}
+
+/// Between a section's key and a task's id in a row's line key. A task id and a section key never hold it.
+const SECTION_SEPARATOR: char = '\u{1f}';
 
 struct Index<'a> {
     items: &'a BTreeMap<String, Value>,
@@ -149,7 +163,7 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
     fn walk(parent: &str, depth: usize, index: &Index, visible: &HashSet<&str>, collapsed: &HashSet<String>, out: &mut Vec<Row>) {
         for id in index.kids(parent).iter().filter(|id| visible.contains(**id)) {
             let (done, total) = index.counts(id);
-            out.push(Row { id: (*id).to_owned(), depth, children: index.kids(id).len(), nested: index.kids(id).len(), outside_parent: None, done, total });
+            out.push(Row { id: (*id).to_owned(), depth, children: index.kids(id).len(), nested: index.kids(id).len(), outside_parent: None, done, total, section: String::new() });
             if !collapsed.contains(*id) {
                 walk(id, depth + 1, index, visible, collapsed, out);
             }
@@ -160,7 +174,7 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
     out
 }
 
-/// The sections of a status-grouped list, in the order they show.
+/// The status sections, in the order they show.
 const SECTION_STATUSES: [&str; 4] = ["in_progress", "open", "done", "cancelled"];
 
 /// The key `Display::folds` keeps a status section under.
@@ -171,12 +185,15 @@ pub fn section_key(status: &str) -> String {
 /// A section's band in a grouped list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// `Display::folds`' key: `status:done`.
+    /// `Display::folds`' key: `status:done`, `tag:stage/review`, `repo:owner/name`, `machine:box`,
+    /// `session:<id>` or `epic:<id>`; a group's none section has nothing after the colon or slash.
     pub key: String,
-    pub status: &'static str,
+    pub label: String,
     /// Every task of the section, shown or folded away.
     pub count: usize,
     pub folded: bool,
+    /// What the band's + puts on a new task.
+    pub seed: Seed,
 }
 
 /// One line of the list: a section's band, or a task row.
@@ -187,12 +204,12 @@ pub enum Line {
 }
 
 impl Line {
-    /// What the keyboard cursor holds on this line: a task's id, or `group:<key>` for a band. A task
-    /// id never starts with `group:`.
+    /// What the keyboard cursor holds on this line: a band's `group:<key>`, or a task row's `line_key`.
+    /// A task id never starts with `group:`, and a section key never starts with it either.
     pub fn id(&self) -> String {
         match self {
             Line::Header(header) => format!("{HEADER_PREFIX}{}", header.key),
-            Line::Task(row) => row.id.clone(),
+            Line::Task(row) => row.line_key(),
         }
     }
 }
@@ -200,51 +217,250 @@ impl Line {
 const HEADER_PREFIX: &str = "group:";
 
 /// The section key a cursor id stands for, when it is a band's.
-pub fn header_key(cursor: &str) -> Option<&str> {
+#[cfg(test)]
+fn header_key(cursor: &str) -> Option<&str> {
     cursor.strip_prefix(HEADER_PREFIX)
 }
 
-/// The list as drawn: `rows` as one tree, or, grouped by status, a band per section with the tasks of that
-/// status under it. A section holds the tasks that match the segment and the query themselves, so an
-/// epic that only shows for its children in the ungrouped tree has no place here. A task shows under
-/// its parent when the parent is in the same section; otherwise it is a top row of its own with
-/// `outside_parent` set. Sections the segment cannot match are left out, and empty ones unless
-/// `display.show_empty`. A folded section keeps its band and count only.
-pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>, display: &Display) -> Vec<Line> {
+/// The line the cursor (or, failing that, the selection) is on: the line with exactly that id, else
+/// the first row of that task. A selection is a task id, which says nothing about which copy of a task shown in two sections it means.
+fn line_at(lines: &[Line], from: &str) -> Option<usize> {
+    lines.iter().position(|l| l.id() == from).or_else(|| lines.iter().position(|l| matches!(l, Line::Task(row) if row.id == from)))
+}
+
+/// One section of a grouped list before its rows are laid out.
+struct Section<'a> {
+    key: String,
+    label: String,
+    seed: Seed,
+    members: Vec<&'a str>,
+    /// An epic section: its tasks are this epic's, so a top row under it names no parent.
+    epic: Option<&'a str>,
+    /// Shows without a task when `Show empty groups` is on.
+    optional: bool,
+}
+
+impl<'a> Section<'a> {
+    fn new(key: String, label: impl Into<String>) -> Self {
+        Section { key, label: label.into(), seed: Seed::default(), members: Vec::new(), epic: None, optional: false }
+    }
+
+    fn seeded(mut self, seed: Seed) -> Self {
+        self.seed = seed;
+        self
+    }
+}
+
+fn tags(item: &Value) -> impl Iterator<Item = &str> {
+    item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+fn lowercase(text: &str) -> String {
+    text.to_lowercase()
+}
+
+/// The sections of `group` over the tasks that match, in the order they show. A task shows in every
+/// section it belongs to; the section for tasks with no value is last.
+fn sections<'a>(items: &'a BTreeMap<String, Value>, group: &Group, matched: &[&'a str], segment: Segment, sessions: &BTreeMap<String, Value>) -> Vec<Section<'a>> {
+    let item = |id: &str| -> &'a Value { &items[id] };
+    match group {
+        Group::None => Vec::new(),
+        Group::Status => SECTION_STATUSES
+            .into_iter()
+            .filter(|s| segment.matches(s))
+            .map(|status| {
+                let mut section = Section::new(section_key(status), super::status_label(status)).seeded(Seed {
+                    status: (status != "open").then_some(status),
+                    note: (status != "open").then(|| super::status_label(status).to_owned()),
+                    ..Seed::default()
+                });
+                section.optional = true;
+                section.members = matched.iter().copied().filter(|id| section_of(text(item(id), "status")) == status).collect();
+                section
+            })
+            .collect(),
+        Group::Tag(namespace) => {
+            let mut values: BTreeMap<String, Section> = BTreeMap::new();
+            let mut none = Section::new(format!("tag:{namespace}/"), format!("No {namespace}"));
+            for &id in matched {
+                let mut own = BTreeSet::new();
+                for (found, value) in tags(item(id)).filter_map(split_tag) {
+                    if found == *namespace && own.insert(lowercase(value)) {
+                        let tag = format!("{namespace}/{value}");
+                        values
+                            .entry(lowercase(value))
+                            .or_insert_with(|| {
+                                Section::new(format!("tag:{namespace}/{}", lowercase(value)), value).seeded(Seed { note: Some(format!("tag {tag}")), tag: Some(tag), ..Seed::default() })
+                            })
+                            .members
+                            .push(id);
+                    }
+                }
+                if own.is_empty() {
+                    none.members.push(id);
+                }
+            }
+            values.into_values().chain((!none.members.is_empty()).then_some(none)).collect()
+        }
+        Group::Repo => {
+            let mut repos: BTreeMap<String, Section> = BTreeMap::new();
+            let mut none = Section::new("repo:".to_owned(), "No repo");
+            for &id in matched {
+                match text(item(id), "repo") {
+                    "" => none.members.push(id),
+                    repo => repos
+                        .entry(lowercase(repo))
+                        .or_insert_with(|| Section::new(format!("repo:{}", lowercase(repo)), repo).seeded(Seed { repo: Some(repo.to_owned()), note: Some(format!("repo {repo}")), ..Seed::default() }))
+                        .members
+                        .push(id),
+                }
+            }
+            repos.into_values().chain((!none.members.is_empty()).then_some(none)).collect()
+        }
+        Group::Machine => {
+            let mut machines: BTreeMap<(bool, String), Section> = BTreeMap::new();
+            for &id in matched {
+                let machine = crate::daemon::machine_of(item(id));
+                let this = machine == crate::daemon::LOCAL_MACHINE;
+                machines
+                    .entry((!this, lowercase(machine)))
+                    .or_insert_with(|| {
+                        Section::new(format!("machine:{}", lowercase(machine)), super::machine_label(machine)).seeded(Seed {
+                            machine: Some(machine.to_owned()),
+                            note: Some(format!("on {}", super::machine_label(machine))),
+                            ..Seed::default()
+                        })
+                    })
+                    .members
+                    .push(id);
+            }
+            machines.into_values().collect()
+        }
+        Group::Session => {
+            let mut named: Vec<(String, Section)> = Vec::new();
+            let mut none = Section::new("session:".to_owned(), "Unassigned");
+            for &id in matched {
+                let Some(session) = assigned_session(item(id)) else {
+                    none.members.push(id);
+                    continue;
+                };
+                match named.iter_mut().find(|(key, _)| *key == session) {
+                    Some((_, section)) => section.members.push(id),
+                    None => {
+                        let name = super::session_name(item(id), sessions);
+                        let mut section =
+                            Section::new(format!("session:{session}"), name.clone()).seeded(Seed { note: Some(format!("for {name}")), session: Some(session.clone()), ..Seed::default() });
+                        section.members.push(id);
+                        named.push((session, section));
+                    }
+                }
+            }
+            named.sort_by_cached_key(|(key, section)| (lowercase(&section.label), key.clone()));
+            named.into_iter().map(|(_, section)| section).chain((!none.members.is_empty()).then_some(none)).collect()
+        }
+        Group::Epic => {
+            let root_of = |id: &'a str| -> &'a str {
+                let mut at = id;
+                // A parent cycle cannot hang it: the walk is as long as the list at most.
+                for _ in 0..items.len() {
+                    let parent = parent_key(items, at);
+                    if parent.is_empty() {
+                        break;
+                    }
+                    at = parent;
+                }
+                at
+            };
+            let mut epics: BTreeMap<&str, Section> = BTreeMap::new();
+            let mut none = Section::new("epic:".to_owned(), "No epic");
+            for &id in matched {
+                let root = root_of(id);
+                let is_epic = |id: &str| text(item(id), "type") == "epic";
+                if root == id && is_epic(id) {
+                    epics.entry(id).or_insert_with(|| epic_section(items, id));
+                } else if is_epic(root) {
+                    epics.entry(root).or_insert_with(|| epic_section(items, root)).members.push(id);
+                } else {
+                    none.members.push(id);
+                }
+            }
+            let mut list: Vec<Section> = epics.into_values().collect();
+            list.sort_by(|a, b| {
+                let (a, b) = (a.epic.unwrap_or_default(), b.epic.unwrap_or_default());
+                text(item(b), "created_at").cmp(text(item(a), "created_at")).then(b.cmp(a))
+            });
+            list.extend((!none.members.is_empty()).then_some(none));
+            list
+        }
+    }
+}
+
+/// The id of `id`'s parent as the map keys it.
+fn parent_key<'a>(items: &'a BTreeMap<String, Value>, id: &str) -> &'a str {
+    items.get_key_value(text(&items[id], "parent_id")).map_or("", |(key, _)| key.as_str())
+}
+
+fn epic_section<'a>(items: &'a BTreeMap<String, Value>, id: &'a str) -> Section<'a> {
+    let (key, _) = items.get_key_value(id).expect("an epic of the list");
+    let title = text(&items[id], "title");
+    let mut section = Section::new(format!("epic:{key}"), if title.is_empty() { id } else { title }).seeded(Seed { parent: Some(id.to_owned()), ..Seed::default() });
+    section.epic = Some(key.as_str());
+    section
+}
+
+/// The list as drawn: `rows` as one tree, or, grouped, a band per section with its tasks under it.
+/// A section holds the tasks that match the segment and the query themselves, so an epic that only
+/// shows for its children in the ungrouped tree has no place here. A task shows under its parent when
+/// the parent is in the same section; otherwise it is a top row of its own with `outside_parent` set.
+/// Status sections the segment cannot match are left out, and empty ones unless `display.show_empty`.
+/// A folded section keeps its band and count only. `sessions` are the daemon's, for the session group's names.
+pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>, display: &Display, sessions: &BTreeMap<String, Value>) -> Vec<Line> {
     if !display.grouped() {
         return rows(items, segment, query, collapsed).into_iter().map(Line::Task).collect();
     }
     let index = Index::new(items);
+    let matched: Vec<&str> = items.iter().filter(|(_, item)| segment.matches(text(item, "status")) && query.matches(item)).map(|(id, _)| id.as_str()).collect();
+    let matched_set: HashSet<&str> = matched.iter().copied().collect();
     let mut out = Vec::new();
-    for status in SECTION_STATUSES.into_iter().filter(|s| segment.matches(s)) {
-        let members: HashSet<&str> =
-            items.iter().filter(|(_, item)| section_of(text(item, "status")) == status && segment.matches(text(item, "status")) && query.matches(item)).map(|(id, _)| id.as_str()).collect();
-        if members.is_empty() && !display.show_empty {
+    for section in sections(items, &display.group, &matched, segment, sessions) {
+        let own_epic = section.epic.is_some_and(|epic| matched_set.contains(epic));
+        if section.members.is_empty() && !(section.optional && display.show_empty) && !own_epic {
             continue;
         }
-        let key = section_key(status);
-        let folded = display.folded(&key);
-        out.push(Line::Header(Header { key, status, count: members.len(), folded }));
+        let folded = display.folded(&section.key);
+        out.push(Line::Header(Header { key: section.key.clone(), label: section.label.clone(), count: section.members.len(), folded, seed: section.seed.clone() }));
         if folded {
             continue;
         }
-        let has_parent_here = |id: &str| members.contains(text(&items[id], "parent_id"));
-        let mut tops: Vec<&str> = members.iter().copied().filter(|id| !has_parent_here(id)).collect();
-        tops.sort_by(|a, b| text(&items[*b], "created_at").cmp(text(&items[*a], "created_at")).then(b.cmp(a)));
-        fn walk(id: &str, depth: usize, parent_elsewhere: bool, index: &Index, members: &HashSet<&str>, collapsed: &HashSet<String>, out: &mut Vec<Line>) {
-            let (done, total) = index.counts(id);
-            let kids: Vec<&str> = index.kids(id).iter().copied().filter(|k| members.contains(k)).collect();
-            let parent = text(&index.items[id], "parent_id");
-            let outside_parent = (parent_elsewhere && index.items.contains_key(parent)).then(|| parent.to_owned());
-            out.push(Line::Task(Row { id: id.to_owned(), depth, children: index.kids(id).len(), nested: kids.len(), outside_parent, done, total }));
-            if !collapsed.contains(id) {
+        let members: HashSet<&str> = section.members.iter().copied().collect();
+        let mut tops: Vec<&str> = section.members.iter().copied().filter(|id| !members.contains(text(&items[*id], "parent_id"))).collect();
+        if section.epic.is_some() {
+            work_order(&mut tops, items);
+        } else {
+            tops.sort_by(|a, b| text(&items[*b], "created_at").cmp(text(&items[*a], "created_at")).then(b.cmp(a)));
+        }
+        struct Walk<'a, 'b> {
+            index: &'b Index<'a>,
+            members: &'b HashSet<&'a str>,
+            collapsed: &'b HashSet<String>,
+            section: &'b str,
+            epic: Option<&'b str>,
+        }
+        fn walk(at: &Walk, id: &str, depth: usize, top: bool, out: &mut Vec<Line>) {
+            let (done, total) = at.index.counts(id);
+            let kids: Vec<&str> = at.index.kids(id).iter().copied().filter(|k| at.members.contains(k)).collect();
+            let parent = text(&at.index.items[id], "parent_id");
+            let outside_parent = (top && at.index.items.contains_key(parent) && Some(parent) != at.epic).then(|| parent.to_owned());
+            out.push(Line::Task(Row { id: id.to_owned(), depth, children: at.index.kids(id).len(), nested: kids.len(), outside_parent, done, total, section: at.section.to_owned() }));
+            if !at.collapsed.contains(id) {
                 for kid in kids {
-                    walk(kid, depth + 1, false, index, members, collapsed, out);
+                    walk(at, kid, depth + 1, false, out);
                 }
             }
         }
+        let at = Walk { index: &index, members: &members, collapsed, section: &section.key, epic: section.epic };
         for top in tops {
-            walk(top, 0, true, &index, &members, collapsed, &mut out);
+            walk(&at, top, 0, true, &mut out);
         }
     }
     out
@@ -272,7 +488,7 @@ impl NavItem for NavRow {
     }
 }
 
-/// Where `key` takes the cursor on `from` (a task id, or a band's `Line::id`) among the visible `lines`. A
+/// Where `key` takes the cursor on `from` (a `Line::id`, or a task id for a selection) among the visible `lines`. A
 /// `from` that is no longer visible counts as no cursor.
 pub fn cursor_step(lines: &[Line], collapsed: &HashSet<String>, from: Option<&str>, key: NavKey) -> Nav {
     let grouped = lines.iter().any(|l| matches!(l, Line::Header(_)));
@@ -283,7 +499,7 @@ pub fn cursor_step(lines: &[Line], collapsed: &HashSet<String>, from: Option<&st
             Line::Task(row) => NavRow { depth: row.depth + usize::from(grouped), open: (row.nested > 0).then(|| !collapsed.contains(&row.id)) },
         })
         .collect();
-    let at = from.and_then(|id| lines.iter().position(|l| l.id() == id));
+    let at = from.and_then(|id| line_at(lines, id));
     step(at, key, &nav, PAGE, Edge::Clamp)
 }
 
@@ -315,7 +531,7 @@ pub fn progress(items: &BTreeMap<String, Value>) -> HashMap<String, (usize, usiz
 
 #[cfg(test)]
 mod tests {
-    use super::super::group::Group;
+    use super::super::group::{Group, Seed};
     use super::super::query::parse;
     use super::*;
     use serde_json::json;
@@ -406,7 +622,7 @@ mod tests {
     fn the_cursor_walks_the_visible_rows_and_folds_parents() {
         let items = items(&[("t-e", "", "open"), ("t-1", "t-e", "open"), ("t-2", "t-e", "open"), ("t-z", "", "open")]);
         let mut collapsed = HashSet::new();
-        let lines_now = |collapsed: &HashSet<String>| lines(&items, Segment::All, &Query::default(), collapsed, &Display::default());
+        let lines_now = |collapsed: &HashSet<String>| lines(&items, Segment::All, &Query::default(), collapsed, &Display::default(), &BTreeMap::new());
         // Roots newest first: t-z, t-e, then t-e's children.
         let lines = lines_now(&collapsed);
         assert_eq!(cursor_step(&lines, &collapsed, None, NavKey::Down), Nav::Move(0));
@@ -446,26 +662,26 @@ mod tests {
     #[test]
     fn sections_follow_in_progress_open_done_cancelled_and_hide_the_empty_ones() {
         let items = items(&[("t-d", "", "done"), ("t-o", "", "open"), ("t-c", "", "cancelled"), ("t-p", "", "in_progress")]);
-        let all = |display: &Display| lines(&items, Segment::All, &Query::default(), &HashSet::new(), display);
+        let all = |display: &Display| lines(&items, Segment::All, &Query::default(), &HashSet::new(), display, &BTreeMap::new());
         assert_eq!(shape(&all(&open_all())), ["[status:in_progress]", "t-p/0", "[status:open]", "t-o/0", "[status:done]", "t-d/0", "[status:cancelled]", "t-c/0"]);
         let few = self::items(&[("t-o", "", "open")]);
-        let sparse = |display: &Display| shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), display));
+        let sparse = |display: &Display| shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), display, &BTreeMap::new()));
         assert_eq!(sparse(&by_status()), ["[status:open]", "t-o/0"], "empty sections are hidden");
         let show_empty = Display { show_empty: true, ..by_status() };
         assert_eq!(sparse(&show_empty), ["[status:in_progress]", "[status:open]", "t-o/0", "[status:done folded]", "[status:cancelled folded]"]);
-        assert_eq!(shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), &Display::default())), ["t-o/0"], "no group: the plain tree");
+        assert_eq!(shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), &Display::default(), &BTreeMap::new())), ["t-o/0"], "no group: the plain tree");
     }
 
     #[test]
     fn a_segment_filters_first_so_open_has_no_done_or_cancelled_sections() {
         let items = items(&[("t-d", "", "done"), ("t-o", "", "open"), ("t-c", "", "cancelled"), ("t-p", "", "in_progress"), ("t-w", "", "weird")]);
         let show_empty = Display { show_empty: true, ..open_all() };
-        let shown = |segment| shape(&lines(&items, segment, &Query::default(), &HashSet::new(), &show_empty));
+        let shown = |segment| shape(&lines(&items, segment, &Query::default(), &HashSet::new(), &show_empty, &BTreeMap::new()));
         assert_eq!(shown(Segment::Open), ["[status:in_progress]", "t-p/0", "[status:open]", "t-o/0"], "even with Show empty groups");
         assert_eq!(shown(Segment::Active), ["[status:in_progress]", "t-p/0"]);
         assert_eq!(shown(Segment::Done), ["[status:done]", "t-d/0", "[status:cancelled]", "t-c/0"]);
         assert_eq!(shown(Segment::All)[2..4], ["[status:open]", "t-w/0"], "an unknown status is open, newest first");
-        let query = |text| lines(&items, Segment::All, &parse(text), &HashSet::new(), &open_all());
+        let query = |text| lines(&items, Segment::All, &parse(text), &HashSet::new(), &open_all(), &BTreeMap::new());
         assert_eq!(shape(&query("status:done")), ["[status:done]", "t-d/0"], "the query filters too");
     }
 
@@ -473,7 +689,7 @@ mod tests {
     fn a_child_nests_under_a_parent_in_its_section_and_stands_alone_under_one_in_another() {
         let items = items(&[("t-e", "", "in_progress"), ("t-a", "t-e", "in_progress"), ("t-b", "t-e", "open"), ("t-c", "t-b", "open"), ("t-x", "t-gone", "open")]);
         let display = open_all();
-        let lines = lines(&items, Segment::All, &Query::default(), &HashSet::new(), &display);
+        let lines = lines(&items, Segment::All, &Query::default(), &HashSet::new(), &display, &BTreeMap::new());
         assert_eq!(shape(&lines), ["[status:in_progress]", "t-e/0", "t-a/1", "[status:open]", "t-x/0", "t-b/0", "t-c/1"]);
         let row = |id: &str| {
             lines.iter().find_map(|l| match l {
@@ -487,7 +703,7 @@ mod tests {
         assert_eq!(row("t-e").unwrap().nested, 1, "t-b is in another section: one child shows under the epic");
         assert_eq!(row("t-e").unwrap().children, 2);
         // The parent filtered out by the segment: the child is a top row with the chip.
-        let open_only = super::lines(&items, Segment::Active, &Query::default(), &HashSet::new(), &display);
+        let open_only = super::lines(&items, Segment::Active, &Query::default(), &HashSet::new(), &display, &BTreeMap::new());
         assert_eq!(shape(&open_only), ["[status:in_progress]", "t-e/0", "t-a/1"]);
         let done = self::items(&[("t-e", "", "done"), ("t-1", "t-e", "open")]);
         let under_done = lines_of(&done, Segment::Open, &display);
@@ -496,7 +712,7 @@ mod tests {
     }
 
     fn lines_of(items: &BTreeMap<String, Value>, segment: Segment, display: &Display) -> Vec<Line> {
-        lines(items, segment, &Query::default(), &HashSet::new(), display)
+        lines(items, segment, &Query::default(), &HashSet::new(), display, &BTreeMap::new())
     }
 
     #[test]
@@ -543,5 +759,188 @@ mod tests {
         let leaf = self::items(&[("t-o", "", "open")]);
         let leaf = lines_of(&leaf, Segment::All, &by_status());
         assert_eq!(step(&leaf, Some("t-o"), NavKey::Left), Nav::Move(0), "Left on a top row goes up to its band");
+    }
+
+    /// Sets fields on a task of `items`, to give it tags, a repo, a machine or a session.
+    fn with(mut items: BTreeMap<String, Value>, id: &str, fields: Value) -> BTreeMap<String, Value> {
+        for (key, value) in fields.as_object().unwrap() {
+            items.get_mut(id).unwrap()[key] = value.clone();
+        }
+        items
+    }
+
+    fn grouped(items: &BTreeMap<String, Value>, group: Group, sessions: &BTreeMap<String, Value>) -> Vec<Line> {
+        lines(items, Segment::All, &Query::default(), &HashSet::new(), &Display { group, ..Display::default() }, sessions)
+    }
+
+    fn headers(lines: &[Line]) -> Vec<(String, String, usize)> {
+        lines.iter().filter_map(|l| if let Line::Header(h) = l { Some((h.key.clone(), h.label.clone(), h.count)) } else { None }).collect()
+    }
+
+    fn tag_stage() -> Group {
+        Group::Tag("stage".into())
+    }
+
+    #[test]
+    fn a_tag_namespace_has_a_section_per_value_by_name_and_no_stage_last() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "open"), ("t-3", "", "open"), ("t-4", "", "open"), ("t-5", "", "open")]);
+        let items = with(items, "t-1", json!({"tags": ["stage/review", "ui"]}));
+        let items = with(items, "t-2", json!({"tags": ["Stage/Backlog"]}));
+        let items = with(items, "t-3", json!({"tags": ["stage/REVIEW"]}));
+        let items = with(items, "t-4", json!({"tags": ["area/ui"]}));
+        let lines = grouped(&items, tag_stage(), &BTreeMap::new());
+        assert_eq!(
+            headers(&lines),
+            [("tag:stage/backlog".to_owned(), "Backlog".to_owned(), 1), ("tag:stage/review".to_owned(), "review".to_owned(), 2), ("tag:stage/".to_owned(), "No stage".to_owned(), 2)],
+            "by name without case, the label as first spelled, the tasks with no stage (t-4, t-5) last"
+        );
+        assert_eq!(shape(&lines), ["[tag:stage/backlog]", "t-2/0", "[tag:stage/review]", "t-3/0", "t-1/0", "[tag:stage/]", "t-5/0", "t-4/0"]);
+        let other = grouped(&items, Group::Tag("area".into()), &BTreeMap::new());
+        assert_eq!(headers(&other).iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["ui", "No area"]);
+        let nothing = grouped(&self::items(&[("t-1", "", "open")]), tag_stage(), &BTreeMap::new());
+        assert_eq!(shape(&nothing), ["[tag:stage/]", "t-1/0"], "a namespace nobody uses is one section of everything");
+        assert!(headers(&grouped(&BTreeMap::new(), tag_stage(), &BTreeMap::new())).is_empty(), "no tasks: no sections");
+    }
+
+    #[test]
+    fn a_task_with_two_values_of_one_namespace_shows_in_both_sections_as_the_same_task() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "open")]);
+        let items = with(items, "t-1", json!({"tags": ["stage/review", "stage/blocked", "STAGE/Review"]}));
+        let lines = grouped(&items, tag_stage(), &BTreeMap::new());
+        assert_eq!(shape(&lines), ["[tag:stage/blocked]", "t-1/0", "[tag:stage/review]", "t-1/0", "[tag:stage/]", "t-2/0"], "the same value twice is one section");
+        let counts: Vec<usize> = headers(&lines).iter().map(|h| h.2).collect();
+        assert_eq!(counts, [1, 1, 1]);
+        let (a, b) = (lines[1].id(), lines[3].id());
+        assert_ne!(a, b, "the cursor tells the two rows apart");
+        let rows: Vec<&Row> = lines.iter().filter_map(|l| if let Line::Task(r) = l { Some(r) } else { None }).collect();
+        assert_eq!((rows[0].id.as_str(), rows[1].id.as_str()), ("t-1", "t-1"), "but they are one task: selecting uses the id");
+    }
+
+    #[test]
+    fn the_cursor_walks_a_task_shown_twice_row_by_row() {
+        let items = with(items(&[("t-1", "", "open"), ("t-2", "", "open")]), "t-1", json!({"tags": ["stage/a", "stage/b"]}));
+        let lines = grouped(&items, tag_stage(), &BTreeMap::new());
+        assert_eq!(shape(&lines), ["[tag:stage/a]", "t-1/0", "[tag:stage/b]", "t-1/0", "[tag:stage/]", "t-2/0"]);
+        let collapsed = HashSet::new();
+        let step = |from: Option<&str>, key| cursor_step(&lines, &collapsed, from, key);
+        let first = lines[1].id();
+        let second = lines[3].id();
+        assert_eq!(step(Some(&first), NavKey::Down), Nav::Move(2), "from the first copy Down goes to the next band");
+        assert_eq!(step(Some(&second), NavKey::Down), Nav::Move(4), "from the second copy Down goes on, not back");
+        assert_eq!(step(Some(&second), NavKey::Up), Nav::Move(2));
+        assert_eq!(step(Some(&second), NavKey::Left), Nav::Move(2), "Left goes to the band the second copy is under");
+        assert_eq!(step(Some(&second), NavKey::Enter), Nav::Activate(3));
+        assert_eq!(step(Some("t-1"), NavKey::Down), Nav::Move(2), "a selection (a bare id) starts at the first copy");
+        assert_eq!(step(Some("t-2"), NavKey::Up), Nav::Move(4));
+        assert_eq!(header_key(&first), None);
+    }
+
+    #[test]
+    fn a_child_in_another_tag_section_is_a_top_row_with_its_parent_chip() {
+        let items = items(&[("t-e", "", "open"), ("t-a", "t-e", "open"), ("t-b", "t-e", "open")]);
+        let items = with(with(with(items, "t-e", json!({"tags": ["stage/doing"]})), "t-a", json!({"tags": ["stage/doing"]})), "t-b", json!({"tags": ["stage/review"]}));
+        let lines = grouped(&items, tag_stage(), &BTreeMap::new());
+        assert_eq!(shape(&lines), ["[tag:stage/doing]", "t-e/0", "t-a/1", "[tag:stage/review]", "t-b/0"]);
+        assert!(matches!(&lines[4], Line::Task(r) if r.outside_parent.as_deref() == Some("t-e")));
+        assert!(matches!(&lines[2], Line::Task(r) if r.outside_parent.is_none()));
+    }
+
+    #[test]
+    fn repo_and_machine_sections_are_by_name_with_no_repo_last_and_this_computer_first() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "open"), ("t-3", "", "open"), ("t-4", "", "open")]);
+        let items = with(items, "t-1", json!({"repo": "org/zeta", "machine": "box"}));
+        let items = with(items, "t-2", json!({"repo": "Org/Alpha", "machine": "local"}));
+        let items = with(items, "t-3", json!({"repo": "org/alpha", "machine": "attic"}));
+        let repos = grouped(&items, Group::Repo, &BTreeMap::new());
+        assert_eq!(headers(&repos), [("repo:org/alpha".into(), "Org/Alpha".into(), 2), ("repo:org/zeta".into(), "org/zeta".into(), 1), ("repo:".into(), "No repo".into(), 1)]);
+        let seeds: Vec<Option<String>> = repos.iter().filter_map(|l| if let Line::Header(h) = l { Some(h.seed.repo.clone()) } else { None }).collect();
+        assert_eq!(seeds, [Some("Org/Alpha".into()), Some("org/zeta".into()), None]);
+        let machines = grouped(&items, Group::Machine, &BTreeMap::new());
+        assert_eq!(
+            headers(&machines),
+            [("machine:local".into(), "This computer".into(), 2), ("machine:attic".into(), "attic".into(), 1), ("machine:box".into(), "box".into(), 1)],
+            "t-4 has no machine: local"
+        );
+    }
+
+    #[test]
+    fn session_sections_are_by_name_with_unassigned_last_and_a_plus_that_assigns() {
+        let items = items(&[("t-1", "", "open"), ("t-2", "", "open"), ("t-3", "", "open"), ("t-4", "", "open")]);
+        let items = with(items, "t-1", json!({"session_id": "s-b"}));
+        let items = with(items, "t-2", json!({"session_id": "s-a"}));
+        let items = with(items, "t-3", json!({"session_id": "s-gone", "machine": "box"}));
+        let sessions: BTreeMap<String, Value> =
+            [("s-a".to_owned(), json!({"id": "s-a", "name": "zulu", "state": "active"})), ("s-b".to_owned(), json!({"id": "s-b", "name": "alpha", "state": "active"}))].into();
+        let lines = grouped(&items, Group::Session, &sessions);
+        assert_eq!(
+            headers(&lines),
+            [("session:s-b".into(), "alpha".into(), 1), ("session:box/s-gone".into(), "s-gone".into(), 1), ("session:s-a".into(), "zulu".into(), 1), ("session:".into(), "Unassigned".into(), 1)],
+            "by name; a session the app has no row for shows its id"
+        );
+        let Line::Header(first) = &lines[0] else { panic!() };
+        assert_eq!(first.seed.session.as_deref(), Some("s-b"));
+        let Line::Header(remote) = &lines[2] else { panic!() };
+        assert_eq!(remote.seed.session.as_deref(), Some("box/s-gone"), "another machine's session is qualified, as the Assign menu has it");
+        let Line::Header(none) = lines.iter().rev().find(|l| matches!(l, Line::Header(_))).unwrap() else { panic!() };
+        assert_eq!(none.seed, Seed::default(), "Unassigned makes a plain task");
+    }
+
+    #[test]
+    fn an_epic_is_a_section_of_its_descendants_newest_first_and_the_rest_are_in_no_epic() {
+        let items = items(&[
+            ("t-old", "", "open"),
+            ("t-o1", "t-old", "open"),
+            ("t-new", "", "open"),
+            ("t-n1", "t-new", "open"),
+            ("t-n2", "t-n1", "open"),
+            ("t-lone", "", "open"),
+            ("t-l1", "t-lone", "open"),
+            ("t-empty", "", "open"),
+        ]);
+        let items = ["t-old", "t-new", "t-empty"].into_iter().fold(items, |items, id| with(items, id, json!({"type": "epic"})));
+        let items = ["t-o1", "t-n1", "t-n2", "t-lone", "t-l1"].into_iter().fold(items, |items, id| with(items, id, json!({"type": "task"})));
+        let lines = grouped(&items, Group::Epic, &BTreeMap::new());
+        assert_eq!(
+            shape(&lines),
+            ["[epic:t-empty]", "[epic:t-new]", "t-n1/0", "t-n2/1", "[epic:t-old]", "t-o1/0", "[epic:]", "t-lone/0", "t-l1/1"],
+            "the epic row is the band, not a row; newest epic first; a tree outside any epic keeps its shape under No epic"
+        );
+        assert_eq!(headers(&lines).iter().map(|h| (h.1.as_str(), h.2)).collect::<Vec<_>>(), [("title t-empty", 0), ("title t-new", 2), ("title t-old", 1), ("No epic", 2)]);
+        let Line::Header(band) = &lines[1] else { panic!() };
+        assert_eq!(band.seed.parent.as_deref(), Some("t-new"), "its + makes a child of the epic");
+        assert!(matches!(&lines[2], Line::Task(r) if r.outside_parent.is_none()), "a child of the epic names no parent: the band does");
+        // A segment that leaves out the epic itself still shows its open children under its band.
+        let done = with(items.clone(), "t-old", json!({"status": "done"}));
+        let open = super::lines(&done, Segment::Open, &Query::default(), &HashSet::new(), &Display { group: Group::Epic, ..Display::default() }, &BTreeMap::new());
+        assert!(shape(&open).contains(&"[epic:t-old]".to_owned()));
+        // The query narrows the children; an epic with none left and itself not matching has no band.
+        let narrowed = super::lines(&items, Segment::All, &parse("t-n2"), &HashSet::new(), &Display { group: Group::Epic, ..Display::default() }, &BTreeMap::new());
+        assert_eq!(shape(&narrowed), ["[epic:t-new]", "t-n2/0"]);
+        assert!(matches!(&narrowed[1], Line::Task(r) if r.outside_parent.as_deref() == Some("t-n1")), "its parent is filtered out: the chip names it");
+    }
+
+    #[test]
+    fn only_status_sections_start_folded_and_only_done_and_cancelled() {
+        let items = with(items(&[("t-1", "", "done")]), "t-1", json!({"tags": ["stage/done"], "repo": "a/b"}));
+        for group in [tag_stage(), Group::Repo, Group::Machine, Group::Session, Group::Epic] {
+            assert!(!matches!(grouped(&items, group, &BTreeMap::new())[0], Line::Header(Header { folded: true, .. })), "a done task does not fold its section outside a status group");
+        }
+        assert!(matches!(grouped(&items, Group::Status, &BTreeMap::new())[0], Line::Header(Header { folded: true, .. })));
+        let mut display = Display { group: tag_stage(), ..Display::default() };
+        display.toggle_fold("tag:stage/done");
+        assert!(display.folded("tag:stage/done"), "folds are kept by section key");
+    }
+
+    #[test]
+    fn a_status_sections_plus_sets_its_status_and_the_others_none() {
+        let lines = grouped(&items(&[("t-1", "", "open")]), Group::Status, &BTreeMap::new());
+        let Line::Header(open) = &lines[0] else { panic!() };
+        assert_eq!(open.seed, Seed::default(), "open is what a new task is");
+        let done = lines_of(&items(&[("t-1", "", "done")]), Segment::All, &Display { group: Group::Status, show_empty: true, ..Display::default() });
+        let seeds: Vec<(Option<&str>, Option<&str>)> = done.iter().filter_map(|l| if let Line::Header(h) = l { Some((h.seed.status, h.seed.note.as_deref())) } else { None }).collect();
+        assert_eq!(seeds, [(Some("in_progress"), Some("In Progress")), (None, None), (Some("done"), Some("Done")), (Some("cancelled"), Some("Cancelled"))]);
+        let tagged = grouped(&with(items(&[("t-1", "", "open")]), "t-1", json!({"tags": ["stage/Review"]})), tag_stage(), &BTreeMap::new());
+        let Line::Header(review) = &tagged[0] else { panic!() };
+        assert_eq!((review.seed.tag.as_deref(), review.seed.note.as_deref()), (Some("stage/Review"), Some("tag stage/Review")));
     }
 }

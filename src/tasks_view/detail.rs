@@ -134,7 +134,7 @@ impl TasksView {
                     .child(if epic { ui::icon(Icon::Layers, 13.0, c("accent")) } else { ui::icon(Icon::Task, 13.0, c("muted")) })
                     .child(if epic { "Epic" } else { "Task" }),
             )
-            .children(super::session_chip(item, &self.sessions))
+            .children(super::session_chip(item, &self.sessions, text(item, "id")))
             .when(blocked(item, children.len()), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
             .children(tags.into_iter().map(|t| ui::chip(t, None, Tone::Neutral)));
 

@@ -162,7 +162,9 @@ impl TasksView {
                     .child(div().pt(z(2.0)).child(status_icon(text(item, "status"), 14.0)))
                     .child(div().flex_1().min_w_0().text_size(z(tokens::text::FIELD)).line_height(z(19.0)).child(text(item, "title").to_owned())),
             )
-            .when(!chips.is_empty() || !text(item, "session_id").is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips).children(super::session_chip(item, &self.sessions))))
+            .when(!chips.is_empty() || !text(item, "session_id").is_empty(), |d| {
+                d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips).children(super::session_chip(item, &self.sessions, text(item, "id"))))
+            })
             .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
     }
 }

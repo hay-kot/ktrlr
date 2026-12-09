@@ -17,8 +17,17 @@ use crate::ui::{self, Icon, Tone, sidebar_icons};
 const ROW: &str = "tasks-row";
 
 impl TasksView {
-    pub(super) fn list(&self, items: &BTreeMap<String, Value>, query: &Query, loaded: bool, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
-        let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display);
+    pub(super) fn list(
+        &self,
+        items: &BTreeMap<String, Value>,
+        query: &Query,
+        loaded: bool,
+        selected: Option<&Value>,
+        parent: Option<&Value>,
+        progress: &HashMap<String, (usize, usize)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display, &self.sessions);
         let many = many_machines(items, &super::linked_machines());
         let empty = loaded && lines.is_empty();
         let list = div()
@@ -39,11 +48,11 @@ impl TasksView {
                 Line::Header(header) => Some(self.header(header, cx)),
                 Line::Task(row) => Some(self.row(row, items.get(&row.id)?, items, many, cx)),
             }));
-        let target = match self.new_status {
-            Some(status) => format!("{} ({})", super::composer_label(selected), super::status_label(status)),
-            None => super::composer_label(selected),
+        let target = match &self.seed.note {
+            Some(note) => format!("{} ({note})", super::composer_label(parent)),
+            None => super::composer_label(parent),
         };
-        let offline_parent = selected.and_then(offline_reason);
+        let offline_parent = parent.and_then(offline_reason);
         let left = div().flex().flex_col().flex_1().min_w_0().h_full().child(list).child(
             div()
                 .id("tasks-new")
@@ -67,19 +76,19 @@ impl TasksView {
         div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx))))
     }
 
-    /// A section's band: its status, the count, a + that starts a task in it, and the fold. Click and Enter fold it.
+    /// A section's band: its label, the count, a + that starts a task in it, and the fold. Click and Enter fold it.
     fn header(&self, header: &Header, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = super::status_label(header.status);
-        let (key, status) = (header.key.clone(), header.status);
-        let plus = sidebar_icons::header_button(SharedString::from(format!("tasks-new-{status}")), Icon::Plus)
-            .tooltip(tip(format!("New task in {label}")))
+        let key = header.key.clone();
+        let seed = header.seed.clone();
+        let plus = sidebar_icons::header_button(SharedString::from(format!("tasks-new-{key}")), Icon::Plus)
+            .tooltip(tip(format!("New task in {}", header.label)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.new_in_status(status, window, cx);
+                this.new_in(seed.clone(), window, cx);
             }))
             .into_any_element();
-        let band = ui::section_header(SharedString::from(format!("tasks-group-{key}")), label, vec![plus], Some(header.count), header.folded)
+        let band = ui::section_header(SharedString::from(format!("tasks-group-{key}")), header.label.clone(), vec![plus], Some(header.count), header.folded)
             .cursor_pointer()
             .when(header.count == 0, |d| d.opacity(tokens::fade::INACTIVE))
             .on_click(cx.listener({
@@ -95,6 +104,8 @@ impl TasksView {
 
     fn row(&self, row: &Row, item: &Value, items: &BTreeMap<String, Value>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = row.id.clone();
+        // A task shown in two sections is two rows with one id: their elements and anchors are told apart by the line.
+        let line = row.line_key();
         let offline = offline_reason(item);
         let status = text(item, "status").to_owned();
         let selected = self.selected.as_deref() == Some(id.as_str());
@@ -103,7 +114,7 @@ impl TasksView {
         let epic = text(item, "type") == "epic";
         let fold = {
             let id = id.clone();
-            div().id(SharedString::from(format!("tasks-fold-{id}"))).flex().flex_none().items_center().justify_center().w(z(ui::sidebar_icons::CHEVRON)).h_full().when(row.nested > 0, |d| {
+            div().id(SharedString::from(format!("tasks-fold-{line}"))).flex().flex_none().items_center().justify_center().w(z(ui::sidebar_icons::CHEVRON)).h_full().when(row.nested > 0, |d| {
                 d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ui::sidebar_icons::CHEVRON, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_fold(&id, cx);
@@ -112,8 +123,8 @@ impl TasksView {
         };
         let status_button = {
             let id = id.clone();
-            let anchor = format!("status-{id}");
-            let button = div().id(SharedString::from(format!("tasks-status-{id}"))).relative().flex_none().child(status_icon(&status, 15.0)).child(self.anchors.track(anchor.clone()));
+            let anchor = format!("status-{line}");
+            let button = div().id(SharedString::from(format!("tasks-status-{line}"))).relative().flex_none().child(status_icon(&status, 15.0)).child(self.anchors.track(anchor.clone()));
             match &offline {
                 Some(why) => button.tooltip(tip(why.clone())),
                 None => button.cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -124,7 +135,7 @@ impl TasksView {
         };
         let done_button = {
             let (id, status) = (id.clone(), status.clone());
-            let button = ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-done-{id}")), Icon::Check, false), ROW);
+            let button = ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-done-{line}")), Icon::Check, false), ROW);
             match &offline {
                 Some(why) => button.cursor_default().tooltip(tip(why.clone())),
                 None => button.on_click(cx.listener(move |this, _, window, cx| {
@@ -135,8 +146,8 @@ impl TasksView {
         };
         let more_button = {
             let id = id.clone();
-            let anchor = format!("more-{id}");
-            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(
+            let anchor = format!("more-{line}");
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{line}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(
                 move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
@@ -144,8 +155,8 @@ impl TasksView {
             ))
         };
         let finished = tree::finished(&status);
-        let row_box = ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, tokens::size::LIST_ROW, selected);
-        let at_cursor = self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(id.as_str());
+        let row_box = ui::list_row(SharedString::from(format!("tasks-row-{line}")), ROW, tokens::size::LIST_ROW, selected);
+        let at_cursor = self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(line.as_str());
         (if at_cursor { ui::keyboard_focus(row_box) } else { row_box })
             .relative()
             // Indent and chevrons only: Hayden (t-u0z3xytq) didn't want guide lines in the Tasks list.
@@ -178,7 +189,7 @@ impl TasksView {
                 let title = text(item, "title").to_owned();
                 d.child(
                     ui::chip(title, (text(item, "type") == "epic").then_some(Icon::Layers), Tone::Outline)
-                        .id(SharedString::from(format!("tasks-parent-{id}")))
+                        .id(SharedString::from(format!("tasks-parent-{line}")))
                         .max_w(z(160.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -190,7 +201,7 @@ impl TasksView {
             .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine.to_owned())))
             .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
             .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
-            .children(super::session_chip(item, &self.sessions))
+            .children(super::session_chip(item, &self.sessions, &line))
             // The time and the row's actions share one slot: hovering swaps them, as in Hive.
             .child(
                 div()

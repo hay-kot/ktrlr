@@ -542,4 +542,15 @@ mod tests {
         assert_eq!(at("parser "), None);
         assert_eq!(GRAMMAR.complete("status:o rest", 8, values).unwrap().range, 7..8, "completes at the cursor, not the end");
     }
+
+    #[test]
+    fn completion_after_a_namespace_slash_offers_that_namespaces_values_first() {
+        let tags = ["area/stage/x", "stage/review", "mystage/zed", "stage/doing", "ui"];
+        let values = |key: &str| if key == "tag" { tags.iter().map(|t| t.to_string()).collect() } else { Vec::new() };
+        let got = GRAMMAR.complete("tag:stage/", 10, values).unwrap();
+        assert_eq!(got.range, 4..10, "it replaces the namespace and the slash with a whole tag");
+        assert_eq!(got.items[..2], ["stage/review", "stage/doing"], "the namespace's own values come before tags that only contain it");
+        assert_eq!(GRAMMAR.complete("tag:ui,stage/do", 15, values).unwrap().items, ["stage/doing"], "after a comma too");
+        assert_eq!(GRAMMAR.complete("-tag:stage/review", 17, values), None, "a tag typed out in full");
+    }
 }

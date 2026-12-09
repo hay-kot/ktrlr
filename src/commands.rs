@@ -642,7 +642,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "saved_view.save",
         &[opt("id"), opt("name"), opt("new"), opt("group"), opt("show_empty")],
-        "Save a page tab's query (default: the shown tab) as a view, with a Tasks tab's board, group (none or status) and show_empty (sections with no tasks show too); group and show_empty, when given, are set on the tab first. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.",
+        "Save a page tab's query (default: the shown tab) as a view, with a Tasks tab's board, group (none, status, epic, repo, machine, session or tag:<namespace>) and show_empty (status sections with no tasks show too); group and show_empty, when given, are set on the tab first. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.",
     ),
     cmd(
         "saved_view.icon",
@@ -654,7 +654,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "tasks.open",
         &[opt("id"), opt("view"), opt("query"), opt("group"), opt("show_empty")],
-        "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it. group (none or status) sections the list, with Done and Cancelled folded to start; show_empty true also shows sections with no tasks. Each changes only what it names.",
+        "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it. group (none, status, epic, repo, machine, session or tag:<namespace>, such as tag:stage) sections the list, with Done and Cancelled folded to start; show_empty true also shows status sections with no tasks. Each changes only what it names.",
     ),
     cmd("tasks.delete", &[req("id"), opt("confirmed")], "Delete a task, its comments and its blocker links. A person confirms first unless confirmed is true; a task with tasks under it is refused."),
     cmd(
