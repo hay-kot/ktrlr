@@ -10,7 +10,7 @@ use reviews::{CommentKind, Review, ReviewState, ReviewStatus, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::diff::DiffTargetIn;
+use super::diff::{DiffTargetIn, need_session};
 use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -277,13 +277,6 @@ impl Validate for ReviewStateIn {
     fn validate(&self) -> Result<(), RpcError> {
         need_session(&self.session)
     }
-}
-
-fn need_session(session: &str) -> Result<(), RpcError> {
-    if session.trim().is_empty() {
-        return Err(invalid("give the session"));
-    }
-    Ok(())
 }
 
 pub struct ReviewStateOp;

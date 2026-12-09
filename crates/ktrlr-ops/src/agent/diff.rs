@@ -6,7 +6,7 @@ use gitdiff::{Base, Changes, FileDiff, Row, Target};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Effect, Layer, Op, Spec, Validate};
+use crate::{Effect, Layer, Op, Spec, Validate, invalid};
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use super::sessions::TOOLSET;
@@ -77,9 +77,9 @@ impl DiffTargetIn {
     }
 }
 
-fn need_session(session: &str) -> Result<(), RpcError> {
+pub(crate) fn need_session(session: &str) -> Result<(), RpcError> {
     if session.trim().is_empty() {
-        return Err(RpcError::new(ErrorKind::Invalid, "give the session"));
+        return Err(invalid("give the session"));
     }
     Ok(())
 }
