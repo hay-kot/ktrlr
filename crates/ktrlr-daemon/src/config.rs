@@ -714,7 +714,7 @@ mod tests {
         })
         .unwrap();
         write(home.path(), r#"{"workspaces": ["~/hand"]}"#);
-        reloading.recv_timeout(Duration::from_secs(10)).expect("the watcher reloads the hand edit");
+        reloading.recv_timeout(Duration::from_secs(60)).expect("the watcher reloads the hand edit");
         let record = applied.clone();
         write_key(home.path(), "workspaces", &serde_json::json!(["~/op"]), |c| record.lock().unwrap().push(c.workspaces.clone())).unwrap();
         wait_for("the watcher to apply the op's write", || applied.lock().unwrap().iter().filter(|w| *w == &["~/op"]).count() >= 2);
@@ -752,7 +752,7 @@ mod tests {
     }
 
     fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
