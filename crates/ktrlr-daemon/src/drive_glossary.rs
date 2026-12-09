@@ -105,7 +105,7 @@ fn scope(inner: &Inner, project: Option<&str>, machine: Option<&str>, doc: Optio
     let (mut terms, _) = indexed(inner, &glossary::scope_projects(project), None)?;
     let mut body = None;
     if let Some(path) = doc {
-        let document = root(inner).read(project, path).map_err(error)?;
+        let document = root(inner).read(project, path).map_err(crate::drive::error_at(project, path))?;
         if document.kind != EntryKind::Markdown {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{path} is not a Markdown document")));
         }

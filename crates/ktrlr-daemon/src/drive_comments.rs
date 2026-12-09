@@ -20,7 +20,7 @@ use reviews::{Anchor, CommentKind, DocComment, DocRef, DocState, Region, Review,
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::drive::{error, local_project, project_id, root};
+use crate::drive::{error_at, local_project, project_id, root};
 use crate::errors::store_error;
 use crate::{Ctx, Inner, Router, State};
 
@@ -98,7 +98,7 @@ fn comments(state: &mut State, input: &DriveCommentsIn) -> Result<DriveCommentsO
 /// the body, as the reader and `drive.read` show it, and are kept counted in the file, as an agent that opens it sees them.
 fn comment(inner: &Arc<Inner>, input: &DriveCommentIn) -> Result<DocState, RpcError> {
     let doc = doc_ref(&input.project, &input.path)?;
-    let read = root(inner).read(&doc.project, &doc.path).map_err(error)?;
+    let read = root(inner).read(&doc.project, &doc.path).map_err(error_at(&doc.project, &doc.path))?;
     let whole = DocComment {
         id: None,
         parent: None,

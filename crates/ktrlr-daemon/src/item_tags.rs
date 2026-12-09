@@ -143,7 +143,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
         }
         TagKind::Drive => {
             let item = crate::drive_tags::parse(id)?;
-            crate::drive::root(inner).stat(&item.project, &item.path).map_err(crate::drive::error)?;
+            crate::drive::root(inner).stat(&item.project, &item.path).map_err(crate::drive::error_at(&item.project, &item.path))?;
             let mut state = inner.state();
             let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Drive, &item.target()), change)?;
             state.hub.publish(Topic::Tags, "tag.changed", crate::drive_tags::row(&item, &tags));

@@ -265,13 +265,23 @@ pub(crate) fn root(inner: &Inner) -> Root {
 }
 
 pub(crate) fn error(error: DriveError) -> RpcError {
+    logged_error(error, None, None)
+}
+
+/// As `error`, for a call on one document or folder: a fault's log line names the project and the path, which an index
+/// error's text does not.
+pub(crate) fn error_at<'a>(project: &'a str, path: &'a str) -> impl FnOnce(DriveError) -> RpcError + 'a {
+    move |error| logged_error(error, Some(project), Some(path))
+}
+
+fn logged_error(error: DriveError, project: Option<&str>, path: Option<&str>) -> RpcError {
     match error {
         DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("drive.list shows the documents of a project"),
         DriveError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         DriveError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
         DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, error.to_string()).hint("drive.read with offset reads a large text a page at a time"),
         DriveError::Io { .. } | DriveError::Index(_) => {
-            tracing::error!(%error, "drive read failed");
+            tracing::error!(project, path, %error, "drive operation failed");
             RpcError::new(ErrorKind::Internal, error.to_string())
         }
     }
@@ -279,7 +289,7 @@ pub(crate) fn error(error: DriveError) -> RpcError {
 
 /// `drive.read` with offset or length: one page of the raw text, for a file of any size.
 fn read_page(inner: &Arc<Inner>, project: &str, input: DriveReadIn) -> Result<DriveReadOut, RpcError> {
-    let page = root(inner).read_range(project, &input.path, input.offset.unwrap_or(0), input.length.unwrap_or(ktrlr_drive::MAX_READ_BYTES)).map_err(error)?;
+    let page = root(inner).read_range(project, &input.path, input.offset.unwrap_or(0), input.length.unwrap_or(ktrlr_drive::MAX_READ_BYTES)).map_err(error_at(project, &input.path))?;
     let terms = match input.terms && page.kind == ktrlr_drive::EntryKind::Markdown {
         true => Some(crate::drive_glossary::document_terms(inner, project, &input.path, &page.text)?),
         false => None,
@@ -586,7 +596,7 @@ pub fn drive_handlers(router: &mut Router) {
 
     router.bind_free::<DriveList>(|inner, _, input| {
         let project = local_project(&input.project)?;
-        let listed = root(inner).list(project).map_err(error)?;
+        let listed = root(inner).list(project).map_err(error_at(project, ""))?;
         let (_, mut tags) = crate::drive_tags::of_project(&inner.state(), project);
         let entries = listed
             .into_iter()
@@ -601,7 +611,7 @@ pub fn drive_handlers(router: &mut Router) {
             let project = project.to_owned();
             return read_page(inner, &project, input);
         }
-        let doc = root(inner).read(project, &input.path).map_err(error)?;
+        let doc = root(inner).read(project, &input.path).map_err(error_at(project, &input.path))?;
         let terms = match input.terms && doc.kind == ktrlr_drive::EntryKind::Markdown {
             true => Some(crate::drive_glossary::document_terms(inner, project, &input.path, &doc.body)?),
             false => None,
@@ -640,7 +650,8 @@ pub fn drive_handlers(router: &mut Router) {
     });
 
     router.bind_free::<DriveFile>(|inner, _, input| {
-        let file = root(inner).file(local_project(&input.project)?, &input.path).map_err(error)?;
+        let project = local_project(&input.project)?;
+        let file = root(inner).file(project, &input.path).map_err(error_at(project, &input.path))?;
         Ok(DriveFileOut { project: input.project, path: input.path, mime: file.mime.to_owned(), size: file.bytes.len() as u64, modified: file.modified, data: BASE64.encode(&file.bytes) })
     });
 
@@ -648,21 +659,21 @@ pub fn drive_handlers(router: &mut Router) {
         let project = local_project(&input.project)?;
         let bytes = BASE64.decode(input.data.trim()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("data is not base64: {e}")))?;
         let path = input.path.trim().trim_matches('/').to_owned();
-        let kind = root(inner).put(project, &path, &bytes).map_err(error)?;
+        let kind = root(inner).put(project, &path, &bytes).map_err(error_at(project, &path))?;
         publish_with(inner, Some(project_id(project)), vec![path.clone()], &[]);
         Ok(DriveUploadOut { project: input.project, path, kind: entry_kind(kind), size: bytes.len() as u64 })
     });
 
     router.bind_free::<DriveMkdir>(|inner, _, input| {
         let project = local_project(&input.project)?;
-        let created = root(inner).mkdir(project, &input.path).map_err(error)?;
+        let created = root(inner).mkdir(project, &input.path).map_err(error_at(project, &input.path))?;
         publish_with(inner, Some(project_id(project)), created.clone(), &[]);
         Ok(DriveMkdirOut { project: input.project, path: input.path, created })
     });
 
     router.bind_free::<DriveMove>(|inner, _, input| {
         let project = local_project(&input.project)?;
-        let moved = root(inner).move_to(project, &input.path, &input.to, input.rename).map_err(error)?;
+        let moved = root(inner).move_to(project, &input.path, &input.to, input.rename).map_err(error_at(project, &input.path))?;
         if moved.moved {
             crate::drive_comments::follow_move(inner, project, &moved.from, &moved.to);
             publish_with(inner, Some(project_id(project)), vec![moved.from.clone(), moved.to.clone()], &[(moved.from.clone(), moved.to.clone())]);
@@ -672,7 +683,7 @@ pub fn drive_handlers(router: &mut Router) {
 
     router.bind_free::<DriveDelete>(|inner, _, input| {
         let project = local_project(&input.project)?;
-        let deleted = root(inner).delete(project, &input.path).map_err(error)?;
+        let deleted = root(inner).delete(project, &input.path).map_err(error_at(project, &input.path))?;
         if matches!(deleted.kind, ktrlr_drive::EntryKind::Markdown | ktrlr_drive::EntryKind::Image) {
             crate::drive_comments::follow_delete(inner, project, &deleted.path);
         }
@@ -712,7 +723,7 @@ pub fn drive_handlers(router: &mut Router) {
 
     router.bind_free::<DriveResolve>(|inner, _, input| {
         let project = local_project(&input.project)?;
-        let resolved = root(inner).resolve_links(project, input.from.as_deref(), &input.names, &input.paths).map_err(error)?;
+        let resolved = root(inner).resolve_links(project, input.from.as_deref(), &input.names, &input.paths).map_err(error_at(project, input.from.as_deref().unwrap_or_default()))?;
         let targets = |links: Vec<String>, found: Vec<Option<ktrlr_drive::Found>>| -> Vec<DriveTarget> {
             links.into_iter().zip(found).map(|(link, found)| DriveTarget { link, project: found.as_ref().map(|f| project_id(&f.project)), path: found.map(|f| f.path) }).collect()
         };
@@ -749,7 +760,7 @@ pub fn drive_handlers(router: &mut Router) {
             None => default_project(&session)?,
         };
         let folder = show_project(&project)?;
-        let doc = root(inner).read(folder, &input.path).map_err(error)?;
+        let doc = root(inner).read(folder, &input.path).map_err(error_at(folder, &input.path))?;
         let shown = DriveShowOut { session: session.id, project, path: input.path, title: doc.title };
         inner.state().hub.publish(Topic::Drive, "drive.show", json!({ "machine": LOCAL, "session": shown.session, "project": shown.project, "path": shown.path, "title": shown.title }));
         Ok(shown)
