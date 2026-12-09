@@ -381,6 +381,13 @@ fn rgba(value: &str) -> Option<(u32, f32)> {
 /// well needs the longer step for the same contrast, and on a dark one the longer step would dim the letter.
 const GROUP_TILE_STEP: (f32, f32) = (0.18, 0.28);
 
+/// Body text in a rendered document (`prose`): how far from `surface` toward `foreground`, so
+/// bold in full `foreground` reads apart from it (t-qf1g2929, option B4). Hayden was unsure a
+/// darker body reads well: tune it here. 1.0 makes the body `foreground` again, and with it bold
+/// stands apart by weight alone (option B1, the fallback). `muted`, which he found too dim for a
+/// body (t-vf5y9tm0), is 0.6.
+pub const PROSE_INK: f32 = 0.86;
+
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     [16, 8, 0].iter().fold(0, |acc, s| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
@@ -511,6 +518,7 @@ fn add_component_tokens(t: &mut Theme) {
         ("comment_mark_active", "info", 0.55),
         ("guide", "dim", 0.5),
         ("inline_code", "foreground", 0.12),
+        ("prose", "foreground", PROSE_INK),
         ("pane_focus", "accent", 0.55),
         ("chart_grid", "dim", 0.22),
         ("chart_crosshair", "dim", 0.7),

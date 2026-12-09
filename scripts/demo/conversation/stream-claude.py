@@ -19,6 +19,9 @@ A message that contains "plan" gets a turn that first writes a todo list (a Todo
 one subagent (a Task call), each with its result, then answers. The conversation rail's Plan and
 Subagents sections draw from them.
 
+A message that contains "summary" gets only a Markdown answer with nested headings, bold, inline
+code and a link.
+
 A message that contains "long" gets a turn whose Bash output and new file run to hundreds of lines,
 so the cards show their clipped previews and their capped scroll boxes.
 
@@ -107,6 +110,15 @@ Draft the notes for the next release from the commits since the last tag.
 3. Write one plain sentence per change, for people who use the app.
 
 Leave out chores and merge commits."""
+# Headings h2 to h4 with bold, inline code and a link: the reply the Markdown screenshots show.
+SUMMARY = (
+    "## Summary\n\nI fixed the rename race. A rename that meets a delete now **keeps the file under its new name** "
+    "instead of losing it.\n\n### What changed\n\n- **`store.rs`:** `apply` checks for a pending rename before a delete.\n"
+    "- **Inbox:** a kept file raises one item, linked to [the doc](https://example.com/sync).\n\n#### Tests\n\n"
+    "**3 new tests** cover rename then delete, delete then rename, and two renames. All pass.\n\n#### Not done\n\n"
+    "Offline edits still take the **later clock**. That needs the conflict-copy change from the proposal."
+).split(" ")
+
 NOTES = "Here are the notes for **v0.4.0**:\n\n### Fixes\n\n- Logins answer `429` after five failed attempts in a minute.".split(" ")
 
 
@@ -249,6 +261,8 @@ def main():
                 content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
             if content.lstrip().startswith("/release-notes"):
                 answer_with(session_id, NOTES)
+            elif "summary" in content.lower():
+                answer_with(session_id, SUMMARY)
             elif "skill" in content.lower():
                 skill_turn(session_id)
             elif "long" in content.lower():

@@ -6,15 +6,21 @@
 //!
 //! Prose is in the UI font, Inter by default, as in Hive. GPUI has no letter spacing, so Hive's
 //! tracking is not here.
+//!
+//! Bold and headings follow t-qf1g2929 (`.hive/design-docs/2026-12-09-markdown-emphasis-headings.html`,
+//! options B4 and H1): the body sits a step under `foreground` (`prose`, `settings::PROSE_INK`)
+//! so bold in full `foreground` stands apart by ink as well as weight, and the heading sizes step
+//! wider, with h4 and below stepping back in ink instead of size.
 
 use crate::ui::tokens;
-use gpui::{FontWeight, Pixels, Rems, StyleRefinement, Styled as _, px, relative, rems, transparent_black};
+use gpui::{FontWeight, HighlightStyle, Pixels, Rems, StyleRefinement, Styled as _, px, relative, rems, transparent_black};
 use gpui_base::TextViewStyle;
 
 use crate::settings::{Reader, color as c, z};
 
-/// Heading sizes, h1 to h6, relative to the body text.
-pub const HEADING_SCALE: [f32; 6] = [1.407, 1.222, 1.111, 1.037, 1.037, 1.037];
+/// Heading sizes, h1 to h6, relative to the body text. h5 and h6 sit under the body: their ink
+/// (`dim`) and weight set them apart, not their size.
+pub const HEADING_SCALE: [f32; 6] = [1.6, 1.3, 1.12, 1.0, 0.93, 0.93];
 /// Line height of a heading, as a multiple of its size.
 pub const HEADING_LINE_HEIGHT: f32 = 1.3;
 /// Code (fenced and inline) relative to the body text.
@@ -27,6 +33,28 @@ pub fn heading_size(level: u8, body: f32) -> Pixels {
     z(body * HEADING_SCALE[usize::from(level.clamp(1, 6)) - 1])
 }
 
+/// Inter's static faces: h1 Bold, h2 to h4 SemiBold, h5 and h6 Medium.
+pub fn heading_weight(level: u8) -> FontWeight {
+    match level {
+        ..=1 => FontWeight::BOLD,
+        2..=4 => FontWeight::SEMIBOLD,
+        _ => FontWeight::MEDIUM,
+    }
+}
+
+/// h1 to h3 in `foreground`; h4 steps back to `muted` and h5, h6 to `dim`, so the deep levels
+/// stop competing with h3.
+pub fn heading_ink(level: u8) -> &'static str {
+    match level {
+        ..=3 => "foreground",
+        4 => "muted",
+        _ => "dim",
+    }
+}
+
+/// The space between h1's text and the rule under it, relative to h1's size.
+const H1_RULE_GAP: f32 = 0.3;
+
 /// The space under a paragraph, a list or a code block: `drive.reader.paragraph_spacing` of the
 /// body text. In rems, as the text view takes it: the window's rem is the UI font at the current
 /// zoom, not the reader's body, and zoom is in both, so it cancels.
@@ -37,17 +65,23 @@ pub fn paragraph_gap(reader: &Reader) -> Rems {
 /// The reader's text style for `reader`'s settings, built on the app's text view style (`base`,
 /// themed in `mods::apply_theme`) so links, selection and code colors stay shared.
 ///
-/// Body text and headings are `foreground`, quotes and list markers `dim`. Hive's `muted` body ink
-/// read too dim to Hayden (t-vf5y9tm0), so headings stand apart by size and weight, not ink. Inline
-/// code is a chip with its own tint and ink (`inline_code`, `inline_code_foreground`), so a code
-/// word stands out of the prose.
+/// Body text is `prose`, a step under `foreground`; bold is SemiBold in `foreground`. Quotes and
+/// list markers are `dim`. Headings follow `heading_size`, `heading_weight` and `heading_ink`, and
+/// h1 has a `border` rule under it. Inline code is a chip with its own tint and ink
+/// (`inline_code`, `inline_code_foreground`), so a code word stands out of the prose.
 pub fn style(base: TextViewStyle, reader: &Reader) -> TextViewStyle {
     let body = reader.text_size;
-    let heading_ink = c("foreground");
-    base.with_foreground(c("foreground"))
+    let border = c("border");
+    base.with_foreground(c("prose"))
         .with_muted_foreground(c("dim"))
         .with_paragraph_gap(paragraph_gap(reader))
-        .with_heading(move |level| StyleRefinement::default().text_size(heading_size(level, body)).line_height(relative(HEADING_LINE_HEIGHT)).font_weight(FontWeight::SEMIBOLD).text_color(heading_ink))
+        .with_strong(HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), color: Some(c("foreground")), ..HighlightStyle::default() })
+        .with_heading(move |level| {
+            let size = heading_size(level, body);
+            let style = StyleRefinement::default().text_size(size).line_height(relative(HEADING_LINE_HEIGHT)).font_weight(heading_weight(level)).text_color(c(heading_ink(level)));
+            // The rule sits under the text, and the heading's usual gap below moves under the rule.
+            if level <= 1 { style.pb(size * H1_RULE_GAP).border_b_1().border_color(border).mb(size * 0.35) } else { style }
+        })
         .with_code_block(
             StyleRefinement::default()
                 .text_color(c("code_foreground"))
@@ -77,11 +111,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn headings_step_down_from_h1_and_never_drop_below_the_body() {
+    fn headings_step_down_from_h1_and_the_deep_levels_step_back_by_ink() {
         let sizes: Vec<f32> = (1..=6).map(|level| f32::from(heading_size(level, 14.0))).collect();
         assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]), "{sizes:?}");
-        assert!(sizes.iter().all(|&size| size >= f32::from(z(14.0))), "{sizes:?}");
-        assert!(sizes[0] < f32::from(z(14.0 * 1.5)), "h1 stays close to the body, as in Hive: {sizes:?}");
+        assert!(sizes[..4].iter().all(|&size| size >= f32::from(z(14.0))), "h1 to h4 are never smaller than the body: {sizes:?}");
+        assert!(sizes[0] / sizes[1] > 1.2 && sizes[1] / sizes[2] > 1.15, "h1, h2 and h3 read as three levels: {sizes:?}");
+        assert_eq!(heading_weight(1), FontWeight::BOLD);
+        assert_eq!(heading_weight(5), FontWeight::MEDIUM);
+        assert_eq!([3, 4, 5].map(heading_ink), ["foreground", "muted", "dim"]);
+    }
+
+    #[test]
+    fn bold_is_semibold_in_full_ink_over_a_body_a_step_under_it() {
+        let style = style(TextViewStyle::default(), &Reader::default());
+        assert_eq!(style.foreground(), c("prose"));
+        assert_eq!(style.strong().font_weight, Some(FontWeight::SEMIBOLD));
+        assert_eq!(style.strong().color, Some(c("foreground")));
+        assert!(style.heading(1).border_widths.bottom.is_some(), "a rule under h1");
+        assert!(style.heading(2).border_widths.bottom.is_none());
     }
 
     #[test]

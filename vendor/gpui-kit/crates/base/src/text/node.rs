@@ -3127,7 +3127,8 @@ fn mark_text_color(highlight: Hsla, background: Hsla) -> Hsla {
 fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
-        highlight.font_weight = Some(FontWeight::BOLD);
+        // HERDR: B42 the caller's strong style, bold by default.
+        highlight = highlight.highlight(node_cx.style.strong());
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -5621,6 +5622,34 @@ mod tests {
             // Text that is not marked keeps the inherited color.
             let style = mark_highlight(&TextMark::default().bold(), &node_cx, cx).style;
             assert_eq!(style.color, None);
+        });
+    }
+
+    /// HERDR: B42
+    #[test]
+    fn strong_text_takes_the_callers_strong_style_and_bold_by_default() {
+        use gpui::{Empty, TestApp};
+        let mut app = TestApp::new();
+        let mut window = app.open_window(|_, _| Empty);
+        window.update(|_, _, cx| {
+            cx.set_global(crate::Theme::default());
+            let style = mark_highlight(&TextMark::default().bold(), &NodeContext::default(), cx).style;
+            assert_eq!(style.font_weight, Some(FontWeight::BOLD));
+
+            let ink: Hsla = gpui::rgb(0xe6e7ea).into();
+            let node_cx = NodeContext {
+                style: Arc::new(TextViewStyle::default().with_strong(HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    color: Some(ink),
+                    ..Default::default()
+                })),
+                ..NodeContext::default()
+            };
+            let style = mark_highlight(&TextMark::default().bold(), &node_cx, cx).style;
+            assert_eq!(style.font_weight, Some(FontWeight::SEMIBOLD));
+            assert_eq!(style.color, Some(ink));
+            let style = mark_highlight(&TextMark::default(), &node_cx, cx).style;
+            assert_eq!(style.color, None, "plain text keeps the body ink");
         });
     }
 

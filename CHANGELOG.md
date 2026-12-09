@@ -16,6 +16,10 @@
 
 ### Drive
 
+#### Improvements
+
+- Bold and headings stand out in Drive documents and chat replies. Bold text is in full-strength ink over body text that is one small step softer, so a bold phrase no longer blends into its paragraph. Headings step down in size more clearly, h1 has a rule under it, and h4 and below are quieter in colour, so nested sections no longer run together.
+
 #### Fixes
 
 - The page bar's sidebar button (and Hide sidebar in its right-click menu) now always folds the sidebar its icon shows. With a Drive pane focused on the Code page, it folded Drive's file tree and left the page sidebar open. Cmd+B and View > Toggle Sidebar still act on the focused pane's own sidebar first. `layout.toggle|show|hide` take `page: true` to skip that step.

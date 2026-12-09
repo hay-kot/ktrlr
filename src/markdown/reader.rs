@@ -181,7 +181,7 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
                     .debug_selector(|| "drive-doc-title".into())
                     .pt(z(8.0))
                     .text_size(h1)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(super::typography::heading_weight(1))
                     .line_height(relative(super::typography::HEADING_LINE_HEIGHT))
                     .text_color(c("foreground"))
                     .child(title),

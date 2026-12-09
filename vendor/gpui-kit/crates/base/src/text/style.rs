@@ -25,6 +25,9 @@ pub struct TextViewStyle {
     table_head: StyleRefinement,
     table_cell: StyleRefinement,
     inline_code: HighlightStyle,
+    /// HERDR: B42 how `**strong**` text draws: bold weight by default, and a
+    /// caller may set its weight and color.
+    strong: HighlightStyle,
     /// Explicit inline code refinements, applied after theme and surface colors.
     inline_code_style: StyleRefinement,
     /// Explicit list marker refinements, applied after theme and surface colors.
@@ -57,6 +60,7 @@ impl PartialEq for TextViewStyle {
             && self.table_head == other.table_head
             && self.table_cell == other.table_cell
             && self.inline_code == other.inline_code
+            && self.strong == other.strong
             && self.inline_code_style == other.inline_code_style
             && self.list_style == other.list_style
             && self.blockquote_style == other.blockquote_style
@@ -102,6 +106,10 @@ impl TextViewStyle {
             table_cell: StyleRefinement::default(),
             inline_code: HighlightStyle {
                 background_color: Some(colors.accent),
+                ..Default::default()
+            },
+            strong: HighlightStyle {
+                font_weight: Some(gpui::FontWeight::BOLD),
                 ..Default::default()
             },
             inline_code_style: StyleRefinement::default(),
@@ -184,6 +192,13 @@ impl TextViewStyle {
     /// which keeps [`TextViewStyle::default`] usable without a theme.
     pub fn with_inline_code(mut self, style: HighlightStyle) -> Self {
         self.inline_code = style;
+        self
+    }
+
+    /// HERDR: B42 sets how `**strong**` text draws, replacing the default bold
+    /// weight. Links and inline code inside it keep their own color.
+    pub fn with_strong(mut self, style: HighlightStyle) -> Self {
+        self.strong = style;
         self
     }
 
@@ -346,6 +361,11 @@ impl TextViewStyle {
     }
 
     /// Explicit inline code typography and box refinements.
+    /// HERDR: B42 how `**strong**` text draws.
+    pub fn strong(&self) -> HighlightStyle {
+        self.strong
+    }
+
     pub fn inline_code_style(&self) -> &StyleRefinement {
         &self.inline_code_style
     }
