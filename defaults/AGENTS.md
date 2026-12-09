@@ -3509,9 +3509,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the Drive project. It backs up the databases first and answers the backup
   folder. It refuses while the workflow has live sessions, or while the workspace
   has chats that could be resumed (the error names them), and refuses external
-  workspaces. The root is `agent_workspaces` in
-  `daemon.json` (see below). Every machine's daemon reads its own root and ships
-  one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
+  workspaces. Every machine's daemon reads the workspaces of its own plugins
+  and ships one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
 - Plugins bundle workspaces, workflows, mods, layouts, skills and commands,
   and turn on per machine (`ktrl plugin ...`), including the built-in `ktrlr`
   plugin with the Ktrlr workspace: see Plugins below.
