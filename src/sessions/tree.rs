@@ -162,8 +162,6 @@ pub struct Row {
     pub scheduled: bool,
     /// A session's creation, in Unix seconds, for its age badge (`age_days`).
     pub created_at: Option<i64>,
-    /// A session's git phrase ("uncommitted", "3 to push"), drawn in its trailing slot.
-    pub git_mark: Option<String>,
 }
 
 impl NavItem for Row {
@@ -214,7 +212,6 @@ fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> R
         missing: false,
         scheduled: false,
         created_at: None,
-        git_mark: None,
     }
 }
 
@@ -240,7 +237,6 @@ fn missing_row(pin: &PinEntry) -> Row {
         missing: true,
         scheduled: false,
         created_at: None,
-        git_mark: None,
     }
 }
 
@@ -376,7 +372,6 @@ fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], op
         missing: false,
         scheduled: false,
         created_at: None,
-        git_mark: None,
         depth,
         id,
     }
@@ -556,7 +551,6 @@ impl TreeState {
                 missing: false,
                 scheduled: false,
                 created_at: None,
-                git_mark: None,
                 depth: 0,
                 id,
             });
@@ -602,7 +596,6 @@ impl TreeState {
                     missing: false,
                     scheduled: false,
                     created_at: None,
-                    git_mark: None,
                     depth,
                     id,
                 });
@@ -636,7 +629,6 @@ impl TreeState {
                     missing: false,
                     scheduled: false,
                     created_at: None,
-                    git_mark: None,
                     depth,
                     id,
                 });
@@ -671,7 +663,6 @@ impl TreeState {
             missing: false,
             scheduled: s.scheduled,
             created_at: (!s.chat).then_some(s.created_at).flatten(),
-            git_mark: s.git_mark.clone(),
             depth,
             id,
         });

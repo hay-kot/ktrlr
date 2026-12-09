@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Sidebar session rows no longer show a git state mark; the sidebar stays clean, and git state lives in the branch selector and the status bar.
+
 ### Tasks
 
 #### Features
