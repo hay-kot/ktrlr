@@ -980,6 +980,14 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_fence_gallery_renders_with_no_error(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::markdown::mermaid::testing::install(cx, |_| crate::markdown::mermaid::testing::tiny()));
+        let cx = open(crate::markdown::fences::tests::GALLERY, Density::Full, cx);
+        assert!(cx.debug_bounds("fence-invalid").is_none(), "every example in docs/fences-demo.md renders");
+        assert!(cx.debug_bounds("chart-card").is_some() && cx.debug_bounds("chart-stat-0").is_some());
+    }
+
+    #[gpui::test]
     fn a_bad_body_shows_its_error_above_the_source_and_no_chart(cx: &mut TestAppContext) {
         let cx = open("```ktrlr-chart\ntitle: Rate\nstart: 0\nstep: 0\nseries:\n  - name: a\n    values: [1]\n```\n", Density::Full, cx);
         assert!(cx.debug_bounds("fence-invalid").is_some());

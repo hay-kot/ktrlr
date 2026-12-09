@@ -35,6 +35,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Each fence's name to write in a new document. `of` also takes the older `hive-` names.
+    pub const NAMES: [(&str, Kind); 6] =
+        [("ktrlr-tree", Kind::Tree), ("ktrlr-calls", Kind::Calls), ("ktrlr-forge", Kind::Forge), ("ktrlr-chart", Kind::Chart), ("mermaid", Kind::Mermaid), ("glossary", Kind::Glossary)];
+
     pub fn of(lang: &str) -> Option<Kind> {
         match lang {
             "ktrlr-tree" | "hive-tree" => Some(Kind::Tree),
@@ -219,24 +223,32 @@ pub struct MermaidFence {
 
 /// The document's top-level Mermaid fences in order: what the reader draws as cards, found
 /// without a Markdown parse so the Drive view can ask for their diagrams as the document loads.
-/// A fence is top-level when it opens in column 1, outside any other fence, as in the block parser.
 pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
+    top_level_fences(markdown).into_iter().filter(|f| f.lang == "mermaid").enumerate().map(|(index, f)| MermaidFence { index, line: f.line, source: mermaid_source(&f.body) }).collect()
+}
+
+/// One top-level fenced code block: its language word, the 1-based line it opens on, and its body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopFence {
+    pub lang: String,
+    pub line: usize,
+    pub body: String,
+}
+
+/// The document's top-level fences in order. A fence is top-level when it opens in column 1, outside
+/// any other fence, as in the block parser: the ones the reader may draw as components.
+pub fn top_level_fences(markdown: &str) -> Vec<TopFence> {
     struct Open {
         mark: char,
         length: usize,
         line: usize,
-        mermaid: bool,
+        lang: String,
         body: Vec<String>,
     }
     let mut fences = Vec::new();
     let mut open: Option<Open> = None;
-    let finish = |open: Open, fences: &mut Vec<MermaidFence>| {
-        if open.mermaid {
-            fences.push(MermaidFence { index: fences.len(), line: open.line, source: mermaid_source(&open.body.join("\n")) });
-        }
-    };
+    let finish = |open: Open| TopFence { lang: open.lang, line: open.line, body: open.body.join("\n") };
     for (n, line) in markdown.lines().enumerate() {
-        let line_number = n + 1;
         let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
             if let Some(open) = &mut open {
                 open.body.push(line.to_owned());
@@ -247,20 +259,17 @@ pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
         let rest = &line[length..];
         match &mut open {
             Some(current) if mark == current.mark && length >= current.length && rest.trim().is_empty() => {
-                let closed = open.take().expect("matched Some");
-                finish(closed, &mut fences);
+                fences.push(finish(open.take().expect("matched Some")));
             }
             Some(current) => current.body.push(line.to_owned()),
             None if length >= 3 && !(mark == '`' && rest.contains('`')) => {
-                let language = rest.split_whitespace().next().unwrap_or("");
-                open = Some(Open { mark, length, line: line_number, mermaid: language == "mermaid", body: Vec::new() });
+                let lang = rest.split_whitespace().next().unwrap_or("").to_owned();
+                open = Some(Open { mark, length, line: n + 1, lang, body: Vec::new() });
             }
             None => {}
         }
     }
-    if let Some(unclosed) = open {
-        finish(unclosed, &mut fences);
-    }
+    fences.extend(open.map(finish));
     fences
 }
 
@@ -741,10 +750,10 @@ fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashSet;
 
-    use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, tree_rows};
+    use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, top_level_fences, tree_rows};
 
     #[test]
     fn a_compact_tree_folds_its_folders_only_when_it_runs_long() {
@@ -763,6 +772,39 @@ mod tests {
     const CALLS: &str = "name: Handler.Login\nat: internal/http/auth.go:41\nkind: method\ncalls:\n  - name: Service.Login\n    at: internal/auth/service.go:88\n    kind: method\n    calls:\n      - name: Store.Get\n        at: internal/auth/store/sql.go:23\n      - name: issueToken\n        at: internal/auth/tokens.go:15\n        focus: true\n        explain: \"The expiry uses time.Now directly.\"\n    more: 2\n  - name: bcrypt.CompareHashAndPassword\n    at: golang.org/x/crypto/bcrypt\n    kind: external\n";
 
     const FORGE: &str = "snapshot: 2026-11-23T14:05\nitems:\n  - kind: issue\n    ref: acme/api#412\n    title: \"Login: tokens never expire in tests\"\n    state: open\n    labels: [bug, auth]\n  - kind: pr\n    ref: infra/deploy#212\n    url: https://gitea.example.com/infra/deploy/pulls/212\n    title: Pin the runner image\n    state: merged\n    checks: 6/6\n";
+
+    /// The gallery of every fence (`docs/fences-demo.md`), which ships with the repo and reads in Drive and Cloud.
+    pub(crate) const GALLERY: &str = include_str!("../../docs/fences-demo.md");
+
+    #[test]
+    fn the_fence_gallery_shows_every_fence_and_chart_kind() {
+        let fences = top_level_fences(GALLERY);
+        let reference = include_str!("../../defaults/AGENTS.md");
+        let named = reference.split('`').filter(|word| Kind::of(word).is_some() && !word.starts_with("hive-"));
+        for name in Kind::NAMES.iter().map(|(name, _)| *name).chain(named) {
+            assert!(fences.iter().any(|f| Kind::of(&f.lang) == Kind::of(name)), "docs/fences-demo.md has no `{name}` fence: add a section for it");
+        }
+        let charts: Vec<_> = fences.iter().filter(|f| f.lang == "ktrlr-chart").filter_map(|f| crate::markdown::chart::parse(&f.body).ok()).collect();
+        for kind in crate::markdown::chart::KINDS {
+            assert!(charts.iter().any(|c| format!("{:?}", c.kind).to_lowercase().starts_with(kind)), "docs/fences-demo.md has no `kind: {kind}` chart");
+        }
+        for alert in super::super::alerts::Alert::ALL {
+            let marker = format!("> [!{}]", alert.marker().to_uppercase());
+            assert!(GALLERY.contains(&marker), "docs/fences-demo.md has no {marker} alert");
+        }
+        for fence in &fences {
+            if let Some(Fence::Invalid { error, .. }) = parse(&fence.lang, &fence.body) {
+                panic!("the `{}` fence on line {} of docs/fences-demo.md does not parse: {error}", fence.lang, fence.line);
+            }
+        }
+    }
+
+    #[test]
+    fn top_level_fences_skip_nested_and_indented_ones() {
+        let doc = "```ktrlr-tree\nfiles: []\n```\n\n````markdown\n```ktrlr-chart\ntitle: T\n```\n````\n\n- item\n\n  ```mermaid\n  graph TD\n  ```\n";
+        let found: Vec<(String, usize)> = top_level_fences(doc).into_iter().map(|f| (f.lang, f.line)).collect();
+        assert_eq!(found, [("ktrlr-tree".to_owned(), 1), ("markdown".to_owned(), 5)]);
+    }
 
     #[test]
     fn both_names_of_each_fence_parse_and_others_do_not() {

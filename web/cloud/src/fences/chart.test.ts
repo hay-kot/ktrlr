@@ -432,3 +432,15 @@ describe("chart kinds", () => {
     ]);
   });
 });
+
+describe("the fence gallery", () => {
+  test("every chart in docs/fences-demo.md parses in Cloud as in the app", async () => {
+    const gallery = await Bun.file(
+      new URL("../../../../docs/fences-demo.md", import.meta.url),
+    ).text();
+    const bodies = [...gallery.matchAll(/^```ktrlr-chart\n([\s\S]*?)^```$/gm)].map((m) => m[1]!);
+    expect(bodies.length).toBeGreaterThan(10);
+    const kinds = new Set(bodies.map((body) => parseChart(body).kind));
+    expect([...kinds].toSorted()).toEqual(["bar", "histogram", "line", "stat", "timeseries"]);
+  });
+});

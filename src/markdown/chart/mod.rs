@@ -28,7 +28,7 @@ pub const MAX_THRESHOLDS: usize = 4;
 pub const MAX_BODY: usize = 256 * 1024;
 
 /// The chart kinds this version draws, in the order an error lists them.
-const KINDS: &[&str] = &["timeseries", "bar", "line", "histogram", "stat"];
+pub const KINDS: &[&str] = &["timeseries", "bar", "line", "histogram", "stat"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

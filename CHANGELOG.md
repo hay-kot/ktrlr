@@ -53,6 +53,10 @@
 
 ### Docs
 
+#### Features
+
+- `docs/fences-demo.md` shows every fence the Drive reader draws, every chart kind and the alerts, tables, code, images and wikilinks, each with its source to copy. A test fails when a fence or a chart kind has no example there.
+
 #### Improvements
 
 - The guide, the command descriptions and the mod schema now call the + after the page tabs the page menu and the + in a session's tab bar the new-tab menu, instead of "the + menu" for both.
