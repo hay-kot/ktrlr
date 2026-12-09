@@ -1929,7 +1929,7 @@ fn exec_future(command: String, args: Vec<String>, on: Option<String>, opts: Exe
     }
 }
 
-/// One daemon op for a mod: `{ ok: true, result }`, or `{ ok: false, error: { kind, message, hint, reason } }`. It never rejects, so a mod reads the daemon's own error kinds. `reason` is core's own word for a machine failure (`host_key`, `login_needed`, ...) when the daemon names one.
+/// One daemon op for a mod: `{ ok: true, result }`, or `{ ok: false, error: { kind, message, hint, reason, detail } }`. It never rejects, so a mod reads the daemon's own error kinds. `reason` is core's own word for a machine failure (`host_key`, `login_needed`, ...) when the daemon names one. `detail` is the error's structured facts as the daemon sent them, such as the `conflicts` of a refused `branch.sync`.
 fn daemon_call_future(method: String, input: Value) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
@@ -1946,6 +1946,7 @@ fn daemon_call_future(method: String, input: Value) -> impl std::future::Future<
             Err(e) => json!({ "ok": false, "error": {
                 "kind": e.kind().as_str(), "message": e.message, "hint": e.data.hint,
                 "reason": e.data.detail.as_ref().and_then(|d| d["reason"].as_str()),
+                "detail": e.data.detail,
             } }),
         }))
     }

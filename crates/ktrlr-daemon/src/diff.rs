@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use gitdiff::{GitError, Repo};
 use ktrlr_ops::agent::diff::{
-    BranchList, BranchListOut, BranchPush, BranchPushOut, BranchSwitch, BranchSwitchOut, DiffBranches, DiffBranchesOut, DiffChanges, DiffChangesOut, DiffContext, DiffContextOut, DiffFiles,
-    DiffFilesOut, DiffLocate, DiffLocateOut, MAX_BRANCHES,
+    BranchList, BranchListOut, BranchPush, BranchPushOut, BranchSwitch, BranchSwitchOut, BranchSync, BranchSyncOut, DiffBranches, DiffBranchesOut, DiffChanges, DiffChangesOut, DiffContext,
+    DiffContextOut, DiffFiles, DiffFilesOut, DiffLocate, DiffLocateOut, MAX_BRANCHES,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -57,6 +57,7 @@ pub fn diff_handlers(router: &mut Router) {
     });
     router.bind_free::<BranchSwitch>(|inner, _, input| switch_branch(inner, &input.session, input.branch.trim(), input.create));
     router.bind_free::<BranchPush>(|inner, _, input| push_branch(inner, &input.session));
+    router.bind_free::<BranchSync>(|inner, _, input| sync_branch(inner, &input.session));
     router.bind_free::<DiffLocate>(|inner, _, input| {
         let (session, dir) = readable(inner, &input.session)?;
         let file = locate(&dir, &input.path)?;
@@ -135,6 +136,35 @@ fn push_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchPushOut, Rpc
     refresh_git_status(inner);
     let pushed = pushed?;
     Ok(BranchPushOut { machine: LOCAL.to_owned(), session: id, branch: pushed.branch, upstream: pushed.upstream, pushed: pushed.commits })
+}
+
+/// Catches the branch up with origin's default branch. A chat, a missing checkout and a checkout without origin are refused
+/// before git runs. Conflicting files go in the error's detail as `{"conflicts": [...]}`, the remote machine's paths.
+fn sync_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchSyncOut, RpcError> {
+    use sessions::git::SyncError;
+    let (id, folder) = checkout(inner, reference)?;
+    let dir = folder.map_err(|why| RpcError::new(ErrorKind::Invalid, why))?;
+    if sessions::git::origin(&sessions::git::SYSTEM, &dir).is_none() {
+        return Err(RpcError::new(ErrorKind::Invalid, "the checkout has no origin remote to catch up with"));
+    }
+    let clone_lock = {
+        let state = inner.state();
+        state.sessions.get(&id).ok().and_then(|session| added_worktree(inner, &session)).map(|(base, _)| sessions::worktree::lock(&base))
+    };
+    let held = clone_lock.as_deref();
+    let synced = sessions::git::sync(&dir, held).map_err(|e| match e {
+        SyncError::Detached | SyncError::NoRemote => RpcError::new(ErrorKind::Invalid, e.to_string()),
+        SyncError::Dirty => RpcError::new(ErrorKind::Conflict, e.to_string()).hint("commit or stash them, then catch up"),
+        SyncError::Conflicts { ref paths, .. } => {
+            let detail = serde_json::json!({ "conflicts": paths });
+            RpcError::new(ErrorKind::Conflict, e.to_string()).hint("the checkout is as it was: resolve these files with the agent").detail(detail)
+        }
+        SyncError::TimedOut => RpcError::new(ErrorKind::Unavailable, e.to_string()).hint("the checkout is as it was, or the session's git status shows where it stands"),
+        SyncError::Failed(why) => RpcError::new(ErrorKind::Conflict, format!("git failed: {why}")),
+    });
+    refresh_git_status(inner);
+    let synced = synced?;
+    Ok(BranchSyncOut { machine: LOCAL.to_owned(), session: id, how: synced.how.as_str().to_owned(), onto: synced.onto, took: synced.took })
 }
 
 /// Saves the branch a daemon-made worktree was made on before its first switch, so a later delete removes that branch and

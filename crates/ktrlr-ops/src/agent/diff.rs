@@ -422,6 +422,51 @@ impl Op for BranchPush {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct BranchSyncIn {
+    /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for BranchSyncIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BranchSyncOut {
+    pub machine: String,
+    pub session: String,
+    /// `rebase` for a branch with no upstream, `merge` for one with an upstream.
+    pub how: String,
+    /// The ref the branch caught up with (`origin/main`).
+    pub onto: String,
+    /// Commits of `onto` that came in: 0 when the branch was up to date.
+    pub took: u32,
+}
+
+pub struct BranchSync;
+
+impl Op for BranchSync {
+    const SPEC: Spec = Spec {
+        name: "branch.sync",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Catch a session's branch up with origin's default branch",
+        guidance: "Fetches the default branch from origin in the session's checkout, on its machine, then brings it in: a branch with an \
+                   upstream (the default branch too) gets a merge, so its next push needs no force; a branch without one is rebased. \
+                   It never forces. A checkout with uncommitted changes is a conflict, like branch.switch. A detached HEAD, a chat \
+                   or a checkout without origin is invalid. When the changes clash, the merge or rebase is aborted so the checkout \
+                   is as it was, and the error is a conflict whose detail lists `conflicts`: the files, relative to the checkout, \
+                   for the agent to resolve. The fetch and the merge or rebase each get 60 s.",
+    };
+    type In = BranchSyncIn;
+    type Out = BranchSyncOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DiffLocateIn {
     /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
     #[arg(index = 1)]

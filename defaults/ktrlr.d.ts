@@ -79,10 +79,11 @@ export function plugins(): { changed: number };
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
  *  word for a machine failure (`host_key`, `login_needed`, `auth_failed`, `hc_missing`, ...) when
- *  there is one. */
+ *  there is one. `detail` is the error's structured facts when it has any, such as the `conflicts`
+ *  (paths) of a `branch.sync` that clashed. */
 export function daemonCall(method: string, input?: object): Promise<
   | { ok: true; result: any }
-  | { ok: false; error: { kind: string; message: string; hint: string; reason: string | null } }
+  | { ok: false; error: { kind: string; message: string; hint: string; reason: string | null; detail: any } }
 >;
 
 /** The user's home directory. */

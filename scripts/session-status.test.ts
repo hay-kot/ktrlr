@@ -22,17 +22,17 @@ class Element {
 async function statusBar() {
   const ran: unknown[] = [];
   const source = await readFile(new URL("../defaults/mods/session-status/main.js", import.meta.url), "utf8");
-  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip, nextStep };";
+  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip, nextStep, conflictMessage, conflictsOf };";
   const element = (path?: string) => new Element(path);
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, h_flex: element,
     daemonCall: async () => ({ ok: false }), spaces: () => [], machines: () => [], run: (...args: unknown[]) => ran.push(args),
     theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {}, notify() {},
   };
-  const { SessionStatus, diffChip, nextStep } = new Function(...Object.keys(values), text)(...Object.values(values));
+  const { SessionStatus, diffChip, nextStep, conflictMessage, conflictsOf } = new Function(...Object.keys(values), text)(...Object.values(values));
   const button = (action: Record<string, unknown>) =>
     SessionStatus.prototype.actionButton.call({}, {}, { id: "local/s-1" }, { type: "shell", inputs: [], icon: null, statusbar_label: true, ...action }) as Element;
-  return { ran, button, diffChip, nextStep };
+  return { ran, button, diffChip, nextStep, conflictMessage, conflictsOf };
 }
 
 const glyph = (button: Element) => (button.nodes[0] as Element).calls.path[0];
@@ -70,13 +70,25 @@ test("the status bar's git group draws a zero count dim and a real count in its 
 
 test("the next-step button follows the daemon's git.next and stays in place when there is nothing to do", async () => {
   const { nextStep } = await statusBar();
-  const step = (git: Record<string, unknown> | null, pushing = false) => nextStep(git, pushing);
+  const step = (git: Record<string, unknown> | null, busy: string | null = null) => nextStep(git, busy);
   expect(step({ next: "commit", dirty: 2 })).toMatchObject({ step: "commit", label: "Commit", enabled: true });
   expect(step({ next: "push", ahead: null, ahead_base: 3 }).tip).toBe("Push 3 commits the remote does not have");
-  expect(step({ next: "push", ahead: 1 }, true)).toMatchObject({ label: "Pushing", enabled: false, busy: true });
-  expect(step({ next: "catch_up", behind: 0, behind_base: 1, base: "trunk" })).toMatchObject({ label: "Catch up", enabled: false });
+  expect(step({ next: "push", ahead: 1 }, "push")).toMatchObject({ label: "Pushing", enabled: false, busy: true });
+  expect(step({ next: "catch_up", behind: 0, behind_base: 1, base: "trunk" })).toMatchObject({ step: "catch_up", label: "Catch up", enabled: true });
+  expect(step({ next: "catch_up", behind: 0, behind_base: 2, base: "trunk" }, "catch_up")).toMatchObject({ label: "Catching up", enabled: false, busy: true });
   expect(step({ next: "catch_up", behind: 0, behind_base: 1, base: "trunk" }).tip).toContain("1 commit behind trunk");
   expect(step({ next: "up_to_date" })).toMatchObject({ label: "Up to date", enabled: false });
   expect(step({ dirty: 1 })).toBeNull();
   expect(step(null)).toBeNull();
+});
+
+test("a clashed catch-up names its files for the agent, and only a conflict that lists files opens the card", async () => {
+  const { conflictMessage, conflictsOf } = await statusBar();
+  const message = conflictMessage("main", ["src/a.rs", "b.txt"]);
+  expect(message).toContain("origin/main");
+  expect(message).toContain("src/a.rs, b.txt");
+  expect(conflictsOf({ kind: "conflict", detail: { conflicts: ["a"] } })).toEqual(["a"]);
+  expect(conflictsOf({ kind: "conflict", detail: null })).toBeNull();
+  expect(conflictsOf({ kind: "conflict", detail: { conflicts: [] } })).toBeNull();
+  expect(conflictsOf({ kind: "invalid", detail: { conflicts: ["a"] } })).toBeNull();
 });

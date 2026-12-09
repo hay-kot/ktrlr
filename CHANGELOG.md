@@ -10,6 +10,10 @@
 
 ### Sessions
 
+#### Features
+
+- A session's status bar button now catches the branch up with origin's default branch when it is behind: Catch up merges it into a branch that has an upstream and rebases a branch that has none, and never forces. When the changes clash, nothing is left half done: a card lists the files and Send to agent asks the session's agent to resolve them. `ktrl branch sync <session>` does the same from the CLI.
+
 #### Fixes
 
 - A gemini, copilot or opencode conversation now resumes: back in the terminal with the agent's own resume flag, and back in the conversation view or after a restart through the agent's replay, which replaces the earlier items instead of adding to them. A codex resume no longer leaves the earlier items beside its replay in the app.

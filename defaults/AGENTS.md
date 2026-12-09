@@ -3442,7 +3442,11 @@ unavailable (exit 5) with the reason and both paths.
   worktree has checked out. `ktrl branch push <session>` pushes the branch to
   its upstream, or to the same name on origin, which becomes its upstream,
   with that machine's git credentials. It never forces: a remote with commits
-  the branch lacks refuses it, so catch up first.
+  the branch lacks refuses it, so catch up first. `ktrl branch sync <session>`
+  catches the branch up with origin's default branch: it fetches it, merges it
+  into a branch that has an upstream (the default branch too) and rebases one
+  that has none. It never forces, and it refuses a checkout with uncommitted
+  changes.
 - A session's agent in the conversation view (experimental, claude, codex and
   pi sessions and chats; see "The conversation view"): `ktrl conversation
   switch <session> conversation|terminal [--force]` moves the agent between its
@@ -3535,6 +3539,10 @@ unavailable (exit 5) with the reason and both paths.
   takes them along. A worktree session's delete still removes only the branch it was made on.
   `ktrl branch push <session>` pushes the branch (never with force) and answers its `upstream`
   and how many commits it `pushed`; a refused push is a conflict.
+  `ktrl branch sync <session>` answers `how` (`merge` or `rebase`), `onto` (`origin/main`) and
+  how many commits it `took`. A clash aborts the merge or rebase, so the checkout is as it was,
+  and fails as a conflict whose detail `conflicts` lists the files, relative to the checkout:
+  resolve those, then sync again. A detached HEAD, a chat or a checkout without origin is invalid.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review: a later one never replaces an earlier
   one, so put the whole review once. It reviews the calling session (an agent in its own

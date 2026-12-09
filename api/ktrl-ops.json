@@ -1898,6 +1898,62 @@
     },
     {
       "effect": "write",
+      "guidance": "Fetches the default branch from origin in the session's checkout, on its machine, then brings it in: a branch with an upstream (the default branch too) gets a merge, so its next push needs no force; a branch without one is rebased. It never forces. A checkout with uncommitted changes is a conflict, like branch.switch. A detached HEAD, a chat or a checkout without origin is invalid. When the changes clash, the merge or rebase is aborted so the checkout is as it was, and the error is a conflict whose detail lists `conflicts`: the files, relative to the checkout, for the agent to resolve. The fetch and the merge or rebase each get 60 s.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "BranchSyncIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "branch.sync",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "how": {
+            "description": "`rebase` for a branch with no upstream, `merge` for one with an upstream.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "onto": {
+            "description": "The ref the branch caught up with (`origin/main`).",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "took": {
+            "description": "Commits of `onto` that came in: 0 when the branch was up to date.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "how",
+          "onto",
+          "took"
+        ],
+        "title": "BranchSyncOut",
+        "type": "object"
+      },
+      "summary": "Catch a session's branch up with origin's default branch",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Destructive on the server: the document's copy goes, with its read link, its comment threads and its search entry, and there is no undo there. The file in the Drive stays, so the next cloud.push or cloud.share uploads it again as a new document with a new link. Comment threads already copied home by cloud.pull_comments stay in drive.comments. The space counts against the account's quota no more. Fails when this hub never pushed the document to the server in cloud.url. Needs `ktrl cloud login` first.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

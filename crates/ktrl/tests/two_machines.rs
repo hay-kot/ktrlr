@@ -395,6 +395,34 @@ fn two_machines_branch_push() {
 }
 
 #[test]
+fn two_machines_branch_sync() {
+    let f = Fixture::new(State::Active, State::Active);
+    init_repository(f.folder.path());
+    let refused = f.machines.local.run(&["branch", "sync", &Fixture::qualified()]);
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("no origin"), "the remote machine's checkout has no origin yet");
+
+    let origin = tempfile::tempdir().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(f.folder.path(), &["remote", "add", "origin", &origin.path().to_string_lossy()]);
+    git(f.folder.path(), &["push", "-q", "-u", "origin", "main"]);
+    let other = tempfile::tempdir().unwrap();
+    git(other.path(), &["clone", "-q", &origin.path().to_string_lossy(), "."]);
+    git(other.path(), &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(other.path(), &["push", "-q", "origin", "main"]);
+
+    let there = f.machines.local.json(&["branch", "sync", &Fixture::qualified()]);
+    assert_eq!(
+        (there["machine"].as_str(), there["session"].as_str(), there["how"].as_str(), there["onto"].as_str(), there["took"].as_u64()),
+        (Some(REMOTE), Some("box/s-same0001"), Some("merge"), Some("origin/main"), Some(1)),
+        "{there}"
+    );
+}
+
+#[test]
 fn two_machines_diff_locate() {
     let f = Fixture::new(State::Active, State::Active);
     std::fs::write(f.folder.path().join("a.txt"), "a\n").unwrap();

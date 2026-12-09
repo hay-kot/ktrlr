@@ -629,6 +629,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "branch.list",
     "branch.switch",
     "branch.push",
+    "branch.sync",
     "diff.branches",
     "diff.changes",
     "diff.context",

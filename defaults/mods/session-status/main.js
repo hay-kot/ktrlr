@@ -81,10 +81,12 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // The button for the daemon's git.next. It keeps its place when there is nothing to do: faded, never gone.
 // Null for a daemon that sends no next: that is unknown, not up to date.
-function nextStep(git, pushing) {
+// `busy` is the step in flight for the session, or null.
+function nextStep(git, busy) {
   if (!git?.next) return null;
   const base = git.base ?? "main";
-  if (pushing) return { step: "push", label: "Pushing", icon: "icons/ui/spinner.svg", enabled: false, busy: true, tip: "Pushing this branch" };
+  if (busy === "push") return { step: "push", label: "Pushing", icon: "icons/ui/spinner.svg", enabled: false, busy: true, tip: "Pushing this branch" };
+  if (busy === "catch_up") return { step: "catch_up", label: "Catching up", icon: "icons/ui/spinner.svg", enabled: false, busy: true, tip: `Catching up with ${base}` };
   switch (git.next) {
     case "commit":
       return { step: "commit", label: "Commit", icon: icon("file-diff"), enabled: true, tip: `${plural(git.dirty, "uncommitted change")}: open Changes to commit` };
@@ -94,12 +96,20 @@ function nextStep(git, pushing) {
     }
     case "catch_up": {
       const behind = git.behind ? `${plural(git.behind, "commit")} behind its remote branch` : `${plural(git.behind_base, "commit")} behind ${base}`;
-      return { step: "catch_up", label: "Catch up", icon: "icons/ui/arrow-down.svg", enabled: false, tip: `This branch is ${behind}. Ask the agent to rebase it for now.` };
+      return { step: "catch_up", label: "Catch up", icon: "icons/ui/arrow-down.svg", enabled: true, tip: `This branch is ${behind}. Bring ${base} in.` };
     }
     default:
       return { step: "none", label: "Up to date", icon: icon("check"), enabled: false, tip: `Nothing to commit or push, and not behind ${base} as of the last fetch` };
   }
 }
+
+// What Send to agent types into the session when catching up clashed: the daemon aborted, so the agent starts clean.
+function conflictMessage(base, files) {
+  return `Catch this branch up with origin/${base} and resolve the conflicts in ${files.join(", ")}. Commit the result, and do not force-push.`;
+}
+
+// The files a refused branch.sync names, or null when the refusal is not a clash.
+const conflictsOf = (error) => (error.kind === "conflict" && Array.isArray(error.detail?.conflicts) && error.detail.conflicts.length ? error.detail.conflicts : null);
 
 const CHECKS = {
   passing: { label: "Checks pass", icon: "check", tone: "ci_pass" },
@@ -119,8 +129,8 @@ const actionIcon = (action) => action.icon || (action.type === "launch-session" 
 export default class SessionStatus extends View {
   init(_props, cx) {
     this.copied = null;
-    // Session ids with a push in flight, so the button says so and a second click does nothing.
-    this.pushing = new Set();
+    // Session id -> the step in flight ("push" or "catch_up"), so the button says so and a second click does nothing.
+    this.busy = new Map();
     // By machine: each machine's actions.yml lists its own.
     this.actions = {};
     this.loadActions(cx);
@@ -159,7 +169,7 @@ export default class SessionStatus extends View {
   }
 
   nextButton(t, space) {
-    const next = nextStep(space.git, this.pushing.has(space.id));
+    const next = nextStep(space.git, this.busy.get(space.id) ?? null);
     if (!next) return null;
     return h_flex().id("status-next").flex_none().h(20).px(8).gap(4).items_center().rounded(RADIUS.controlSm)
       .border(1).border_color(t.border).text_color(next.enabled ? t.foreground : t.muted)
@@ -176,16 +186,26 @@ export default class SessionStatus extends View {
       run("layout.show", { id: "panel" });
       return;
     }
-    if (step !== "push" || this.pushing.has(space.id)) return;
+    if ((step !== "push" && step !== "catch_up") || this.busy.has(space.id)) return;
     const session = space.id;
-    this.pushing.add(session);
+    const base = space.git?.base ?? "main";
+    this.busy.set(session, step);
     cx.notify();
     cx.spawn(async (cx) => {
-      const reply = await daemonCall("branch.push", { session });
-      this.pushing.delete(session);
-      if (!reply.ok) notify({ title: "Couldn't push", body: reply.error.message, level: "needs" });
+      const reply = await daemonCall(step === "push" ? "branch.push" : "branch.sync", { session });
+      this.busy.delete(session);
+      if (!reply.ok) this.failed(step, session, base, reply.error);
       cx.notify();
     });
+  }
+
+  failed(step, session, base, error) {
+    const files = step === "catch_up" ? conflictsOf(error) : null;
+    if (files) {
+      openOverlay({ mod: "catch-up-conflicts", kind: "dialog", props: { session, base, files, message: conflictMessage(base, files) } });
+      return;
+    }
+    notify({ title: step === "push" ? "Couldn't push" : "Couldn't catch up", body: error.message, level: "needs" });
   }
 
   prChip(t, pr) {

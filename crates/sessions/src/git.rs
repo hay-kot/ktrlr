@@ -437,6 +437,121 @@ pub fn push(path: &Path) -> Result<Pushed, PushError> {
     Ok(Pushed { branch, upstream: format!("{remote}/{target}"), commits })
 }
 
+/// How long the fetch, and then the merge or rebase with its hooks, may each run in `sync`.
+pub const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How `sync` brought the default branch in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncHow {
+    /// The branch has no upstream: nobody else has its commits, so they move on top of the base.
+    Rebase,
+    /// The branch has an upstream: rewriting its commits would make the next push need force.
+    Merge,
+}
+
+impl SyncHow {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SyncHow::Rebase => "rebase",
+            SyncHow::Merge => "merge",
+        }
+    }
+}
+
+/// What `sync` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Synced {
+    pub how: SyncHow,
+    /// The ref caught up with, as `origin/main`.
+    pub onto: String,
+    /// Commits of `onto` that the branch lacked before.
+    pub took: u32,
+}
+
+/// Why `sync` changed nothing, or could not tell.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SyncError {
+    #[error("the checkout is on no branch (detached HEAD), so there is nothing to catch up")]
+    Detached,
+    #[error("the checkout has no origin remote to catch up with")]
+    NoRemote,
+    #[error("the checkout has uncommitted changes")]
+    Dirty,
+    /// The merge or rebase hit conflicts in these files (relative to the checkout) and was aborted: the checkout is as it was.
+    #[error("catching up with {onto} conflicts in {} file(s)", paths.len())]
+    Conflicts { onto: String, paths: Vec<String> },
+    #[error("git did not finish in {}s", SYNC_TIMEOUT.as_secs())]
+    TimedOut,
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Catches the checked-out branch up with origin's copy of the default branch: fetches it, then merges it into a branch
+/// that has an upstream (the default branch too) and rebases a branch without one. It never forces. A conflict aborts the
+/// merge or rebase and names the files. `fetch_lock` is the shared clone's lock (`worktree::lock`) for a worktree
+/// checkout, held only while fetching: the fetch writes refs the clone's other worktrees read.
+pub fn sync(path: &Path, fetch_lock: Option<&std::sync::Mutex<()>>) -> Result<Synced, SyncError> {
+    let branch = branch(path).ok_or(SyncError::Detached)?;
+    let git = || Git::new().dir(path).env("GIT_EDITOR", "true").stderr_cap(4096).stdout_cap(1 << 20);
+    let value = |args: &[&str]| {
+        let out = git().run(args).ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (out.success && !text.is_empty()).then_some(text)
+    };
+    value(&["config", "--get", "remote.origin.url"]).ok_or(SyncError::NoRemote)?;
+    if branches(path).map_err(|e| SyncError::Failed(e.to_string()))?.changed {
+        return Err(SyncError::Dirty);
+    }
+    let base = default_branch(&SYSTEM, path);
+    let onto = format!("origin/{base}");
+    {
+        let _held = fetch_lock.map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let fetched = git().timeout(SYNC_TIMEOUT).run(&["fetch", "--end-of-options", "origin", base.as_str()]).map_err(timed_out)?;
+        if !fetched.success {
+            return Err(SyncError::Failed(failure(&fetched)));
+        }
+    }
+    let ahead_of = |from: &str, to: &str| value(&["rev-list", "--count", &format!("{from}..{to}")]).and_then(|n| n.parse::<u32>().ok());
+    let took = ahead_of("HEAD", &onto).ok_or_else(|| SyncError::Failed(format!("origin has no branch {base}")))?;
+    let tracked = value(&["config", "--get", &format!("branch.{branch}.remote")]).is_some_and(|remote| remote != ".") && value(&["config", "--get", &format!("branch.{branch}.merge")]).is_some();
+    let how = if tracked { SyncHow::Merge } else { SyncHow::Rebase };
+    if took == 0 {
+        return Ok(Synced { how, onto, took });
+    }
+    let args: &[&str] = match how {
+        SyncHow::Merge => &["merge", "--no-edit", "--end-of-options", &onto],
+        SyncHow::Rebase => &["rebase", "--end-of-options", &onto],
+    };
+    let ran = git().timeout(SYNC_TIMEOUT).run(args);
+    let failed = match &ran {
+        Ok(out) if out.success => return Ok(Synced { how, onto, took }),
+        Ok(out) => Some(failure(out)),
+        Err(_) => None,
+    };
+    let unmerged = value(&["diff", "-z", "--name-only", "--diff-filter=U", "--relative"]);
+    let abort = if how == SyncHow::Merge { "merge" } else { "rebase" };
+    let _ = git().timeout(SYNC_TIMEOUT).run(&[abort, "--abort"]);
+    if let Err(e) = ran {
+        return Err(timed_out(e));
+    }
+    match unmerged {
+        Some(list) => Err(SyncError::Conflicts { onto, paths: list.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect() }),
+        None => Err(SyncError::Failed(failed.unwrap_or_default())),
+    }
+}
+
+fn timed_out(e: gitdiff::GitError) -> SyncError {
+    match e {
+        gitdiff::GitError::Timeout => SyncError::TimedOut,
+        e => SyncError::Failed(e.to_string()),
+    }
+}
+
+fn failure(out: &gitdiff::GitOutput) -> String {
+    let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    if why.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_owned() } else { why }
+}
+
 /// Switches the checkout at `path` to `branch` and answers the branch it is on after. A remote branch (`origin/x`) with no
 /// local branch of its name gets one that tracks it. With `create`, `branch` is a new branch at HEAD.
 pub fn switch(runner: &dyn GitRunner, path: &Path, branch: &str, create: bool) -> Result<String, SessionError> {
@@ -725,6 +840,117 @@ mod tests {
         run(alone.path(), &["init", "-q", "-b", "main"]);
         commit(alone.path(), "one");
         assert_eq!(push(alone.path()), Err(PushError::NoRemote));
+    }
+
+    /// Commits `name` with `body` as a file in `dir`, as a person with an identity would.
+    fn commit_file(dir: &Path, name: &str, body: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+        run(dir, &["add", name]);
+        run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", name]);
+    }
+
+    fn head(dir: &Path) -> String {
+        git(&SYSTEM, Some(dir), &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    /// A clone whose identity is set, and a second clone that moves origin's main.
+    fn synced_pair() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let (root, bare, checkout) = origin_and_clone();
+        run(&checkout, &["config", "user.name", "t"]);
+        run(&checkout, &["config", "user.email", "t@t"]);
+        let other = root.path().join("other");
+        clone(&SYSTEM, &bare.to_string_lossy(), &other).unwrap();
+        (root, bare, checkout, other)
+    }
+
+    fn move_origin(other: &Path, name: &str, body: &str) {
+        commit_file(other, name, body);
+        run(other, &["push", "-q", "origin", "main"]);
+    }
+
+    #[test]
+    fn sync_rebases_a_branch_without_an_upstream_and_takes_what_origin_moved() {
+        let (_root, _bare, checkout, other) = synced_pair();
+        run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+        commit_file(&checkout, "mine.txt", "mine");
+        move_origin(&other, "theirs.txt", "1");
+        move_origin(&other, "theirs2.txt", "2");
+        let done = sync(&checkout, None).unwrap();
+        assert_eq!(done, Synced { how: SyncHow::Rebase, onto: "origin/main".into(), took: 2 });
+        let status = status(&checkout).unwrap();
+        assert_eq!((status.behind_base, status.ahead_base), (0, 1));
+        assert!(checkout.join("theirs2.txt").is_file() && checkout.join("mine.txt").is_file());
+        assert_eq!(git(&SYSTEM, Some(&checkout), &["rev-list", "--merges", "--count", "HEAD"]).unwrap(), "0", "a rebase leaves no merge commit");
+
+        assert_eq!(sync(&checkout, None).unwrap().took, 0, "nothing new to take");
+    }
+
+    #[test]
+    fn sync_merges_into_a_branch_with_an_upstream_so_the_next_push_needs_no_force() {
+        let (_root, _bare, checkout, other) = synced_pair();
+        run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+        commit_file(&checkout, "mine.txt", "mine");
+        push(&checkout).unwrap();
+        move_origin(&other, "theirs.txt", "1");
+        let before = head(&checkout);
+        let done = sync(&checkout, None).unwrap();
+        assert_eq!(done, Synced { how: SyncHow::Merge, onto: "origin/main".into(), took: 1 });
+        let parent = git(&SYSTEM, Some(&checkout), &["rev-parse", "HEAD^1"]).unwrap();
+        assert_eq!(parent, before, "the branch's own commit stays where it was");
+        assert_eq!(push(&checkout).unwrap().branch, "feat/x", "the merged branch pushes without force");
+    }
+
+    #[test]
+    fn sync_fast_forwards_the_default_branch_that_tracks_origin() {
+        let (_root, _bare, checkout, other) = synced_pair();
+        move_origin(&other, "theirs.txt", "1");
+        let done = sync(&checkout, None).unwrap();
+        assert_eq!((done.how, done.took), (SyncHow::Merge, 1));
+        assert!(checkout.join("theirs.txt").is_file());
+        assert_eq!(status(&checkout).unwrap().behind, Some(0));
+    }
+
+    #[test]
+    fn sync_refuses_changed_files_a_detached_head_and_a_checkout_without_origin_before_fetching() {
+        let (_root, _bare, checkout, other) = synced_pair();
+        move_origin(&other, "theirs.txt", "1");
+        std::fs::write(checkout.join("one.txt"), "x").unwrap();
+        run(&checkout, &["add", "one.txt"]);
+        assert_eq!(sync(&checkout, None), Err(SyncError::Dirty));
+        let known = |dir: &Path| git(&SYSTEM, Some(dir), &["rev-parse", "origin/main"]).unwrap();
+        assert_ne!(known(&checkout), known(&other), "the refused call fetched nothing");
+
+        run(&checkout, &["reset", "-q", "--hard"]);
+        run(&checkout, &["switch", "-q", "--detach"]);
+        assert_eq!(sync(&checkout, None), Err(SyncError::Detached));
+        let alone = tempfile::tempdir().unwrap();
+        run(alone.path(), &["init", "-q", "-b", "main"]);
+        assert_eq!(sync(alone.path(), None), Err(SyncError::NoRemote));
+    }
+
+    #[test]
+    fn sync_aborts_a_conflict_and_leaves_the_checkout_as_it_was() {
+        for upstream in [false, true] {
+            let (_root, _bare, checkout, other) = synced_pair();
+            commit_file(&checkout, "clash.txt", "base\n");
+            run(&checkout, &["push", "-q", "origin", "main"]);
+            run(&other, &["pull", "-q", "origin", "main"]);
+            run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+            commit_file(&checkout, "clash.txt", "mine\n");
+            commit_file(&checkout, "fine.txt", "ok");
+            if upstream {
+                push(&checkout).unwrap();
+            }
+            move_origin(&other, "clash.txt", "theirs\n");
+            let before = head(&checkout);
+            let error = sync(&checkout, None).unwrap_err();
+            assert_eq!(error, SyncError::Conflicts { onto: "origin/main".into(), paths: vec!["clash.txt".into()] }, "upstream: {upstream}");
+            assert_eq!(head(&checkout), before);
+            assert_eq!(std::fs::read_to_string(checkout.join("clash.txt")).unwrap(), "mine\n");
+            let state = git(&SYSTEM, Some(&checkout), &["status", "--porcelain=v1", "--branch"]).unwrap();
+            assert!(!state.lines().skip(1).any(|line| !line.is_empty()), "nothing left half done: {state}");
+            assert!(!checkout.join(".git/rebase-merge").exists() && !checkout.join(".git/MERGE_HEAD").exists());
+        }
     }
 
     #[test]

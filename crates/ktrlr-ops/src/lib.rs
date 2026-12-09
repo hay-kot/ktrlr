@@ -258,6 +258,7 @@ impl Catalog {
                 info::<agent::diff::BranchList>(),
                 info::<agent::diff::BranchSwitch>(),
                 info::<agent::diff::BranchPush>(),
+                info::<agent::diff::BranchSync>(),
                 info::<agent::reviews::ReviewPut>(),
                 info::<agent::reviews::ReviewList>(),
                 info::<agent::reviews::ReviewStateOp>(),

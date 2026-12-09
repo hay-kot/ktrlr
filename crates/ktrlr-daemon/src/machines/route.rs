@@ -51,6 +51,7 @@ const BY_SESSION: &[&str] = &[
     "branch.list",
     "branch.switch",
     "branch.push",
+    "branch.sync",
     "conversation.show",
     "conversation.switch",
     "conversation.send",
@@ -300,6 +301,9 @@ fn send_wait(method: &str, params: &Value) -> Duration {
     }
     if method == "branch.push" {
         return sessions::git::PUSH_TIMEOUT;
+    }
+    if method == "branch.sync" {
+        return sessions::git::SYNC_TIMEOUT * 2 + Duration::from_secs(15);
     }
     if matches!(method, "ask.create" | "ask.wait") {
         return Duration::from_secs_f64(params["wait"].as_f64().unwrap_or(ktrlr_ops::agent::asks::DEFAULT_WAIT_S).clamp(0.0, ktrlr_ops::agent::asks::MAX_WAIT_S));
