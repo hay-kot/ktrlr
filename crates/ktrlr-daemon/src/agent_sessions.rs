@@ -98,6 +98,7 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         input: None,
         slot: label(AGENT_SLOT_LABEL).cloned(),
         conversation: false,
+        conversation_off: None,
     }
 }
 
@@ -105,8 +106,9 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let terminals = if session.state == SessionState::Active {
         let with_context = |t: &Terminal| {
             let row = session_terminal(t);
-            let conversation = row.role == Role::Agent && crate::conversation::terminal_has_view(&row.name);
-            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, ..row }
+            let conversation_off = (row.role == Role::Agent).then(|| crate::conversation::view_off(&state.agent_views, &crate::conversation::terminal_program(&row.name))).flatten();
+            let conversation = row.role == Role::Agent && conversation_off.is_none();
+            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, ..row }
         };
         state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(with_context).collect()).unwrap_or_default()
     } else {
@@ -955,6 +957,7 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path))
             .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
+    let session = crate::conversation::view_on_start(inner, session);
     mark(inner, &session, SessionState::Active);
     let active = Session { state: SessionState::Active, ..session };
     let view = start_terminals(inner, &active, None);

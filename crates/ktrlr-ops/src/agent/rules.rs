@@ -9,6 +9,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::conversation::AgentView;
 use super::sessions::{CloneStrategy, TOOLSET};
 use crate::core::machines::LOCAL;
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -56,6 +57,11 @@ pub struct AgentsConfig {
     /// The profile (or command line) a session gets when session.create and the rules name none. Default: claude.
     pub default: Option<String>,
     pub profiles: BTreeMap<String, AgentProfile>,
+    /// Per agent program (`claude`, `gemini`): `conversation` offers the conversation view on its panes and keeps a
+    /// session there across a restart. `terminal`, the default, offers only the terminal, and a restart brings a
+    /// session back to it. Sessions always start in the terminal.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub views: BTreeMap<String, AgentView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

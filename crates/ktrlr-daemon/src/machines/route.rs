@@ -181,6 +181,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "agent.detect"
         | "agent.set"
         | "agent.wire"
+        | "agent.view"
         | "setup.check"
         | "piece.rename"
         | "repo_folder.suggest"

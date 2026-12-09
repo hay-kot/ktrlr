@@ -125,6 +125,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     if session.state != SessionState::Stopped {
         return Err(wrong_state(session));
     }
+    let session = &crate::conversation::view_on_start(inner, session.clone());
     let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;

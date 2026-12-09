@@ -129,6 +129,11 @@ const values: Record<string, any> = {
   releaseItems: (_t: unknown, note: { items: { markdown: string }[] }) => makeElement().children(note.items.map((it) => it.markdown)),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   daemonMachines: () => daemonList,
+  knownAgents: async () => [
+    { key: "claude", name: "Claude Code", run: ["claude"] },
+    { key: "aider", name: "Aider", run: ["aider"] },
+    { key: "codex", name: "Codex", run: ["codex"] },
+  ],
   daemonCall: async (method: string, input: any) => {
     daemonCalls.push([method, input]);
     // An answer may be a function of the input, for a fake daemon whose writes change what the next read answers.
@@ -199,13 +204,13 @@ test("the nav groups its pages under headings, and a group with no shown page go
     const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
     const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
     expect(groups.map((g) => g.id)).toEqual(["st-g-app", "st-g-machines", "st-g-core", "st-g-system", "st-g-plugins"]);
-    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features"], ["st-s-updates"], ["st-s-plugins"]]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look", "st-s-alerts"], ["st-s-machines", "st-s-config"], ["st-s-features", "st-s-agents"], ["st-s-updates"], ["st-s-plugins"]]);
     expect([...renderedItems(control(tree, "st-gh-core")!)]).toContain("Core features");
     expect(texts(control(tree, "st-s-config")!)).toContain("Paths");
     expect(texts(control(tree, "st-s-plugins")!)).toContain("All plugins");
     featureList = [];
     const all = view.navList({}, false);
-    expect(pagesOf(control(all, "st-g-core")!)).toEqual(["st-s-features", "st-s-drive"]);
+    expect(pagesOf(control(all, "st-g-core")!)).toEqual(["st-s-features", "st-s-agents", "st-s-drive"]);
   } finally {
     record = false;
     featureList = [];
@@ -218,6 +223,8 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   view.setup = {};
   view.config = {};
   view.configMachine = "local";
+  view.agentViews = {};
+  view.agentsMachine = "local";
   const cx = { notify: () => {}, stop_propagation: () => {}, spawn: () => {} };
   const walk = (by: number, times: number) => { for (let i = 0; i < times; i++) view.step(by, cx); return view.section; };
   view.section = "look";
@@ -225,6 +232,7 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   expect(walk(1, 1)).toBe("machines");
   expect(walk(1, 1)).toBe("config");
   expect(walk(1, 1)).toBe("features");
+  expect(walk(1, 1)).toBe("agents");
   expect(walk(1, 10)).toBe("plugins");
   expect(walk(-1, 2)).toBe("drive");
   expect(walk(-1, 10)).toBe("setup");
@@ -292,6 +300,49 @@ test("Config lists the daemon's paths for the picked machine, marks a missing on
     daemonList = [];
     delete daemonAnswers["daemon.paths"];
     values.run = realRun;
+  }
+});
+
+test("Agents turns Conversation View on per agent on the picked machine, and an agent without one says why", async () => {
+  record = true;
+  daemonList = [{ name: "box", link: "connected" }];
+  daemonCalls.length = 0;
+  disk.toasts = [];
+  daemonAnswers["agent.detect"] = (input: any) => ({ ok: true, result: { machine: input.machine, agents: [
+    { command: "claude", found: "/bin/claude", view: { current: input.machine === "box" ? "conversation" : "terminal" } },
+    { command: "aider", found: "/bin/aider", view: { current: "terminal", unavailable: "aider has no conversation view. Ktrlr has one for claude." } },
+    { command: "codex", found: null, view: { current: "terminal" } },
+  ] } });
+  daemonAnswers["agent.view"] = (input: any) => ({ ok: true, result: { machine: input.machine, agent: input.agent, view: input.view } });
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "agents", setup: {}, agentViews: {}, agentsMachine: "local" });
+    const cx = { notify: () => {}, stop_propagation: () => {} };
+    await settled((sx: any) => view.readShownSection({ ...cx, spawn: sx.spawn }));
+    expect(daemonCalls).toContainEqual(["agent.detect", { machine: "local", commands: ["claude", "aider", "codex"] }]);
+    let tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
+    const text = [...renderedItems(tree)].filter((i) => typeof i === "string");
+    expect(text).toContain("Claude Code: Conversation View");
+    expect(text.some((s) => String(s).startsWith("Codex"))).toBe(false);
+    expect((control(tree, "st-agent-view-local-claude-face") as any).on).toBe(false);
+    expect(control(tree, "st-agent-view-local-aider-slot")!.tip).toBe("aider has no conversation view. Ktrlr has one for claude.");
+    expect(text).toContain("aider has no conversation view. Ktrlr has one for claude.");
+
+    await settled((sx: any) => control(tree, "st-agent-view-local-claude")!.click!({}, { ...cx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["agent.view", { machine: "local", agent: "claude", view: "conversation" }]);
+    tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
+    expect((control(tree, "st-agent-view-local-claude-face") as any).on).toBe(true);
+
+    await settled((sx: any) => control(tree, "st-agents-m-box")!.click!({}, { ...cx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["agent.detect", { machine: "box", commands: ["claude", "aider", "codex"] }]);
+    tree = view.agentsSection({ danger: "red", dim: "dim" }, cx);
+    expect((control(tree, "st-agent-view-box-claude-face") as any).on).toBe(true);
+    expect(disk.toasts).toEqual([]);
+  } finally {
+    record = false;
+    daemonList = [];
+    delete daemonAnswers["agent.detect"];
+    delete daemonAnswers["agent.view"];
   }
 });
 

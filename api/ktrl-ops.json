@@ -404,6 +404,34 @@
             ],
             "type": "object"
           },
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "AgentViewInfo": {
+            "description": "An agent's view setting on one machine.",
+            "properties": {
+              "current": {
+                "$ref": "#/$defs/AgentView",
+                "description": "What the machine's `agents.views` sets for the agent; `terminal` when it sets nothing."
+              },
+              "unavailable": {
+                "description": "Why the agent has no conversation view, in words for a person. None: it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "current"
+            ],
+            "type": "object"
+          },
           "AgentWiringInfo": {
             "description": "What ktrlr can give an agent's sessions, and what it gives now.",
             "properties": {
@@ -459,6 +487,13 @@
                 ],
                 "default": null,
                 "description": "The machine's existing profile for this command. None: it has none."
+              },
+              "view": {
+                "$ref": "#/$defs/AgentViewInfo",
+                "default": {
+                  "current": "terminal"
+                },
+                "description": "The view `agent.view` set for this agent's panes, and why it cannot take the conversation view."
               },
               "wiring": {
                 "$ref": "#/$defs/AgentWiringInfo",
@@ -661,6 +696,79 @@
         "type": "object"
       },
       "summary": "Add or change an agent profile in a machine's daemon.json",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes agents.views.<agent> in that machine's daemon.json. conversation lets the agent's panes switch to the conversation view and keeps a session there when it starts again; terminal (the default) offers only the terminal and brings such a session back to it at its next start. Sessions always start in the terminal either way. An agent without a conversation view cannot take conversation: the error says why.",
+      "input_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program: claude, codex, pi, gemini, copilot or opencode.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to change. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView",
+            "description": "conversation offers the conversation view on its panes; terminal offers only the terminal."
+          }
+        },
+        "required": [
+          "agent",
+          "view"
+        ],
+        "title": "AgentViewIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.view",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "machine",
+          "agent",
+          "view"
+        ],
+        "title": "AgentViewOut",
+        "type": "object"
+      },
+      "summary": "Turn the conversation view on or off for an agent",
       "toolset": "sessions"
     },
     {
@@ -42200,8 +42308,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -43050,8 +43165,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -43767,8 +43889,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -44609,8 +44738,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -45402,8 +45538,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -46023,8 +46166,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -46644,8 +46794,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -47301,8 +47458,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [
@@ -47940,8 +48104,15 @@
               },
               "conversation": {
                 "default": false,
-                "description": "Whether this agent terminal's program has a conversation view the daemon can drive. False on a shell.",
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive and\nthe machine's `agents.views` turns it on. False on a shell.",
                 "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "input": {
                 "anyOf": [

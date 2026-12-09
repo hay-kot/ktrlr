@@ -279,6 +279,7 @@ impl Catalog {
                 info::<agent::agents::AgentDetect>(),
                 info::<agent::agents::AgentSet>(),
                 info::<agent::agents::AgentWire>(),
+                info::<agent::agents::AgentViewSet>(),
                 info::<agent::setup::SetupCheck>(),
                 info::<core::pins::PinAdd>(),
                 info::<core::pins::PinRemove>(),

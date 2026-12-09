@@ -1497,6 +1497,13 @@ fn finished_tasks_archive_by_hand_and_after_tasks_archive_after_which_reloads_li
     sub.event_until(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
 }
 
+/// Turns the conversation view on for every agent that has one: terminals are the default.
+fn conversation_views_on(conn: &mut Conn) {
+    for agent in ["claude", "codex", "pi", "gemini", "copilot", "opencode"] {
+        conn.call("agent.view", json!({"agent": agent, "view": "conversation"})).unwrap();
+    }
+}
+
 #[test]
 fn agent_wiring_edits_apply_to_the_next_session_start() {
     let h = Harness::start();
@@ -8388,6 +8395,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("conv");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8446,6 +8454,7 @@ fn a_terminal_only_command_is_listed_and_sent_to_the_agent_terminal_once_it_is_r
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("login");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8475,6 +8484,7 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     watch_from_the_start(&mut conn);
     let folder = h.folder("two");
     let bin = h.dir.path().join("bin");
@@ -8528,6 +8538,7 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     use std::os::unix::fs::PermissionsExt;
     let mut h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     watch_from_the_start(&mut conn);
     let folder = h.folder("extra");
     let bin = h.dir.path().join("bin");
@@ -8642,6 +8653,7 @@ fn an_async_stop_hook_wakes_the_conversation_and_shows_why() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("rewake");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8675,6 +8687,7 @@ fn a_running_async_stop_hook_refuses_a_new_effort_and_the_terminal_view_until_it
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("hookwait");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8733,6 +8746,7 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("modes");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8802,6 +8816,7 @@ fn an_attachment_is_stored_on_the_machine_and_claude_gets_its_path_in_the_messag
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("attach");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8863,6 +8878,7 @@ fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("models");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -8950,6 +8966,7 @@ fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("burst");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9007,6 +9024,7 @@ fn session_read_shows_a_codex_threads_history_before_the_view_opens_it() {
     use std::os::unix::fs::PermissionsExt;
     let mut h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("codexread");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9051,6 +9069,7 @@ fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it()
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("codexconv");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9132,6 +9151,7 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("pi-conv");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9205,6 +9225,7 @@ fn runs(pid: &str) -> bool {
 fn stopping_a_session_ends_each_agents_conversation_process_and_what_it_started() {
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     for (name, stub) in [("claude", STUB_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI)] {
@@ -9238,6 +9259,7 @@ fn a_stopped_session_starts_its_conversation_view_agent_again_resuming_its_conve
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("resume");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9325,6 +9347,7 @@ fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal(
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("conv-send");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9357,6 +9380,7 @@ fn session_read_answers_the_conversation_of_an_agent_in_the_conversation_view() 
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("conv-read");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9403,6 +9427,7 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
         std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(command))).unwrap();
     });
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let created = conn.call("session.create", json!({"name": "Manager", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     let conversation = created["agent_session_id"].as_str().unwrap().to_owned();
@@ -9445,6 +9470,7 @@ fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_termin
         std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cx\ncommand: {}\n", json!(command))).unwrap();
     });
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let created = conn.call("session.create", json!({"name": "Codex chat", "workspace": "local/workspace/personal:cx"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
 
@@ -10333,6 +10359,7 @@ fn an_acp_agent_runs_in_the_conversation_view_and_asks_through_conversation_answ
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let folder = h.folder("acpconv");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -10378,10 +10405,11 @@ fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_serv
     use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
+    conversation_views_on(&mut conn);
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agent_wiring": {"gemini": {"mcp": true}}}).to_string()).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agent_wiring": {"gemini": {"mcp": true}}, "agents": {"views": {"gemini": "conversation"}}}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
     let folder = h.folder("acpmodes");
     let bin = h.dir.path().join("bin");
@@ -10418,4 +10446,57 @@ fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_serv
         assert!(Instant::now() < deadline, "the agent never got the mode and model: {lines}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn an_agents_view_setting_decides_whether_its_panes_offer_the_conversation_and_where_a_restart_brings_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let folder = h.folder("views");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create_id(&mut conn, json!({"name": "views", "path": folder, "agent": claude.to_string_lossy()}));
+    let agent_row = |conn: &mut Conn| {
+        let view = conn.call("session.show", json!({"session": id})).unwrap();
+        view["terminals"].as_array().unwrap().iter().find(|t| t["role"] == "agent").cloned().unwrap_or_default()
+    };
+
+    let row = agent_row(&mut conn);
+    assert_eq!(
+        (row["conversation"].as_bool(), row["conversation_off"].as_str()),
+        (Some(false), Some("The conversation view is off for claude. Turn it on in Settings > Agents.")),
+        "terminals are the default: {row}"
+    );
+    let refused = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap_err();
+    assert!(refused.to_string().contains("off for claude"), "{refused}");
+    let aider = conn.call("agent.view", json!({"agent": "aider", "view": "conversation"})).unwrap_err();
+    assert!(aider.to_string().contains("aider has no conversation view"), "{aider}");
+
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, json!({"agents": {"views": {"claude": "conversation"}}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    let row = agent_row(&mut conn);
+    assert_eq!((row["conversation"].as_bool(), row.get("conversation_off")), (Some(true), None), "a daemon.json edit applies live: {row}");
+    let detected = conn.call("agent.detect", json!({"commands": ["claude", "aider"]})).unwrap();
+    assert_eq!(detected["agents"][0]["view"], json!({"current": "conversation"}));
+    assert!(detected["agents"][1]["view"]["unavailable"].as_str().is_some_and(|why| why.contains("no conversation view")), "{detected}");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent" || t.state == "ended"), "turned on, a restart keeps the conversation");
+    assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "conversation");
+
+    conn.call("agent.view", json!({"agent": "claude", "view": "terminal"})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "terminal", "turned off, a restart brings the session back to its terminal");
+    assert!(agent_row(&mut conn)["address"].is_string(), "the agent runs in a terminal again");
 }

@@ -1182,6 +1182,26 @@ fn two_machines_agent_wire() {
 }
 
 #[test]
+fn two_machines_agent_view() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let on = machines.local.json(&["agent", "view", "gemini", "conversation", "--machine", REMOTE]);
+    assert!(on["machine"] == REMOTE && on["view"] == "conversation", "{on}");
+    let there = machines.remote.json(&["agent", "detect", "gemini"]);
+    assert_eq!(there["agents"][0]["view"]["current"], "conversation", "the remote's own daemon.json has it: {there}");
+    let here = machines.local.json(&["agent", "detect", "gemini"]);
+    assert_eq!(here["agents"][0]["view"]["current"], "terminal", "the local machine keeps its own: {here}");
+
+    let nowhere = machines.local.run(&["agent", "view", "gemini", "conversation", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["agent", "view", "aider", "conversation", "--machine", REMOTE]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_folder_suggest() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);
@@ -4940,6 +4960,8 @@ impl Conversations {
             scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path("agent/claude").to_string_lossy(), State::Active);
         }
         machines.link(json!({}));
+        let on = machines.local.json(&["agent", "view", "claude", "conversation", "--machine", REMOTE]);
+        assert_eq!(on["machine"], REMOTE, "{on}");
         Conversations { f: Fixture { machines, folder } }
     }
 

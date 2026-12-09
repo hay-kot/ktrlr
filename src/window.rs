@@ -12396,10 +12396,24 @@ fn place_in_conversation_panes(
     rest
 }
 
-/// Why a session's agent cannot move to the conversation view, naming the session and its agent; None when it can.
-/// The daemon decides: a conversation it showed names its agent, and each agent terminal row says whether its
-/// program has the view. `terminal` names an agent opened beside the session's own (None for the main agent).
+/// Why a session's agent cannot move to the conversation view, naming the session; None when it can. The daemon
+/// decides: each agent terminal row says whether its pane offers the view and why not (the agent has none, or its
+/// machine's `agents.views` leaves it off), and a conversation it showed names its agent. `terminal` names an agent
+/// opened beside the session's own (None for the main agent).
 fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String> {
+    let turned_off = crate::daemon::with_sessions(|d| {
+        let item = d.items.get(session)?;
+        let terminals = item["terminals"].as_array()?;
+        let agent = match terminal {
+            None => main_agent_row(terminals),
+            Some(n) => terminals.iter().find(|t| t["role"] == "agent" && t["name"] == n),
+        }?;
+        let off = agent["conversation_off"].as_str()?;
+        Some(format!("{}: {off}", item["name"].as_str().unwrap_or(session)))
+    });
+    if turned_off.is_some() {
+        return turned_off;
+    }
     if crate::daemon::with_conversation(session, terminal, |c| c.is_some_and(|c| c.view["agent"].as_str().is_some_and(|a| !a.is_empty()))) {
         return None;
     }
@@ -22727,12 +22741,12 @@ export default class Probe extends View { render() { return div().child("probe")
         // An agent the view cannot drive is refused before the daemon, naming the session, its agent and what works.
         crate::daemon::set_sessions_for_test(vec![json!({
             "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws",
-            "terminals": [{"name": "aider", "role": "agent", "address": "t1", "conversation": false}],
+            "terminals": [{"name": "aider", "role": "agent", "address": "t1", "conversation": false, "conversation_off": "aider has no conversation view."}],
         })]);
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
         fake.calls.lock().unwrap().clear();
         let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
-        assert_eq!(reply["error"], "app runs aider, which has no conversation view.", "{reply}");
+        assert_eq!(reply["error"], "app: aider has no conversation view.", "the daemon's reason, naming the session: {reply}");
         assert!(fake.calls.lock().unwrap().is_empty());
         view.update(cx, |this, cx| this.publish_model(cx));
         let panes = crate::mods::panes_for_test();

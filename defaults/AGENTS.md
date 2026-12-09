@@ -1901,7 +1901,20 @@ checklist, and an agent that cannot reload a conversation starts a new one
 with a note that the earlier turns are in its terminal. `agent_wiring.<agent>.mcp`
 in `daemon.json` gives an ACP agent ktrl's MCP server in the conversation view
 only: their CLIs take no server from flags. Only one of the two runs at
-a time. The switch moves the session's own agent (its terminal carries
+a time.
+
+Terminals are the default for every agent. Each machine turns the conversation
+view on per agent program: Settings > Agents, `ktrl agent view <agent>
+conversation|terminal [--machine box]`, or `agents.views` in its `daemon.json`
+(`{ "claude": "conversation" }`). Sessions always start in the terminal;
+nothing switches them for you. With `conversation`, the agent's panes offer
+Conversation View and a session left there comes back to it when it starts
+again. With `terminal`, the panes offer only the terminal, and a session left
+in the conversation view comes back to its terminal at its next start. An agent
+row of a session carries `conversation` (offered) and `conversation_off` (why
+not, for a person); `conversation.switch` refuses with that reason, and an
+agent without a conversation view says so in Settings and in `agent detect`
+(`view.unavailable`). The switch moves the session's own agent (its terminal carries
 `ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
 <session> agent`) keeps running in its terminal and does not hold the switch.
 
@@ -3210,6 +3223,9 @@ unavailable (exit 5) with the reason and both paths.
   its own session flag and drops `--continue`, `-c` and `--resume` (for codex,
   a `resume` subcommand) from a profile's command; `agent detect` flags such a
   profile in `warning`.
+- `ktrl agent view <agent> conversation|terminal [--machine box]` turns the
+  conversation view on or off for that agent's panes on the machine
+  (`agents.views` in its `daemon.json`; see "The conversation view").
 - `ktrl agent wire claude --mcp true --skills true [--machine box]` gives that
   agent's sessions the `ktrl` MCP server, the `ktrl-*` skills and `ktrlr-render`
   (the fences their replies can draw: charts, diagrams, trees, call paths, PR
@@ -3374,7 +3390,7 @@ unavailable (exit 5) with the reason and both paths.
   keeps the checkout and the name (state `stopped`); `ktrl session start
   <session>` runs its agent (no prompt) and shells again in the same
   checkout; an agent left in the conversation view comes back there, on the
-  same conversation (extra agent terminals do not come back). A session whose last terminal ends on its own (every tab closed)
+  same conversation, while `agents.views` keeps the view on for it (extra agent terminals do not come back). A session whose last terminal ends on its own (every tab closed)
   becomes `stopped` too, never failed or deleted. `ktrl session open <session>
   agent|shell|<name>` starts one terminal in it, and a stopped session becomes
   active. A session with no open tab shows an empty view in the app with Start
@@ -3856,7 +3872,9 @@ unavailable (exit 5) with the reason and both paths.
   rest load),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
   named agent launches; `agent` of `session.create` or of a rule names a
-  profile, and a name that is no profile is a command line), `agent_wiring`
+  profile, and a name that is no profile is a command line; `views`, per agent
+  program, is `conversation` or `terminal`, the default, as `ktrl agent view`
+  sets it), `agent_wiring`
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:
   what `ktrl agent wire` sets; applies at each session start),
   `max_idle_clones` (default 5: the recycled clones of one repository this

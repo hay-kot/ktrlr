@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, knownAgents, openOverlay, theme, themes, features, fonts, updates, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
 import { SideWidth, versionHeader, releaseItems } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -68,6 +68,7 @@ const SECTIONS = [
   // Titled Paths, id kept: callers open it as `config`, and the page lists what each machine's daemon reports.
   { id: "config", title: "Paths", icon: "icons/ui/files.svg", group: "machines" },
   { id: "features", title: "Features", icon: "layers", group: "core" },
+  { id: "agents", title: "Agents", icon: "icons/ui/terminal.svg", group: "core" },
   { id: "drive", title: "Drive", icon: "drive", group: "core" },
   { id: "updates", title: "Updates", icon: "refresh", group: "system" },
   { id: "plugins", title: "All plugins", icon: "puzzle", group: "plugins" },
@@ -223,6 +224,8 @@ export default class Settings extends View {
     this.person = {};
     this.config = {}; // machine -> { paths, error, loading, token } for the Config section
     this.configMachine = "local";
+    this.agentViews = {}; // machine -> { rows, error, loading, token } for the Agents section
+    this.agentsMachine = "local";
     this.loaded = false;
     this.raw = null;
     // Wide enough for a plugin's title with its id after it.
@@ -943,6 +946,7 @@ export default class Settings extends View {
   readShownSection(cx) {
     if (this.section === "setup") this.runSetupChecks(cx);
     if (this.section === "config") this.loadConfig(this.configMachine, cx);
+    if (this.section === "agents") this.loadAgentViews(this.agentsMachine, cx);
     if (this.section === "updates") this.loadReleaseNotes(cx);
     // The nav lists plugins on every page, so they are read whatever page Settings opened on.
     this.loadPlugins(cx);
@@ -2484,6 +2488,7 @@ export default class Settings extends View {
       : this.section === "machines" ? this.machines(t)
       : this.section === "alerts" ? this.alerts(t, cx)
       : this.section === "config" ? this.configSection(t, cx)
+      : this.section === "agents" ? this.agentsSection(t, cx)
       : this.updates(t),
       ...(this.section === "updates" ? [this.releaseNotesBlock(t, cx)] : []),
     ];
@@ -2512,16 +2517,21 @@ export default class Settings extends View {
   }
 
   configPicker(t, machines) {
+    return this.machineTabs(t, "st-cfg-m", machines, this.configMachine, (name, cx) => {
+      this.configMachine = name;
+      this.loadConfig(name, cx);
+    });
+  }
+
+  // One segment per machine; `pick` runs with the clicked one.
+  machineTabs(t, prefix, machines, current, pick) {
     return h_flex().p(2).gap(2).rounded(RADIUS.lg).border_1().border_color(t.border).bg(t.background).flex_wrap()
       .children(machines.map((name) => {
-        const on = name === this.configMachine;
-        return div().id(`st-cfg-m-${name}`).px(12).py(4).rounded(RADIUS.md).text_size(TEXT.field).cursor_pointer()
+        const on = name === current;
+        return div().id(`${prefix}-${name}`).px(12).py(4).rounded(RADIUS.md).text_size(TEXT.field).cursor_pointer()
           .when(on, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
           .when(!on, (el) => el.text_color(t.muted).hover((st) => st.text_color(t.foreground)))
-          .on_click((_e, cx) => {
-            this.configMachine = name;
-            this.loadConfig(name, cx);
-          })
+          .on_click((_e, cx) => pick(name, cx))
           .child(name === "local" ? "This computer" : name);
       }));
   }
@@ -2579,6 +2589,89 @@ export default class Settings extends View {
         const rows = (g.id === "binaries" && appRow ? [appRow, ...g.rows] : g.rows).map((row, i) => this.configRow(t, machine, g.id, row, i));
         return v_flex().w_full().id(`st-cfg-g-${g.id}`).opacity(loading ? 0.5 : 1).child(this.heading(t, g.title)).child(this.card(t, rows));
       }));
+  }
+
+  // Agents ---------------------------------------------------------------
+
+  // Each machine's daemon says which agents it has and what its agents.views sets (agent.detect), so a remote
+  // machine's rows are its own.
+  loadAgentViews(machine, cx) {
+    const token = (this.agentViews[machine]?.token ?? 0) + 1;
+    this.agentViews[machine] = { ...this.agentViews[machine], loading: true, token };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        const catalog = await knownAgents();
+        const commands = [...new Set(catalog.map((p) => p.run[0]))];
+        const answer = await daemonCall("agent.detect", { machine, commands });
+        if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
+        const found = new Map(answer.result.agents.filter((a) => a.found).map((a) => [a.command, a]));
+        const rows = catalog.filter((p) => found.has(p.run[0])).map((p) => ({ key: p.key, name: p.name, command: p.run[0], view: found.get(p.run[0]).view }));
+        next = { rows, error: null };
+      } catch (e) {
+        next = { rows: this.agentViews[machine]?.rows, error: String(e?.message ?? e) };
+      }
+      if (this.agentViews[machine]?.token !== token) return;
+      this.agentViews[machine] = { ...next, loading: false, token };
+      cx.notify();
+    });
+  }
+
+  setAgentView(machine, row, view, cx) {
+    row.pending = view;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("agent.view", { machine, agent: row.command, view });
+      row.pending = undefined;
+      if (answer.ok) row.view = { ...row.view, current: answer.result.view };
+      else notify({ title: "Couldn't change the view", body: `${answer.error?.message ?? "The daemon didn't answer."} Nothing changed.`, level: "needs" });
+      cx.notify();
+    });
+  }
+
+  agentViewSwitch(t, machine, row) {
+    const id = `st-agent-view-${machine}-${row.key}`;
+    const pending = row.pending !== undefined;
+    const why = row.view?.unavailable ?? null;
+    const on = (pending ? row.pending : row.view?.current) === "conversation";
+    const off = Boolean(why) || pending;
+    const sw = Switch.new(id).checked(on).disabled(off)
+      .on_change((_next, cx) => this.setAgentView(machine, row, on ? "terminal" : "conversation", cx))
+      .flex_none().rounded_full().border_1().border_color("#00000000")
+      .when(!off, (el) => el.cursor_pointer().focus((s) => s.border_color(t.blocked)))
+      .child(SwitchFace.new(`${id}-face`, { on }));
+    return h_flex().id(`${id}-slot`).flex_none().items_center()
+      .when(off, (el) => el.opacity(pending ? FADE.inactive : FADE.disabled))
+      .when(Boolean(why), (el) => el.tooltip(why))
+      .child(sw);
+  }
+
+  agentsSection(t, cx) {
+    const machines = this.setupMachines();
+    if (!machines.includes(this.agentsMachine)) this.agentsMachine = "local";
+    const machine = this.agentsMachine;
+    const state = this.agentViews[machine];
+    const loading = !state || state.loading;
+    const rows = state?.rows ?? [];
+    const intro = h_flex().w_full().gap(10).items_center().flex_wrap()
+      .child(this.machineTabs(t, "st-agents-m", machines, machine, (name, cx) => {
+        this.agentsMachine = name;
+        this.loadAgentViews(name, cx);
+      }))
+      .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))))
+      .child(div().flex_1())
+      .child(this.button(t, "st-agents-again", "Read again", (_e, cx) => this.loadAgentViews(machine, cx), loading));
+    const about = (row) => row.view?.unavailable ?? "Lets its panes switch to Conversation View, and keeps a session there when it starts again. Off, a restart brings the session back to its terminal.";
+    const body = !rows.length
+      ? [this.setupRow(t, "st-agents-none", loading ? "Reading..." : "No agents found on this machine", null, [t.dim, loading ? "Reading" : "None"]).opacity(loading ? 0.5 : 1)]
+      : rows.map((row) => this.row(t, `${row.name}: Conversation View`, about(row), this.agentViewSwitch(t, machine, row)));
+    return v_flex().w_full().gap(GROUP_GAP)
+      .child(v_flex().w_full().gap(10)
+        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Sessions always start in the terminal. Turn Conversation View on per agent, on each machine."))
+        .child(intro))
+      .when(Boolean(state?.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
+      .child(v_flex().w_full().id("st-agents-rows").opacity(loading && rows.length ? 0.5 : 1).child(this.card(t, body)));
   }
 
   setupSection(t, cx) {
@@ -3194,6 +3287,7 @@ export default class Settings extends View {
     this.handle.focus();
     if (id === "setup") this.runSetupChecks(cx);
     if (id === "config") this.loadConfig(this.configMachine, cx);
+    if (id === "agents") this.loadAgentViews(this.agentsMachine, cx);
     if (id === "updates") this.loadReleaseNotes(cx);
     if (pluginsShown(id)) {
       this.installConfirm = null;

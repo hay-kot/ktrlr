@@ -718,6 +718,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             | "agent.detect"
             | "agent.set"
             | "agent.wire"
+            | "agent.view"
             | "setup.check"
             | "repo_folder.suggest"
             | "repo_folder.set"

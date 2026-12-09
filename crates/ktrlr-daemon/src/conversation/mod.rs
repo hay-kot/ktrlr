@@ -708,16 +708,52 @@ fn agent_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcErr
 
 /// Whether the agent terminal named `name` can show as a conversation. Its name is its
 /// program's (`agent_name`), with a number when it was opened beside another (`claude-2`).
-pub(crate) fn terminal_has_view(name: &str) -> bool {
+pub(crate) fn terminal_program(name: &str) -> String {
     let program = match name.rsplit_once('-') {
         Some((program, n)) if !program.is_empty() && n.parse::<u32>().is_ok() => program,
         _ => name,
     };
-    Agent::named(&program.to_lowercase()).is_some()
+    program.to_lowercase()
+}
+
+const VIEW_AGENTS: &str = "claude, codex and pi, and gemini, copilot and opencode through ACP";
+
+/// Why agent `program` has no conversation view whatever its setting says; None when ktrlr has one for it.
+pub(crate) fn no_view(program: &str) -> Option<String> {
+    Agent::named(program).is_none().then(|| format!("{program} has no conversation view. Ktrlr has one for {VIEW_AGENTS}."))
+}
+
+/// Why panes of agent `program` offer no conversation view, in words for a person; None when they offer one.
+/// Terminals are the default: the view is offered only where the machine's `agents.views` turns it on.
+pub(crate) fn view_off(views: &BTreeMap<String, AgentView>, program: &str) -> Option<String> {
+    if let Some(why) = no_view(program) {
+        return Some(why);
+    }
+    (views.get(program).copied().unwrap_or_default() != AgentView::Conversation).then(|| format!("The conversation view is off for {program}. Turn it on in Settings > Agents."))
+}
+
+/// `session` as it starts again: back in the terminal when it was in the conversation view and its agent's view
+/// setting no longer offers that.
+pub(crate) fn view_on_start(inner: &Arc<Inner>, session: Session) -> Session {
+    if AgentView::of(&session.props) != AgentView::Conversation {
+        return session;
+    }
+    let Ok(command) = agent_command(inner, &session) else { return session };
+    let off = view_off(&inner.state().agent_views, &program(&command));
+    if off.is_none() {
+        return session;
+    }
+    match update_slot(inner, &ConvKey::main(&session.id), |props, _| drop(props.remove(VIEW_PROP))) {
+        Ok(()) => resolve(&inner.state(), &session.id).unwrap_or(session),
+        Err(e) => {
+            tracing::warn!(session = %session.id, "cannot put the session back in its terminal: {}", e.message);
+            session
+        }
+    }
 }
 
 /// The adapter key of an agent command: its terminal name lowercased, so a session row's `conversation` flag
-/// (`terminal_has_view`, read from that name) and the adapter always agree, the claude default included.
+/// (`terminal_program`, read from that name) and the adapter always agree, the claude default included.
 fn program(command: &str) -> String {
     agent_name(command).to_lowercase()
 }
@@ -997,7 +1033,12 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
         return show(inner, &session.id, terminal.as_deref());
     }
     match input.view {
-        AgentView::Conversation => to_conversation(inner, slot, agent, input.force)?,
+        AgentView::Conversation => {
+            if let Some(off) = view_off(&inner.state().agent_views, &program(&slot.command)) {
+                return Err(RpcError::new(ErrorKind::Invalid, off).hint(format!("ktrl agent view {} conversation", program(&slot.command))));
+            }
+            to_conversation(inner, slot, agent, input.force)?
+        }
         AgentView::Terminal => {
             let address = to_terminal(inner, slot, agent, input.force)?;
             if let Some(text) = input.send.filter(|text| !text.trim().is_empty()) {
@@ -2036,13 +2077,13 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_terminal_has_a_conversation_view_by_its_program() {
-        assert!(terminal_has_view("claude"));
-        assert!(terminal_has_view("Claude-2"), "an extra agent's number and the name's case do not matter");
-        assert!(terminal_has_view("pi"));
-        assert!(terminal_has_view("codex"));
-        assert!(!terminal_has_view("aider"));
-        assert!(!terminal_has_view("claude-x"), "only a number marks an extra agent");
+    fn an_agent_terminal_offers_the_conversation_view_only_where_its_setting_turns_it_on() {
+        assert_eq!(terminal_program("Claude-2"), "claude", "an extra agent's number and the name's case do not matter");
+        assert_eq!(terminal_program("claude-x"), "claude-x", "only a number marks an extra agent");
+        let views = BTreeMap::from([("claude".to_owned(), AgentView::Conversation), ("aider".to_owned(), AgentView::Conversation)]);
+        assert_eq!(view_off(&views, "claude"), None);
+        assert_eq!(view_off(&views, "codex").as_deref(), Some("The conversation view is off for codex. Turn it on in Settings > Agents."), "terminal is the default");
+        assert!(view_off(&views, "aider").is_some_and(|why| why.starts_with("aider has no conversation view.")), "a setting cannot give an agent a view it has not got");
     }
 
     fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {

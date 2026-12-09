@@ -1,8 +1,10 @@
 //! `agent.detect` and `agent.set`: the agents this machine can run, and their profiles in its daemon.json.
 
 use ktrlr_ops::agent::agents::{
-    AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, AgentWiringInfo, DetectedAgent, DetectedProfile, WiringFlags,
+    AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, AgentSetIn, AgentSetOut, AgentViewIn, AgentViewInfo, AgentViewOut, AgentViewSet, AgentWire, AgentWireIn, AgentWireOut,
+    AgentWiringInfo, DetectedAgent, DetectedProfile, WiringFlags,
 };
+use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::rules::{AgentProfile, AgentsConfig};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -54,6 +56,12 @@ fn wiring_of(wiring: &std::collections::BTreeMap<String, config::AgentWiring>, c
     AgentWiringInfo { mcp: can.is_some_and(|c| c.mcp), skills: can.is_some_and(|c| c.skills), current: WiringFlags { mcp: current.mcp, skills: current.skills } }
 }
 
+fn view_of(agents: &AgentsConfig, command: &str) -> AgentViewInfo {
+    let program = crate::agent_sessions::agent_name(command).to_lowercase();
+    let unavailable = crate::conversation::no_view(&program);
+    AgentViewInfo { current: agents.views.get(&program).copied().unwrap_or_default(), unavailable }
+}
+
 fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcError> {
     this_machine(&input.machine)?;
     let found = crate::machines::which_all(&input.commands).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
@@ -65,7 +73,14 @@ fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcErro
         .commands
         .into_iter()
         .zip(found)
-        .map(|(command, found)| DetectedAgent { levels: levels_of(&command), profile: profile_for(&agents, &command), wiring: wiring_of(&wiring, &command), command, found })
+        .map(|(command, found)| DetectedAgent {
+            levels: levels_of(&command),
+            profile: profile_for(&agents, &command),
+            wiring: wiring_of(&wiring, &command),
+            view: view_of(&agents, &command),
+            command,
+            found,
+        })
         .collect();
     Ok(AgentDetectOut { machine: LOCAL.to_owned(), agents })
 }
@@ -125,7 +140,34 @@ fn wire(inner: &Inner, input: AgentWireIn) -> Result<AgentWireOut, RpcError> {
     Ok(AgentWireOut { machine: LOCAL.to_owned(), agent, mcp: wiring.mcp, skills: wiring.skills })
 }
 
+fn set_view(inner: &Inner, input: AgentViewIn) -> Result<AgentViewOut, RpcError> {
+    this_machine(&input.machine)?;
+    let agent = input.agent.trim().to_lowercase();
+    if input.view == AgentView::Conversation {
+        if let Some(why) = crate::conversation::no_view(&agent) {
+            return Err(RpcError::new(ErrorKind::Invalid, why));
+        }
+    }
+    let mut agents = lock(&inner.config).agents.clone();
+    match input.view {
+        AgentView::Terminal => drop(agents.views.remove(&agent)),
+        AgentView::Conversation => drop(agents.views.insert(agent.clone(), AgentView::Conversation)),
+    }
+    let mut value = serde_json::to_value(&agents).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    if value["default"].is_null() {
+        value.as_object_mut().expect("agents is an object").remove("default");
+    }
+    // The state's copy changes with the file, so a switch right after this answer sees the new setting.
+    config::write_key(&inner.options.paths.config_home, "agents", &value, |c| {
+        *lock(&inner.config) = c.clone();
+        inner.state().agent_views = c.agents.views.clone();
+    })
+    .map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    Ok(AgentViewOut { machine: LOCAL.to_owned(), agent, view: input.view })
+}
+
 pub fn agent_handlers(router: &mut Router) {
+    router.bind_free::<AgentViewSet>(|inner, _, input| set_view(inner, input));
     router.bind_free::<AgentDetect>(|inner, _, input| detect(inner, input));
     router.bind_free::<AgentSet>(|inner, _, input| set(inner, input));
     router.bind_free::<AgentWire>(|inner, _, input| wire(inner, input));
