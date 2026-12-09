@@ -81,3 +81,24 @@ CREATE TABLE start_items (
 
 CREATE TABLE workflow_scopes (workflow TEXT PRIMARY KEY, scope TEXT NOT NULL);
 
+-- ktrlr migration 10
+
+CREATE TABLE memberships_next (
+  inbox TEXT NOT NULL, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, source TEXT NOT NULL,
+  PRIMARY KEY (inbox, item_id, source));
+INSERT INTO memberships_next (inbox, item_id, source) SELECT inbox, item_id, source FROM memberships WHERE item_id IN (SELECT id FROM items);
+DROP TABLE memberships;
+ALTER TABLE memberships_next RENAME TO memberships;
+CREATE INDEX memberships_source ON memberships(source);
+CREATE INDEX memberships_item ON memberships(item_id);
+CREATE TABLE item_events_next (
+  id INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  transition TEXT NOT NULL, attention TEXT NOT NULL, occurrence_key TEXT,
+  summary TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL);
+INSERT INTO item_events_next (id, item_id, kind, transition, attention, occurrence_key, summary, detail, created_at)
+  SELECT id, item_id, kind, transition, attention, occurrence_key, summary, detail, created_at FROM item_events WHERE item_id IN (SELECT id FROM items);
+DROP TABLE item_events;
+ALTER TABLE item_events_next RENAME TO item_events;
+CREATE UNIQUE INDEX item_events_occurrence ON item_events(item_id, occurrence_key) WHERE occurrence_key IS NOT NULL;
+CREATE INDEX item_events_item ON item_events(item_id, created_at, id);
+

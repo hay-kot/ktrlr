@@ -85,6 +85,29 @@ CREATE TABLE start_items (
     "
 CREATE TABLE workflow_scopes (workflow TEXT PRIMARY KEY, scope TEXT NOT NULL);
 ",
+    // Adds the foreign keys by a rebuild, which drops the memberships and events of items that no longer exist. The
+    // database is backed up before this runs (ktrlr_kernel::db::open). memberships.inbox gets no key: inboxes is keyed
+    // by (machine, id).
+    "
+CREATE TABLE memberships_next (
+  inbox TEXT NOT NULL, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, source TEXT NOT NULL,
+  PRIMARY KEY (inbox, item_id, source));
+INSERT INTO memberships_next (inbox, item_id, source) SELECT inbox, item_id, source FROM memberships WHERE item_id IN (SELECT id FROM items);
+DROP TABLE memberships;
+ALTER TABLE memberships_next RENAME TO memberships;
+CREATE INDEX memberships_source ON memberships(source);
+CREATE INDEX memberships_item ON memberships(item_id);
+CREATE TABLE item_events_next (
+  id INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  transition TEXT NOT NULL, attention TEXT NOT NULL, occurrence_key TEXT,
+  summary TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL);
+INSERT INTO item_events_next (id, item_id, kind, transition, attention, occurrence_key, summary, detail, created_at)
+  SELECT id, item_id, kind, transition, attention, occurrence_key, summary, detail, created_at FROM item_events WHERE item_id IN (SELECT id FROM items);
+DROP TABLE item_events;
+ALTER TABLE item_events_next RENAME TO item_events;
+CREATE UNIQUE INDEX item_events_occurrence ON item_events(item_id, occurrence_key) WHERE occurrence_key IS NOT NULL;
+CREATE INDEX item_events_item ON item_events(item_id, created_at, id);
+",
 ];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -1109,6 +1132,46 @@ mod tests {
         assert_eq!((on, mode.as_str()), (true, "wal"));
     }
 
+    #[test]
+    fn the_foreign_key_migration_drops_orphan_memberships_and_events_after_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let before_keys = 9;
+            for (index, sql) in MIGRATIONS[..before_keys].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at)
+                   VALUES ('i1', 'local', 'exec', 'w/a', 'k', 'K', '', 'x', 'open', '{}', 1, 1);
+                 INSERT INTO memberships (inbox, item_id, source) VALUES ('w/in', 'i1', 'w/a'), ('w/in', 'gone', 'w/a');
+                 INSERT INTO item_events (item_id, kind, transition, attention, occurrence_key, summary, detail, created_at)
+                   VALUES ('i1', 'x', 'none', 'activity', 'kept', '', 'null', 1), ('gone', 'x', 'none', 'activity', 'orphan', '', 'null', 1);",
+            )
+            .unwrap();
+        }
+        let store = InboxStore::open(&path).unwrap();
+        let count = |conn: &Connection, sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM memberships WHERE item_id = 'i1'"), 1);
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM memberships"), 1, "the orphan membership is gone");
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM item_events"), 1, "the orphan event is gone");
+
+        let backups: Vec<_> = std::fs::read_dir(dir.path().join("backups")).unwrap().map(|e| e.unwrap().path().join("inbox.db")).collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let copy = Connection::open(&backups[0]).unwrap();
+        assert_eq!(
+            count(&copy, "SELECT count(*) FROM memberships WHERE item_id = 'gone'") + count(&copy, "SELECT count(*) FROM item_events WHERE item_id = 'gone'"),
+            2,
+            "the backup keeps the orphans"
+        );
+
+        assert!(store.conn.execute("INSERT INTO memberships (inbox, item_id, source) VALUES ('w/in', 'none', 'w/a')", []).is_err(), "the key is enforced");
+        store.conn.execute("DELETE FROM items WHERE id = 'i1'", []).unwrap();
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM memberships") + count(&store.conn, "SELECT count(*) FROM item_events"), 0, "and cascades");
+    }
+
     fn observation(key: &str, title: &str, updated_at: i64) -> Observation {
         Observation {
             key_kind: "github".into(),
@@ -1136,7 +1199,7 @@ mod tests {
                ('i2', 'local', 'cron', 'ci/morning', 'm', 'M', '', 'x', 'open', '{}', 1, 1),
                ('i3', 'local', 'exec', 'cio/builds', 'b1', 'B1', '', 'x', 'open', '{}', 1, 1),
                ('i4', 'local', 'github', 'github.com', 'o/r#1', 'PR', '', 'pr', 'open', '{}', 1, 1)",
-            "INSERT INTO memberships (inbox, item_id, source) VALUES ('in1', 'i1', 'ci/builds'), ('in1', 'i3', 'cio/builds'), ('in2', 'i5', 'post')",
+            "INSERT INTO memberships (inbox, item_id, source) VALUES ('in1', 'i1', 'ci/builds'), ('in1', 'i3', 'cio/builds'), ('in2', 'i4', 'post')",
             "INSERT INTO node_kv (workflow, node, key, value) VALUES ('ci', 'triage', 'k', '1'), ('cio', 'triage', 'k', '2')",
             "INSERT INTO notify_baselines (machine, workflow, node, baselined_at) VALUES ('local', 'ci', 'n', 1)",
             "INSERT INTO notify_occurrences (machine, workflow, node, item, occurrence, seen_at) VALUES ('local', 'ci', 'n', 'i1', 'o', 1)",
@@ -1443,8 +1506,8 @@ mod tests {
         let path = dir.path().join("inbox.db");
         {
             let conn = Connection::open(&path).unwrap();
-            let before = MIGRATIONS.len() - 1;
-            for (index, sql) in MIGRATIONS[..before].iter().enumerate() {
+            let before_collapsed = 6;
+            for (index, sql) in MIGRATIONS[..before_collapsed].iter().enumerate() {
                 conn.execute_batch(sql).unwrap();
                 conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
             }

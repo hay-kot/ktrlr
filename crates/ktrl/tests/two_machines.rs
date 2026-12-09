@@ -3550,6 +3550,8 @@ fn seed_inbox(scratch: &Scratch, title: &str) {
     }
     // Ids are random, and the point is two machines that hold the same one.
     let db = rusqlite::Connection::open(&database).unwrap();
+    // The keys hold again once every row below is renamed; SQLite has no deferred ON UPDATE for them.
+    db.pragma_update(None, "foreign_keys", false).unwrap();
     db.execute("UPDATE items SET id = 'i-same0001'", []).unwrap();
     db.execute("UPDATE memberships SET item_id = 'i-same0001', inbox = 'in-same0001'", []).unwrap();
     db.execute("UPDATE item_events SET item_id = 'i-same0001'", []).unwrap();

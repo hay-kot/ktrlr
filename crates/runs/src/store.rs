@@ -43,6 +43,32 @@ CREATE INDEX log_lines_run ON log_lines(run_id, id);
 ALTER TABLE runs ADD COLUMN batch_id TEXT;
 CREATE INDEX runs_batch ON runs(batch_id);
 ",
+    // Adds the foreign keys by a rebuild, which drops the steps and log lines of runs that no longer exist. The
+    // database is backed up before this runs (ktrlr_kernel::db::open). The sequence carries over, so a log line id
+    // is never handed out twice.
+    "
+CREATE TABLE steps_next (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, idx INTEGER NOT NULL, title TEXT NOT NULL,
+  command TEXT, cwd TEXT, env TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','cancelled','skipped')),
+  exit_code INTEGER, started_at INTEGER, ended_at INTEGER,
+  PRIMARY KEY (run_id, idx));
+INSERT INTO steps_next (run_id, idx, title, command, cwd, env, status, exit_code, started_at, ended_at)
+  SELECT run_id, idx, title, command, cwd, env, status, exit_code, started_at, ended_at FROM steps WHERE run_id IN (SELECT id FROM runs);
+DROP TABLE steps;
+ALTER TABLE steps_next RENAME TO steps;
+CREATE TABLE log_lines_next (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, step INTEGER NOT NULL,
+  stream TEXT NOT NULL CHECK (stream IN ('stdout','stderr','system')),
+  text TEXT NOT NULL, at INTEGER NOT NULL);
+INSERT INTO log_lines_next (id, run_id, step, stream, text, at)
+  SELECT id, run_id, step, stream, text, at FROM log_lines WHERE run_id IN (SELECT id FROM runs);
+DELETE FROM sqlite_sequence WHERE name = 'log_lines_next';
+INSERT INTO sqlite_sequence (name, seq) SELECT 'log_lines_next', seq FROM sqlite_sequence WHERE name = 'log_lines';
+DROP TABLE log_lines;
+ALTER TABLE log_lines_next RENAME TO log_lines;
+CREATE INDEX log_lines_run ON log_lines(run_id, id);
+",
 ];
 
 const RUN_COLUMNS: &str = "id, machine, kind, title, status, session_id, task_id, retry_of, batch_id, error, created_at, started_at, ended_at";
@@ -551,6 +577,41 @@ mod tests {
 
         Connection::open(&path).unwrap().pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1).unwrap();
         assert!(matches!(RunStore::open(&path), Err(RunError::Open(ktrlr_kernel::db::OpenError::TooNew { .. }))));
+    }
+
+    #[test]
+    fn the_foreign_key_migration_drops_orphan_steps_and_lines_after_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let before_keys = 2;
+            for (index, sql) in MIGRATIONS[..before_keys].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO runs (id, machine, kind, title, status, created_at) VALUES ('r-a', 'local', 'task', 'A', 'failed', 1);
+                 INSERT INTO steps (run_id, idx, title, status) VALUES ('r-a', 0, 'kept', 'failed'), ('r-gone', 0, 'orphan', 'failed');
+                 INSERT INTO log_lines (id, run_id, step, stream, text, at) VALUES (1, 'r-a', 0, 'stdout', 'kept', 1), (2, 'r-gone', 0, 'stdout', 'orphan', 1), (3, 'r-gone', 0, 'stdout', 'orphan', 1);",
+            )
+            .unwrap();
+        }
+        let store = RunStore::open(&path).unwrap();
+        let count = |conn: &Connection, sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM steps WHERE run_id = 'r-a'"), 1);
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM steps"), 1, "the orphan step is gone");
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM log_lines"), 1, "the orphan lines are gone");
+
+        let backups: Vec<_> = std::fs::read_dir(dir.path().join("backups")).unwrap().map(|e| e.unwrap().path().join("runs.db")).collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(count(&Connection::open(&backups[0]).unwrap(), "SELECT count(*) FROM log_lines WHERE run_id = 'r-gone'"), 2, "the backup keeps the orphans");
+
+        store.conn.execute("INSERT INTO log_lines (run_id, step, stream, text, at) VALUES ('r-a', 0, 'stdout', 'new', 2)", []).unwrap();
+        assert_eq!(store.conn.last_insert_rowid(), 4, "a dropped line's id is not handed out again");
+        assert!(store.conn.execute("INSERT INTO steps (run_id, idx, title, status) VALUES ('r-none', 0, 'x', 'queued')", []).is_err(), "the key is enforced");
+        store.conn.execute("DELETE FROM runs WHERE id = 'r-a'", []).unwrap();
+        assert_eq!(count(&store.conn, "SELECT count(*) FROM steps") + count(&store.conn, "SELECT count(*) FROM log_lines"), 0, "and cascades");
     }
 }
 
