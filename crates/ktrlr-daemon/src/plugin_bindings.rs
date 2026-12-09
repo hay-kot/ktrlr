@@ -540,7 +540,7 @@ pub fn handlers(router: &mut Router) {
 /// runs in, which a plugin's MCP server definitions refer to instead of a path. A session that is no workspace's chat gets nothing.
 pub(crate) fn session_env(inner: &Inner, session: &sessions::Session) -> Vec<(String, String)> {
     let Some(key) = session.workspace.as_deref() else { return Vec::new() };
-    let owner = plugins::workspace_owner(inner, key);
+    let owner = plugins::workspace_owner(key);
     let mut env = owner.as_deref().and_then(|plugin| process_env(inner, plugin)).map(|(env, _)| env).unwrap_or_default();
     env.push(("KTRLR_WORKSPACE_PATH".to_owned(), session.path.clone()));
     // A workspace that takes another plugin's skill gets that plugin's commands too: the skill is how the agent learns to run them.
@@ -564,11 +564,11 @@ pub(crate) fn session_env(inner: &Inner, session: &sessions::Session) -> Vec<(St
 /// The prefix of a chat node's reference to a workspace of its own plugin.
 const WORKSPACE_REF: &str = "$workspace.";
 
-/// A chat node's `workspace` as a key: `$workspace.<name>` is `<plugin>:<name>` of the workflow's plugin (bare for the default plugin).
-pub(crate) fn workspace_key(inner: &Inner, plugin: Option<&str>, workspace: &str) -> Result<String, String> {
+/// A chat node's `workspace` as a key: `$workspace.<name>` is `<plugin>:<name>` of the workflow's plugin.
+pub(crate) fn workspace_key(plugin: Option<&str>, workspace: &str) -> Result<String, String> {
     let Some(name) = workspace.strip_prefix(WORKSPACE_REF) else { return Ok(workspace.to_owned()) };
     let Some(plugin) = plugin else { return Err(format!("{workspace} needs the workflow to belong to a plugin")) };
-    if plugins::default_plugin(inner).as_deref() == Some(plugin) { Ok(name.to_owned()) } else { Ok(format!("{plugin}:{name}")) }
+    Ok(format!("{plugin}:{name}"))
 }
 
 /// One `{{inputs.<key>}}`, `{{inbox.<key>}}` or `{{drive.<key>}}` of a prompt, as this machine fills it in.

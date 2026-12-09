@@ -17315,20 +17315,22 @@ mod tests {
             let dialog = this.create_dialog.as_ref().expect("a person is asked for the plugin").0.clone();
             assert!(!dialog.read(cx).has_picker() && dialog.read(cx).plugin_picker().is_some());
             let plugins = dialog.read(cx).plugin_picker().unwrap();
-            assert_eq!(plugins.read(cx).listed(cx), ["", "+new"], "no plugin is listed until the daemon names some");
+            assert_eq!(plugins.read(cx).listed(cx), ["+new"], "no plugin is listed until the daemon names some");
+            let sent = ops(this).len();
             dialog.update(cx, |d, cx| {
                 d.type_name("Triage", window, cx);
                 d.submit_now(cx);
             });
+            assert_eq!(ops(this).len(), sent, "no plugin chosen: nothing is made");
+            this.run_as("overlay.close", json!({}), true, window, cx);
         });
         view.update_in(cx, |this, window, cx| {
             assert!(this.create_dialog.is_none());
-            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "Triage" }))), "no plugin chosen: made loose, as before");
             this.run_as("workflow.new", json!({ "plugin": "home" }), true, window, cx);
             assert!(this.create_dialog.is_none(), "a person who named the plugin is not asked");
             assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow", "plugin": "home" }))));
             this.run_as("workflow.new", json!({}), false, window, cx);
-            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))), "an agent is never asked, and needs no plugin yet");
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))), "an agent is never asked: the daemon answers a call without a plugin with its refusal");
 
             // Edit is one dialog for the name and the tags, a workflow's too.
             let wf: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": ["project/demo"]}], "sources": []}"#).unwrap();
@@ -17397,6 +17399,8 @@ mod tests {
             let dialog = this.create_dialog.as_ref().expect("a person is asked").0.clone();
             assert!(dialog.read(cx).has_picker(), "more than this computer: the picker shows");
             let before = ops(this).len();
+            let plugins = dialog.read(cx).plugin_picker().unwrap();
+            plugins.update(cx, |p, cx| p.set_plugins(vec![("box".to_owned(), "lab".to_owned())], std::collections::BTreeMap::new(), cx));
             dialog.update(cx, |d, cx| {
                 d.type_name("Nightly", window, cx);
                 d.choose_machine("box", cx);
@@ -17406,7 +17410,7 @@ mod tests {
         });
         view.update_in(cx, |this, window, cx| {
             assert!(this.create_dialog.is_none(), "the answer closes the dialog");
-            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "Nightly", "machine": "box" }))));
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "Nightly", "machine": "box", "plugin": "lab" }))), "the box's only plugin");
             this.run_as("workflow.new", json!({}), false, window, cx);
             assert!(this.create_dialog.is_none(), "an agent is never asked");
             assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))));
@@ -17759,7 +17763,7 @@ export default class Probe extends View {
         std::fs::write(layouts.join("board.json"), json!({"id":"root","type":"column","children":[
             {"id":"content","type":"block","content":{"mod":"lab:probe"}}
         ]}).to_string()).unwrap();
-        let mods_only = crate::mods::PluginRoot { plugin: "lab".into(), bare: false, mods: Some(plugin.clone()), layouts: None };
+        let mods_only = crate::mods::PluginRoot { plugin: "lab".into(), mods: Some(plugin.clone()), layouts: None };
         let root = crate::mods::PluginRoot { layouts: Some(layouts), ..mods_only.clone() };
         let set_roots = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, roots: Vec<crate::mods::PluginRoot>| {
             assert!(crate::mods::set_plugin_roots(roots));

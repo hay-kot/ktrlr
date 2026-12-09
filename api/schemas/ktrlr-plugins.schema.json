@@ -28,7 +28,7 @@
           "type": "string"
         },
         "name": {
-          "description": "The plugin's name: lowercase letters, digits and single hyphens. Unique in the index. \"ktrlr\" is the built-in plugin's, and \"scratch\" is only for the collection's default plugin.",
+          "description": "The plugin's name: lowercase letters, digits and single hyphens. Unique in the index. \"ktrlr\" is the built-in plugin's.",
           "not": {
             "const": "ktrlr"
           },
@@ -78,12 +78,8 @@
   "description": "A ktrlr-plugins.yaml: the one list of the plugins in a collection. A bad entry is a problem on that entry and the others still load.",
   "properties": {
     "default": {
-      "description": "The plugin that a bare id points at. It must name an entry of plugins.",
-      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
-      "type": [
-        "string",
-        "null"
-      ]
+      "deprecated": true,
+      "description": "Not read anymore: ktrlr has no default plugin. A machine's one-time migration reads it to give the old default's pieces their plugin ids. Delete the line once every machine that reads this collection runs a ktrlr that migrated."
     },
     "name": {
       "description": "The collection's name: lowercase letters, digits and single hyphens.",

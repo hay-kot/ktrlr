@@ -93,7 +93,7 @@ pub(crate) fn write(data_home: &Path) -> io::Result<PathBuf> {
 
 /// The built-in plugin as the workspace loader reads it, less the pieces this machine removed. None when its folder cannot be
 /// written; the next reload tries again.
-pub(crate) fn folder(inner: &Arc<Inner>, root: &Path) -> Option<PluginFolder> {
+pub(crate) fn folder(inner: &Arc<Inner>) -> Option<PluginFolder> {
     let folder = {
         let mut written = lock(&inner.workspaces.built_in);
         if written.is_none() {
@@ -104,9 +104,9 @@ pub(crate) fn folder(inner: &Arc<Inner>, root: &Path) -> Option<PluginFolder> {
         }
         written.clone()?
     };
-    let removed = crate::plugins::built_in_removed(inner).unwrap_or_else(|| adopt_seed_marker(inner, root));
+    let removed = crate::plugins::built_in_removed(inner).unwrap_or_else(|| adopt_seed_marker(inner, &crate::default_migrate::legacy_root(inner)));
     let removed = removed.iter().filter_map(|piece| piece.strip_prefix("workspace:")).map(str::to_owned).collect();
-    Some(PluginFolder { plugin: BUILT_IN_PLUGIN.to_owned(), folder, default: false, outside: false, mcps: None, removed, run_root: None })
+    Some(PluginFolder { plugin: BUILT_IN_PLUGIN.to_owned(), folder, outside: false, mcps: None, removed, run_root: None })
 }
 
 /// The pieces an old root's seed marker says this machine has had. A root that lists the Ktrlr workspace has its own copy of it, or

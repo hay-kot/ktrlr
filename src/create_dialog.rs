@@ -40,8 +40,8 @@ pub struct PluginChoices {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CreateDialogEvent {
     Cancel,
-    /// `machine` is Some only when the dialog showed the picker. `plugin` is the plugin the Plugin picker chose, and None for
-    /// "No plugin (loose)" and for a dialog without that picker.
+    /// `machine` is Some only when the dialog showed the picker. `plugin` is the plugin the Plugin picker chose, and None for a
+    /// dialog without that picker.
     Submit { name: String, machine: Option<String>, plugin: Option<String> },
     /// The "New plugin..." row asks for `plugin.new` on `machine`. The window answers with `plugin_made` or `plugin_failed`.
     NewPlugin { machine: String, name: String },
@@ -185,6 +185,11 @@ impl CreateDialog {
         self.submit(cx);
     }
 
+    /// A dialog with a Plugin picker makes nothing until a plugin is chosen.
+    fn plugin_chosen(&self, cx: &App) -> bool {
+        self.plugin_picker.as_ref().is_none_or(|p| p.read(cx).chosen().is_some())
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
@@ -192,6 +197,9 @@ impl CreateDialog {
             return cx.notify();
         }
         let plugin = self.plugin_picker.as_ref().and_then(|p| p.read(cx).chosen().map(str::to_owned));
+        if self.plugin_picker.is_some() && plugin.is_none() {
+            return;
+        }
         cx.emit(CreateDialogEvent::Submit { name, machine: self.picker.is_some().then(|| self.machine.clone()), plugin });
     }
 
@@ -260,7 +268,7 @@ impl Render for CreateDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateDialogEvent::Cancel))),
-                    Button::new("name-dialog-save", "Create", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("name-dialog-save", "Create", ButtonKind::Primary).kbd("\u{21b5}").disabled(!self.plugin_chosen(cx)).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(CreateDialogEvent::Cancel)).ok();
@@ -318,10 +326,10 @@ mod tests {
         let (dialog, events, cx) = workflow_dialog(cx);
         let picker = cx.read(|cx| dialog.read(cx).plugin_picker().unwrap());
         let shown = |cx: &gpui::VisualTestContext| cx.read(|cx| (picker.read(cx).listed(cx), picker.read(cx).chosen().map(str::to_owned)));
-        assert_eq!(shown(cx), (vec!["".to_owned(), "home".into(), "lab".into(), "+new".into()], Some("lab".to_owned())));
+        assert_eq!(shown(cx), (vec!["home".to_owned(), "lab".into(), "+new".into()], Some("lab".to_owned())));
 
         dialog.update(cx, |d, cx| d.choose_machine("box", cx));
-        assert_eq!(shown(cx), (vec!["".to_owned(), "ops".into(), "+new".into()], None), "the box's own list; its remembered plugin is gone");
+        assert_eq!(shown(cx), (vec!["ops".to_owned(), "+new".into()], Some("ops".to_owned())), "the box's own list; its remembered plugin is gone, so its only one is chosen");
 
         dialog.update(cx, |d, cx| d.choose_machine("local", cx));
         dialog.update_in(cx, |d, window, cx| {
@@ -343,7 +351,7 @@ mod tests {
 
         dialog.update_in(cx, |d, window, cx| d.plugin_made("local", "notes", window, cx));
         assert_eq!(cx.read(|cx| picker.read(cx).chosen().map(str::to_owned)), Some("notes".to_owned()));
-        assert_eq!(cx.read(|cx| picker.read(cx).listed(cx)), ["", "home", "lab", "notes", "+new"]);
+        assert_eq!(cx.read(|cx| picker.read(cx).listed(cx)), ["home", "lab", "notes", "+new"]);
     }
 
     #[gpui::test]

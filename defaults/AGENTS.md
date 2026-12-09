@@ -219,8 +219,7 @@ the highlighted line shows where it will land.
 Each file is one whole window. `layout.switch` (`ctrl-shift-l`, `cmd-shift-l` on macOS) moves to
 the next open page tab (every layout when no page tab is open), `layout.switch {name}` picks one;
 `shared("layout")` is the shown one's name. A plugin's `layouts/<name>.json` is the layout
-`<plugin>:<name>` while the plugin is enabled on this computer (the default plugin's keep bare
-names and replace a layout of the app's with the same name); its clicks go to
+`<plugin>:<name>` while the plugin is enabled on this computer; its clicks go to
 `layouts/.state/<plugin>--<name>.json`, and a plugin layout with a `page` object is a page.
 Name the plugin's mods in it in full (`{ "mod": "orchestration:board" }`). Switching the plugin
 off while its layout shows moves the window to the first page. The window opens on the Code page. `main` is the older
@@ -2272,14 +2271,11 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   `<plugin>:<name>` while the plugin is enabled on this computer: a layout
   names one as `{ "mod": "orchestration:board" }`, its commands are
   `orchestration:board.<command>`, and its data folder is
-  `data/<plugin>--<name>`. The default plugin's (`scratch`) keep bare names,
-  and one with the name of a shipped mod replaces it. Switching the plugin off
-  unloads its mods. A `mod.json` that does not read, or a mod folder with no
-  `main.js` or `link.js`, is a problem on the plugin in `ktrl plugin list`, and
-  its other mods load. `ktrl plugin migration [--machine box]` lists what the
-  coming drop-default migration will move on a machine (the old default plugin's
-  pieces get a `<plugin>:` id, loose pieces move into one plugin); it only reads.
-  its other mods load. `ktrl plugin mod_roots` lists the folders the app loads;
+  `data/<plugin>--<name>`. A plugin's mod never replaces a shipped one. Switching
+  the plugin off unloads its mods. A `mod.json` that does not read, or a mod folder
+  with no `main.js` or `link.js`, is a problem on the plugin in `ktrl plugin list`, and
+  its other mods load. `ktrl plugin migration [--machine box]` shows the drop-default
+  migration of a machine (see Plugins). `ktrl plugin mod_roots` lists the folders the app loads;
   mods of a headless machine's plugins load nowhere. A symlink in `mods/` or
   `layouts/` that points into an enabled plugin's `mods/` or `layouts/` is
   removed: the plugin's own copy loads instead, and the app moves the mod's
@@ -3590,9 +3586,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   ssh command ktrl builds from core's target; it also skips the ktrl install),
   `link` (`connect_ms`, `read_ms`, `write_ms`, `list_ms`, `change_ms`,
   `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds) and
-  `agent_workspaces` (`{ "root": "~/workspaces" }`: `root` defaults to `workspaces`
-  in this folder and `~` expands; which schedules run here are job switches in
-  `plugins.json`, and so is a workspace's command override, `overrides`),
+  `agent_workspaces` (no key of its own any more: every workspace lives in a plugin.
+  An old `root` is read once by the drop-default migration, which then takes it out;
+  which schedules run here are job switches in `plugins.json`, and so is a
+  workspace's command override, `overrides`),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
   default `drive` in the data home, `~` expands, a change applies to the next call),
   `cloud` (`{ "url": "https://cloud.example.com", "token_file": "~/.config/ktrlr/cloud-token", "pull_minutes": 5, "inbox": "in-3k9x0abq" }`:
@@ -3605,8 +3602,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `plugins` (`{ "collections": ["~/Library/Mobile Documents/com~apple~CloudDocs/Ktrlr/plugins/personal"] }`:
   the plugin collections this machine loads, in order, `~` expands; `installed` is the
   folder for installed plugins' copies, default `plugins` in the data home, `~` expands; absent, the
-  daemon makes `plugins/personal` in this folder (or beside the workspace root when it
-  is in iCloud Drive) with a `scratch` plugin and writes it here; `[]` loads none; an
+  daemon makes `plugins/personal` in this folder (or beside an old workspace root in
+  iCloud Drive) with a `personal` plugin and writes it here; `[]` loads none; an
   entry that is empty, not absolute or listed twice is a problem on its own row and the
   rest load),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
@@ -3677,8 +3674,8 @@ its own `description:` for the intent behind it: write both when you make or
 change a workflow, because that is what people read in the app. A file you
 add by hand with another name still loads, and its file name is its id.
 A plugin's workflows are the files in its `workflows/` folder, with ids
-`<plugin>:<stem>` (`ktrl workflow get lab:sweep`); the default plugin's keep
-bare ids, and a file in this folder wins a clash. They load whether the plugin
+`<plugin>:<stem>` (`ktrl workflow get lab:sweep`); every workflow is a plugin's, and
+a bare id is refused with the id it has now. They load whether the plugin
 is on or not (off, they start nothing), and each starts off on a machine until
 someone switches its job on (`ktrl plugin job set workflow:lab:sweep --on true`).
 Ops edit only plugins of your own collection that are folders: `workflow put`
@@ -4195,8 +4192,9 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   `show` is `inbox` or `sessions`; without it the sidebar flips. `inbox.go` (`cmd-shift-i`, `ctrl-shift-i` off macOS)
   goes there from any page: the Code page, its Inbox panel and the selected inbox's tab.
 - `workflow.new {machine?, title?, plugin?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
-  one), in the machine's own plugin `plugin` (default: none, loose), with `workflow.create` and opens it. A person's call with none of them
-  opens a dialog with a name, a machine picker (when the app knows other machines) and a Plugin picker (the machine's own plugins, No plugin, New plugin...) first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
+  one), in the machine's own plugin `plugin`, with `workflow.create` and opens it; without `plugin` the daemon refuses it. A person's call
+  with none of them opens a dialog with a name, a machine picker (when the app knows other machines) and a Plugin picker (the machine's own
+  plugins and New plugin..., starting on the last one used there or the machine's only one; Create waits for a plugin) first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
   `<id>`): its title and its tags, in one dialog. A changed title goes to the daemon's `workflow.rename` (the file's `name:`; its comments and
   the id stay) and the tags to `tag.edit` with kind `workflow`. Workflow rows show the tag mark that session rows show. An agent
   renames one with `ktrl workflow rename`.
@@ -4367,7 +4365,7 @@ A plugin is a folder that bundles agent workspaces, workflows, mods, layouts,
 skills, scripts and commands, so one idea (a homelab, a project's agents) lives
 in one place, syncs or installs as one piece, and switches on and off per
 machine. Plugins are listed in collections: the person's own collection
-(`plugins/personal` with its `scratch` plugin, unless `plugins.collections` in
+(`plugins/personal` with its `personal` plugin, unless `plugins.collections` in
 `daemon.json` says otherwise), collections other people share, and installed
 copies fetched from git.
 
@@ -4412,7 +4410,7 @@ that does not exist): the daemon's problems in step 8 have the last word.
    `ktrl plugin new <id> --description "..."`, and tell the person which id
    you made. It makes `<id>/workspaces/`, adds the entry and switches the
    plugin on here, so prefer it to writing the entry into the index by hand.
-   The id is `[a-z0-9-]`, no `--`, not `scratch` or `ktrlr`,
+   The id is `[a-z0-9-]`, no `--`, not `ktrlr`,
    and it stays: workspace keys (`<id>:<name>`), workflow ids
    (`<id>:<stem>`), job switches, inputs, inbox bindings and Drive
    projects (`workspaces/<id>--<name>`) are all keyed by it.
@@ -4420,7 +4418,6 @@ that does not exist): the daemon's problems in step 8 have the last word.
    ```yaml
    schema: 1
    name: personal
-   default: scratch
    plugins:
      - name: lab                    # the id
        title: Home Lab              # optional, the name Settings shows
@@ -4560,8 +4557,9 @@ use as a release.
   the plugins as folders. A folder may hold a `plugin.yaml` (`schema: 1`, `requires`,
   `inputs`, `inboxes`, `drive`, `bin`, `mcps`, `workspaces`; `name`, `description` and
   `version` belong to the index). Each machine reads its own collections, in the order
-  of `plugins.collections` in its `daemon.json`; the first is the person's own and
-  its `default` plugin (`scratch`) takes loose pieces. A bad entry, a missing or
+  of `plugins.collections` in its `daemon.json`; the first is the person's own. An old
+  `default:` line is read only by the drop-default migration and is never a problem.
+  A bad entry, a missing or
   unreadable folder, a broken `plugin.yaml`, an outside `path` in a collection that
   is not the first and an id listed twice are each a problem on that row; the other
   plugins load, and an index that does not read keeps its last good copy.
@@ -4591,11 +4589,10 @@ use as a release.
   `new: true`; the plugins of a collection added by the person start enabled. A
   plugin with a blocking problem cannot be switched. A plugin's workspaces are its
   folders `workspaces/<name>/` with an `agent-workspace.yaml`, keyed `<plugin>:<name>`
-  (`local/workspace/lab:ops`); the default plugin's keep bare keys (`scratch:loose`
-  and `loose` name one workspace, stored as `loose`). A plugin listed by `path` whose
+  (`local/workspace/lab:ops`); every workspace is a plugin's, and a bare key is refused
+  with the key it has now. A plugin listed by `path` whose
   folder has an `agent-workspace.yaml` at its top is one workspace `<plugin>:<plugin>`,
-  read-only like an external one. Only an enabled plugin's workspaces load. A root
-  folder with the same bare key wins, and the plugin's shows as a problem on it.
+  read-only like an external one. Only an enabled plugin's workspaces load.
   Rows carry `plugin`, each gets the Drive project `workspaces/<plugin>--<name>`, and
   a workflow's chat node names one by key (`workspace: orchestration:orchestration`).
   `ktrl plugin add <path> [--name N] [--description D] [--machine box]` lists a folder
@@ -4603,7 +4600,9 @@ use as a release.
   `path:`, written `~/...` under the home folder) and switches it on there; the id
   defaults to the folder's name. `ktrl plugin new <name> [--description D] [--machine box]`
   makes `<name>/workspaces/` in the own collection, adds its entry and switches it on.
-  Both refuse a taken, reserved (`scratch`, `ktrlr`) or malformed id. Deleting the workspace at the top of an
+  Both refuse a taken, reserved (`ktrlr`) or malformed id. `workspace create` and
+  `workflow create` need `--plugin`, an own plugin of that machine; without it they
+  are refused, and the hint lists the machine's own plugins. Deleting the workspace at the top of an
   outside path removes its plugin's entry; the folder stays. The root's old
   `external-workspaces.yml` is gone: at start the daemon lists each of its folders as
   an outside-path plugin named after the folder (two folders with one name get the
@@ -4614,9 +4613,19 @@ use as a release.
   data folder first. The old id `<machine>/workspace/<folder path>` stays an alias
   of `<plugin>:<plugin>` in every op that takes a workspace or schedule id; lists
   show the new id.
-  For now `scratch` (the default plugin) holds every workflow and every schedule of a
-  workspace in the root (not an external one); a plugin workspace's schedules are
-  its plugin's. Disabling a plugin on a machine stops those workflows and
+  **Drop-default migration**: once per machine, after a backup in
+  `migrations/<time>-plugins-default/` of the data folder, the daemon gives the old
+  `default:` plugin's pieces their `<plugin>:<name>` id in place, and moves the loose
+  pieces (the old workspace root's workspaces with their chats' transcripts, the own
+  `workflows/` folder, the root `mcps.yaml`, `skills.yml` and shared skills, and the
+  person's own mods and layouts in this folder) into one plugin: the old default when
+  it is an own folder plugin, else `personal`. A name the plugin has already becomes
+  `<name>-root`. It waits until the own collection's index has loaded, leaves a
+  workspace with a running chat for a later reload, retries a piece that failed on the
+  next reload, and then takes `agent_workspaces.root` out of `daemon.json`. It never
+  writes the collection index. `ktrl plugin migration [--machine box]` shows the id
+  map (`ids` and `loose`), what waits (`skipped`, with why) and `done`. A workflow's or
+  a schedule's plugin is the one its id names. Disabling a plugin on a machine stops those workflows and
   schedules there: nothing new starts, chats that already run finish, and
   `workflow list` and `schedule list` show `stopped` with the reason. A workflow or
   schedule that fails shows as a `job` problem on its plugin in `plugin list`.
@@ -4632,9 +4641,8 @@ use as a release.
   disabled there); the rows of one job id across machines say where it runs, and one
   that is off everywhere runs nowhere (linked machines only). `ktrl plugin job set
   <job> --on true|false [--machine box]` switches it on that machine. The switches
-  live in `plugins.json` (`{ "plugins": { "scratch": { "jobs": { "workflow:wf-1a2b":
-  true } } }, "jobs": { "schedule:/Users/me/code/gtm#weekly": false } }`, the top
-  level for jobs of no plugin); a hand edit applies live. Deleting a workflow or a
+  live in `plugins.json` (`{ "plugins": { "lab": { "jobs": { "workflow:lab:sweep":
+  true } } } }`, under the plugin the job's id names); a hand edit applies live. Deleting a workflow or a
   schedule through an op drops its switch, and `piece rename` moves it. `workflow
   list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
   Settings lists its jobs in a table with a switch per machine, "Runs on ..." or
@@ -4645,7 +4653,7 @@ use as a release.
   (each takes `--machine box`; the path is on that machine and needs a
   `ktrlr-plugins.yaml`) change `plugins.collections`.
   Settings has a Plugins group: All plugins, then a page per plugin that is on for a
-  reachable machine or has a problem or a new arrival (Scratch first; the set stays
+  reachable machine or has a problem or a new arrival (the own collection's first; the set stays
   fixed while Settings is open, and an entry that no longer qualifies fades). Each
   plugin entry counts its problems (red) and what waits for a yes (amber), and the
   Plugins heading sums them. The Filter row over the page list keeps the pages whose
@@ -4848,7 +4856,6 @@ use as a release.
   `env`, or `type: http|sse` with `url` and `headers`, plus `title`). A workspace's
   `mcps:` names what it loads: a bare name is its own `mcp_servers` entry, then its
   plugin's, then the shipped catalogue (`ktrl`, `playwright`, `chrome-devtools`);
-  only a root workspace or one of the default plugin also sees `mcps.yaml`.
   `<plugin>:<server>` loads another plugin's (`homelab:grafana`). Each agent file
   names a server by its own name, so a bare name wins over another plugin's server
   of that name. Write tokens and paths as references, never values:

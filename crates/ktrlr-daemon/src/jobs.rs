@@ -54,7 +54,7 @@ fn all_jobs(inner: &Arc<Inner>) -> Vec<Job> {
 /// Switches on every job of `plugin` that has no switch here yet: an install or update through this machine's op is the person's act.
 pub(crate) fn switch_on_jobs_of(inner: &Arc<Inner>, plugin: &str) {
     let jobs = all_jobs(inner);
-    let pieces: Vec<Piece> = jobs.iter().map(Job::piece).filter(|piece| plugins::owner_of(inner, *piece).as_deref() == Some(plugin)).collect();
+    let pieces: Vec<Piece> = jobs.iter().map(Job::piece).filter(|piece| plugins::owner_of(*piece).as_deref() == Some(plugin)).collect();
     plugins::made_here(inner, &pieces);
 }
 
@@ -65,7 +65,7 @@ fn row(inner: &Inner, job: &Job) -> JobRow {
         Job::Workflow { title, .. } => (JobKind::Workflow, title.clone()),
         Job::Schedule { title, .. } => (JobKind::Schedule, title.clone()),
     };
-    JobRow { machine: LOCAL.to_owned(), plugin: plugins::owner_of(inner, piece), job: piece.job(), kind, title, on: state.on, new: state.new, stopped: state.plugin_off }
+    JobRow { machine: LOCAL.to_owned(), plugin: plugins::owner_of(piece), job: piece.job(), kind, title, on: state.on, new: state.new, stopped: state.plugin_off }
 }
 
 fn list(inner: &Arc<Inner>, input: &JobListIn) -> Result<JobListOut, RpcError> {
@@ -84,7 +84,7 @@ fn set(inner: &Arc<Inner>, input: &JobSetIn) -> Result<JobRow, RpcError> {
     let wanted = input.job.trim();
     let jobs = all_jobs(inner);
     let job = jobs.iter().find(|job| job.piece().job() == wanted).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no job {wanted:?} on this machine")).hint("ktrl plugin job list shows the jobs"))?;
-    plugins::write_jobs(inner, &[JobEdit { owner: plugins::owner_of(inner, job.piece()), job: wanted.to_owned(), on: Some(input.on) }])?;
+    plugins::write_jobs(inner, &[JobEdit { job: wanted.to_owned(), on: Some(input.on) }])?;
     Ok(row(inner, job))
 }
 
@@ -234,7 +234,7 @@ pub(crate) fn migrate_once(inner: &Arc<Inner>) {
     let mut keep = |piece: Piece, on: Option<bool>| {
         let job = piece.job();
         if let Some(on) = on.filter(|_| !switched.contains(&job)) {
-            edits.push(JobEdit { owner: plugins::owner_of(inner, piece), job, on: Some(on) });
+            edits.push(JobEdit { job, on: Some(on) });
         }
     };
     for id in workflow_files(&inner.options.paths.config_home.join(crate::inbox::DIR)) {

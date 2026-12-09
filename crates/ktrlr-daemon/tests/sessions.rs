@@ -2152,7 +2152,7 @@ fn deleting_a_chat_drops_its_pin() {
     let mut conn = h.conn();
     let mut sub = h.conn();
     chat_folder(&h);
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
     conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
     sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
     conn.call("session.delete", json!({"session": id})).unwrap();
@@ -2358,34 +2358,32 @@ fn workspace_ids(conn: &mut Conn) -> Vec<String> {
 }
 
 #[test]
-fn agent_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
+fn plugin_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
     let reply = sub.call("events.subscribe", json!({"topics": ["workspaces", "config"]})).unwrap();
-    assert_eq!(reply["snapshot"]["workspaces"], json!([]), "the default root is empty");
-    assert!(h.paths.config_home.join("workspaces").is_dir(), "the default root is made when its parent exists");
+    assert_eq!(reply["snapshot"]["workspaces"], json!([]), "the first plugin starts empty");
+    assert!(personal(&h.paths.config_home).is_dir(), "the first plugin's folder is made at the first start");
 
-    let first = h.dir.path().join("first");
-    std::fs::create_dir_all(&first).unwrap();
-    workspace_folder(&first, "alpha", "Alpha");
-    let file = h.paths.config_home.join("daemon.json");
-    std::fs::write(&file, json!({"agent_workspaces": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
+    let folder = personal(&h.paths.config_home).join("workspaces");
+    workspace_folder(&folder, "alpha", "Alpha");
     let changed = sub.event_until(|kind, _| kind == "workspace.changed");
-    assert_eq!((changed["machine"].as_str(), changed["ids"].clone()), (Some("local"), json!(["local/workspace/alpha"])));
-    assert_eq!(workspace_ids(&mut conn), ["local/workspace/alpha"], "a new root applies without a restart");
+    assert_eq!((changed["machine"].as_str(), changed["ids"].clone()), (Some("local"), json!(["local/workspace/personal:alpha"])));
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha"], "a new folder applies without a restart");
     let snapshot = h.conn().call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
-    assert_eq!(snapshot["snapshot"]["workspaces"][0]["id"], "local/workspace/alpha");
+    assert_eq!(snapshot["snapshot"]["workspaces"][0]["id"], "local/workspace/personal:alpha");
 
-    workspace_folder(&first, "beta", "Beta");
+    workspace_folder(&folder, "beta", "Beta");
     let added = sub.event_until(|kind, _| kind == "workspace.changed");
-    assert_eq!(added["ids"], json!(["local/workspace/beta"]), "the watcher sees a folder added to the root");
-    assert_eq!(workspace_ids(&mut conn), ["local/workspace/alpha", "local/workspace/beta"]);
+    assert_eq!(added["ids"], json!(["local/workspace/personal:beta"]), "the watcher sees a folder added to the plugin");
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha", "local/workspace/personal:beta"]);
 
+    let file = h.paths.config_home.join("daemon.json");
     std::fs::write(&file, r#"{"agent_workspaces": {"root": "relative/path"}}"#).unwrap();
     let invalid = sub.event_until(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("agent_workspaces.root"), "{invalid}");
-    assert_eq!(workspace_ids(&mut conn), ["local/workspace/alpha", "local/workspace/beta"], "the last good root stays");
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha", "local/workspace/personal:beta"], "the last good config stays");
 
     let outside = h.dir.path().join("outside");
     workspace_folder(&outside, "gtm", "GTM");
@@ -2400,12 +2398,12 @@ fn agent_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config()
 }
 
 #[test]
-fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
+fn workspace_ops_read_a_plugin_and_refuse_a_bare_or_unlinked_id() {
     let h = Harness::start();
     let mut conn = h.conn();
-    workspace_folder(&h.paths.config_home.join("workspaces"), "alpha", "Alpha");
-    std::fs::create_dir_all(h.paths.config_home.join("workspaces/broken")).unwrap();
-    std::fs::write(h.paths.config_home.join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    workspace_folder(&personal(&h.paths.config_home).join("workspaces"), "alpha", "Alpha");
+    std::fs::create_dir_all(personal(&h.paths.config_home).join("workspaces/broken")).unwrap();
+    std::fs::write(personal(&h.paths.config_home).join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
     let deadline = Instant::now() + TIMEOUT;
     while workspace_ids(&mut conn).len() < 2 {
         assert!(Instant::now() < deadline, "the watcher never saw the folders");
@@ -2414,17 +2412,17 @@ fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
 
     let listed = conn.call("workspace.list", json!({})).unwrap();
     assert_eq!(listed["machines"][0]["name"], "local");
-    let broken = listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == "broken").unwrap();
+    let broken = listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == "personal:broken").unwrap();
     assert_eq!(broken["problems"].as_array().unwrap().len(), 1, "{broken}");
 
-    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/alpha"})).unwrap();
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:alpha"})).unwrap();
     assert_eq!((shown["name"].as_str(), shown["machine"].as_str(), shown["chats"].as_u64()), (Some("Alpha"), Some("local"), Some(0)));
     assert_eq!((shown["missing_mcps"].clone(), shown["missing_packages"].clone()), (json!(["nope"]), json!(["gone"])));
-    assert!(!h.paths.config_home.join("workspaces/alpha/docs").exists(), "show writes nothing");
+    assert!(!personal(&h.paths.config_home).join("workspaces/alpha/docs").exists(), "show writes nothing");
 
     assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "alpha"})).unwrap_err()), "invalid");
-    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "local/workspace/nope"})).unwrap_err()), "not_found");
-    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "box/workspace/alpha"})).unwrap_err()), "not_found", "box is no linked machine");
+    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "local/workspace/personal:nope"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "box/workspace/personal:alpha"})).unwrap_err()), "not_found", "box is no linked machine");
     assert_eq!(kind(&conn.call("workspace.library", json!({"machine": "box"})).unwrap_err()), "not_found");
 
     let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
@@ -2436,7 +2434,7 @@ fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
 fn a_fresh_home_gets_the_ktrlr_workspace_from_the_built_in_plugin_and_deleting_it_sticks() {
     let mut h = Harness::start_with_built_in_plugin();
     let mut conn = h.conn();
-    let root = h.paths.config_home.join("workspaces");
+    let root = personal(&h.paths.config_home).join("workspaces");
     let folder = h.paths.data_home.join("built-in/ktrlr/workspaces/ktrlr");
     let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr:ktrlr"})).unwrap();
     assert_eq!((shown["name"].as_str(), shown["plugin"].as_str(), shown["path"].as_str()), (Some("Ktrlr"), Some("ktrlr"), folder.to_str()), "{shown}");
@@ -2481,7 +2479,7 @@ fn a_fresh_home_gets_the_ktrlr_workspace_from_the_built_in_plugin_and_deleting_i
 }
 
 #[test]
-fn a_root_the_old_daemon_seeded_keeps_its_ktrlr_workspace_and_the_built_in_one_starts_removed() {
+fn a_root_the_old_daemon_seeded_moves_its_ktrlr_workspace_into_personal_and_the_built_in_one_starts_removed() {
     let h = Harness::start_full(
         |paths, _| {
             let root = paths.config_home.join("workspaces");
@@ -2494,10 +2492,9 @@ fn a_root_the_old_daemon_seeded_keeps_its_ktrlr_workspace_and_the_built_in_one_s
     );
     let mut conn = h.conn();
     let ids = workspace_ids(&mut conn);
-    assert!(ids.contains(&"local/workspace/ktrlr".to_owned()) && !ids.contains(&"local/workspace/ktrlr:ktrlr".to_owned()), "{ids:?}");
+    assert!(ids.contains(&"local/workspace/personal:ktrlr".to_owned()) && !ids.contains(&"local/workspace/ktrlr:ktrlr".to_owned()), "{ids:?}");
     let written: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
     assert_eq!(written["built_in"]["removed"], json!(["workspace:ktrlr"]), "{written}");
-    assert!(h.paths.config_home.join("workspaces/.ktrlr-seeded").is_file(), "the marker stays for the other machines that share the root");
 }
 
 const CHAT_COMMAND: &str = "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
@@ -2505,14 +2502,14 @@ const CHAT_COMMAND: &str = "claude --strict-mcp-config --mcp-config {{ .MCPConfi
 /// A harness whose workspace root already holds the workspace `home`.
 fn chat_harness() -> Harness {
     Harness::start_seeded(|paths, _| {
-        let dir = paths.config_home.join("workspaces/home");
+        let dir = personal(&paths.config_home).join("workspaces/home");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
     })
 }
 
 fn chat_folder(h: &Harness) -> String {
-    h.paths.config_home.join("workspaces/home").to_string_lossy().into_owned()
+    personal(&h.paths.config_home).join("workspaces/home").to_string_lossy().into_owned()
 }
 
 fn chat_terminals(h: &Harness) -> Vec<Terminal> {
@@ -2530,11 +2527,11 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     let h = chat_harness();
     let mut conn = h.conn();
     let folder = chat_folder(&h);
-    let view = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home", "prompt": "it's \"hot\""})).unwrap();
+    let view = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home", "prompt": "it's \"hot\""})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     let id = bare(&id).to_owned();
     assert_eq!((view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str()), (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some("")), "{view}");
-    assert_eq!(view["workspace"], "local/workspace/home", "clients see the workspace id");
+    assert_eq!(view["workspace"], "local/workspace/personal:home", "clients see the workspace id");
     assert_eq!(names(&view), [("claude".into(), "agent".into())]);
     assert!(view.get("token_hash").is_none());
 
@@ -2558,19 +2555,19 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     assert_eq!(shown["agent_session_id"], uuid.as_str());
     let listed = conn.call("session.list", json!({})).unwrap();
     assert_eq!(listed["sessions"][0]["kind"], "chat");
-    let workspace = conn.call("workspace.show", json!({"workspace": "local/workspace/home"})).unwrap();
+    let workspace = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:home"})).unwrap();
     assert_eq!(workspace["chats"], 1);
     assert_eq!(conn.call("workspace.list", json!({})).unwrap()["workspaces"][0]["chats"], 1);
 
-    let taken = conn.call("session.create", json!({"name": "plan IT", "workspace": "local/workspace/home"})).unwrap_err();
+    let taken = conn.call("session.create", json!({"name": "plan IT", "workspace": "local/workspace/personal:home"})).unwrap_err();
     assert_eq!(kind(&taken), "conflict", "a chat shares the slug space of code sessions");
 }
 
 #[test]
 fn a_chat_create_that_cannot_work_saves_nothing() {
     let h = chat_harness();
-    std::fs::create_dir_all(h.paths.config_home.join("workspaces/broken")).unwrap();
-    std::fs::write(h.paths.config_home.join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    std::fs::create_dir_all(personal(&h.paths.config_home).join("workspaces/broken")).unwrap();
+    std::fs::write(personal(&h.paths.config_home).join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
     let mut conn = h.conn();
     let deadline = Instant::now() + TIMEOUT;
     while workspace_ids(&mut conn).len() < 2 {
@@ -2579,20 +2576,20 @@ fn a_chat_create_that_cannot_work_saves_nothing() {
     }
     let folder = h.folder("code");
 
-    let missing = conn.call("session.create", json!({"name": "a", "workspace": "local/workspace/nope"})).unwrap_err();
+    let missing = conn.call("session.create", json!({"name": "a", "workspace": "local/workspace/personal:nope"})).unwrap_err();
     assert_eq!(kind(&missing), "not_found");
-    assert!(missing["message"].as_str().unwrap().contains("local/workspace/nope"), "{missing}");
-    let broken = conn.call("session.create", json!({"name": "b", "workspace": "local/workspace/broken"})).unwrap_err();
+    assert!(missing["message"].as_str().unwrap().contains("local/workspace/personal:nope"), "{missing}");
+    let broken = conn.call("session.create", json!({"name": "b", "workspace": "local/workspace/personal:broken"})).unwrap_err();
     assert_eq!(kind(&broken), "invalid");
-    assert!(broken["message"].as_str().unwrap().contains("local/workspace/broken"), "{broken}");
+    assert!(broken["message"].as_str().unwrap().contains("local/workspace/personal:broken"), "{broken}");
     for (field, value) in [("remote", json!("git@host:a/b.git")), ("path", json!(folder)), ("agent", json!("codex")), ("no_agent", json!(true)), ("terminal", json!(["x"])), ("clone", json!("full"))] {
-        let mut params = json!({"name": "c", "workspace": "local/workspace/home"});
+        let mut params = json!({"name": "c", "workspace": "local/workspace/personal:home"});
         params[field] = value;
         let refused = conn.call("session.create", params).unwrap_err();
         assert_eq!(kind(&refused), "invalid", "{field}");
         assert!(refused["message"].as_str().unwrap().contains(field), "{refused}");
     }
-    let other_machine = conn.call("session.create", json!({"name": "d", "workspace": "local/workspace/home", "machine": "box"})).unwrap_err();
+    let other_machine = conn.call("session.create", json!({"name": "d", "workspace": "local/workspace/personal:home", "machine": "box"})).unwrap_err();
     assert_eq!(kind(&other_machine), "invalid");
     assert_eq!(kind(&conn.call("session.create", json!({"name": "e", "workspace": "home"})).unwrap_err()), "invalid", "a bare key names no machine");
 
@@ -2608,7 +2605,7 @@ fn a_new_workspace_chat_starts_with_its_folder_trusted_for_claude() {
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
     let folder = std::fs::canonicalize(chat_folder(&h)).unwrap();
-    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home", "prompt": "go"})).unwrap();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home", "prompt": "go"})).unwrap();
     let trusted = |config: &std::path::Path| -> Value { serde_json::from_str::<Value>(&std::fs::read_to_string(config).unwrap()).unwrap()["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"].clone() };
     assert_eq!(trusted(&config), true, "claude must not stop on its folder-trust question before the prompt");
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
@@ -2626,7 +2623,7 @@ fn a_new_workspace_chat_starts_with_its_folder_trusted_for_claude() {
 fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     let first = created["agent_session_id"].as_str().unwrap().to_owned();
 
@@ -2657,12 +2654,12 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
 fn a_chat_whose_workspace_is_gone_does_not_start() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
     conn.call("session.stop", json!({"session": &id})).unwrap();
     std::fs::remove_dir_all(chat_folder(&h)).unwrap();
     let error = conn.call("session.start", json!({"session": &id})).unwrap_err();
     assert_eq!(kind(&error), "not_found");
-    assert!(error["message"].as_str().unwrap().contains("local/workspace/home"), "{error}");
+    assert!(error["message"].as_str().unwrap().contains("local/workspace/personal:home"), "{error}");
     let after = conn.call("session.show", json!({"session": &id})).unwrap();
     assert_eq!((after["state"].as_str(), after["path"].as_str()), (Some("stopped"), Some(chat_folder(&h).as_str())), "nothing changed");
     assert!(h.fake.terminals().is_empty());
@@ -2674,7 +2671,7 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     let mut conn = h.conn();
     let folder = chat_folder(&h);
     std::fs::write(std::path::Path::new(&folder).join("notes.md"), "keep").unwrap();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions", "workspaces"]})).unwrap();
 
@@ -2683,11 +2680,11 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     assert!(h.fake.terminals().is_empty());
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&folder).join("notes.md")).unwrap(), "keep");
     assert_eq!(kind(&conn.call("session.show", json!({"session": &id})).unwrap_err()), "not_found");
-    assert_eq!(conn.call("workspace.show", json!({"workspace": "local/workspace/home"})).unwrap()["chats"], 0);
+    assert_eq!(conn.call("workspace.show", json!({"workspace": "local/workspace/personal:home"})).unwrap()["chats"], 0);
     let changed = sub.event_until(|kind, data| kind == "workspace.changed" && data["workspaces"][0]["chats"] == 0);
-    assert_eq!(changed["ids"], json!(["local/workspace/home"]));
+    assert_eq!(changed["ids"], json!(["local/workspace/personal:home"]));
 
-    let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"}));
+    let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"}));
     assert!(again.is_ok(), "deleting frees the name");
     let chat = again.unwrap();
     assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent"]), "the view names what a chat does not support");
@@ -2707,7 +2704,7 @@ fn a_batch_may_hold_chats() {
     let h = chat_harness();
     let mut conn = h.conn();
     let folder = h.folder("code");
-    let out = conn.call("session.create", json!({"sessions": [{"name": "chat one", "workspace": "local/workspace/home"}, {"name": "code one", "path": folder, "no_agent": true}], "wait": true})).unwrap();
+    let out = conn.call("session.create", json!({"sessions": [{"name": "chat one", "workspace": "local/workspace/personal:home"}, {"name": "code one", "path": folder, "no_agent": true}], "wait": true})).unwrap();
     let results = out["results"].as_array().unwrap();
     assert_eq!(results.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(), ["active", "active"], "{out}");
     assert_eq!((results[0]["session"]["kind"].as_str(), results[0]["run_id"].is_null()), (Some("chat"), true));
@@ -2721,7 +2718,7 @@ fn a_batch_may_hold_chats() {
 const PROMPT_COMMAND: &str = "claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
 
 fn root_of(h: &Harness) -> PathBuf {
-    h.paths.config_home.join("workspaces")
+    personal(&h.paths.config_home).join("workspaces")
 }
 
 fn fake_trash(h: &Harness) -> PathBuf {
@@ -2740,8 +2737,8 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     sub.call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
 
     let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
-    let row = conn.call("workspace.create", json!({"machine": "local", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]})).unwrap();
-    assert_eq!((row["id"].as_str(), row["name"].as_str(), row["external"].as_bool(), row["chats"].as_u64()), (Some("local/workspace/plan"), Some("Plan"), Some(false), Some(0)), "{row}");
+    let row = conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]})).unwrap();
+    assert_eq!((row["id"].as_str(), row["name"].as_str(), row["external"].as_bool(), row["chats"].as_u64()), (Some("local/workspace/personal:plan"), Some("Plan"), Some(false), Some(0)), "{row}");
     assert_eq!((row["mcps"].clone(), row["schedules"][0]["on_missed"].clone()), (json!(["playwright"]), json!("skip")), "{row}");
     assert_eq!(row["problems"], json!([]), "{row}");
 
@@ -2749,60 +2746,63 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     assert_eq!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap().lines().next(), Some("# Plan"), "an AGENTS.md stub, which generate then points at AGENTS.gen.md");
     assert!(folder.join("AGENTS.gen.md").is_file() && folder.join(".mcp.json").is_file(), "create generates the agent files");
     assert!(std::fs::read_to_string(folder.join("agent-workspace.yaml")).unwrap().contains("version: 6"));
-    assert_eq!(workspace_ids(&mut conn), ["local/workspace/plan"], "the next read sees the write");
-    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/plan"})).unwrap();
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:plan"], "the next read sees the write");
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:plan"})).unwrap();
     assert_eq!(shown["context"], "Be brief.");
-    let event = sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"] == json!(["local/workspace/plan"]));
-    assert_eq!(event["workspaces"][0]["id"], "local/workspace/plan");
+    let event = sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"] == json!(["local/workspace/personal:plan"]));
+    assert_eq!(event["workspaces"][0]["id"], "local/workspace/personal:plan");
 
-    let again = conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap_err();
+    let unplaced = conn.call("workspace.create", json!({"dir": "elsewhere", "name": "Elsewhere", "command": PROMPT_COMMAND})).unwrap_err();
+    assert_eq!(kind(&unplaced), "invalid");
+    assert!(message(&unplaced).contains("name the plugin to make it in"), "{unplaced}");
+    let again = conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap_err();
     assert_eq!(kind(&again), "invalid");
     assert!(message(&again).contains("already exists"), "{again}");
     for bad in ["../escape", "a/b", ".shared", ""] {
-        let error = conn.call("workspace.create", json!({"dir": bad, "name": "X", "command": PROMPT_COMMAND})).unwrap_err();
+        let error = conn.call("workspace.create", json!({"plugin": "personal", "dir": bad, "name": "X", "command": PROMPT_COMMAND})).unwrap_err();
         assert_eq!(kind(&error), "invalid", "{bad:?}: {error}");
     }
-    let template = conn.call("workspace.create", json!({"dir": "badcmd", "name": "X", "command": "claude {{ nope"})).unwrap_err();
+    let template = conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcmd", "name": "X", "command": "claude {{ nope"})).unwrap_err();
     assert_eq!(kind(&template), "invalid");
     assert!(message(&template).contains("command"), "{template}");
-    let cron = conn.call("workspace.create", json!({"dir": "badcron", "name": "X", "command": PROMPT_COMMAND, "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
+    let cron = conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcron", "name": "X", "command": PROMPT_COMMAND, "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
     assert_eq!(kind(&cron), "invalid");
     assert!(message(&cron).contains("schedule"), "{cron}");
     let folders: Vec<String> = std::fs::read_dir(root_of(&h)).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(folders, ["plan"], "a refused create leaves no folder");
-    assert_eq!(kind(&conn.call("workspace.create", json!({"machine": "box", "dir": "x", "name": "X", "command": PROMPT_COMMAND})).unwrap_err()), "not_found", "box is no linked machine");
+    assert_eq!(kind(&conn.call("workspace.create", json!({"plugin": "personal", "machine": "box", "dir": "x", "name": "X", "command": PROMPT_COMMAND})).unwrap_err()), "not_found", "box is no linked machine");
 }
 
 #[test]
 fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid() {
     let h = Harness::start();
     let mut conn = h.conn();
-    conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "skills": ["infra"]})).unwrap();
+    conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "skills": ["infra"]})).unwrap();
     let manifest = root_of(&h).join("plan/agent-workspace.yaml");
 
-    let row = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "name": "Planner", "mcps": ["playwright"], "context": "Ask first.", "schedules": [{"id": "daily", "cron": "0 9 * * *", "prompt": "hi"}]})).unwrap();
+    let row = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "name": "Planner", "mcps": ["playwright"], "context": "Ask first.", "schedules": [{"id": "daily", "cron": "0 9 * * *", "prompt": "hi"}]})).unwrap();
     assert_eq!((row["name"].as_str(), row["mcps"].clone(), row["skills"].clone(), row["schedules"][0]["id"].clone()), (Some("Planner"), json!(["playwright"]), json!(["infra"]), json!("daily")), "{row}");
     let text = std::fs::read_to_string(&manifest).unwrap();
     assert!(text.contains("name: Planner") && text.contains("Ask first.") && text.contains("infra"), "{text}");
     assert!(std::fs::read_to_string(root_of(&h).join("plan/AGENTS.gen.md")).unwrap().contains("Ask first."), "update regenerates");
 
-    let cleared = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "mcps": [], "schedules": []})).unwrap();
+    let cleared = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "mcps": [], "schedules": []})).unwrap();
     assert_eq!((cleared["mcps"].clone(), cleared["schedules"].clone()), (json!([]), json!([])));
 
     let before = std::fs::read_to_string(&manifest).unwrap();
-    let invalid = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "command": "claude {{ nope"})).unwrap_err();
+    let invalid = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "command": "claude {{ nope"})).unwrap_err();
     assert_eq!(kind(&invalid), "invalid");
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before, "a refused update writes nothing");
-    assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/plan"})).unwrap_err()), "invalid", "a field is needed");
-    assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/nope", "name": "x"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan"})).unwrap_err()), "invalid", "a field is needed");
+    assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/personal:nope", "name": "x"})).unwrap_err()), "not_found");
 
     std::fs::write(&manifest, "version: 6\nname: Plan\ncommand: claude\nfuture_key: 1\n").unwrap();
     let deadline = Instant::now() + TIMEOUT;
-    while conn.call("workspace.show", json!({"workspace": "local/workspace/plan"})).unwrap()["problems"] == json!([]) {
+    while conn.call("workspace.show", json!({"workspace": "local/workspace/personal:plan"})).unwrap()["problems"] == json!([]) {
         assert!(Instant::now() < deadline, "the watcher never saw the edit");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let broken = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "name": "x"})).unwrap_err();
+    let broken = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "name": "x"})).unwrap_err();
     assert_eq!(kind(&broken), "invalid");
     assert!(std::fs::read_to_string(&manifest).unwrap().contains("future_key"), "a broken manifest is left alone");
 
@@ -2824,23 +2824,23 @@ fn workspace_delete_needs_confirmed_then_deletes_its_chats_and_trashes_the_folde
         assert!(Instant::now() < deadline, "the watcher never saw the folder");
         std::thread::sleep(Duration::from_millis(50));
     }
-    conn.call("session.create", json!({"name": "one", "workspace": "local/workspace/home"})).unwrap();
-    conn.call("session.create", json!({"name": "two", "workspace": "local/workspace/home"})).unwrap();
+    conn.call("session.create", json!({"name": "one", "workspace": "local/workspace/personal:home"})).unwrap();
+    conn.call("session.create", json!({"name": "two", "workspace": "local/workspace/personal:home"})).unwrap();
 
-    let refused = conn.call("workspace.delete", json!({"workspace": "local/workspace/home"})).unwrap_err();
+    let refused = conn.call("workspace.delete", json!({"workspace": "local/workspace/personal:home"})).unwrap_err();
     assert_eq!(kind(&refused), "invalid");
     let text = message(&refused);
     assert!(text.contains("Trash") && text.contains("2 chat"), "{text}");
     assert!(root_of(&h).join("home").is_dir() && conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len() == 2, "an unconfirmed delete changes nothing");
 
-    let out = conn.call("workspace.delete", json!({"workspace": "local/workspace/home", "confirmed": true})).unwrap();
-    assert_eq!((out["id"].as_str(), out["chats_deleted"].as_u64(), out["trashed"].as_bool()), (Some("local/workspace/home"), Some(2), Some(true)), "{out}");
+    let out = conn.call("workspace.delete", json!({"workspace": "local/workspace/personal:home", "confirmed": true})).unwrap();
+    assert_eq!((out["id"].as_str(), out["chats_deleted"].as_u64(), out["trashed"].as_bool()), (Some("local/workspace/personal:home"), Some(2), Some(true)), "{out}");
     assert!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().is_empty());
     assert!(chat_terminals(&h).is_empty(), "the chats' terminals ended");
     assert!(!root_of(&h).join("home").exists(), "nothing remains in the root");
     assert!(fake_trash(&h).join("home/agent-workspace.yaml").is_file(), "the folder is in the Trash");
     assert_eq!(workspace_ids(&mut conn), Vec::<String>::new());
-    assert_eq!(kind(&conn.call("workspace.delete", json!({"workspace": "local/workspace/home", "confirmed": true})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workspace.delete", json!({"workspace": "local/workspace/personal:home", "confirmed": true})).unwrap_err()), "not_found");
 }
 
 #[test]
@@ -2862,41 +2862,7 @@ fn deleting_an_outside_path_workspace_only_removes_its_plugin_entry() {
     assert!(!fake_trash(&h).exists(), "nothing went to the Trash");
     assert!(!workspace_ids(&mut conn).contains(&id));
     let index = std::fs::read_to_string(h.paths.config_home.join("plugins/personal/ktrlr-plugins.yaml")).unwrap();
-    assert!(!index.contains("gtm") && index.contains("scratch"), "{index}");
-}
-
-fn workspace_problems(conn: &mut Conn, key: &str) -> Option<Vec<String>> {
-    let listed = conn.call("workspace.list", json!({})).unwrap();
-    let row = listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == key)?.clone();
-    Some(row["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_owned()).collect())
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unreadable_root_leaves_the_plugin_workspaces_listed_and_its_rows_with_a_problem() {
-    use std::os::unix::fs::PermissionsExt;
-    let h = Harness::start();
-    let mut conn = h.conn();
-    let root = h.dir.path().join("root");
-    workspace_folder(&root, "alpha", "Alpha");
-    let outside = h.dir.path().join("outside");
-    workspace_folder(&outside, "gtm", "GTM");
-    let file = h.paths.config_home.join("daemon.json");
-    std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    conn.call("plugin.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
-    wait_until("the root and the plugin workspace to list", || workspace_problems(&mut conn, "alpha").is_some() && workspace_problems(&mut conn, "gtm:gtm").is_some());
-
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read_dir(&root).is_ok() {
-        // Running as root: a mode cannot make the folder unreadable.
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        return;
-    }
-    // Any daemon.json change reads the root again.
-    std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap(), "schedules": false}}).to_string()).unwrap();
-    wait_until("the root error to show on its rows", || workspace_problems(&mut conn, "alpha").is_some_and(|p| p.iter().any(|p| p.contains("cannot read the workspace root") && p.contains("last copy read"))));
-    assert!(workspace_problems(&mut conn, "gtm:gtm").is_some(), "the plugin workspace is still listed");
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!index.contains("gtm") && index.contains("personal"), "{index}");
 }
 
 #[test]
@@ -2907,7 +2873,7 @@ fn plugin_add_lists_an_outside_folder_and_refuses_the_rest() {
     workspace_folder(outside.path(), "gtm", "GTM");
     std::fs::create_dir_all(outside.path().join("Bad_Name")).unwrap();
     let collection = h.paths.config_home.join("plugins/personal");
-    let inside = collection.join("scratch");
+    let inside = collection.join("personal");
 
     let good = outside.path().join("gtm");
     let row = conn.call("plugin.add", json!({"machine": "local", "path": good.to_str().unwrap()})).unwrap();
@@ -2924,7 +2890,6 @@ fn plugin_add_lists_an_outside_folder_and_refuses_the_rest() {
         (json!({"path": inside.to_str().unwrap()}), "invalid", "inside the collection"),
         (json!({"path": good.to_str().unwrap(), "name": "other"}), "conflict", "already the plugin gtm"),
         (json!({"path": outside.path().to_str().unwrap(), "name": "gtm"}), "conflict", "taken"),
-        (json!({"path": outside.path().to_str().unwrap(), "name": "scratch"}), "invalid", "reserved"),
         (json!({"path": outside.path().to_str().unwrap(), "name": "ktrlr"}), "invalid", "reserved"),
         (json!({"path": outside.path().to_str().unwrap(), "name": "Nope"}), "invalid", "not a plugin id"),
         (json!({"path": "relative/dir"}), "invalid", "absolute"),
@@ -2952,7 +2917,7 @@ fn an_agent_can_make_a_plugin_and_add_an_outside_folder() {
     let h = chat_harness();
     let outside = tempfile::tempdir().unwrap();
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &id);
     let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
@@ -3018,7 +2983,7 @@ fn every_terminal_of_a_session_gets_the_same_token_and_the_store_keeps_its_hash(
 fn session_end_stops_the_callers_own_session_when_its_token_verifies() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &id);
     assert_eq!(stored_hash(&h, &id), Some(sha256_hex(&token)));
@@ -3057,7 +3022,7 @@ fn session_show_without_a_session_shows_the_callers_own_else_the_one_at_cwd() {
 fn session_end_waits_for_its_delay() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &id);
     let reply = conn_as(&h, Some(&id), Some(&token)).call("session.end", json!({"delay_s": 2})).unwrap();
     assert_eq!(reply["delay_s"], 2);
@@ -3070,7 +3035,7 @@ fn session_end_waits_for_its_delay() {
 fn session_end_refuses_a_caller_without_a_valid_token() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
     let token = token_of(&h, &id);
     let wrong = "0".repeat(64);
 
@@ -3095,7 +3060,7 @@ fn session_end_refuses_a_caller_without_a_valid_token() {
 fn a_restart_mints_a_new_token_and_the_old_one_stops_verifying() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
     let first = token_of(&h, &id);
 
     conn.call("session.stop", json!({"session": &id})).unwrap();
@@ -3408,18 +3373,23 @@ fn cancelling_the_run_during_setup_ends_the_setup_terminal() {
 /// A daemon whose root workspace `home` has `schedules`, each switched on here (a hand-written workspace's schedules start off).
 fn schedule_harness(schedules: &str) -> Harness {
     Harness::start_seeded(|paths, _| {
-        write_home(&paths.config_home.join("workspaces"), schedules);
-        let ids: Vec<String> = schedules.lines().filter_map(|line| line.trim().strip_prefix("- id: ")).map(|id| format!("schedule:home#{id}")).collect();
+        write_home(&personal(&paths.config_home).join("workspaces"), schedules);
+        let ids: Vec<String> = schedules.lines().filter_map(|line| line.trim().strip_prefix("- id: ")).map(|id| format!("schedule:personal:home#{id}")).collect();
         switch_jobs(&paths.config_home, &ids.iter().map(|id| (id.as_str(), true)).collect::<Vec<_>>());
     })
 }
 
-/// Sets job switches in `plugins.json` by hand, keeping the rest of the file.
+/// Sets job switches in `plugins.json` by hand under the plugin each key names, keeping the rest of the file.
+fn personal(config_home: &Path) -> PathBuf {
+    config_home.join("plugins/personal/personal")
+}
+
 fn switch_jobs(config_home: &Path, jobs: &[(&str, bool)]) {
     let path = config_home.join("plugins.json");
     let mut file: Value = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| json!({}));
     for (job, on) in jobs {
-        file["jobs"][*job] = json!(on);
+        let plugin = job.split(':').nth(1).expect("a job key is <kind>:<plugin>:<name>");
+        file["plugins"][plugin]["jobs"][*job] = json!(on);
     }
     std::fs::create_dir_all(config_home).unwrap();
     std::fs::write(path, file.to_string()).unwrap();
@@ -3433,7 +3403,7 @@ fn write_home(root: &Path, schedules: &str) {
 
 const DAILY: &str = "schedules:\n  - id: daily\n    name: Daily check\n    cron: \"0 9 * * *\"\n    prompt: do the thing\n";
 const DAILY_SKIP: &str = "schedules:\n  - id: daily\n    name: Daily check\n    cron: \"0 9 * * *\"\n    prompt: do the thing\n    on_missed: skip\n";
-const HOME: &str = "local/workspace/home";
+const HOME: &str = "local/workspace/personal:home";
 
 /// Ticks once at the harness's resting time, so the scheduler has seen every schedule before a test moves time.
 fn settle(h: &Harness) {
@@ -3493,11 +3463,11 @@ fn a_schedule_that_panics_fails_alone_and_the_others_still_fire() {
     let h = schedule_harness(&format!("{DAILY}  - id: boom\n    cron: \"0 9 * * *\"\n    prompt: never\n"));
     let mut conn = h.conn();
     settle(&h);
-    *h.fake.panic_on.lock().unwrap() = Some("home/boom".into());
+    *h.fake.panic_on.lock().unwrap() = Some("personal:home/boom".into());
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 1, "the other schedule still fires");
     let row = schedule_row(&mut conn, "boom");
     assert_eq!(row["last"]["status"], "failed", "{row}");
-    assert!(row["last"]["error"].as_str().is_some_and(|e| e.contains("schedule home/boom failed inside ktrlr")), "{row}");
+    assert!(row["last"]["error"].as_str().is_some_and(|e| e.contains("schedule personal:home/boom failed inside ktrlr")), "{row}");
 
     *h.fake.panic_on.lock().unwrap() = None;
     assert_eq!(tick(&h, "2026-12-05T09:00:40"), 1, "the next tick deals with it again");
@@ -3509,8 +3479,8 @@ fn a_schedule_the_scheduler_first_sees_does_not_fire_for_times_before_it() {
     let h = schedule_harness("");
     let mut conn = h.conn();
     *h.clock.lock().unwrap() = at("2026-12-05T14:30:00");
-    switch_jobs(&h.paths.config_home, &[("schedule:home#hourly", true)]);
-    write_home(&h.paths.config_home.join("workspaces"), "schedules:\n  - id: hourly\n    cron: \"0 * * * *\"\n    prompt: tick\n");
+    switch_jobs(&h.paths.config_home, &[("schedule:personal:home#hourly", true)]);
+    write_home(&personal(&h.paths.config_home).join("workspaces"), "schedules:\n  - id: hourly\n    cron: \"0 * * * *\"\n    prompt: tick\n");
     let deadline = Instant::now() + TIMEOUT;
     while !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().iter().any(|row| row["on"] == true) {
         assert!(Instant::now() < deadline, "the watchers never saw the schedule and its switch");
@@ -3577,15 +3547,15 @@ fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off()
     let mut conn = h.conn();
     settle(&h);
     let row = schedule_row(&mut conn, "daily");
-    assert_eq!((row["job"].as_str(), row["on"].as_bool(), row["new"].as_bool(), row["stopped"].is_null()), (Some("schedule:home#daily"), Some(true), Some(false), true), "{row}");
+    assert_eq!((row["job"].as_str(), row["on"].as_bool(), row["new"].as_bool(), row["stopped"].is_null()), (Some("schedule:personal:home#daily"), Some(true), Some(false), true), "{row}");
 
-    let off = conn.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": false})).unwrap();
-    assert_eq!((off["machine"].as_str(), off["kind"].as_str(), off["on"].as_bool(), off["plugin"].as_str(), off["title"].as_str()), (Some("local"), Some("schedule"), Some(false), Some("scratch"), Some("Daily check in Home")), "{off}");
+    let off = conn.call("plugin_job.set", json!({"job": "schedule:personal:home#daily", "on": false})).unwrap();
+    assert_eq!((off["machine"].as_str(), off["kind"].as_str(), off["on"].as_bool(), off["plugin"].as_str(), off["title"].as_str()), (Some("local"), Some("schedule"), Some(false), Some("personal"), Some("Daily check in Home")), "{off}");
     assert_eq!(schedule_row(&mut conn, "daily")["stopped"], "it is switched off on this machine");
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a schedule switched off does not fire");
     assert!(scheduled_chats(&mut conn).is_empty());
 
-    conn.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": true})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "schedule:personal:home#daily", "on": true})).unwrap();
     assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the time that passed while it was off is not made up");
     assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1);
 
@@ -3599,9 +3569,9 @@ fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off()
     conn.call("plugin_job.set", json!({"job": gtm["job"], "on": true})).unwrap();
     let file: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
     assert_eq!(file["plugins"]["gtm"]["jobs"][gtm["job"].as_str().unwrap()], true, "{file}");
-    assert_eq!(schedule_row(&mut conn, "daily")["on"], true, "the root workspace's switch is its own");
+    assert_eq!(schedule_row(&mut conn, "daily")["on"], true, "the personal workspace's switch is its own");
 
-    assert_eq!(kind(&conn.call("plugin_job.set", json!({"job": "schedule:home#nope", "on": true})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("plugin_job.set", json!({"job": "schedule:personal:home#nope", "on": true})).unwrap_err()), "not_found");
     assert_eq!(kind(&conn.call("plugin_job.set", json!({"job": "daily", "on": true})).unwrap_err()), "invalid");
     assert_eq!(kind(&conn.call("plugin_job.list", json!({"machine": "box"})).unwrap_err()), "not_found", "box is no linked machine");
 }
@@ -3611,7 +3581,7 @@ fn plugins_json_job_edits_apply_live() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
     settle(&h);
-    switch_jobs(&h.paths.config_home, &[("schedule:home#daily", false)]);
+    switch_jobs(&h.paths.config_home, &[("schedule:personal:home#daily", false)]);
     let deadline = Instant::now() + TIMEOUT;
     while schedule_row(&mut conn, "daily")["on"] != false {
         assert!(Instant::now() < deadline, "the hand edit never applied");
@@ -3620,15 +3590,16 @@ fn plugins_json_job_edits_apply_live() {
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0);
 }
 
-fn shared_root_harness(first: &Harness) -> Harness {
-    let root = first.paths.config_home.join("workspaces");
-    let workflows = first.paths.config_home.join("workflows");
+fn shared_plugin_harness(first: &Harness) -> Harness {
+    let shared: Vec<(&str, PathBuf)> = ["workspaces", "workflows"].into_iter().map(|folder| (folder, personal(&first.paths.config_home).join(folder))).collect();
     Harness::start_seeded(move |paths, _| {
-        std::fs::create_dir_all(&paths.config_home).unwrap();
-        std::fs::write(paths.config_home.join("daemon.json"), json!({"agent_workspaces": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-        // Like an iCloud folder that both machines use: one set of workflow files, each machine with its own switches.
-        std::fs::create_dir_all(&workflows).unwrap();
-        std::os::unix::fs::symlink(&workflows, paths.config_home.join("workflows")).unwrap();
+        // Like an iCloud folder that both machines use: one set of workspace and workflow files, each machine with its own switches.
+        let plugin = personal(&paths.config_home);
+        std::fs::create_dir_all(&plugin).unwrap();
+        for (name, folder) in &shared {
+            std::fs::create_dir_all(folder).unwrap();
+            std::os::unix::fs::symlink(folder, plugin.join(name)).unwrap();
+        }
     })
 }
 
@@ -3645,14 +3616,14 @@ fn job_row(conn: &mut Conn, job: &str) -> Value {
     listed["jobs"].as_array().unwrap().iter().find(|row| row["job"] == job).unwrap_or_else(|| panic!("no job {job} in {listed}")).clone()
 }
 
-/// Two daemons on one shared root and one shared workflow folder: a schedule and a workflow run only where they are switched on, and
+/// Two daemons on one shared workspace folder and one shared workflow folder of the first plugin: a schedule and a workflow run only where they are switched on, and
 /// one that reaches a machine by the shared folder is new and off there.
 #[test]
-fn on_a_shared_root_a_schedule_and_a_workflow_run_only_where_they_are_switched_on() {
+fn on_a_shared_plugin_folder_a_schedule_and_a_workflow_run_only_where_they_are_switched_on() {
     let first = schedule_harness(DAILY);
-    let second = shared_root_harness(&first);
+    let second = shared_plugin_harness(&first);
     let (mut on_first, mut on_second) = (first.conn(), second.conn());
-    wait_for_schedules(&mut on_second, 1, "the second daemon never read the shared root");
+    wait_for_schedules(&mut on_second, 1, "the second daemon never read the shared folder");
     settle(&first);
     settle(&second);
     let synced = schedule_row(&mut on_second, "daily");
@@ -3664,15 +3635,15 @@ fn on_a_shared_root_a_schedule_and_a_workflow_run_only_where_they_are_switched_o
     let chat = scheduled_chats(&mut on_first)[0]["id"].clone();
     on_first.call("session.stop", json!({"session": chat})).unwrap();
 
-    on_second.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": true})).unwrap();
-    on_first.call("plugin_job.set", json!({"job": "schedule:home#daily", "on": false})).unwrap();
+    on_second.call("plugin_job.set", json!({"job": "schedule:personal:home#daily", "on": true})).unwrap();
+    on_first.call("plugin_job.set", json!({"job": "schedule:personal:home#daily", "on": false})).unwrap();
     assert_eq!(tick(&first, "2026-12-06T09:00:10"), 0, "switched off on the first machine");
     assert_eq!(tick(&second, "2026-12-06T09:00:20"), 1);
     assert_eq!((scheduled_chats(&mut on_first).len(), scheduled_chats(&mut on_second).len()), (1, 1));
-    assert!(!first.paths.config_home.join("workspaces/home/.ktrlr").exists(), "nothing is written into the shared folder");
+    assert!(!personal(&first.paths.config_home).join("workspaces/home/.ktrlr").exists(), "nothing is written into the shared folder");
 
     // A workflow made on the first machine runs there; in the second machine's view it arrived by the shared folder.
-    let made = on_first.call("workflow.create", json!({"title": "Sweep"})).unwrap();
+    let made = on_first.call("workflow.create", json!({"title": "Sweep", "plugin": "personal"})).unwrap();
     let job = format!("workflow:{}", made["id"].as_str().unwrap().trim_start_matches("local/"));
     assert_eq!(job_row(&mut on_first, &job)["on"], true, "made by an op of this machine");
     let deadline = Instant::now() + TIMEOUT;
@@ -3690,9 +3661,9 @@ fn on_a_shared_root_a_schedule_and_a_workflow_run_only_where_they_are_switched_o
 #[test]
 fn the_machine_that_adds_a_schedule_runs_it_and_show_sends_its_prompt() {
     let first = schedule_harness(DAILY);
-    let second = shared_root_harness(&first);
+    let second = shared_plugin_harness(&first);
     let (mut on_first, mut on_second) = (first.conn(), second.conn());
-    wait_for_schedules(&mut on_second, 1, "the second daemon never read the shared root");
+    wait_for_schedules(&mut on_second, 1, "the second daemon never read the shared folder");
     settle(&first);
     let weekly = json!({"id": "weekly", "name": "Weekly", "cron": "0 16 * * 5", "prompt": "write the rollup"});
     // Disabled, so the tick below can only start the new schedule.
@@ -3726,7 +3697,7 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
     let gtm = outside.path().join("gtm");
     let gtm_text = gtm.to_str().unwrap().to_owned();
     let mut h = Harness::start_seeded(|paths, _| {
-        let root = paths.config_home.join("workspaces");
+        let root = personal(&paths.config_home).join("workspaces");
         write_home(&root, &schedules);
         let owners = root.join("home/.ktrlr/owners");
         std::fs::create_dir_all(&owners).unwrap();
@@ -3738,7 +3709,9 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
         std::fs::write(gtm.join("agent-workspace.yaml"), format!("version: 6\nname: GTM\ncommand: {}\n{DAILY}", json!(CHAT_COMMAND))).unwrap();
         std::fs::create_dir_all(gtm.join(".ktrlr/owners")).unwrap();
         std::fs::write(gtm.join(".ktrlr/owners/daily"), format!("{mine}\n")).unwrap();
-        std::fs::write(root.join("external-workspaces.yml"), format!("workspaces:\n  - {gtm_text}\n")).unwrap();
+        let old_root = paths.config_home.join("workspaces");
+        std::fs::create_dir_all(&old_root).unwrap();
+        std::fs::write(old_root.join("external-workspaces.yml"), format!("workspaces:\n  - {gtm_text}\n")).unwrap();
         std::fs::create_dir_all(&paths.data_home).unwrap();
         std::fs::write(paths.data_home.join("machine_id"), format!("{mine}\n")).unwrap();
         std::fs::create_dir_all(paths.config_home.join("workflows")).unwrap();
@@ -3747,7 +3720,7 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
     });
     let mut conn = h.conn();
     let on = |conn: &mut Conn, id: &str| {
-        let row = job_row(conn, &format!("schedule:home#{id}"));
+        let row = job_row(conn, &format!("schedule:personal:home#{id}"));
         (row["on"].as_bool().unwrap(), row["new"].as_bool().unwrap())
     };
     assert_eq!(on(&mut conn, "daily"), (true, false), "this machine's owner file: on here");
@@ -3755,9 +3728,8 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
     assert_eq!(on(&mut conn, "unowned"), (false, true), "no owner file: new, for the person to decide");
     let gtm_job = job_row(&mut conn, "schedule:gtm:gtm#daily");
     assert_eq!((gtm_job["on"].as_bool(), gtm_job["plugin"].as_str()), (Some(false), Some("gtm")), "the external override said this machine runs none of its schedules: {gtm_job}");
-    assert_eq!(job_row(&mut conn, "workflow:sweep")["on"], true, "every workflow in this machine's folder ran here");
 
-    let home = h.paths.config_home.join("workspaces/home/.ktrlr");
+    let home = personal(&h.paths.config_home).join("workspaces/home/.ktrlr");
     assert!(!home.join("owners/daily").exists() && home.join("owners/theirs").exists() && !home.join("claims").exists(), "only this machine's owner files and the claims go");
     assert!(!gtm.join(".ktrlr").exists());
     let config: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("daemon.json")).unwrap()).unwrap();
@@ -3765,10 +3737,11 @@ fn the_first_start_turns_owner_files_and_schedule_keys_into_job_switches() {
     assert!(!h.paths.config_home.join("workspaces/external-workspaces.yml").exists(), "the external folder is a plugin now");
 
     // The move runs once: a switch the person changes after it stays.
-    conn.call("plugin_job.set", json!({"job": "schedule:home#theirs", "on": true})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "schedule:personal:home#theirs", "on": true})).unwrap();
     drop(conn);
     h.restart();
-    assert_eq!(job_row(&mut h.conn(), "schedule:home#theirs")["on"], true);
+    assert_eq!(job_row(&mut h.conn(), "schedule:personal:home#theirs")["on"], true);
+    assert_eq!(job_row(&mut h.conn(), "workflow:personal:sweep")["on"], true, "every workflow in this machine's folder ran here");
 }
 
 #[test]
@@ -3834,7 +3807,7 @@ fn a_workspace_with_a_broken_manifest_has_no_schedules_to_fire() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
     settle(&h);
-    std::fs::write(h.paths.config_home.join("workspaces/home/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    std::fs::write(personal(&h.paths.config_home).join("workspaces/home/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
     let deadline = Instant::now() + TIMEOUT;
     while !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
         assert!(Instant::now() < deadline, "the watcher never saw the broken manifest");
@@ -3927,21 +3900,21 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
     let mut sub = subscribe_after_startup(&h, json!(["drive", "config"]));
     wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/personal"]);
 
-    conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/plan", "local/drive/personal"]);
+    conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap();
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/personal--plan", "local/drive/personal"]);
     sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
 
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
     conn.call("plugin.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
-    conn.call("workspace.create", json!({"dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/gtm--gtm", "local/drive/workspaces/later", "local/drive/workspaces/plan", "local/drive/personal"]);
+    conn.call("workspace.create", json!({"plugin": "personal", "dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/gtm--gtm", "local/drive/workspaces/personal--later", "local/drive/workspaces/personal--plan", "local/drive/personal"]);
 
     let root = h.dir.path().join("vault");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
     let deadline = Instant::now() + TIMEOUT;
-    while !(root.join("shared").is_dir() && root.join("workspaces/plan").is_dir()) {
+    while !(root.join("shared").is_dir() && root.join("workspaces/personal--plan").is_dir()) {
         assert!(Instant::now() < deadline, "a new root never got the projects");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -4368,7 +4341,7 @@ fn a_drive_write_after_a_root_edit_lands_in_the_new_root() {
 fn a_workspace_write_retried_with_the_same_op_id_runs_once() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let create = json!({"machine": "local", "dir": "retry", "name": "Retry", "command": PROMPT_COMMAND, "op_id": "aaaaaaaa-2222-4333-8444-555555555555"});
+    let create = json!({"machine": "local", "plugin": "personal", "dir": "retry", "name": "Retry", "command": PROMPT_COMMAND, "op_id": "aaaaaaaa-2222-4333-8444-555555555555"});
     let first = conn.call("workspace.create", create.clone()).unwrap();
     let again = conn.call("workspace.create", create).unwrap();
     assert_eq!(first, again, "a lost reply's retry gets the first reply, not 'the folder exists'");
@@ -5398,10 +5371,14 @@ fn workflow_into(name: &str, query: &str, inbox: &str) -> String {
 
 /// Writes a workflow file by hand, switched on here first: a workflow that arrives without an op of this machine starts off.
 fn write_workflow(h: &Harness, id: &str, text: &str) {
-    switch_jobs(&h.paths.config_home, &[(&format!("workflow:{id}"), true)]);
-    let folder = h.paths.config_home.join("workflows");
+    switch_jobs(&h.paths.config_home, &[(&format!("workflow:personal:{id}"), true)]);
+    let folder = personal(&h.paths.config_home).join("workflows");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(format!("{id}.yaml")), text).unwrap();
+}
+
+fn workflow_file(h: &Harness, stem: &str) -> PathBuf {
+    personal(&h.paths.config_home).join("workflows").join(format!("{stem}.yaml"))
 }
 
 fn sources(conn: &mut Conn) -> Value {
@@ -5450,7 +5427,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let mine = qualified.strip_prefix("local/").unwrap().to_owned();
     write_workflow(&h, "work", &work_workflow(&mine));
     sub.event_until(|kind, data| {
-        kind == "workflow.changed" && data["workflow"] == "local/work" && data["error"].is_null()
+        kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null()
     });
     let changed = sub.event_until(|kind, data| {
         kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["open"] == 2
@@ -5472,7 +5449,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let workflows = conn.call("workflow.list", json!({})).unwrap();
     assert_eq!(
         workflows["workflows"],
-        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "job": "workflow:work", "on": true, "new": false, "tags": []}])
+        json!([{"id": "local/personal:work", "machine": "local", "title": "Work", "error": null, "job": "workflow:personal:work", "on": true, "new": false, "tags": []}])
     );
     let source = &workflows["sources"][0];
     assert_eq!(
@@ -5481,7 +5458,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
             source["kind"].as_str(),
             source["error"].clone()
         ),
-        (Some("local/work/prs"), Some("github"), Value::Null),
+        (Some("local/personal:work/prs"), Some("github"), Value::Null),
         "{workflows}"
     );
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
@@ -5591,13 +5568,13 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     // A bad edit keeps the last good workflow, writes the error beside the file and says so on the config topic.
     write_workflow(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
     let invalid = sub.event_until(|kind, data| {
-        kind == "config.invalid" && data["file"] == "workflows/work.yaml"
+        kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap()
     });
     assert!(
         invalid["error"].as_str().unwrap().contains("bogus"),
         "{invalid}"
     );
-    let error_file = h.paths.data_home.join("workflows/work.error");
+    let error_file = h.paths.data_home.join("workflows/personal--work.error");
     assert!(
         std::fs::read_to_string(&error_file)
             .unwrap()
@@ -5622,7 +5599,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
 
     write_workflow(&h, "work", &work_workflow(&mine));
     sub.event_until(|kind, data| {
-        kind == "workflow.changed" && data["workflow"] == "local/work" && data["error"].is_null()
+        kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null()
     });
     assert!(!error_file.exists());
     assert_eq!(
@@ -5638,13 +5615,13 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let refreshed = conn
         .call("workflow.refresh", json!({"inbox": mine}))
         .unwrap();
-    assert_eq!(refreshed["sources"], json!(["local/work/prs"]));
+    assert_eq!(refreshed["sources"], json!(["local/personal:work/prs"]));
     wait_until("the refresh to drop the item that left the search", || {
         item_titles(&mut conn, &mine) == ["Fix poll"]
     });
 
     std::fs::write(h.paths.data_home.join("gh-fail"), "").unwrap();
-    conn.call("workflow.refresh", json!({"workflow": "work"}))
+    conn.call("workflow.refresh", json!({"workflow": "personal:work"}))
         .unwrap();
     wait_until("the failed poll to show", || {
         sources(&mut conn)[0]["error"].is_string()
@@ -5676,7 +5653,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     });
 
     // A workflow file that goes leaves the inbox and its items alone.
-    std::fs::remove_file(h.paths.config_home.join("workflows/work.yaml")).unwrap();
+    std::fs::remove_file(personal(&h.paths.config_home).join("workflows/work.yaml")).unwrap();
     wait_until("the workflow to leave", || {
         conn.call("workflow.list", json!({})).unwrap()["workflows"] == json!([])
     });
@@ -5701,7 +5678,7 @@ fn a_workflow_that_never_read_lists_with_its_error_and_an_unchanged_poll_publish
     write_workflow(&h, "broken", "nodes: [");
     sub.event_until(|kind, data| {
         kind == "workflow.changed"
-            && data["workflow"] == "local/broken"
+            && data["workflow"] == "local/personal:broken"
             && data["error"].is_string()
     });
     let listed = conn.call("workflow.list", json!({})).unwrap();
@@ -5711,7 +5688,7 @@ fn a_workflow_that_never_read_lists_with_its_error_and_an_unchanged_poll_publish
             listed["workflows"][0]["error"].is_string(),
             listed["sources"].clone()
         ),
-        (Some("local/broken"), true, json!([]))
+        (Some("local/personal:broken"), true, json!([]))
     );
 
     let mine = start_work(&h, &mut conn);
@@ -6436,7 +6413,7 @@ fn a_deliver_node_names_its_inbox_and_a_missing_or_remote_one_is_a_node_error_wh
         "{nodes}"
     );
     let got = conn
-        .call("workflow.get", json!({"workflow": "both"}))
+        .call("workflow.get", json!({"workflow": "personal:both"}))
         .unwrap();
     assert_eq!(
         got["node_errors"]["to-gone"], "no inbox `in-gone0000` on this machine",
@@ -6473,7 +6450,7 @@ fn deleting_an_inbox_a_deliver_node_names_is_refused_until_forced_and_deleting_a
     // Unwiring a node and deleting the workflow keep what the inbox holds.
     conn.call(
         "workflow.put",
-        json!({"workflow": "work", "text": "name: Work\nnodes: []\n"}),
+        json!({"workflow": "personal:work", "text": "name: Work\nnodes: []\n"}),
     )
     .unwrap();
     assert_eq!(
@@ -6483,14 +6460,14 @@ fn deleting_an_inbox_a_deliver_node_names_is_refused_until_forced_and_deleting_a
     );
     conn.call(
         "workflow.put",
-        json!({"workflow": "work", "text": work_workflow(&mine)}),
+        json!({"workflow": "personal:work", "text": work_workflow(&mine)}),
     )
     .unwrap();
     let deleted = conn
-        .call("workflow.delete", json!({"workflow": "work"}))
+        .call("workflow.delete", json!({"workflow": "personal:work"}))
         .unwrap();
-    assert_eq!(deleted["id"], "local/work");
-    assert!(!h.paths.config_home.join("workflows/work.yaml").exists());
+    assert_eq!(deleted["id"], "local/personal:work");
+    assert!(!personal(&h.paths.config_home).join("workflows/work.yaml").exists());
     assert_eq!(
         inbox_count(&mut conn, &mine),
         1,
@@ -6499,7 +6476,7 @@ fn deleting_an_inbox_a_deliver_node_names_is_refused_until_forced_and_deleting_a
     assert_eq!(
         kind(
             &conn
-                .call("workflow.delete", json!({"workflow": "work"}))
+                .call("workflow.delete", json!({"workflow": "personal:work"}))
                 .unwrap_err()
         ),
         "not_found"
@@ -6565,39 +6542,37 @@ fn workflow_create_makes_an_empty_workflow_with_a_generated_id() {
     let h = Harness::start();
     let mut conn = h.conn();
     let made = conn
-        .call("workflow.create", json!({"title": "Nightly"}))
+        .call("workflow.create", json!({"title": "Nightly", "plugin": "personal"}))
         .unwrap();
     let id = made["id"].as_str().unwrap().to_owned();
     assert!(
-        id.starts_with("local/wf-") && id.len() == "local/wf-".len() + 8,
+        id.starts_with("local/personal:wf-") && id.len() == "local/personal:wf-".len() + 8,
         "{made}"
     );
-    let bare = id.strip_prefix("local/").unwrap();
-    assert!(
-        h.paths
-            .config_home
-            .join(format!("workflows/{bare}.yaml"))
-            .exists()
-    );
+    let stem = id.strip_prefix("local/personal:").unwrap();
+    assert!(personal(&h.paths.config_home).join(format!("workflows/{stem}.yaml")).exists());
     wait_until("the workflow to list", || {
         conn.call("workflow.list", json!({})).unwrap()["workflows"]
-            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null, "job": format!("workflow:{bare}"), "on": true, "new": false, "tags": []}])
+            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null, "job": format!("workflow:personal:{stem}"), "on": true, "new": false, "tags": []}])
     });
     assert_eq!(
         kind(
             &conn
-                .call("workflow.create", json!({"title": " "}))
+                .call("workflow.create", json!({"title": " ", "plugin": "personal"}))
                 .unwrap_err()
         ),
         "invalid"
     );
+    let unplaced = conn.call("workflow.create", json!({"title": "Nightly"})).unwrap_err();
+    assert_eq!(kind(&unplaced), "invalid");
+    assert!(message(&unplaced).contains("name the plugin to make it in"), "{unplaced}");
 }
 
 #[test]
 fn workflow_rename_changes_the_title_and_keeps_the_rest_of_the_file() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let file = h.paths.config_home.join("workflows/work.yaml");
+    let file = personal(&h.paths.config_home).join("workflows/work.yaml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let before = "# my notes\nname: Work\nnodes: []\n# tail\n";
     std::fs::write(&file, before).unwrap();
@@ -6605,9 +6580,9 @@ fn workflow_rename_changes_the_title_and_keeps_the_rest_of_the_file() {
         conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
     });
     let renamed = conn
-        .call("workflow.rename", json!({"workflow": "local/work", "title": "  Next: one "}))
+        .call("workflow.rename", json!({"workflow": "local/personal:work", "title": "  Next: one "}))
         .unwrap();
-    assert_eq!(renamed, json!({"id": "local/work", "machine": "local", "title": "Next: one"}));
+    assert_eq!(renamed, json!({"id": "local/personal:work", "machine": "local", "title": "Next: one"}));
     assert_eq!(
         conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"],
         "Next: one",
@@ -6621,7 +6596,7 @@ fn workflow_rename_changes_the_title_and_keeps_the_rest_of_the_file() {
         "not_found"
     );
     assert_eq!(
-        kind(&conn.call("workflow.rename", json!({"workflow": "work", "title": "  "})).unwrap_err()),
+        kind(&conn.call("workflow.rename", json!({"workflow": "personal:work", "title": "  "})).unwrap_err()),
         "invalid"
     );
 }
@@ -6636,24 +6611,24 @@ fn tag_edit_workflow_shows_on_the_list_survives_a_rename_and_goes_with_the_delet
     });
     let tags_of = |conn: &mut Conn| conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["tags"].clone();
     let edited = conn
-        .call("tag.edit", json!({"kind": "workflow", "id": "work", "add": ["Team", "ui"]}))
+        .call("tag.edit", json!({"kind": "workflow", "id": "personal:work", "add": ["Team", "ui"]}))
         .unwrap();
     assert_eq!(edited["tags"], json!(["Team", "ui"]));
-    assert_eq!(edited["id"], "local/work");
+    assert_eq!(edited["id"], "local/personal:work");
     let counted = conn.call("tag.list", json!({})).unwrap();
     let team = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "Team").unwrap();
     assert_eq!(team["workflows"], 1, "{counted}");
     assert_eq!(tags_of(&mut conn), json!(["Team", "ui"]));
-    conn.call("tag.set", json!({"kind": "workflow", "id": "local/work", "tags": ["ui"]})).unwrap();
+    conn.call("tag.set", json!({"kind": "workflow", "id": "local/personal:work", "tags": ["ui"]})).unwrap();
     assert_eq!(tags_of(&mut conn), json!(["ui"]), "a local/ id is this machine's");
     assert_eq!(
         kind(&conn.call("tag.edit", json!({"kind": "workflow", "id": "nowhere", "add": ["x"]})).unwrap_err()),
         "not_found"
     );
-    conn.call("workflow.rename", json!({"workflow": "work", "title": "Next"})).unwrap();
+    conn.call("workflow.rename", json!({"workflow": "personal:work", "title": "Next"})).unwrap();
     assert_eq!(tags_of(&mut conn), json!(["ui"]), "a rename keeps the tags");
 
-    conn.call("workflow.delete", json!({"workflow": "work"})).unwrap();
+    conn.call("workflow.delete", json!({"workflow": "personal:work"})).unwrap();
     write_workflow(&h, "work", "name: Work\nnodes: []\n");
     wait_until("the workflow to list again", || {
         conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
@@ -6736,25 +6711,17 @@ fn old_sheets_become_workflows_and_inboxes_at_start_and_keep_their_items_marks_a
     let workflow = workflows["workflows"][0]["id"]
         .as_str()
         .unwrap()
-        .strip_prefix("local/")
+        .strip_prefix("local/personal:")
         .unwrap()
         .to_owned();
     assert!(workflow.starts_with("wf-"), "{workflows}");
     assert_eq!(workflows["workflows"][0]["title"], "Work");
     let text = std::fs::read_to_string(
-        h.paths
-            .config_home
-            .join(format!("workflows/{workflow}.yaml")),
+        personal(&h.paths.config_home).join(format!("workflows/{workflow}.yaml")),
     )
     .unwrap();
-    assert!(
-        text.contains("type: deliver")
-            && text.contains(&format!(
-                "inbox: {}",
-                mine["id"].as_str().unwrap().strip_prefix("local/").unwrap()
-            )),
-        "{text}"
-    );
+    assert!(text.contains("type: deliver") && text.contains("inbox: $inbox.my_prs"), "{text}");
+    assert_eq!(binding_target(&mut conn, "personal", "inbox.my_prs").as_deref(), mine["id"].as_str().unwrap().strip_prefix("local/"), "the plugin's key names the inbox the sheet filled");
     assert!(
         h.paths
             .config_home
@@ -6779,7 +6746,7 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
     let mut conn = h.conn();
     assert!(
         h.paths.config_home.join("inbox/work.yaml").exists()
-            && !h.paths.config_home.join("workflows").exists(),
+            && !personal(&h.paths.config_home).join("workflows").exists(),
         "the daemon left the old files"
     );
 
@@ -6815,7 +6782,7 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
     );
     assert!(
         h.paths.config_home.join("inbox/work.yaml").exists()
-            && !h.paths.config_home.join("workflows").exists()
+            && !personal(&h.paths.config_home).join("workflows").exists()
             && !h.paths.config_home.join("inbox/.migration.json").exists(),
         "a dry run writes nothing"
     );
@@ -6932,7 +6899,7 @@ fn a_script_node_splits_one_search_into_two_inboxes_and_an_edit_reroutes_at_once
         .unwrap();
     assert_eq!(
         (script["id"].as_str(), script["error"].clone()),
-        (Some("local/work/by-repo"), Value::Null),
+        (Some("local/personal:work/by-repo"), Value::Null),
         "{listed}"
     );
 
@@ -6943,11 +6910,11 @@ fn a_script_node_splits_one_search_into_two_inboxes_and_an_edit_reroutes_at_once
         "msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];",
     );
     let put = conn
-        .call("workflow.put", json!({"workflow": "work", "text": renamed}))
+        .call("workflow.put", json!({"workflow": "personal:work", "text": renamed}))
         .unwrap();
     assert_eq!(
         (put["id"].as_str(), put["created"].clone()),
-        (Some("local/work"), json!(false)),
+        (Some("local/personal:work"), json!(false)),
         "{put}"
     );
     wait_until("the edit to reroute", || {
@@ -6994,7 +6961,7 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
     );
     conn.call(
         "workflow.put",
-        json!({"workflow": "work", "text": throwing}),
+        json!({"workflow": "personal:work", "text": throwing}),
     )
     .unwrap();
     wait_until("the thrown message to leave", || {
@@ -7012,14 +6979,14 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
     // A file edit with a script that does not compile: the last good workflow stays, and the error file and config.invalid say why.
     write_workflow(&h, "work", &split_workflow(&app, &other, "return (;"));
     let invalid = sub.event_until(|kind, data| {
-        kind == "config.invalid" && data["file"] == "workflows/work.yaml"
+        kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap()
     });
     assert!(
         invalid["error"].as_str().unwrap().contains("by-repo"),
         "{invalid}"
     );
     assert!(
-        std::fs::read_to_string(h.paths.data_home.join("workflows/work.error"))
+        std::fs::read_to_string(h.paths.data_home.join("workflows/personal--work.error"))
             .unwrap()
             .contains("by-repo")
     );
@@ -7032,12 +6999,12 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
     // The same text through the op is refused before it is written.
     write_workflow(&h, "work", &throwing);
     wait_until("the good file to clear the error", || {
-        !h.paths.data_home.join("workflows/work.error").exists()
+        !h.paths.data_home.join("workflows/personal--work.error").exists()
     });
     let bad = conn
         .call(
             "workflow.put",
-            json!({"workflow": "work", "text": split_workflow(&app, &other, "return (;")}),
+            json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "return (;")}),
         )
         .unwrap_err();
     assert_eq!(kind(&bad), "invalid", "{bad}");
@@ -7046,7 +7013,7 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
         "{bad}"
     );
     assert_eq!(
-        std::fs::read_to_string(h.paths.config_home.join("workflows/work.yaml")).unwrap(),
+        std::fs::read_to_string(personal(&h.paths.config_home).join("workflows/work.yaml")).unwrap(),
         throwing
     );
 }
@@ -7056,10 +7023,11 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
     let h = Harness::start();
     let mut conn = h.conn();
     fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
+    assert_eq!(kind(&conn.call("workflow.get", json!({"workflow": "fresh"})).unwrap_err()), "not_found", "a bare id names nothing");
     assert_eq!(
         kind(
             &conn
-                .call("workflow.get", json!({"workflow": "fresh"}))
+                .call("workflow.get", json!({"workflow": "personal:fresh"}))
                 .unwrap_err()
         ),
         "not_found"
@@ -7071,7 +7039,7 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
         work_workflow(&fresh_inbox).replace("Work", "Fresh")
     );
     let made = conn
-        .call("workflow.put", json!({"workflow": "fresh", "text": text}))
+        .call("workflow.put", json!({"workflow": "personal:fresh", "text": text}))
         .unwrap();
     assert_eq!(
         (
@@ -7079,15 +7047,15 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
             made["machine"].as_str(),
             made["created"].clone()
         ),
-        (Some("local/fresh"), Some("local"), json!(true)),
+        (Some("local/personal:fresh"), Some("local"), json!(true)),
         "{made}"
     );
     // Applied at once: the workflow is listed when the call returns, and nothing waits for the watcher.
     assert_eq!(
         conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["id"],
-        "local/fresh"
+        "local/personal:fresh"
     );
-    for name in ["fresh", "local/fresh"] {
+    for name in ["personal:fresh", "local/personal:fresh"] {
         let got = conn
             .call("workflow.get", json!({"workflow": name}))
             .unwrap();
@@ -7101,7 +7069,7 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
             (
                 Some(text.as_str()),
                 Value::Null,
-                Some("local/fresh"),
+                Some("local/personal:fresh"),
                 Some("local")
             ),
             "{got}"
@@ -7113,16 +7081,16 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
     let again = conn
         .call(
             "workflow.put",
-            json!({"workflow": "fresh", "text": text.clone()}),
+            json!({"workflow": "personal:fresh", "text": text.clone()}),
         )
         .unwrap();
     assert_eq!(again["created"], false);
 
     for (workflow, body) in [
-        ("..", text.as_str()),
-        ("fresh", "nodes: ["),
+        ("personal:..", text.as_str()),
+        ("personal:fresh", "nodes: ["),
         (
-            "fresh",
+            "personal:fresh",
             "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n",
         ),
     ] {
@@ -7132,12 +7100,12 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
         assert_eq!(kind(&refused), "invalid", "{workflow} {body}: {refused}");
     }
     assert_eq!(
-        conn.call("workflow.get", json!({"workflow": "fresh"}))
+        conn.call("workflow.get", json!({"workflow": "personal:fresh"}))
             .unwrap()["text"],
         text.as_str(),
         "a refused text writes nothing"
     );
-    let leftovers: Vec<String> = std::fs::read_dir(h.paths.config_home.join("workflows"))
+    let leftovers: Vec<String> = std::fs::read_dir(personal(&h.paths.config_home).join("workflows"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -7152,7 +7120,7 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
     let polls = gh_polls(&h);
 
     let preview = conn
-        .call("workflow.preview", json!({"workflow": "work"}))
+        .call("workflow.preview", json!({"workflow": "personal:work"}))
         .unwrap();
     assert_eq!(
         gh_polls(&h),
@@ -7181,7 +7149,7 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
         "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1, {ttl: 60});\nconsole.log('new', msg.id);\nreturn [msg, null];",
     );
     for _ in 0..2 {
-        let run = conn.call("workflow.preview", json!({"workflow": "work", "text": dedupe, "input": {"prs": [{"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#51", "repo": "acme/app"}]}})).unwrap();
+        let run = conn.call("workflow.preview", json!({"workflow": "personal:work", "text": dedupe, "input": {"prs": [{"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#51", "repo": "acme/app"}]}})).unwrap();
         let split = node(&run, "by-repo");
         assert_eq!((split["received"].clone(), split["dropped"].clone(), split["logs"].clone()), (json!(3), json!(1), json!(["new acme/app#50", "new acme/app#51"])), "{run}");
         assert_eq!(node(&run, "app")["items"], json!(["acme/app#50", "acme/app#51"]));
@@ -7193,15 +7161,15 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
         (2, 1)
     );
     assert_eq!(
-        conn.call("workflow.get", json!({"workflow": "work"}))
+        conn.call("workflow.get", json!({"workflow": "personal:work"}))
             .unwrap()["text"],
         split_workflow(&app, &other, SPLIT_BY_REPO).as_str()
     );
-    conn.call("workflow.put", json!({"workflow": "work", "text": split_workflow(&app, &other, "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1);\nreturn [msg, null];")})).unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1);\nreturn [msg, null];")})).unwrap();
     wait_until("the first real poll to take every item", || {
         inbox_count(&mut conn, &app) == 3 && inbox_count(&mut conn, &other) == 0
     });
-    conn.call("workflow.refresh", json!({"workflow": "work"}))
+    conn.call("workflow.refresh", json!({"workflow": "personal:work"}))
         .unwrap();
     wait_until("the second real poll to find every id in kv", || {
         inbox_count(&mut conn, &app) == 0
@@ -7248,7 +7216,7 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
             &conn
                 .call(
                     "workflow.preview",
-                    json!({"workflow": "work", "text": split_workflow(&app, &other, "return (;")})
+                    json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "return (;")})
                 )
                 .unwrap_err()
         ),
@@ -7259,7 +7227,7 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
             &conn
                 .call(
                     "workflow.preview",
-                    json!({"workflow": "work", "input": {"by-repo": []}})
+                    json!({"workflow": "personal:work", "input": {"by-repo": []}})
                 )
                 .unwrap_err()
         ),
@@ -7276,16 +7244,16 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     let text = split_workflow(&app, &other, SPLIT_BY_REPO)
         .replacen("name: Work\n", "name: Work\ndescription: |\n  Sorts **PRs** by repo.\n  Second line.\n", 1)
         .replacen("{id: prs,", "{id: prs, description: My PRs.,", 1);
-    conn.call("workflow.put", json!({"workflow": "work", "text": text}))
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": text}))
         .unwrap();
 
     let got = conn
-        .call("workflow.get", json!({"workflow": "work"}))
+        .call("workflow.get", json!({"workflow": "personal:work"}))
         .unwrap();
     assert_eq!(got["error"], Value::Null, "{got}");
     assert_eq!(
         got["path"],
-        h.paths.config_home.join("workflows/work.yaml").to_string_lossy().as_ref()
+        personal(&h.paths.config_home).join("workflows/work.yaml").to_string_lossy().as_ref()
     );
     assert_eq!(got["text"], text);
     let graph = got["graph"].clone();
@@ -7301,30 +7269,30 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     // A put writes the text as given, comments included.
     let commented = format!("# keep me\n{text}");
     let put = conn
-        .call("workflow.put", json!({"workflow": "work", "text": commented}))
+        .call("workflow.put", json!({"workflow": "personal:work", "text": commented}))
         .unwrap();
     assert_eq!(put["created"], false, "{put}");
     assert!(put.get("comments_dropped").is_none(), "{put}");
     let kept = conn
-        .call("workflow.get", json!({"workflow": "work"}))
+        .call("workflow.get", json!({"workflow": "personal:work"}))
         .unwrap();
     assert_eq!(kept["text"], commented);
 
     // A graph is no longer an input, and a description that is not text is refused with nothing written.
     let by_graph = conn
-        .call("workflow.put", json!({"workflow": "work", "graph": graph}))
+        .call("workflow.put", json!({"workflow": "personal:work", "graph": graph}))
         .unwrap_err();
     let neither = conn
-        .call("workflow.put", json!({"workflow": "work"}))
+        .call("workflow.put", json!({"workflow": "personal:work"}))
         .unwrap_err();
     let bad_description = conn
-        .call("workflow.put", json!({"workflow": "work", "text": "description: [a]\nnodes: []\n"}))
+        .call("workflow.put", json!({"workflow": "personal:work", "text": "description: [a]\nnodes: []\n"}))
         .unwrap_err();
     for refused in [&by_graph, &neither, &bad_description] {
         assert!(matches!(kind(refused), "invalid" | "invalid_params"), "{refused}");
     }
     assert_eq!(
-        conn.call("workflow.get", json!({"workflow": "work"}))
+        conn.call("workflow.get", json!({"workflow": "personal:work"}))
             .unwrap()["text"],
         kept["text"],
         "a refused put writes nothing"
@@ -7333,11 +7301,11 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     // A text that does not parse reads back as text with its error and no graph.
     write_workflow(&h, "broken", "nodes: [");
     wait_until("the broken file to be refused", || {
-        conn.call("workflow.get", json!({"workflow": "broken"}))
+        conn.call("workflow.get", json!({"workflow": "personal:broken"}))
             .is_ok_and(|got| got["error"].is_string())
     });
     let broken = conn
-        .call("workflow.get", json!({"workflow": "broken"}))
+        .call("workflow.get", json!({"workflow": "personal:broken"}))
         .unwrap();
     assert_eq!(
         (broken["graph"].clone(), broken["ports"].clone()),
@@ -7418,12 +7386,12 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     write_workflow(&h, "mornings", &cron);
     wait_until("the due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
     assert!(!done.exists(), "the cron landed while the exec command still ran");
-    wait_until("the slow command's answer", || source_row(&mut conn, "local/ci/builds")["last_poll_at"].is_number());
-    assert!(source_row(&mut conn, "local/ci/builds")["error"].is_null());
+    wait_until("the slow command's answer", || source_row(&mut conn, "local/personal:ci/builds")["last_poll_at"].is_number());
+    assert!(source_row(&mut conn, "local/personal:ci/builds")["error"].is_null());
 
-    *h.fake.panic_on.lock().unwrap() = Some("mornings/morning".into());
+    *h.fake.panic_on.lock().unwrap() = Some("personal:mornings/morning".into());
     conn.call("workflow.refresh", json!({"inbox": mornings})).unwrap();
-    wait_until("the panic to show as the source's error", || source_row(&mut conn, "local/mornings/morning")["error"].as_str().is_some_and(|e| e.contains("failed inside ktrlr")));
+    wait_until("the panic to show as the source's error", || source_row(&mut conn, "local/personal:mornings/morning")["error"].as_str().is_some_and(|e| e.contains("failed inside ktrlr")));
     std::fs::remove_file(&done).unwrap();
     conn.call("workflow.refresh", json!({"inbox": ci})).unwrap();
     wait_until("the other workflow to keep polling", || done.exists());
@@ -7432,7 +7400,7 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     *h.clock.lock().unwrap() = at("2026-12-08T09:00:10");
     conn.call("workflow.refresh", json!({"inbox": mornings})).unwrap();
     wait_until("the source to work again", || item_titles(&mut conn, &mornings) == ["morning 2026-12-08 09:00"]);
-    assert!(source_row(&mut conn, "local/mornings/morning")["error"].is_null());
+    assert!(source_row(&mut conn, "local/personal:mornings/morning")["error"].is_null());
 }
 
 // ---- workflows of plugins ------------------------------------------------------
@@ -7509,9 +7477,9 @@ fn an_orphaned_binding_frees_its_inbox_for_another_key_and_unset_releases_it() {
 
     // plugin.move into another plugin takes an inbox an orphan points at, and drops the orphan.
     set_listing(&h, r#"[{"id": "r1", "title": "Soup"}]"#);
-    conn.call("workflow.put", json!({"workflow": "feed", "text": exec_workflow(&h, EXEC_LISTING, "5s", &used)})).unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:feed", "text": exec_workflow(&h, EXEC_LISTING, "5s", &used)})).unwrap();
     conn.call("plugin.new", json!({"name": "kitchen"})).unwrap();
-    let moved = conn.call("plugin.move", json!({"kind": "workflow", "piece": "feed", "to": "kitchen"})).unwrap();
+    let moved = conn.call("plugin.move", json!({"kind": "workflow", "piece": "personal:feed", "to": "kitchen"})).unwrap();
     assert_eq!(moved["inboxes"][0]["inbox"], used.as_str(), "{moved}");
     assert!(!binding_rows(&mut conn).iter().any(|row| row["plugin"] == "a" && row["binding"] == "inbox.u"), "the orphan went when kitchen took its inbox");
 }
@@ -7620,10 +7588,10 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
     let folder = conn.call("inbox_folder.create", json!({"name": "Homelab"})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
     let alerts = conn.call("inbox.create", json!({"title": "Alerts", "folder": folder})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
     set_listing(&h, r#"[{"id": "a1", "title": "Disk full"}, {"id": "a2", "title": "Node down"}]"#);
-    conn.call("workflow.put", json!({"workflow": "homelab", "text": exec_workflow(&h, EXEC_LISTING, "5s", &alerts)})).unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:homelab", "text": exec_workflow(&h, EXEC_LISTING, "5s", &alerts)})).unwrap();
     wait_until("today's workflow to deliver", || item_titles(&mut conn, &alerts).len() == 2);
     conn.call("inbox.seen", json!({"inbox": alerts})).unwrap();
-    conn.call("workflow.delete", json!({"workflow": "homelab"})).unwrap();
+    conn.call("workflow.delete", json!({"workflow": "personal:homelab"})).unwrap();
 
     // The plugin: no inbox id and no absolute path in any of its files.
     let team = team_collection(&h, &mut conn, &["homelab"]);
@@ -7740,13 +7708,13 @@ fn moving_a_workflow_into_a_plugin_keys_its_inboxes_and_keeps_its_items_and_a_co
     let folder = conn.call("inbox_folder.create", json!({"name": "Kitchen"})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
     let recipes = conn.call("inbox.create", json!({"title": "New recipes", "folder": folder})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
     set_listing(&h, r#"[{"id": "r1", "title": "Soup"}, {"id": "r2", "title": "Bread"}]"#);
-    conn.call("workflow.put", json!({"workflow": "mealie", "text": exec_workflow(&h, EXEC_LISTING, "5s", &recipes)})).unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:mealie", "text": exec_workflow(&h, EXEC_LISTING, "5s", &recipes)})).unwrap();
     wait_until("the workflow to deliver", || item_titles(&mut conn, &recipes).len() == 2);
     conn.call("inbox.seen", json!({"inbox": recipes})).unwrap();
     conn.call("plugin.new", json!({"name": "kitchen"})).unwrap();
 
-    let moved = conn.call("plugin.move", json!({"kind": "workflow", "piece": "mealie", "to": "kitchen"})).unwrap();
-    assert_eq!((moved["from"].as_str(), moved["to"].as_str()), (Some("mealie"), Some("kitchen:mealie")), "{moved}");
+    let moved = conn.call("plugin.move", json!({"kind": "workflow", "piece": "personal:mealie", "to": "kitchen"})).unwrap();
+    assert_eq!((moved["from"].as_str(), moved["to"].as_str()), (Some("personal:mealie"), Some("kitchen:mealie")), "{moved}");
     assert_eq!(moved["inboxes"], json!([{"binding": "inbox.new_recipes", "inbox": recipes, "added": true}]), "{moved}");
     assert!(moved["backup"].as_str().is_some_and(|folder| Path::new(folder).join("inbox.db").is_file()), "a move backs up first: {moved}");
 
@@ -7757,7 +7725,7 @@ fn moving_a_workflow_into_a_plugin_keys_its_inboxes_and_keeps_its_items_and_a_co
     assert!(text.contains("inbox: $inbox.new_recipes") && !text.contains(&recipes), "the file names the inbox by key: {text}");
     let plugin_yaml = std::fs::read_to_string(Path::new(&file).parent().unwrap().parent().unwrap().join("plugin.yaml")).unwrap();
     assert!(plugin_yaml.contains(r#"key: new_recipes, title: "New recipes", folder: "Kitchen""#), "{plugin_yaml}");
-    assert!(conn.call("workflow.get", json!({"workflow": "mealie"})).is_err(), "the old file is gone");
+    assert!(conn.call("workflow.get", json!({"workflow": "personal:mealie"})).is_err(), "the old file is gone");
     assert_eq!(job_row(&mut conn, "workflow:kitchen:mealie")["on"], true, "its switch moved with it");
 
     set_listing(&h, r#"[{"id": "r1", "title": "Soup"}, {"id": "r2", "title": "Bread"}, {"id": "r3", "title": "Stew"}]"#);
@@ -7803,7 +7771,7 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     let text = format!(
         "name: Feeds\nnodes:\n  - id: builds\n    type: exec\n    command: {command}\n    timeout: 5s\n    env: {{ LIST_DIR: \"{dir}\" }}\n  - {{ id: to-builds, type: deliver, inbox: {builds} }}\n  - {{ id: prs, type: github, query: \"is:open is:pr\" }}\n  - {{ id: to-prs, type: deliver, inbox: {prs} }}\nwires:\n  - {{ from: builds, to: to-builds }}\n  - {{ from: prs, to: to-prs }}\n"
     );
-    conn.call("workflow.put", json!({"workflow": "feeds", "text": text})).unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:feeds", "text": text})).unwrap();
     wait_until("both sources to deliver", || item_titles(&mut conn, &builds).len() == 2 && item_titles(&mut conn, &prs).len() == 2);
     let once = |conn: &mut Conn, step: &str| {
         let mut got = (item_titles(conn, &builds), item_titles(conn, &prs));
@@ -7821,9 +7789,9 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     };
 
     conn.call("plugin.new", json!({"name": "lab"})).unwrap();
-    conn.call("plugin.copy", json!({"kind": "workflow", "piece": "feeds", "to": "lab"})).unwrap();
+    conn.call("plugin.copy", json!({"kind": "workflow", "piece": "personal:feeds", "to": "lab"})).unwrap();
     wait_until("the copy to load", || job_row_maybe(&mut conn, "workflow:lab:feeds").is_some());
-    conn.call("plugin_job.set", json!({"job": "workflow:feeds", "on": false})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:personal:feeds", "on": false})).unwrap();
     conn.call("plugin_job.set", json!({"job": "workflow:lab:feeds", "on": true})).unwrap();
     poll_both(&mut conn);
     once(&mut conn, "the copy took over");
@@ -7834,7 +7802,7 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     wait_until("the copy to deliver the new key", || item_titles(&mut conn, &builds).len() == 3);
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}]"#);
     conn.call("plugin_job.set", json!({"job": "workflow:lab:feeds", "on": false})).unwrap();
-    conn.call("plugin_job.set", json!({"job": "workflow:feeds", "on": true})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:personal:feeds", "on": true})).unwrap();
     poll_both(&mut conn);
     once(&mut conn, "the original took back over");
 
@@ -7842,10 +7810,10 @@ fn a_copy_or_a_move_that_takes_over_finds_the_same_exec_and_github_items() {
     let more_builds = new_inbox(&mut conn, "More builds");
     let more_prs = new_inbox(&mut conn, "More reviews");
     let more = text.replace("name: Feeds", "name: More").replace(&builds, &more_builds).replace(&prs, &more_prs);
-    conn.call("workflow.put", json!({"workflow": "more", "text": more})).unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:more", "text": more})).unwrap();
     wait_until("both sources to deliver", || item_titles(&mut conn, &more_builds).len() == 2 && item_titles(&mut conn, &more_prs).len() == 2);
     conn.call("plugin.new", json!({"name": "pantry"})).unwrap();
-    conn.call("plugin.move", json!({"kind": "workflow", "piece": "more", "to": "pantry"})).unwrap();
+    conn.call("plugin.move", json!({"kind": "workflow", "piece": "personal:more", "to": "pantry"})).unwrap();
     wait_until("the moved workflow to load", || job_row_maybe(&mut conn, "workflow:pantry:more").is_some());
     let searched = gh_polls(&h);
     refresh_exec(&h, &mut conn, &more_builds);
@@ -7863,19 +7831,19 @@ fn moving_a_workspace_into_a_plugin_keeps_its_schedule_switch_and_a_copy_takes_o
     let h = Harness::start();
     let mut conn = h.conn();
     let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
-    conn.call("workspace.create", json!({"machine": "local", "dir": "notes", "name": "Notes", "command": CHAT_COMMAND, "context": "Be brief.", "schedules": [schedule]})).unwrap();
-    assert_eq!(job_row(&mut conn, "schedule:notes#daily")["on"], true);
-    let root = h.paths.config_home.join("workspaces");
+    conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "notes", "name": "Notes", "command": CHAT_COMMAND, "context": "Be brief.", "schedules": [schedule]})).unwrap();
+    assert_eq!(job_row(&mut conn, "schedule:personal:notes#daily")["on"], true);
+    let root = personal(&h.paths.config_home).join("workspaces");
     std::fs::write(root.join("notes/notes.md"), "mine\n").unwrap();
     conn.call("plugin.new", json!({"name": "lab"})).unwrap();
 
-    let chat = conn.call("session.create", json!({"name": "Ask", "workspace": "local/workspace/notes"})).unwrap()["id"].as_str().unwrap().to_owned();
-    let refused = conn.call("plugin.move", json!({"kind": "workspace", "piece": "notes", "to": "lab"})).unwrap_err();
+    let chat = conn.call("session.create", json!({"name": "Ask", "workspace": "local/workspace/personal:notes"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let refused = conn.call("plugin.move", json!({"kind": "workspace", "piece": "personal:notes", "to": "lab"})).unwrap_err();
     assert!(refused["message"].as_str().unwrap().contains("could be resumed"), "a chat that could be resumed blocks a move: {refused}");
     conn.call("session.delete", json!({"session": chat})).unwrap();
 
-    let moved = conn.call("plugin.move", json!({"kind": "workspace", "piece": "notes", "to": "lab"})).unwrap();
-    assert_eq!((moved["from"].as_str(), moved["to"].as_str()), (Some("notes"), Some("lab:notes")), "{moved}");
+    let moved = conn.call("plugin.move", json!({"kind": "workspace", "piece": "personal:notes", "to": "lab"})).unwrap();
+    assert_eq!((moved["from"].as_str(), moved["to"].as_str()), (Some("personal:notes"), Some("lab:notes")), "{moved}");
     assert!(moved["backup"].as_str().is_some_and(|folder| Path::new(folder).join("sessions.db").is_file()), "a move backs up first: {moved}");
     assert!(!root.join("notes").exists(), "the folder left the root");
     let listed = conn.call("workspace.list", json!({})).unwrap();
@@ -7990,9 +7958,9 @@ fn a_slow_exec_in_one_plugin_does_not_hold_back_another_plugins_cron() {
 
 // ---- plugins and jobs -----------------------------------------------------------
 
-fn scratch_row(conn: &mut Conn) -> Value {
+fn personal_row(conn: &mut Conn) -> Value {
     let listed = conn.call("plugin.list", json!({})).unwrap();
-    listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == "scratch").unwrap_or_else(|| panic!("no scratch plugin in {listed}")).clone()
+    listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == "personal").unwrap_or_else(|| panic!("no personal plugin in {listed}")).clone()
 }
 
 fn job_pieces(row: &Value) -> Vec<String> {
@@ -8015,47 +7983,47 @@ fn refresh_counted(h: &Harness, conn: &mut Conn, name: &str, inbox: &str) {
 }
 
 #[test]
-fn a_job_that_panics_is_a_problem_on_the_default_plugin_until_it_works_again() {
+fn a_job_that_panics_is_a_problem_on_its_plugin_until_it_works_again() {
     let h = Harness::start();
     let mut conn = h.conn();
     let (broken_inbox, other_inbox) = (new_inbox(&mut conn, "Broken"), new_inbox(&mut conn, "Other"));
     write_workflow(&h, "broken", &counting_workflow(&h, "broken", &broken_inbox));
     write_workflow(&h, "other", &counting_workflow(&h, "other", &other_inbox));
     wait_until("both workflows to poll", || runs_of(&h, "broken") > 0 && runs_of(&h, "other") > 0);
-    assert_eq!(job_pieces(&scratch_row(&mut conn)), Vec::<String>::new());
+    assert_eq!(job_pieces(&personal_row(&mut conn)), Vec::<String>::new());
 
-    *h.fake.panic_on.lock().unwrap() = Some("broken/builds".into());
+    *h.fake.panic_on.lock().unwrap() = Some("personal:broken/builds".into());
     conn.call("workflow.refresh", json!({"inbox": broken_inbox})).unwrap();
-    wait_until("the panic to show on scratch", || job_pieces(&scratch_row(&mut conn)) == ["workflow:broken"]);
-    let row = scratch_row(&mut conn);
+    wait_until("the panic to show on its plugin", || job_pieces(&personal_row(&mut conn)) == ["workflow:personal:broken"]);
+    let row = personal_row(&mut conn);
     assert_eq!((row["state"].as_str(), row["enabled"].as_bool()), (Some("problem"), Some(true)), "{row}");
     assert!(row["problems"][0]["message"].as_str().is_some_and(|message| message.contains("failed inside ktrlr")), "{row}");
 
     refresh_counted(&h, &mut conn, "other", &other_inbox);
-    assert_eq!(job_pieces(&scratch_row(&mut conn)), ["workflow:broken"], "the other workflow's good run does not clear it");
+    assert_eq!(job_pieces(&personal_row(&mut conn)), ["workflow:personal:broken"], "the other workflow's good run does not clear it");
 
     *h.fake.panic_on.lock().unwrap() = None;
     conn.call("workflow.refresh", json!({"inbox": broken_inbox})).unwrap();
-    wait_until("the problem to clear", || job_pieces(&scratch_row(&mut conn)).is_empty());
-    assert_eq!(scratch_row(&mut conn)["state"], "ok");
+    wait_until("the problem to clear", || job_pieces(&personal_row(&mut conn)).is_empty());
+    assert_eq!(personal_row(&mut conn)["state"], "ok");
 }
 
 #[test]
-fn a_schedule_that_panics_is_a_problem_on_the_default_plugin_until_it_works_again() {
+fn a_schedule_that_panics_is_a_problem_on_its_plugin_until_it_works_again() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
     settle(&h);
-    *h.fake.panic_on.lock().unwrap() = Some("home/daily".into());
+    *h.fake.panic_on.lock().unwrap() = Some("personal:home/daily".into());
     tick(&h, "2026-12-05T09:00:10");
-    wait_until("the panic to show on scratch", || job_pieces(&scratch_row(&mut conn)) == ["schedule:home#daily"]);
+    wait_until("the panic to show on its plugin", || job_pieces(&personal_row(&mut conn)) == ["schedule:personal:home#daily"]);
 
     *h.fake.panic_on.lock().unwrap() = None;
     tick(&h, "2026-12-05T09:00:40");
-    wait_until("the problem to clear", || job_pieces(&scratch_row(&mut conn)).is_empty());
+    wait_until("the problem to clear", || job_pieces(&personal_row(&mut conn)).is_empty());
 }
 
 #[test]
-fn disabling_the_default_plugin_stops_its_workflows_and_schedules_and_enabling_it_resumes_them() {
+fn disabling_a_plugin_stops_its_workflows_and_schedules_and_enabling_it_resumes_them() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
     settle(&h);
@@ -8063,11 +8031,12 @@ fn disabling_the_default_plugin_stops_its_workflows_and_schedules_and_enabling_i
     write_workflow(&h, "counted", &counting_workflow(&h, "counted", &inbox));
     wait_until("the workflow to poll", || runs_of(&h, "counted") > 0);
 
-    conn.call("plugin.disable", json!({"plugin": "scratch"})).unwrap();
-    let reason = "plugin scratch is disabled on this machine";
-    let workflow = conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().iter().find(|row| row["id"] == "local/counted").cloned().unwrap();
+    conn.call("plugin.disable", json!({"plugin": "personal"})).unwrap();
+    let reason = "plugin personal is disabled on this machine";
+    let workflow = conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().iter().find(|row| row["id"] == "local/personal:counted").cloned().unwrap();
     assert_eq!(workflow["stopped"], reason, "{workflow}");
-    assert_eq!(schedule_row(&mut conn, "daily")["stopped"], reason);
+    let listed = conn.call("schedule.list", json!({})).unwrap();
+    assert!(listed["schedules"].as_array().unwrap().is_empty(), "a disabled plugin's workspaces are not loaded, so they list no schedules: {listed}");
 
     let before = runs_of(&h, "counted");
     conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
@@ -8075,13 +8044,13 @@ fn disabling_the_default_plugin_stops_its_workflows_and_schedules_and_enabling_i
     assert_eq!(runs_of(&h, "counted"), before, "a disabled plugin's workflow polls nothing, even on a refresh");
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a disabled plugin's schedule does not fire");
 
-    conn.call("plugin.enable", json!({"plugin": "scratch"})).unwrap();
+    conn.call("plugin.enable", json!({"plugin": "personal"})).unwrap();
     wait_until("the workflow to poll again", || runs_of(&h, "counted") > before);
-    let workflow = conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().iter().find(|row| row["id"] == "local/counted").cloned().unwrap();
+    let workflow = conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().iter().find(|row| row["id"] == "local/personal:counted").cloned().unwrap();
     assert!(workflow.get("stopped").is_none(), "{workflow}");
+    wait_until("the schedule to list again", || conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().len() == 1);
     assert!(schedule_row(&mut conn, "daily").get("stopped").is_none());
-    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the due time that came while the plugin was off is not fired late");
-    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1, "the next due time fires");
+    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 1, "an off plugin's workspaces do not load, so on_missed: run makes up the due time that came while it was off");
 }
 
 // ---- exec sources ---------------------------------------------------------------
@@ -8123,7 +8092,7 @@ fn notify_rows(conn: &mut Conn) -> Vec<Value> {
 }
 
 fn workflow_chats(conn: &mut Conn) -> Vec<Value> {
-    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "ci/triage").collect()
+    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "personal:ci/triage").collect()
 }
 
 #[test]
@@ -8133,7 +8102,7 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
     let ci = new_inbox(&mut conn, "Builds");
     let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}", "url": "https://ci.example/b/{n}"}}"#);
     set_listing(&h, &format!("[{}]", build(1)));
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: home\n    prompt: \"Look at {{title}}: {{url}}\"\nwires:\n  - { from: builds, to: triage }\n");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}: {{url}}\"\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
     std::thread::sleep(Duration::from_millis(300));
@@ -8169,7 +8138,7 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
     let mut conn = h.conn();
     let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, "[]");
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: nowhere\n    prompt: go\nwires:\n  - { from: builds, to: triage }\n");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:nowhere\n    prompt: go\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     let node_error = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "chat").map(|row| row["error"].clone());
     wait_until("the chat node to show", || node_error(&mut conn).is_some());
@@ -8185,14 +8154,14 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
     assert_eq!(conn.call("run.list", json!({"kind": "unattended.start"})).unwrap()["runs"].as_array().unwrap().len(), 1, "a failed start is not retried");
 }
 
-const MORNING_CHAT: &str = "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: triage\n    type: chat\n    workspace: home\n    prompt: good morning\nwires:\n  - { from: morning, to: triage }\n";
+const MORNING_CHAT: &str = "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: good morning\nwires:\n  - { from: morning, to: triage }\n";
 
 fn morning_chats(conn: &mut Conn) -> Vec<String> {
-    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").map(|chat| chat["props"]["ktrlr.workflow_item"].as_str().unwrap().to_owned()).collect()
+    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage").map(|chat| chat["props"]["ktrlr.workflow_item"].as_str().unwrap().to_owned()).collect()
 }
 
 fn morning_polled_at(conn: &mut Conn) -> Option<i64> {
-    sources(conn).as_array().unwrap().iter().find(|row| row["id"] == "local/mornings/morning").and_then(|row| row["last_poll_at"].as_i64())
+    sources(conn).as_array().unwrap().iter().find(|row| row["id"] == "local/personal:mornings/morning").and_then(|row| row["last_poll_at"].as_i64())
 }
 
 /// Refreshes the cron source at `now` and waits for that poll to land.
@@ -8200,7 +8169,7 @@ fn poll_mornings_at(h: &Harness, conn: &mut Conn, now: &str) {
     *h.clock.lock().unwrap() = at(now);
     let before = morning_polled_at(conn);
     std::thread::sleep(Duration::from_millis(5));
-    conn.call("workflow.refresh", json!({"workflow": "mornings"})).unwrap();
+    conn.call("workflow.refresh", json!({"workflow": "personal:mornings"})).unwrap();
     wait_until("the cron source to poll", || morning_polled_at(conn) > before);
 }
 
@@ -8213,15 +8182,15 @@ fn a_cron_chat_node_does_not_start_a_due_time_that_came_while_its_workflow_was_o
     wait_until("the first poll", || morning_polled_at(&mut conn).is_some());
     poll_mornings_at(&h, &mut conn, "2026-12-08T09:00:10");
     wait_until("the chat of an on-time due time", || morning_chats(&mut conn).len() == 1);
-    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
+    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage").unwrap();
     conn.call("session.stop", json!({"session": chat["id"]})).unwrap();
 
-    conn.call("plugin_job.set", json!({"job": "workflow:mornings", "on": false})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:personal:mornings", "on": false})).unwrap();
     *h.clock.lock().unwrap() = at("2026-12-09T12:00:00");
     // The poller looks at each workflow at least once a second, and has to see this one off.
     std::thread::sleep(Duration::from_millis(1500));
     let before = morning_polled_at(&mut conn);
-    conn.call("plugin_job.set", json!({"job": "workflow:mornings", "on": true})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:personal:mornings", "on": true})).unwrap();
     wait_until("the poll after the switch on", || morning_polled_at(&mut conn) > before);
     poll_mornings_at(&h, &mut conn, "2026-12-09T12:00:30");
     std::thread::sleep(Duration::from_millis(500));
@@ -8244,7 +8213,7 @@ fn a_cron_chat_node_at_max_live_skips_the_due_time_instead_of_starting_it_late()
     poll_mornings_at(&h, &mut conn, "2026-12-09T09:00:10");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(morning_chats(&mut conn).len(), 1, "max_live 1 while the first chat is active");
-    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
+    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage").unwrap();
     conn.call("session.stop", json!({"session": chat["id"]})).unwrap();
     poll_mornings_at(&h, &mut conn, "2026-12-09T09:30:00");
     std::thread::sleep(Duration::from_millis(500));
@@ -8262,29 +8231,29 @@ fn run_now_starts_a_cron_fed_chat_node_off_or_at_its_cap_once_a_minute_and_the_l
     write_workflow(&h, "mornings", MORNING_CHAT);
     wait_until("the first poll", || morning_polled_at(&mut conn).is_some());
     let row = |conn: &mut Conn, id: &str| source_row(conn, id);
-    let next = row(&mut conn, "local/mornings/morning")["next"].clone();
+    let next = row(&mut conn, "local/personal:mornings/morning")["next"].clone();
     assert_eq!(next.as_array().map(Vec::len), Some(3), "{next}");
-    assert_eq!(row(&mut conn, "local/mornings/triage")["runs_now"], json!(true));
-    assert!(row(&mut conn, "local/mornings/morning").get("runs_now").is_none(), "a source does not run now");
+    assert_eq!(row(&mut conn, "local/personal:mornings/triage")["runs_now"], json!(true));
+    assert!(row(&mut conn, "local/personal:mornings/morning").get("runs_now").is_none(), "a source does not run now");
 
-    conn.call("plugin_job.set", json!({"job": "workflow:mornings", "on": false})).unwrap();
-    let ran = conn.call("workflow.run", json!({"workflow": "mornings", "node": "triage"})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:personal:mornings", "on": false})).unwrap();
+    let ran = conn.call("workflow.run", json!({"workflow": "personal:mornings", "node": "triage"})).unwrap();
     assert_eq!(morning_chats(&mut conn), ["2026-12-07T10:15:00Z"], "a run takes the current minute, with the workflow off: {ran}");
-    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
+    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage").unwrap();
     assert_eq!((ran["session"].as_str(), ran["node"].as_str()), (chat["id"].as_str(), Some("triage")), "{ran}");
     let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!(runs["runs"][0]["id"], ran["run_id"], "{runs}");
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("good morning") && line.contains("ktrl session end"), "{line}");
 
-    let again = conn.call("workflow.run", json!({"workflow": "mornings", "node": "triage"})).unwrap_err();
+    let again = conn.call("workflow.run", json!({"workflow": "personal:mornings", "node": "triage"})).unwrap_err();
     assert_eq!(kind(&again), "conflict", "{again}");
     *h.clock.lock().unwrap() = at("2026-12-07T10:16:05");
-    conn.call("workflow.run", json!({"workflow": "mornings", "node": "triage"})).unwrap();
+    conn.call("workflow.run", json!({"workflow": "personal:mornings", "node": "triage"})).unwrap();
     assert_eq!(morning_chats(&mut conn).len(), 2, "the next minute runs again, past max_live 1");
 
-    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "mornings", "node": "morning"})).unwrap_err()), "invalid", "a source node does not run");
-    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "mornings", "node": "nope"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "personal:mornings", "node": "morning"})).unwrap_err()), "invalid", "a source node does not run");
+    assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "personal:mornings", "node": "nope"})).unwrap_err()), "not_found");
     assert_eq!(kind(&conn.call("workflow.run", json!({"workflow": "nope", "node": "triage"})).unwrap_err()), "not_found");
 }
 
@@ -8294,16 +8263,16 @@ fn run_now_refuses_a_node_no_cron_feeds_and_one_a_script_keeps_the_message_from(
     let mut conn = h.conn();
     let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, "[]");
-    let exec = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - { id: triage, type: chat, workspace: home, prompt: go }\nwires:\n  - { from: builds, to: triage }\n");
+    let exec = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - { id: triage, type: chat, workspace: personal:home, prompt: go }\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &exec);
-    let dropped = "name: Quiet\nnodes:\n  - { id: morning, type: cron, schedule: \"0 9 * * *\" }\n  - id: none\n    type: script\n    code: \"return null;\"\n  - { id: triage, type: chat, workspace: home, prompt: go }\nwires:\n  - { from: morning, to: none }\n  - { from: none, to: triage }\n";
+    let dropped = "name: Quiet\nnodes:\n  - { id: morning, type: cron, schedule: \"0 9 * * *\" }\n  - id: none\n    type: script\n    code: \"return null;\"\n  - { id: triage, type: chat, workspace: personal:home, prompt: go }\nwires:\n  - { from: morning, to: none }\n  - { from: none, to: triage }\n";
     write_workflow(&h, "quiet", dropped);
     wait_until("both workflows to load", || sources(&mut conn).as_array().unwrap().iter().filter(|row| row["kind"] == "chat").count() == 2);
-    assert_eq!(source_row(&mut conn, "local/ci/triage").get("runs_now"), None, "an exec-fed node does not run now");
+    assert_eq!(source_row(&mut conn, "local/personal:ci/triage").get("runs_now"), None, "an exec-fed node does not run now");
 
-    let unfed = conn.call("workflow.run", json!({"workflow": "ci", "node": "triage"})).unwrap_err();
+    let unfed = conn.call("workflow.run", json!({"workflow": "personal:ci", "node": "triage"})).unwrap_err();
     assert_eq!(kind(&unfed), "invalid", "{unfed}");
-    let blocked = conn.call("workflow.run", json!({"workflow": "quiet", "node": "triage"})).unwrap_err();
+    let blocked = conn.call("workflow.run", json!({"workflow": "personal:quiet", "node": "triage"})).unwrap_err();
     assert!(kind(&blocked) == "invalid" && blocked.to_string().contains("did not reach"), "{blocked}");
     assert!(scheduled_chats(&mut conn).is_empty());
 }
@@ -8325,7 +8294,7 @@ fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_tas
     refresh_exec(&h, &mut conn, &ci);
     let started = |conn: &mut Conn| -> Vec<Value> {
         let listed = conn.call("session.list", json!({"state": "all"})).unwrap();
-        listed["sessions"].as_array().unwrap().iter().filter(|s| s["props"]["ktrlr.workflow"] == "ci/fix").cloned().collect()
+        listed["sessions"].as_array().unwrap().iter().filter(|s| s["props"]["ktrlr.workflow"] == "personal:ci/fix").cloned().collect()
     };
     wait_until("the session to start", || started(&mut conn).len() == 1);
     let session = started(&mut conn)[0].clone();
@@ -8426,7 +8395,7 @@ fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_it
             source["kind"].as_str(),
             source["error"].clone()
         ),
-        (Some("local/ci/builds"), Some("exec"), Value::Null),
+        (Some("local/personal:ci/builds"), Some("exec"), Value::Null),
         "{listed}"
     );
     let items = conn.call("inbox_item.list", json!({"inbox": &ci})).unwrap();
@@ -8546,12 +8515,12 @@ fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_i
             .unwrap_or_else(|| panic!("{preview}"))
     };
 
-    let given = conn.call("workflow.preview", json!({"workflow": "ci", "text": text, "input": {"builds": [{"id": "g1", "title": "Given"}, {"id": "g2"}]}})).unwrap();
+    let given = conn.call("workflow.preview", json!({"workflow": "personal:ci", "text": text, "input": {"builds": [{"id": "g1", "title": "Given"}, {"id": "g2"}]}})).unwrap();
     assert_eq!(exec_runs(&h), 0, "input replaces the command");
     assert_eq!((node(&given, "builds")["kind"].as_str(), node(&given, "ci")["items"].clone()), (Some("exec"), json!(["g1", "g2"])), "{given}");
 
     let run = conn
-        .call("workflow.preview", json!({"workflow": "ci", "text": text}))
+        .call("workflow.preview", json!({"workflow": "personal:ci", "text": text}))
         .unwrap();
     assert_eq!(
         (exec_runs(&h), node(&run, "ci")["items"].clone()),
@@ -8566,7 +8535,7 @@ fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_i
 
     set_listing(&h, "oops");
     let failed = conn
-        .call("workflow.preview", json!({"workflow": "ci", "text": text}))
+        .call("workflow.preview", json!({"workflow": "personal:ci", "text": text}))
         .unwrap();
     assert!(
         node(&failed, "builds")["error"]
@@ -8579,7 +8548,7 @@ fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_i
     let named = conn
         .call(
             "workflow.preview",
-            json!({"workflow": "ci", "text": text, "input": {"ci": []}}),
+            json!({"workflow": "personal:ci", "text": text, "input": {"ci": []}}),
         )
         .unwrap_err();
     assert_eq!(kind(&named), "invalid");
@@ -8717,7 +8686,7 @@ fn a_github_rate_limit_pauses_the_sources_keeps_their_items_and_says_until_when(
         (0, 0),
         "nothing goes to GitHub while it is paused"
     );
-    let preview = conn.call("workflow.preview", json!({"workflow": "other", "text": workflow_into("Other", "is:open assignee:@me", &mine)})).unwrap();
+    let preview = conn.call("workflow.preview", json!({"workflow": "personal:other", "text": workflow_into("Other", "is:open assignee:@me", &mine)})).unwrap();
     assert!(
         preview["nodes"][0]["error"]
             .as_str()
@@ -10166,12 +10135,12 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
         std::fs::write(&claude, STUB_CLAUDE).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let command = format!("{} --settings claude-hooks.json {{{{ if .Resume }}}}--resume{{{{ else }}}}--session-id{{{{ end }}}} {{{{ .SessionID }}}}", claude.display());
-        let dir = paths.config_home.join("workspaces/home");
+        let dir = personal(&paths.config_home).join("workspaces/home");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(command))).unwrap();
     });
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "Manager", "workspace": "local/workspace/home"})).unwrap();
+    let created = conn.call("session.create", json!({"name": "Manager", "workspace": "local/workspace/personal:home"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
     let conversation = created["agent_session_id"].as_str().unwrap().to_owned();
     assert_eq!(created["launch"]["agent"], Value::Null, "the record names no agent: the manifest does");
@@ -10252,42 +10221,42 @@ fn piece_rename_moves_a_workflows_items_marks_tags_and_start_history_and_refuses
     let ci = new_inbox(&mut conn, "Builds");
     let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}"}}"#);
     set_listing(&h, &format!("[{}]", build(1)));
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: home\n    prompt: \"Look at {{title}}\"\nwires:\n  - { from: builds, to: triage }\n");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}\"\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
     set_listing(&h, &format!("[{}, {}]", build(1), build(2)));
     refresh_exec(&h, &mut conn, &ci);
     wait_until("a chat for the new build", || workflow_chats(&mut conn).len() == 1);
     conn.call("inbox.seen", json!({"inbox": ci})).unwrap();
-    conn.call("tag.set", json!({"kind": "workflow", "id": "ci", "tags": ["builds"]})).unwrap();
+    conn.call("tag.set", json!({"kind": "workflow", "id": "personal:ci", "tags": ["builds"]})).unwrap();
     let chat = workflow_chats(&mut conn)[0]["id"].as_str().unwrap().to_owned();
 
-    let rename = json!({"kind": "workflow", "from": "ci", "to": "builds"});
+    let rename = json!({"kind": "workflow", "from": "personal:ci", "to": "personal:builds"});
     let refused = conn.call("piece.rename", rename.clone()).unwrap_err();
     assert_eq!(kind(&refused), "invalid");
     assert!(message(&refused).contains(&chat), "the error names the live session: {refused}");
-    assert!(h.paths.config_home.join("workflows/ci.yaml").is_file(), "a refused rename changes nothing");
+    assert!(personal(&h.paths.config_home).join("workflows/ci.yaml").is_file(), "a refused rename changes nothing");
 
     conn.call("session.stop", json!({"session": chat})).unwrap();
     let out = conn.call("piece.rename", rename).unwrap();
-    assert_eq!((out["kind"].as_str(), out["from"].as_str(), out["to"].as_str()), (Some("workflow"), Some("ci"), Some("builds")), "{out}");
+    assert_eq!((out["kind"].as_str(), out["from"].as_str(), out["to"].as_str()), (Some("workflow"), Some("personal:ci"), Some("personal:builds")), "{out}");
     let backup = PathBuf::from(out["backup"].as_str().unwrap());
     assert!(["inbox.db", "sessions.db", "memories.db"].iter().all(|db| backup.join(db).is_file()), "{out}");
-    assert!(!h.paths.config_home.join("workflows/ci.yaml").exists() && h.paths.config_home.join("workflows/builds.yaml").is_file());
+    assert!(!personal(&h.paths.config_home).join("workflows/ci.yaml").exists() && personal(&h.paths.config_home).join("workflows/builds.yaml").is_file());
     let rows = conn.call("workflow.list", json!({})).unwrap()["workflows"].clone();
     let rows: Vec<(String, Value)> = rows.as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap().to_owned(), w["tags"].clone())).collect();
-    assert_eq!(rows, [("local/builds".to_owned(), json!(["builds"]))], "the tag follows the id");
+    assert_eq!(rows, [("local/personal:builds".to_owned(), json!(["builds"]))], "the tag follows the id");
 
     let stopped = conn.call("session.show", json!({"session": chat})).unwrap();
-    assert_eq!(stopped["props"]["ktrlr.workflow"], "builds/triage", "{stopped}");
+    assert_eq!(stopped["props"]["ktrlr.workflow"], "personal:builds/triage", "{stopped}");
 
     refresh_exec(&h, &mut conn, &ci);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(item_titles(&mut conn, &ci).len(), 2, "the poll under the new id finds its items, not new ones");
     assert_eq!(inbox_counts(&mut conn), (0, 2), "the read marks stay");
     assert_eq!(scheduled_chats(&mut conn).len(), 1, "no build starts a second chat");
-    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workflow", "from": "ci", "to": "other"})).unwrap_err()), "not_found");
-    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workflow", "from": "builds", "to": "a/b"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workflow", "from": "personal:ci", "to": "personal:other"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workflow", "from": "personal:builds", "to": "personal:a/b"})).unwrap_err()), "invalid");
 }
 
 #[test]
@@ -10298,14 +10267,14 @@ fn piece_rename_moves_a_workspaces_folder_schedule_state_memories_drive_and_tags
     settle(&h);
     conn.call("schedule.pause", schedule_ref("daily")).unwrap();
     conn.call("tag.set", json!({"kind": "workspace", "id": HOME, "tags": ["ops"]})).unwrap();
-    conn.call("memory.add", json!({"title": "the homelab runs on box", "scope": "workspace/home"})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/home", "local/drive/personal"]);
-    std::fs::write(h.paths.data_home.join("drive/workspaces/home/note.md"), "# note\n").unwrap();
-    conn.call("tag.set", json!({"kind": "drive", "id": "local/drive/workspaces/home/note.md", "tags": ["ops"]})).unwrap();
+    conn.call("memory.add", json!({"title": "the homelab runs on box", "scope": "workspace/personal:home"})).unwrap();
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/personal--home", "local/drive/personal"]);
+    std::fs::write(h.paths.data_home.join("drive/workspaces/personal--home/note.md"), "# note\n").unwrap();
+    conn.call("tag.set", json!({"kind": "drive", "id": "local/drive/workspaces/personal--home/note.md", "tags": ["ops"]})).unwrap();
     let chat = conn.call("session.create", json!({"name": "one", "workspace": HOME})).unwrap()["id"].as_str().unwrap().to_owned();
     conn.call("session.stop", json!({"session": chat})).unwrap();
 
-    let rename = json!({"kind": "workspace", "from": "home", "to": "lab"});
+    let rename = json!({"kind": "workspace", "from": "personal:home", "to": "personal:lab"});
     let refused = conn.call("piece.rename", rename.clone()).unwrap_err();
     assert_eq!(kind(&refused), "invalid");
     assert!(message(&refused).contains(bare(&chat)), "a stopped chat can still resume, and the error names it: {refused}");
@@ -10313,23 +10282,23 @@ fn piece_rename_moves_a_workspaces_folder_schedule_state_memories_drive_and_tags
 
     conn.call("session.delete", json!({"session": chat})).unwrap();
     let out = conn.call("piece.rename", rename).unwrap();
-    assert_eq!(out["to"], "lab", "{out}");
+    assert_eq!(out["to"], "personal:lab", "{out}");
     assert!(!root_of(&h).join("home").exists() && root_of(&h).join("lab/agent-workspace.yaml").is_file());
-    assert_eq!(workspace_ids(&mut conn), ["local/workspace/lab"]);
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:lab"]);
 
     let row = conn.call("schedule.list", json!({})).unwrap()["schedules"][0].clone();
-    assert_eq!((row["workspace"].as_str(), row["paused"].as_bool()), (Some("local/workspace/lab"), Some(true)), "the schedule keeps its state: {row}");
+    assert_eq!((row["workspace"].as_str(), row["paused"].as_bool()), (Some("local/workspace/personal:lab"), Some(true)), "the schedule keeps its state: {row}");
     assert_eq!(conn.call("workspace.list", json!({})).unwrap()["workspaces"][0]["tags"], json!(["ops"]));
-    assert_eq!(conn.call("memory.list", json!({"scope": "workspace/lab"})).unwrap()["memories"].as_array().unwrap().len(), 1);
-    assert!(conn.call("memory.list", json!({"scope": "workspace/home"})).unwrap()["memories"].as_array().unwrap().is_empty());
-    assert!(h.paths.data_home.join("drive/workspaces/lab/note.md").is_file() && !h.paths.data_home.join("drive/workspaces/home").exists());
+    assert_eq!(conn.call("memory.list", json!({"scope": "workspace/personal:lab"})).unwrap()["memories"].as_array().unwrap().len(), 1);
+    assert!(conn.call("memory.list", json!({"scope": "workspace/personal:home"})).unwrap()["memories"].as_array().unwrap().is_empty());
+    assert!(h.paths.data_home.join("drive/workspaces/personal--lab/note.md").is_file() && !h.paths.data_home.join("drive/workspaces/personal--home").exists());
     let snapshot = h.conn().call("events.subscribe", json!({"topics": ["tags"]})).unwrap()["snapshot"]["tags"].clone();
     let drive: Vec<&str> = snapshot.as_array().unwrap().iter().filter(|row| row["kind"] == "drive").map(|row| row["id"].as_str().unwrap()).collect();
-    assert_eq!(drive, ["local/drive/workspaces/lab/note.md"], "the Drive tag follows the document");
+    assert_eq!(drive, ["local/drive/workspaces/personal--lab/note.md"], "the Drive tag follows the document");
 
     std::fs::create_dir_all(root_of(&h).join("taken")).unwrap();
-    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "lab", "to": "taken"})).unwrap_err()), "invalid");
-    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "lab", "to": ".hidden"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "personal:lab", "to": "personal:taken"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("piece.rename", json!({"kind": "workspace", "from": "personal:lab", "to": "personal:.hidden"})).unwrap_err()), "invalid");
     assert!(root_of(&h).join("lab").is_dir());
 }
 
@@ -10338,7 +10307,7 @@ fn plugin_manifest(dir: &Path, name: &str) {
     std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
 }
 
-/// A collection with `scratch` (default), `lab` (a folder plugin with a workspace) and `orchestration` (an outside path with one
+/// A collection with `personal`, `lab` (a folder plugin with a workspace) and `orchestration` (an outside path with one
 /// workspace at its top). Answers the lab workspace's folder and the outside folder.
 fn plugin_harness() -> (Harness, PathBuf, PathBuf) {
     let mut folders = None;
@@ -10346,11 +10315,11 @@ fn plugin_harness() -> (Harness, PathBuf, PathBuf) {
         let collection = paths.config_home.join("plugins/personal");
         let outside = paths.config_home.join("elsewhere/ktrlr-orchestrator");
         plugin_manifest(&collection.join("lab/workspaces/ops"), "Lab ops");
-        plugin_manifest(&collection.join("scratch/workspaces/loose"), "Loose");
+        plugin_manifest(&collection.join("personal/workspaces/loose"), "Loose");
         plugin_manifest(&outside, "Orchestrator");
         std::fs::write(
             collection.join("ktrlr-plugins.yaml"),
-            format!("schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - {{name: scratch, folder: scratch, description: d}}\n  - {{name: lab, folder: lab, description: d}}\n  - {{name: orchestration, path: {}, description: d}}\n", json!(outside)),
+            format!("schema: 1\nname: personal\nplugins:\n  - {{name: personal, folder: personal, description: d}}\n  - {{name: lab, folder: lab, description: d}}\n  - {{name: orchestration, path: {}, description: d}}\n", json!(outside)),
         )
         .unwrap();
         std::fs::create_dir_all(&paths.config_home).unwrap();
@@ -10370,19 +10339,19 @@ fn workspace_keys(conn: &mut Conn) -> Vec<String> {
 fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
     let (h, lab, outside) = plugin_harness();
     let mut conn = h.conn();
-    assert_eq!(workspace_keys(&mut conn), ["lab:ops", "loose", "orchestration:orchestration"]);
+    assert_eq!(workspace_keys(&mut conn), ["lab:ops", "orchestration:orchestration", "personal:loose"]);
     let listed = conn.call("workspace.list", json!({"machine": "local"})).unwrap();
     let row = |key: &str| listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == key).unwrap().clone();
     assert_eq!((row("lab:ops")["plugin"].as_str(), row("lab:ops")["external"].as_bool()), (Some("lab"), Some(false)));
-    assert_eq!((row("loose")["plugin"].as_str(), row("loose")["id"].as_str()), (Some("scratch"), Some("local/workspace/loose")));
+    assert_eq!((row("personal:loose")["plugin"].as_str(), row("personal:loose")["id"].as_str()), (Some("personal"), Some("local/workspace/personal:loose")));
     let orchestration = row("orchestration:orchestration");
     assert_eq!((orchestration["external"].as_bool(), orchestration["path"].as_str(), orchestration["name"].as_str()), (Some(true), outside.to_str(), Some("Orchestrator")));
 
     let view = conn.call("session.create", json!({"name": "Run it", "workspace": "local/workspace/orchestration:orchestration"})).unwrap();
     assert_eq!((view["workspace"].as_str(), view["path"].as_str()), (Some("local/workspace/orchestration:orchestration"), outside.to_str()));
     assert!(outside.join(".mcp.json").is_file(), "the agent files are written in the outside folder, as for an external workspace");
-    let alias = conn.call("session.create", json!({"name": "Loose one", "workspace": "local/workspace/scratch:loose"})).unwrap();
-    assert_eq!(alias["workspace"], "local/workspace/loose", "the default plugin's pieces are stored bare");
+    let loose = conn.call("session.create", json!({"name": "Loose one", "workspace": "local/workspace/personal:loose"})).unwrap();
+    assert_eq!(loose["workspace"], "local/workspace/personal:loose");
     let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/orchestration:orchestration"})).unwrap();
     assert_eq!(shown["chats"], 1);
 
@@ -10395,7 +10364,7 @@ fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
     assert!(message(&unconfirmed).contains("folder stays") && message(&unconfirmed).contains("ktrlr-plugins.yaml"), "{unconfirmed}");
 
     let drive = h.paths.data_home.join("drive/workspaces");
-    wait_until("the plugin workspace's Drive project", || drive.join("lab--ops").is_dir() && drive.join("orchestration--orchestration").is_dir() && drive.join("loose").is_dir());
+    wait_until("the plugin workspace's Drive project", || drive.join("lab--ops").is_dir() && drive.join("orchestration--orchestration").is_dir() && drive.join("personal--loose").is_dir());
 
     conn.call("plugin.disable", json!({"plugin": "lab"})).unwrap();
     wait_until("the disabled plugin's workspace to go", || !workspace_keys(&mut conn).contains(&"lab:ops".to_owned()));
@@ -10589,7 +10558,9 @@ fn old_home(paths: &Paths, store: &mut sessions::SessionStore) -> OldHome {
     for id in ["s-orch1", "s-orch2", "s-orch3"] {
         store.save(&chat(id, &orchestrator, &orchestrator)).unwrap();
     }
-    store.save(&chat("s-ktrlr", "ktrlr", &root.join("ktrlr").to_string_lossy())).unwrap();
+    let mut ended = chat("s-ktrlr", "ktrlr", &root.join("ktrlr").to_string_lossy());
+    ended.state = sessions::State::Stopped;
+    store.save(&ended).unwrap();
     store.save_schedule_state(&sessions::ScheduleState::new("local", &recipinned_gtm, "product-scout", 1_796_000_000)).unwrap();
     // The job switch an earlier start gave the schedule, under its path key, which belongs to no plugin.
     std::fs::write(paths.config_home.join("plugins.json"), json!({"jobs": { format!("schedule:{recipinned_gtm}#product-scout"): true }}).to_string()).unwrap();
@@ -10617,6 +10588,10 @@ fn old_home(paths: &Paths, store: &mut sessions::SessionStore) -> OldHome {
     OldHome { root, orchestrator, recipinned_gtm, ktrlr_gtm }
 }
 
+fn migration_backups(h: &Harness) -> Vec<PathBuf> {
+    std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().map(|e| e.unwrap().path()).collect()
+}
+
 #[test]
 fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_and_memories() {
     let mut home = None;
@@ -10626,7 +10601,7 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
 
     let mut keys = workspace_keys(&mut conn);
     keys.sort();
-    assert_eq!(keys, ["3d-printing", "ktrlr", "ktrlr-gtm:ktrlr-gtm", "ktrlr-orchestrator:ktrlr-orchestrator", "recipinned-gtm:recipinned-gtm"]);
+    assert_eq!(keys, ["ktrlr-gtm:ktrlr-gtm", "ktrlr-orchestrator:ktrlr-orchestrator", "personal:3d-printing", "personal:ktrlr", "recipinned-gtm:recipinned-gtm"]);
     assert!(!root.join("external-workspaces.yml").exists(), "the file goes once the index lists its folders");
 
     let listed = conn.call("plugin.list", json!({})).unwrap();
@@ -10643,8 +10618,8 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     assert_eq!((orch["chats"].as_u64(), orch["command"].as_str(), orch["tags"].clone()), (Some(3), Some("codex"), json!(["project/ktrlr"])), "{orch}");
     let gtm = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr-gtm:ktrlr-gtm"})).unwrap();
     assert_eq!(gtm["command"], "pi", "an override keyed by a folder name follows every folder of that name, as before");
-    let ktrlr = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr"})).unwrap();
-    assert_eq!(ktrlr["chats"].as_u64(), Some(1), "a root workspace keeps its key and chats");
+    let ktrlr = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:ktrlr"})).unwrap();
+    assert_eq!(ktrlr["chats"].as_u64(), Some(1), "a root workspace keeps its chats under its new key");
 
     let db = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap();
     let scout: Vec<(String, String)> = db.prepare("SELECT workspace, schedule_id FROM schedule_state").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
@@ -10656,10 +10631,10 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
 
     let scope = |conn: &mut Conn, scope: &str| conn.call("memory.list", json!({"scope": scope})).unwrap()["memories"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(scope(&mut conn, "workspace/ktrlr-orchestrator:ktrlr-orchestrator"), ["Orchestrator rule"]);
-    assert_eq!(scope(&mut conn, "workspace/ktrlr"), ["Root rule"]);
+    assert_eq!(scope(&mut conn, "workspace/personal:ktrlr"), ["Root rule"]);
 
     let daemon_json: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("daemon.json")).unwrap()).unwrap();
-    assert_eq!(daemon_json["agent_workspaces"], json!({"root": root}), "the commands moved out");
+    assert_eq!(daemon_json["agent_workspaces"], json!({}), "the commands and the root key moved out");
     let switches: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
     assert_eq!(switches["plugins"]["recipinned-gtm"]["jobs"], json!({"schedule:recipinned-gtm:recipinned-gtm#product-scout": true}), "the schedule keeps running here: {switches}");
     assert_eq!(switches["jobs"], json!({}), "{switches}");
@@ -10670,8 +10645,8 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     assert_eq!((scout["workspace"].as_str(), scout["on"].as_bool()), (Some("local/workspace/recipinned-gtm:recipinned-gtm"), Some(true)), "{scout}");
     assert_eq!(switches["overrides"], json!({"ktrlr-orchestrator:ktrlr-orchestrator": {"command": "codex"}, "ktrlr-gtm:ktrlr-gtm": {"command": "pi"}, "recipinned-gtm:recipinned-gtm": {"command": "pi"}}));
 
-    let backups: Vec<PathBuf> = std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().map(|e| e.unwrap().path()).collect();
-    let [backup] = backups.as_slice() else { panic!("one backup: {backups:?}") };
+    let backups = migration_backups(&h);
+    let [backup] = backups.iter().filter(|folder| folder.to_string_lossy().ends_with("plugins-workspaces")).collect::<Vec<_>>()[..] else { panic!("one external-workspaces backup: {backups:?}") };
     for file in ["external-workspaces.yml", "daemon.json", "plugins.json", "ktrlr-plugins.yaml", "sessions.db", "memories.db", "migration.json"] {
         assert!(backup.join(file).is_file(), "the backup has {file}");
     }
@@ -10728,11 +10703,12 @@ fn a_chat_that_runs_through_the_move_keeps_its_terminal_and_follows_the_new_key(
     // Put the home back the way an old daemon left it, with this chat live under the folder's path, and start the new daemon on the
     // same core, as an update does while the terminals keep running.
     drop(conn);
-    let backup = std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().next().unwrap().unwrap().path();
+    let backup = migration_backups(&h).into_iter().find(|folder| folder.to_string_lossy().ends_with("plugins-workspaces")).unwrap();
     h.restart_after(|paths| {
         let own = paths.config_home.join("plugins/personal");
         std::fs::copy(backup.join("ktrlr-plugins.yaml"), own.join("ktrlr-plugins.yaml")).unwrap();
         std::fs::copy(backup.join("external-workspaces.yml"), root.join("external-workspaces.yml")).unwrap();
+        std::fs::copy(backup.join("daemon.json"), paths.config_home.join("daemon.json")).unwrap();
         std::fs::remove_file(paths.config_home.join("plugins.json")).unwrap();
         std::fs::remove_dir_all(paths.data_home.join("migrations")).unwrap();
         let db = rusqlite::Connection::open(paths.data_home.join("sessions.db")).unwrap();

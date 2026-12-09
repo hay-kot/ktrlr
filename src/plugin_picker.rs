@@ -1,5 +1,6 @@
-//! The Plugin picker of the New workspace form and the New workflow dialog: the chosen machine's own plugins, "No plugin
-//! (loose)" and "New plugin...". The last row swaps the picker for a name field in the same slot, so nothing around it moves.
+//! The Plugin picker of the New workspace form and the New workflow dialog: the chosen machine's own plugins and "New
+//! plugin...". The last row swaps the picker for a name field in the same slot, so nothing around it moves. Every piece lives in a
+//! plugin, so the form's Create waits until one is chosen.
 //! The owner runs `plugin.new` when the picker asks, reports the answer back, and keeps each machine's last choice in
 //! `Model::last_plugin` (view.json).
 
@@ -14,7 +15,7 @@ use crate::ui::{Icon, Select, SelectEvent, SelectItem};
 
 /// Plugin names are `[a-z0-9-]`, so this value never names one.
 const NEW_VALUE: &str = "+new";
-const LOOSE_LABEL: &str = "No plugin (loose)";
+const PLACEHOLDER: &str = "Choose a plugin";
 const NEW_LABEL: &str = "New plugin\u{2026}";
 
 pub enum PluginPickEvent {
@@ -35,8 +36,7 @@ pub fn own_plugins(list: &Value) -> Vec<(String, String)> {
 
 /// The picker's rows for one machine's plugins.
 fn items(plugins: &[&str]) -> Vec<SelectItem> {
-    let mut items = vec![SelectItem::new("", LOOSE_LABEL).icon(Icon::Folder)];
-    items.extend(plugins.iter().map(|name| SelectItem::new(*name, *name).icon(Icon::Layers)));
+    let mut items: Vec<SelectItem> = plugins.iter().map(|name| SelectItem::new(*name, *name).icon(Icon::Layers)).collect();
     items.push(SelectItem::new(NEW_VALUE, NEW_LABEL).icon(Icon::Plus));
     items
 }
@@ -58,6 +58,7 @@ impl PluginPicker {
         let select = cx.new(|cx| {
             let mut select = Select::new(id, window, cx);
             select.set_leading_icon(Some(Icon::Layers));
+            select.set_placeholder(PLACEHOLDER, cx);
             select
         });
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name the plugin: letters, digits and -"));
@@ -75,7 +76,7 @@ impl PluginPicker {
     }
 
     /// The plugins every machine has, and the plugin last chosen for each machine. The chosen machine's remembered plugin is
-    /// picked again when it is still there.
+    /// picked again when it is still there, else its only plugin, else none.
     pub fn set_plugins(&mut self, plugins: Vec<(String, String)>, remembered: BTreeMap<String, String>, cx: &mut Context<Self>) {
         self.plugins = plugins;
         self.remembered = remembered;
@@ -102,7 +103,8 @@ impl PluginPicker {
 
     fn apply_remembered(&mut self, cx: &mut Context<Self>) {
         let here = self.here();
-        self.chosen = self.remembered.get(&self.machine).filter(|name| here.contains(&name.as_str())).cloned();
+        let only = (here.len() == 1).then(|| here[0].to_owned());
+        self.chosen = self.remembered.get(&self.machine).filter(|name| here.contains(&name.as_str())).cloned().or(only);
         self.sync(cx);
     }
 

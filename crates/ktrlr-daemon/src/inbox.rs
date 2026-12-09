@@ -57,6 +57,8 @@ use crate::machines::capture_command_group;
 use crate::plugins::{self, Piece};
 use crate::{Ctx, Inner, Router, State, lock};
 
+/// The folder of `.error` files in the data home, and the old loose-workflow folder in the config home that only the drop-default
+/// migration reads.
 pub(crate) const DIR: &str = "workflows";
 pub(crate) const WORKFLOW_EXTENSION: &str = "yaml";
 /// Editors save in several steps; one reload after the burst is enough.
@@ -141,8 +143,6 @@ struct WorkflowFile {
     plugin: Option<String>,
     /// Ops may change it (`plugins::WorkflowFolder::writable`).
     writable: bool,
-    /// Read from a plugin's `workflows/`, not from the machine's own folder: its exec nodes start in the plugin's folder.
-    in_plugin: bool,
 }
 
 /// What an exec node's process gets from its workflow's plugin: env, and the folder it starts in unless the node names one.
@@ -153,10 +153,10 @@ struct PluginProcess {
 }
 
 fn plugin_process(inner: &Inner, workflow: &str) -> PluginProcess {
-    let file = inner.state().inbox.files.get(workflow).map(|file| (file.plugin.clone(), file.in_plugin));
-    let Some((Some(plugin), in_plugin)) = file else { return PluginProcess::default() };
+    let plugin = inner.state().inbox.files.get(workflow).and_then(|file| file.plugin.clone());
+    let Some(plugin) = plugin else { return PluginProcess::default() };
     match crate::plugin_bindings::process_env(inner, &plugin) {
-        Some((env, folder)) => PluginProcess { env, cwd: in_plugin.then_some(folder) },
+        Some((env, folder)) => PluginProcess { env, cwd: Some(folder) },
         None => PluginProcess::default(),
     }
 }
@@ -795,7 +795,7 @@ fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefr
     let wanted: Vec<String> = match (&input.workflow, &input.inbox) {
         (Some(id), _) => {
             let id = own_id(id);
-            let workflow = inbox.workflows.get(id).ok_or_else(|| no_workflow(id))?;
+            let workflow = inbox.workflows.get(id).ok_or_else(|| no_workflow(inner, id))?;
             sources_of(inbox, workflow, None)
         }
         (None, Some(address)) => {
@@ -850,37 +850,21 @@ fn sources_of(inbox_state: &InboxState, workflow: &Workflow, inbox: Option<&str>
 
 // ---- workflow files ----------------------------------------------------------
 
-fn dir(inner: &Inner) -> PathBuf {
-    inner.options.paths.config_home.join(DIR)
-}
-
-/// A folder the loader reads workflow files from.
+/// A folder the loader reads workflow files from: a plugin's `workflows/`, whose ids are `<plugin>:<stem>`.
 #[derive(Clone, PartialEq, Eq)]
 struct Folder {
-    /// Ids from it are `<prefix>:<stem>`; None keeps them bare.
-    prefix: Option<String>,
-    plugin: Option<String>,
+    plugin: String,
     path: PathBuf,
     writable: bool,
-    /// The machine's own folder, `<config_home>/workflows`.
-    own: bool,
 }
 
-/// The machine's own workflow folder first, then each plugin's `workflows/`. An earlier folder wins a clash of ids: the default
-/// plugin's `workflows/` gives bare ids too, and the machine's folder keeps them.
+/// Each plugin's `workflows/`.
 fn folders(inner: &Inner) -> Vec<Folder> {
-    let own = Folder { prefix: None, plugin: plugins::default_plugin(inner), path: dir(inner), writable: true, own: true };
-    let of_plugins = plugins::workflow_folders(inner).into_iter().map(|folder| Folder { prefix: folder.prefix, plugin: Some(folder.plugin), path: folder.folder, writable: folder.writable, own: false });
-    std::iter::once(own).chain(of_plugins).collect()
+    plugins::workflow_folders(inner).into_iter().map(|folder| Folder { plugin: folder.plugin, path: folder.folder, writable: folder.writable }).collect()
 }
 
-/// How a file of `folder` shows in errors: the machine's own folder as `workflows/<stem>.yaml`, a plugin's by its path.
 fn shown_path(folder: &Folder, stem: &str) -> String {
-    if folder.own {
-        format!("{DIR}/{stem}.{WORKFLOW_EXTENSION}")
-    } else {
-        folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")).display().to_string()
-    }
+    folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")).display().to_string()
 }
 
 /// A workflow file the loader found: its id, where it is, and its text or why it does not read.
@@ -899,12 +883,9 @@ fn read_folder(folder: &Folder) -> Vec<Found> {
             continue;
         }
         let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
-        let id = match &folder.prefix {
-            Some(prefix) => format!("{prefix}:{stem}"),
-            None => stem.clone(),
-        };
+        let id = format!("{}:{stem}", folder.plugin);
         let shown = shown_path(folder, &stem);
-        found.push(Found { id, file: WorkflowFile { path: path.clone(), shown, plugin: folder.plugin.clone(), writable: folder.writable, in_plugin: !folder.own }, text: std::fs::read_to_string(&path) });
+        found.push(Found { id, file: WorkflowFile { path: path.clone(), shown, plugin: Some(folder.plugin.clone()), writable: folder.writable }, text: std::fs::read_to_string(&path) });
     }
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found
@@ -1101,25 +1082,22 @@ fn forget(state: &mut State, stem: &str) {
 
 // ---- workflow ops ------------------------------------------------------------
 
-/// Where workflow `id` is, or where a new one goes: the file the loader read it from, else the machine's folder for a bare id and the
-/// plugin's `workflows/` for `<plugin>:<stem>`. None for a plugin that offers no workflow folder. Never call it with the state locked.
+/// Where workflow `id` is, or where a new one goes: the file the loader read it from, else the plugin's `workflows/` for
+/// `<plugin>:<stem>`. None for a bare id and for a plugin that offers no workflow folder. Never call it with the state locked.
 fn locate(inner: &Inner, id: &str) -> Option<WorkflowFile> {
     if let Some(file) = inner.state().inbox.files.get(id) {
         return Some(file.clone());
     }
-    let (prefix, stem) = match id.split_once(':') {
-        Some((plugin, stem)) => (Some(plugin), stem),
-        None => (None, id),
-    };
+    let (plugin, stem) = id.split_once(':')?;
     folders(inner)
         .into_iter()
-        .find(|folder| folder.prefix.as_deref() == prefix)
-        .map(|folder| WorkflowFile { path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")), shown: shown_path(&folder, stem), plugin: folder.plugin, writable: folder.writable, in_plugin: !folder.own })
+        .find(|folder| folder.plugin == plugin)
+        .map(|folder| WorkflowFile { path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")), shown: shown_path(&folder, stem), plugin: Some(folder.plugin), writable: folder.writable })
 }
 
 /// The file of a workflow an op may change.
 fn writable_file(inner: &Inner, id: &str) -> Result<WorkflowFile, RpcError> {
-    let file = locate(inner, id).ok_or_else(|| no_workflow(id))?;
+    let file = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?;
     if !file.writable {
         let plugin = file.plugin.as_deref().unwrap_or("another collection");
         return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id} belongs to plugin {plugin}, which ktrlr does not edit: it is installed, in another collection or at an outside path; nothing changed"))
@@ -1133,9 +1111,9 @@ fn invalid_workflow(error: impl Into<String>) -> RpcError {
         .hint("workflow.get shows a workflow's file; the docs list the node types")
 }
 
-fn no_workflow(id: &str) -> RpcError {
-    RpcError::new(ErrorKind::NotFound, format!("no workflow {id:?}"))
-        .hint("workflow.list shows the workflows")
+fn no_workflow(inner: &Inner, id: &str) -> RpcError {
+    let hint = crate::default_migrate::moved_hint(inner, "workflow", id).unwrap_or_else(|| "workflow.list shows the workflows".to_owned());
+    RpcError::new(ErrorKind::NotFound, format!("no workflow {id:?}")).hint(hint)
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
@@ -1145,9 +1123,9 @@ fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError
     })
 }
 
-/// The ids of the workflows read from `plugin`'s own `workflows/` folder (not the machine's folder, which also names the default plugin).
+/// The ids of the workflows read from `plugin`'s `workflows/` folder.
 pub(crate) fn plugin_workflow_ids(state: &State, plugin: &str) -> Vec<String> {
-    state.inbox.files.iter().filter(|(_, file)| file.in_plugin && file.plugin.as_deref() == Some(plugin)).map(|(id, _)| id.clone()).collect()
+    state.inbox.files.iter().filter(|(_, file)| file.plugin.as_deref() == Some(plugin)).map(|(id, _)| id.clone()).collect()
 }
 
 fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
@@ -1270,7 +1248,7 @@ fn cron_feeds<'a>(workflow: &'a Workflow, node: &str) -> Vec<(&'a str, &'a CronS
 /// `kv` writes kept in an overlay, as a preview's are), and the node starts what reaches it.
 fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, RpcError> {
     let id = own_id(&input.workflow);
-    let workflow = inner.state().inbox.workflows.get(id).cloned().ok_or_else(|| no_workflow(id))?;
+    let workflow = inner.state().inbox.workflows.get(id).cloned().ok_or_else(|| no_workflow(inner, id))?;
     let node = workflow.node(&input.node).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("workflow {id} has no node {:?}", input.node)).hint("workflow.get shows its nodes"))?;
     let NodeKind::Start(start) = &node.kind else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("node {:?} is not a chat or session node, and only those run now", input.node)));
@@ -1300,15 +1278,9 @@ fn workflow_create(
     input: &WorkflowCreateIn,
 ) -> Result<WorkflowCreateOut, RpcError> {
     let title = input.title.trim();
-    let (folder, prefix) = match input.plugin.as_deref() {
-        Some(plugin) => {
-            let target = crate::plugin_move::create_target(inner, plugin)?;
-            let prefix = (plugins::default_plugin(inner).as_deref() != Some(target.name.as_str())).then_some(target.name);
-            (target.folder.join(plugins::PLUGIN_WORKFLOWS), prefix)
-        }
-        None => (dir(inner), None),
-    };
-    let qualified = |stem: &str| prefix.as_ref().map_or_else(|| stem.to_owned(), |plugin| format!("{plugin}:{stem}"));
+    let target = crate::plugin_move::create_target(inner, input.plugin.as_deref())?;
+    let folder = target.folder.join(plugins::PLUGIN_WORKFLOWS);
+    let qualified = |stem: &str| format!("{}:{stem}", target.name);
     std::fs::create_dir_all(&folder).map_err(|e| {
         RpcError::new(
             ErrorKind::Unavailable,
@@ -1358,12 +1330,12 @@ fn workflow_delete(
 ) -> Result<WorkflowDeleteOut, RpcError> {
     let id = own_id(&input.workflow);
     if !workflow::valid_id(id) {
-        return Err(no_workflow(id));
+        return Err(no_workflow(inner, id));
     }
     let file = writable_file(inner, id)?;
     match std::fs::remove_file(&file.path) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(no_workflow(id)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(no_workflow(inner, id)),
         Err(e) => {
             return Err(RpcError::new(
                 ErrorKind::Unavailable,
@@ -1398,13 +1370,13 @@ fn workflow_rename(
 ) -> Result<WorkflowCreateOut, RpcError> {
     let id = own_id(&input.workflow);
     if !workflow::valid_id(id) {
-        return Err(no_workflow(id));
+        return Err(no_workflow(inner, id));
     }
     let title = input.title.trim();
     let path = writable_file(inner, id)?.path;
     let text = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            no_workflow(id)
+            no_workflow(inner, id)
         } else {
             RpcError::new(
                 ErrorKind::Unavailable,
@@ -1456,7 +1428,7 @@ pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str, text:
         let from_file = writable_file(inner, from)?.path;
         let to_file = writable_file(inner, to)?.path;
         if !from_file.is_file() {
-            return Err(no_workflow(from));
+            return Err(no_workflow(inner, from));
         }
         if to_file.exists() {
             return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {to:?} already exists")).hint("pick another id"));
@@ -1477,12 +1449,36 @@ pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str, text:
     Ok(())
 }
 
+/// Writes `text` as workflow `to` and removes `from`'s file, which no folder the loader reads holds (the old loose-workflow folder),
+/// moving the rows with it.
+pub(crate) fn move_workflow_file(inner: &Arc<Inner>, (from, from_file): (&str, &Path), to: &str, text: &str) -> Result<(), RpcError> {
+    {
+        let _no_reload = lock(&inner.inbox.reloading);
+        let to_file = writable_file(inner, to)?.path;
+        if to_file.exists() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {to:?} already exists")));
+        }
+        let mut state = inner.state();
+        move_workflow_rows(&mut state, from, to)?;
+        if let Err(e) = place_file(from_file, &to_file, Some(text)) {
+            undo_inbox_rename(&mut state, to, from);
+            if let Err(undo) = state.sessions.rename_workflow(LOCAL_MACHINE, to, from, crate::workflow_starts::NODE_PROP) {
+                tracing::error!(error = %undo, from, to, "cannot move a workflow's session rows back after its file did not move");
+            }
+            return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot move the workflow file: {e}")).hint("nothing changed"));
+        }
+        let _ = std::fs::remove_file(error_file(inner, from));
+        forget_renamed(&mut state, from, to);
+    }
+    reload(inner);
+    Ok(())
+}
+
 /// Moves a workflow's rows in `inbox.db` and `sessions.db` from `from` to `to` and drops `from` from memory, without touching
 /// any file. The caller moves the file and reloads. An id with no rows in either store changes nothing.
 ///
-/// `plugin.default.migrate` uses it for a workflow whose file stays where it is but whose id changes. The reload guard is held
+/// The drop-default migration uses it for a workflow whose file stays where it is but whose id changes. The reload guard is held
 /// for the same reason as in `rename_workflow_id`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn rename_workflow_rows(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
     let _no_reload = lock(&inner.inbox.reloading);
     let mut state = inner.state();
@@ -1529,8 +1525,8 @@ fn place_file(from: &Path, to: &Path, text: Option<&str>) -> std::io::Result<()>
 
 /// A workflow's file as it is on disk, and its plugin: what `plugin.move` and `plugin.copy` start from.
 pub(crate) fn workflow_text(inner: &Inner, id: &str) -> Result<(String, Option<String>), RpcError> {
-    let file = locate(inner, id).ok_or_else(|| no_workflow(id))?;
-    let text = std::fs::read_to_string(&file.path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
+    let file = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?;
+    let text = std::fs::read_to_string(&file.path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
     Ok((text, file.plugin))
 }
 
@@ -1596,12 +1592,12 @@ fn absolute_path(path: &std::path::Path) -> String {
 fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGetOut, RpcError> {
     let id = own_id(&input.workflow);
     if !workflow::valid_id(id) {
-        return Err(no_workflow(id));
+        return Err(no_workflow(inner, id));
     }
-    let path = locate(inner, id).ok_or_else(|| no_workflow(id))?.path;
+    let path = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?.path;
     let text = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            no_workflow(id)
+            no_workflow(inner, id)
         } else {
             RpcError::new(
                 ErrorKind::Unavailable,
@@ -1689,7 +1685,7 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
 /// Refuses a deliver node that names an inbox by id when the workflow's plugin binds that inbox to a key: the file is shared by every
 /// machine that loads the plugin, and only `$inbox.<key>` means the right inbox on each of them (review S3).
 fn refuse_bound_ids(inner: &Inner, workflow: &Workflow) -> Result<(), RpcError> {
-    let Some(plugin) = plugins::owner_of(inner, Piece::Workflow(&workflow.id)) else { return Ok(()) };
+    let Some(plugin) = plugins::owner_of(Piece::Workflow(&workflow.id)) else { return Ok(()) };
     let state = inner.state();
     let Some(keys) = state.inbox.bound.get(&plugin) else { return Ok(()) };
     for node in &workflow.nodes {
@@ -1716,7 +1712,7 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
             .workflows
             .get(id)
             .cloned()
-            .ok_or_else(|| no_workflow(id))?
+            .ok_or_else(|| no_workflow(inner, id))?
     };
     if let Some(unknown) = input
         .input

@@ -50,8 +50,7 @@ fn palette_rows() -> Value {
     })
 }
 
-/// Where a mod's files live: the frame folder for the app's own `frame-` mods, its plugin's `mods/` for `<plugin>:<name>`, the default
-/// plugin's for a bare name it has (it shadows a shipped mod), else `mods/`.
+/// Where a mod's files live: the frame folder for the app's own `frame-` mods, its plugin's `mods/` for `<plugin>:<name>`, else `mods/`.
 pub fn mod_dir(name: &str) -> PathBuf {
     if let Some(frame) = name.strip_prefix("frame-") {
         return frame_dir().join(frame);
@@ -61,19 +60,19 @@ pub fn mod_dir(name: &str) -> PathBuf {
 
 fn mod_dir_in(name: &str, roots: &[PluginRoot]) -> PathBuf {
     if let Some((plugin, rest)) = name.split_once(':') {
-        return match roots.iter().find(|root| root.plugin == plugin && !root.bare).and_then(|root| root.mods.as_ref()) {
+        return match roots.iter().find(|root| root.plugin == plugin).and_then(|root| root.mods.as_ref()) {
             Some(mods) => mods.join(rest),
             None => PathBuf::from(format!("<no enabled plugin {plugin} with mods>")),
         };
     }
-    roots.iter().filter(|root| root.bare).filter_map(|root| root.mods.as_ref()).map(|mods| mods.join(name)).find(|dir| dir.is_dir()).unwrap_or_else(|| mods_dir().join(name))
+    mods_dir().join(name)
 }
 
 /// Where an asset path such as `mods/probe/icon.svg` points when the mod that draws it loads from a plugin. `svg()` and `image()`
 /// read from `~/.config/ktrlr`, and a plugin mod's folder is not there (t-koak80oe). The rule follows the mod names:
-/// `mods/<plugin>:<name>/...` is that plugin's mod; a bare `mods/<name>/...` is the mod that loads under that name (the default
-/// plugin's, else `~/.config/ktrlr/mods/<name>`), and a name no such folder has falls to the first enabled plugin with a mod of
-/// that name, so a plugin mod that names its own icons bare still draws them. `None`: read the path from `~/.config/ktrlr`.
+/// `mods/<plugin>:<name>/...` is that plugin's mod; a bare `mods/<name>/...` is `~/.config/ktrlr/mods/<name>`, and a name no such
+/// folder has falls to the first enabled plugin with a mod of that name, so a plugin mod that names its own icons bare still draws
+/// them. `None`: read the path from `~/.config/ktrlr`.
 pub fn plugin_asset(path: &str) -> Option<PathBuf> {
     plugin_asset_in(path, &plugin_roots(), &mods_dir())
 }
@@ -86,13 +85,10 @@ fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<Path
     }
     let found = if name.contains(':') {
         Some(mod_dir_in(name, roots)).filter(|dir| dir.is_dir())
+    } else if mods.join(name).exists() {
+        None
     } else {
-        let bare = roots.iter().filter(|root| root.bare).filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir());
-        match bare {
-            Some(dir) => Some(dir),
-            None if mods.join(name).exists() => None,
-            None => roots.iter().filter(|root| !root.bare).filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir()),
-        }
+        roots.iter().filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir())
     };
     found.map(|dir| dir.join(rest))
 }
@@ -101,9 +97,6 @@ fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<Path
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PluginRoot {
     pub plugin: String,
-    /// The default plugin (scratch): its mods and layouts keep bare names.
-    #[serde(default)]
-    pub bare: bool,
     #[serde(default)]
     pub mods: Option<PathBuf>,
     #[serde(default)]
@@ -111,9 +104,9 @@ pub struct PluginRoot {
 }
 
 impl PluginRoot {
-    /// How names from this plugin start: nothing for the default plugin, else `<plugin>:`.
+    /// How names from this plugin start: `<plugin>:`.
     pub fn prefix(&self) -> String {
-        if self.bare { String::new() } else { format!("{}:", self.plugin) }
+        format!("{}:", self.plugin)
     }
 }
 
@@ -163,18 +156,18 @@ pub fn valid_piece_name(name: &str) -> bool {
     valid_name(name) || name.split_once(':').is_some_and(|(plugin, rest)| valid_name(plugin) && valid_name(rest))
 }
 
-/// The file of a plugin's layout: `<plugin>:<name>` in that plugin's `layouts/` (a path that does not exist when the plugin is off),
-/// and a bare name the default plugin has. None: the app's own `layouts/`.
+/// The file of a plugin's layout: `<plugin>:<name>` in that plugin's `layouts/` (a path that does not exist when the plugin is off).
+/// None: the app's own `layouts/`.
 pub fn plugin_layout_file(name: &str) -> Option<PathBuf> {
     plugin_layout_file_in(name, &plugin_roots())
 }
 
 fn plugin_layout_file_in(name: &str, roots: &[PluginRoot]) -> Option<PathBuf> {
     if let Some((plugin, rest)) = name.split_once(':') {
-        let dir = roots.iter().find(|root| root.plugin == plugin && !root.bare).and_then(|root| root.layouts.clone());
+        let dir = roots.iter().find(|root| root.plugin == plugin).and_then(|root| root.layouts.clone());
         return Some(dir.unwrap_or_else(|| PathBuf::from(format!("<no enabled plugin {plugin} with layouts>"))).join(format!("{rest}.json")));
     }
-    roots.iter().filter(|root| root.bare).filter_map(|root| root.layouts.as_ref()).map(|dir| dir.join(format!("{name}.json"))).find(|file| file.is_file())
+    None
 }
 
 /// What [`adopt_plugin_links`] renamed: old name to new, for mods and for layouts.
@@ -240,7 +233,7 @@ pub fn adopt_moves(home: &Path, mods: &[(String, String)], layouts: &[(String, S
 pub fn adopt_plugin_links(home: &Path, roots: &[PluginRoot]) -> Adopted {
     let owner = |target: &Path, folder: fn(&PluginRoot) -> Option<&PathBuf>| {
         let parent = target.parent()?.canonicalize().ok()?;
-        roots.iter().filter(|root| !root.bare).find(|root| folder(root).and_then(|dir| dir.canonicalize().ok()).as_deref() == Some(parent.as_path())).map(|root| root.plugin.clone())
+        roots.iter().find(|root| folder(root).and_then(|dir| dir.canonicalize().ok()).as_deref() == Some(parent.as_path())).map(|root| root.plugin.clone())
     };
     let links = |dir: &Path| -> Vec<(String, PathBuf, PathBuf)> {
         std::fs::read_dir(dir)
@@ -870,8 +863,7 @@ pub fn view_icon_warnings(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Every mod folder: `mods/`, then each enabled plugin's (the default plugin's bare names replace a shipped mod of the same name), then
-/// the frame's own.
+/// Every mod folder: `mods/`, then each enabled plugin's as `<plugin>:<name>`, then the frame's own.
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let mut found = scan_with(&mods_dir(), &plugin_roots(), previous);
     found.extend(scan_dir(&frame_dir(), "frame-", previous));
@@ -2685,7 +2677,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_mods_load_as_plugin_name_and_the_default_plugin_shadows_a_shipped_mod() {
+    fn plugin_mods_load_as_plugin_name_and_never_shadow_a_shipped_mod() {
         let root = crate::test_tmp().join(format!("ktrlr-plugin-mods-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let make = |dir: &Path, body: &str| {
@@ -2702,18 +2694,18 @@ mod tests {
         make(&orchestration.join("help"), "theirs");
         std::fs::create_dir_all(orchestration.join(".hidden")).unwrap();
         let roots = [
-            PluginRoot { plugin: "scratch".into(), bare: true, mods: Some(scratch.clone()), layouts: None },
-            PluginRoot { plugin: "orchestration".into(), bare: false, mods: Some(orchestration.clone()), layouts: None },
+            PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None },
+            PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None },
         ];
 
         let found = scan_with(&mods, &roots, &BTreeMap::new());
-        assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["help", "orchestration:board", "orchestration:help", "plain"]);
-        assert_eq!(found["plain"].dir, scratch.join("plain"), "the default plugin's mod replaces the shipped one");
-        assert_eq!(found["help"].dir, mods.join("help"), "another plugin's mod never takes a bare name");
+        assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["help", "orchestration:board", "orchestration:help", "plain", "scratch:plain"]);
+        assert_eq!(found["plain"].dir, mods.join("plain"), "a plugin's mod never takes a bare name, so a shipped one stays");
+        assert_eq!(found["scratch:plain"].dir, scratch.join("plain"));
         assert_eq!(found["orchestration:board"].dir, orchestration.join("board"));
 
         assert_eq!(mod_dir_in("orchestration:board", &roots), orchestration.join("board"));
-        assert_eq!(mod_dir_in("plain", &roots), scratch.join("plain"));
+        assert_eq!(mod_dir_in("plain", &roots), mods_dir().join("plain"), "a bare name is the app's own mod");
         assert!(!mod_dir_in("off:board", &roots).is_dir(), "a plugin that is off has no mods");
         let without = scan_with(&mods, &roots[..1], &found);
         assert!(!without.contains_key("orchestration:board"), "a plugin switched off unloads its mods");
@@ -2733,15 +2725,16 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
         }
         let roots = [
-            PluginRoot { plugin: "scratch".into(), bare: true, mods: Some(scratch.clone()), layouts: None },
-            PluginRoot { plugin: "orchestration".into(), bare: false, mods: Some(orchestration.clone()), layouts: None },
+            PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None },
+            PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None },
         ];
         let at = |path: &str| plugin_asset_in(path, &roots, &mods);
         assert_eq!(at("mods/probe/shield.svg"), Some(orchestration.join("probe/shield.svg")), "a bare name only a plugin has: that plugin's");
         assert_eq!(at("mods/orchestration:probe/icons/a.svg"), Some(orchestration.join("probe/icons/a.svg")), "the full name");
         assert_eq!(at("mods/orchestration:help/x.svg"), Some(orchestration.join("help/x.svg")));
         assert_eq!(at("mods/help/x.svg"), None, "a mod in ~/.config/ktrlr/mods reads from there as before");
-        assert_eq!(at("mods/me/x.svg"), Some(scratch.join("me/x.svg")), "the default plugin's mod shadows the shipped one, icons too");
+        assert_eq!(at("mods/me/x.svg"), None, "a bare name ~/.config/ktrlr/mods has reads from there, though a plugin has one too");
+        assert_eq!(at("mods/scratch:me/x.svg"), Some(scratch.join("me/x.svg")));
         for outside in ["icons/ui/x.svg", "mods/probe/../../secret", "mods/probe/", "mods/copy/x.svg", "mods/other:probe/x.svg", "mods/probe"] {
             assert_eq!(at(outside), None, "{outside}");
         }
@@ -2749,7 +2742,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_layouts_are_plugin_name_and_the_default_plugins_keep_bare_names() {
+    fn plugin_layouts_are_plugin_name_and_a_bare_name_is_the_apps() {
         let root = crate::test_tmp().join(format!("ktrlr-plugin-layouts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (scratch, orchestration) = (root.join("scratch/layouts"), root.join("orchestration/layouts"));
@@ -2758,15 +2751,15 @@ mod tests {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
         let roots = [
-            PluginRoot { plugin: "scratch".into(), bare: true, mods: None, layouts: Some(scratch.clone()) },
-            PluginRoot { plugin: "orchestration".into(), bare: false, mods: None, layouts: Some(orchestration.clone()) },
+            PluginRoot { plugin: "scratch".into(), mods: None, layouts: Some(scratch.clone()) },
+            PluginRoot { plugin: "orchestration".into(), mods: None, layouts: Some(orchestration.clone()) },
         ];
         let mut names = plugin_layout_names_in(&roots);
         names.sort();
-        assert_eq!(names, ["mine", "orchestration:board"]);
+        assert_eq!(names, ["orchestration:board", "scratch:mine"]);
         assert_eq!(plugin_layout_file_in("orchestration:board", &roots), Some(orchestration.join("board.json")));
-        assert_eq!(plugin_layout_file_in("mine", &roots), Some(scratch.join("mine.json")));
-        assert_eq!(plugin_layout_file_in("code", &roots), None, "a bare name the default plugin lacks is the app's");
+        assert_eq!(plugin_layout_file_in("scratch:mine", &roots), Some(scratch.join("mine.json")));
+        assert_eq!(plugin_layout_file_in("mine", &roots), None, "a bare name is the app's own");
         assert!(!plugin_layout_file_in("off:board", &roots).unwrap().exists(), "a plugin that is off has no layouts");
         assert!(valid_piece_name("orchestration:board") && valid_piece_name("code") && !valid_piece_name("a:b:c") && !valid_piece_name(":x"));
         std::fs::remove_dir_all(root).unwrap();
@@ -2799,7 +2792,7 @@ mod tests {
             {"id": "o", "type": "block", "content": {"mod": "other"}}
         ]});
         std::fs::write(home.join("layouts/main.json"), serde_json::to_string_pretty(&main).unwrap()).unwrap();
-        let roots = [PluginRoot { plugin: "orchestration".into(), bare: false, mods: Some(plugin.join("mods")), layouts: Some(plugin.join("layouts")) }];
+        let roots = [PluginRoot { plugin: "orchestration".into(), mods: Some(plugin.join("mods")), layouts: Some(plugin.join("layouts")) }];
 
         let adopted = adopt_plugin_links(&home, &roots);
         assert_eq!(adopted, Adopted { mods: vec![("board".into(), "orchestration:board".into())], layouts: vec![("board".into(), "orchestration:board".into())] });

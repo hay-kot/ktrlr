@@ -434,6 +434,8 @@ impl Daemon {
             inbox_migrate::run_at_start(&inner);
         }
         jobs::migrate_once(&inner);
+        // After the workspaces and the old job switches load and before the scheduler and the poller start, so they start on the new ids.
+        default_migrate::arm(&inner);
         scheduler::start(&inner);
         inbox::start(&inner);
         actions::start(&inner);

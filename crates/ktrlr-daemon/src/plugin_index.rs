@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ::plugins::edit::{self, NewEntry, Place};
-use ::plugins::index::{self, BUILT_IN, SCRATCH, valid_name};
+use ::plugins::index::{self, BUILT_IN, valid_name};
 use ::plugins::{INDEX_FILE, Registry};
 use ktrlr_ops::agent::plugins::{PluginAdd, PluginAddIn, PluginNew, PluginNewIn, PluginRow};
 use ktrlr_ops::core::machines::LOCAL;
@@ -20,7 +20,7 @@ static EDITING: Mutex<()> = Mutex::new(());
 
 pub fn plugin_index_handlers(router: &mut Router) {
     router.bind_free::<PluginAdd>(|inner, _, input| add(inner, &input));
-    router.bind_free::<PluginNew>(|inner, _, input| new(inner, &input));
+    router.bind_free::<PluginNew>(|inner, _, input| new_plugin(inner, &input));
 }
 
 fn invalid(message: String) -> RpcError {
@@ -56,7 +56,7 @@ fn usable_name(registry: &Registry, name: &str) -> Result<(), RpcError> {
     if !valid_name(name) {
         return Err(invalid(format!("{name:?} is not a plugin id: use lowercase letters, digits and single '-'")));
     }
-    if name == BUILT_IN || name == SCRATCH || registry.collections.iter().any(|c| c.default.as_deref() == Some(name)) {
+    if name == BUILT_IN {
         return Err(invalid(format!("{name:?} is reserved")));
     }
     if let Some(holder) = registry.plugins.iter().find(|plugin| plugin.name == name) {
@@ -141,7 +141,7 @@ fn add(inner: &Arc<Inner>, input: &PluginAddIn) -> Result<PluginRow, RpcError> {
 
 /// Open to agents, unlike plugin.add: it only makes an empty folder inside the machine's own collection, which an agent could write
 /// by hand anyway, and lists no folder from elsewhere on the disk.
-fn new(inner: &Arc<Inner>, input: &PluginNewIn) -> Result<PluginRow, RpcError> {
+pub(crate) fn new_plugin(inner: &Arc<Inner>, input: &PluginNewIn) -> Result<PluginRow, RpcError> {
     this_machine(&input.machine)?;
     let name = input.name.trim().to_owned();
     let registry = with_registry(inner, Clone::clone);
@@ -205,7 +205,7 @@ mod tests {
         assert!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap().contains("name: lab"));
         let taken = crate::call(inner, Some(&agent), "plugin.new", json!({"name": "lab"})).unwrap_err();
         assert!(taken.message.contains("lab"), "a taken id is refused for its own reason: {}", taken.message);
-        for name in ["ktrlr", "scratch", "Bad_Name"] {
+        for name in ["ktrlr", "Bad_Name"] {
             assert!(crate::call(inner, Some(&agent), "plugin.new", json!({"name": name})).is_err(), "{name} is refused for an agent too");
         }
         let added = crate::call(inner, Some(&agent), "plugin.add", json!({"path": outside})).unwrap();

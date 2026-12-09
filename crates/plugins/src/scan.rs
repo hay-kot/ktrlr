@@ -26,8 +26,8 @@ pub struct Collection {
     pub path: PathBuf,
     /// The first collection of the list: the person's own.
     pub own: bool,
-    /// The plugin that bare ids point at.
-    pub default: Option<String>,
+    /// The index's old `default:` plugin. Only the drop-default migration reads it.
+    pub legacy_default: Option<String>,
     pub problems: Vec<Problem>,
 }
 
@@ -151,7 +151,7 @@ pub fn scan_all(sources: &[Source], installed: &[Installed]) -> Registry {
                 collection_names.insert(name.clone(), source.path.clone());
             }
         }
-        registry.collections.push(Collection { name: name.clone(), path: source.path.clone(), own, default: source.index.as_ref().and_then(|index| index.default.clone()), problems });
+        registry.collections.push(Collection { name: name.clone(), path: source.path.clone(), own, legacy_default: source.index.as_ref().and_then(|index| index.legacy_default.clone()), problems });
         let Some(index) = &source.index else { continue };
         for parsed in &index.entries {
             registry.plugins.push(match parsed {

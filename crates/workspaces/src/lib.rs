@@ -14,7 +14,6 @@ pub mod library;
 pub mod manifest;
 pub mod permissions;
 pub mod schema;
-pub mod seed;
 pub mod skills;
 pub mod store;
 pub mod template;

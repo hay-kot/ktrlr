@@ -1,5 +1,5 @@
-//! This machine's agent workspaces: the root folder and the workspaces of the
-//! enabled plugins, read into a snapshot that a watcher keeps current.
+//! This machine's agent workspaces: the workspaces of the enabled plugins, read
+//! into a snapshot that a watcher keeps current.
 //!
 //! The service has its own lock, taken for the length of a read and never while
 //! the state lock is held; a reload takes the state lock only after it let go of
@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace};
-use ::workspaces::seed;
 use ::workspaces::skills::RenderedSkill;
 use ::workspaces::store::{BUILT_IN_PLUGIN, MANIFEST_FILE, PLUGIN_WORKSPACES, PluginFolder, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
@@ -28,7 +27,6 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
-use crate::config::AgentWorkspacesConfig;
 use crate::paths::expand_home;
 use crate::plugins::Piece;
 use crate::{Inner, Router, State, lock};
@@ -36,30 +34,16 @@ use crate::{Inner, Router, State, lock};
 /// A save is several writes; one reload after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
-/// The folder that holds the agent workspaces: `agent_workspaces.root`, else `workspaces` in the config home.
-pub(crate) fn workspaces_root(config: &AgentWorkspacesConfig, config_home: &Path) -> PathBuf {
-    config.root.as_deref().map_or_else(|| config_home.join("workspaces"), expand_home)
-}
-
-/// What the loader reads: the root of daemon.json's `agent_workspaces`, and the enabled plugins and command overrides of `plugins.json`.
+/// What the loader reads: the enabled plugins, and the command overrides of `plugins.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Settings {
-    root: PathBuf,
-    /// The enabled plugins, whose workspaces load with the root's.
+    /// The enabled plugins, whose workspaces load.
     plugins: Vec<PluginFolder>,
     /// This machine's agent command per workspace key, from `overrides` in `plugins.json`.
     commands: BTreeMap<String, String>,
 }
 
 impl Settings {
-    fn from_config(config: &AgentWorkspacesConfig, config_home: &Path, plugins: Vec<PluginFolder>, commands: BTreeMap<String, String>) -> Settings {
-        Settings {
-            root: workspaces_root(config, config_home),
-            plugins,
-            commands,
-        }
-    }
-
     fn command(&self, status: &WorkspaceStatus, workspace: &Workspace) -> String {
         self.commands.get(&status.dir).cloned().unwrap_or_else(|| workspace.command.clone())
     }
@@ -70,7 +54,6 @@ struct Service {
     store: Option<Store>,
     rows: Vec<WorkspaceRow>,
     watched: Vec<PathBuf>,
-    watched_root: Option<PathBuf>,
     watcher: Option<RecommendedWatcher>,
 }
 
@@ -101,7 +84,7 @@ impl Workspaces {
             write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
             watch_guard: Mutex::new(()),
-            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watched_root: None, watcher: None }),
+            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watcher: None }),
             shipped: crate::skills::shipped_skills(&Catalog::all(), config_home),
             ktrl: std::env::current_exe().ok(),
             refresh_shipped: AtomicBool::new(true),
@@ -123,8 +106,6 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
     let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, plugin: status.plugin.clone(), path: status.path.to_string_lossy().into_owned(), run_path: status.installed.then(|| status.run_path.to_string_lossy().into_owned()), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
     row.problems.extend(status.error.clone());
-    let list_error = if status.plugin.is_some() { None } else { store.root_error().map(|e| format!("{e}; this is the last copy read")) };
-    row.problems.extend(list_error);
     row.problems.extend(store.hidden(&status.dir).iter().cloned());
     if let Some(workspace) = &status.workspace {
         if !workspace.name.is_empty() {
@@ -154,29 +135,14 @@ fn changed_ids(before: &[WorkspaceRow], after: &[WorkspaceRow]) -> Vec<String> {
     ids
 }
 
-/// Makes the root when its parent is there. A root whose parent is missing (an unmounted volume) is reported and read as empty,
-/// never replaced.
-fn prepare_root(settings: &Settings) {
-    if let Err(e) = seed::ensure_root(&settings.root) {
-        tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable");
-    }
-}
-
-/// FSEvents watches a tree natively, but notify rebuilds the whole stream on every `watch` call (seconds under load). One recursive
-/// watch on the root replaces a call per workspace folder, so a new folder needs no new watch.
-const WATCH_ROOT_RECURSIVELY: bool = cfg!(target_os = "macos");
-
-/// The root, every folder in it (a folder with no manifest yet becomes a workspace when one is written there), and of each plugin
-/// its folder, its `workspaces/` and every folder in that.
+/// Of each plugin its folder, its `workspaces/` and every folder in that (a folder with no manifest yet becomes a workspace when one
+/// is written there).
 fn watch_set(settings: &Settings) -> Vec<PathBuf> {
     let subfolders = |dir: &Path| -> Vec<PathBuf> {
         let children = std::fs::read_dir(dir).into_iter().flatten().flatten();
         children.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()).collect()
     };
-    let mut paths = vec![settings.root.clone()];
-    if !WATCH_ROOT_RECURSIVELY {
-        paths.extend(subfolders(&settings.root));
-    }
+    let mut paths = Vec::new();
     for plugin in &settings.plugins {
         let workspaces = plugin.folder.join(PLUGIN_WORKSPACES);
         paths.push(plugin.folder.clone());
@@ -190,7 +156,7 @@ fn watch_set(settings: &Settings) -> Vec<PathBuf> {
     paths
 }
 
-/// Loads the root again. With `publish`, a change goes out as `workspace.changed`.
+/// Loads the workspaces again. With `publish`, a change goes out as `workspace.changed`.
 ///
 /// Changing a watch is slow: on macOS each `watch` call rebuilds the FSEvents stream and waits for its run loop (seconds under
 /// load). So the read never waits for it: a changed watch is set up on its own thread (`settle_watch`), which reads again once
@@ -199,8 +165,8 @@ fn watch_set(settings: &Settings) -> Vec<PathBuf> {
 fn reload_with(inner: &Arc<Inner>, publish: bool) {
     let _serial = lock(&inner.workspaces.reload_guard);
     let (settings, wanted) = wanted_watch(inner);
-    let current = watch_is_current(inner, &settings.root, &wanted);
-    read_root(inner, &settings, publish);
+    let current = watch_is_current(inner, &wanted);
+    read_workspaces(inner, &settings, publish);
     if !current {
         let inner = Arc::downgrade(inner);
         let spawned = std::thread::Builder::new().name("workspaces-watch-setup".into()).spawn(move || {
@@ -216,75 +182,65 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
 
 fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>) {
     let (plugins, commands) = (crate::plugins::workspace_folders(inner), crate::plugins::command_overrides(inner));
-    let mut settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home, plugins, commands);
+    let mut settings = Settings { plugins, commands };
     if inner.options.built_in_plugin {
-        settings.plugins.extend(crate::built_in::folder(inner, &settings.root));
+        settings.plugins.extend(crate::built_in::folder(inner));
     }
-    prepare_root(&settings);
     let wanted = watch_set(&settings);
     (settings, wanted)
 }
 
-fn watch_is_current(inner: &Arc<Inner>, root: &Path, wanted: &[PathBuf]) -> bool {
+fn watch_is_current(inner: &Arc<Inner>, wanted: &[PathBuf]) -> bool {
     let service = lock(&inner.workspaces.service);
-    service.watcher.is_some() && service.watched_root.as_deref() == Some(root) && service.watched == wanted
+    service.watcher.is_some() && service.watched == wanted
 }
 
-/// Points the watcher at what the config wants, then reads the root again. The config is read again after each watch change: it
-/// can change while a slow watch starts, and a read with the old root would overwrite the newer one.
+/// Points the watcher at what the plugins want, then reads the workspaces again. The plugins are read again after each watch change:
+/// they can change while a slow watch starts, and a read with the old list would overwrite the newer one.
 fn settle_watch(inner: &Arc<Inner>) {
     let _one_watch_at_a_time = lock(&inner.workspaces.watch_guard);
     loop {
-        let (settings, wanted) = wanted_watch(inner);
-        if watch_is_current(inner, &settings.root, &wanted) {
+        let (_, wanted) = wanted_watch(inner);
+        if watch_is_current(inner, &wanted) {
             // Only the read takes `reload_guard`: it must not wait behind a slow watch, or `workspace.add` and the like would.
             let _serial = lock(&inner.workspaces.reload_guard);
             let (settings, _) = wanted_watch(inner);
-            read_root(inner, &settings, true);
+            read_workspaces(inner, &settings, true);
             return;
         }
-        update_watch(inner, &settings.root, wanted);
+        update_watch(inner, wanted);
     }
 }
 
-/// Points the watcher at `wanted`. The same root keeps its watcher and only adds and drops paths. A new root gets a new watcher, because the watcher's event filter names the root.
-fn update_watch(inner: &Arc<Inner>, root: &Path, wanted: Vec<PathBuf>) {
+/// Points the watcher at `wanted`: an existing watcher only adds and drops paths.
+fn update_watch(inner: &Arc<Inner>, wanted: Vec<PathBuf>) {
     let ws = &inner.workspaces;
-    let (watcher, watched, same_root) = {
+    let (watcher, watched) = {
         let mut service = lock(&ws.service);
-        let same_root = service.watched_root.as_deref() == Some(root);
-        (service.watcher.take(), std::mem::take(&mut service.watched), same_root)
+        (service.watcher.take(), std::mem::take(&mut service.watched))
     };
     let watcher = match watcher {
-        Some(mut watcher) if same_root => {
+        Some(mut watcher) => {
             for path in watched.iter().filter(|path| !wanted.contains(path)) {
                 let _ = watcher.unwatch(path);
             }
             for path in wanted.iter().filter(|path| !watched.contains(path)) {
-                watch_path(&mut watcher, root, path);
+                watch_path(&mut watcher, path);
             }
             Some(watcher)
         }
-        _ => start_watcher(root, &wanted, Arc::downgrade(inner)),
+        None => start_watcher(&wanted, Arc::downgrade(inner)),
     };
     let mut service = lock(&ws.service);
     service.watcher = watcher;
     service.watched = wanted;
-    service.watched_root = Some(root.to_owned());
 }
 
-fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
+fn read_workspaces(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     let ws = &inner.workspaces;
     let (all, changed, server_problems, skill_problems) = {
         let mut service = lock(&ws.service);
-        let mut store = Store::load(&settings.root).with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
-        if let Some(error) = store.root_error() {
-            tracing::warn!(root = %settings.root.display(), %error, "cannot read the agent workspace root; keeping the last good copy");
-            // `keep_root_entries` takes only a copy of the same root.
-            if let Some(previous) = &service.store {
-                store.keep_root_entries(previous);
-            }
-        }
+        let store = Store::new().with_plugins(&settings.plugins).with_ktrl(ws.ktrl.clone());
         service.store = Some(store);
         if let Some(store) = &service.store
             && ws.refresh_shipped.swap(false, Ordering::SeqCst)
@@ -314,7 +270,7 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
     if !changed.is_empty() {
         crate::drive::ensure_projects_soon(inner);
     }
-    // A schedule edit, a root change and a `schedules` switch all pass through here, so the scheduler reads them at once.
+    // A schedule edit, a plugin change and a `schedules` switch all pass through here, so the scheduler reads them at once.
     crate::scheduler::wake(inner);
 }
 
@@ -349,12 +305,12 @@ fn refresh_shipped(store: &Store, shipped: &[RenderedSkill]) {
     }
 }
 
-/// Called when `daemon.json` changed: a new root or external override takes effect at once.
+/// Called when `daemon.json` or the plugins changed: the change takes effect at once.
 pub(crate) fn reload(inner: &Arc<Inner>) {
     reload_with(inner, true);
 }
 
-/// Reads the root once at daemon start and starts the watcher. Nothing is published: nobody is subscribed yet.
+/// Reads the workspaces once at daemon start and starts the watcher. Nothing is published: nobody is subscribed yet.
 pub(crate) fn start(inner: &Arc<Inner>) {
     reload_with(inner, false);
 }
@@ -445,8 +401,8 @@ pub(crate) struct ChatWorkspace {
 pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, generate: bool) -> Result<ChatWorkspace, RpcError> {
     let id = WorkspaceId::new(LOCAL, key);
     let service = lock(&inner.workspaces.service);
-    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
-    let status = store.status(key).ok_or_else(|| not_found(&id))?;
+    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(inner, &id)) };
+    let status = store.status(key).ok_or_else(|| not_found(inner, &id))?;
     let Some(workspace) = &status.workspace else {
         let why = status.error.as_deref().unwrap_or("its manifest cannot be read");
         return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not usable: {why}")));
@@ -491,31 +447,28 @@ pub(crate) fn schedule_sources(inner: &Arc<Inner>) -> Vec<ScheduleSource> {
         .collect()
 }
 
-fn relevant(roots: &[PathBuf], event: &notify::Event) -> bool {
+fn relevant(event: &notify::Event) -> bool {
     let structural = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_)));
     event.paths.iter().any(|path| {
         let name = path.file_name().and_then(|n| n.to_str());
         // A plugin's `workspaces/` folder, or a folder made in it. Other entries of a plugin folder, which can be a whole repository, do not matter.
         let in_plugin = name == Some(PLUGIN_WORKSPACES) || path.parent().and_then(Path::file_name).is_some_and(|parent| parent == PLUGIN_WORKSPACES);
-        is_watched_file(path) || (structural && (in_plugin || path.parent().is_some_and(|dir| roots.iter().any(|root| root == dir))))
+        is_watched_file(path) || (structural && in_plugin)
     })
 }
 
-fn watch_path(watcher: &mut RecommendedWatcher, root: &Path, path: &Path) {
-    let mode = if WATCH_ROOT_RECURSIVELY && path == root { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-    if let Err(e) = watcher.watch(path, mode) {
+fn watch_path(watcher: &mut RecommendedWatcher, path: &Path) {
+    if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
         tracing::debug!(path = %path.display(), error = %e, "cannot watch a workspace folder");
     }
 }
 
-/// Watches the root and each workspace folder (not recursively: a manifest is one level down). The thread reloads after a quiet moment and ends when the watcher is dropped.
-fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWatcher> {
+/// Watches each plugin's workspace folders (not recursively: a manifest is one level down). The thread reloads after a quiet moment and ends when the watcher is dropped.
+fn start_watcher(paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWatcher> {
     let (tx, rx) = mpsc::channel::<()>();
-    // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
-    let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
     let mut watcher = match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
-            && relevant(&roots, &event)
+            && relevant(&event)
         {
             let _ = tx.send(());
         }
@@ -527,7 +480,7 @@ fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<R
         }
     };
     for path in paths {
-        watch_path(&mut watcher, root, path);
+        watch_path(&mut watcher, path);
     }
     let spawned = std::thread::Builder::new().name("workspaces-watch".into()).spawn(move || {
         while rx.recv().is_ok() {
@@ -553,21 +506,17 @@ pub(crate) fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {
     Ok(id)
 }
 
-/// The id with its key as stored: `<default plugin>:<name>` is the bare `<name>`, which is what the default plugin's pieces are keyed by.
+/// The id with its key as stored (see `canonical_key`).
 pub(crate) fn canonical(inner: &Inner, mut id: WorkspaceId) -> WorkspaceId {
     id.key = canonical_key(inner, &id.key);
     id
 }
 
-/// The key as stored. `<default plugin>:<name>` is the bare `<name>`. A folder path is the key that `external-workspaces.yml` gave
-/// the workspace at the top of that folder, before `plugin_migrate` made it an outside-path plugin: scripts and agents keep that id
-/// (the orchestrator's `bin/orc` among them), so it stays an alias of `<plugin>:<plugin>` for good.
+/// The key as stored. A folder path is the key that `external-workspaces.yml` gave the workspace at the top of that folder, before
+/// `plugin_migrate` made it an outside-path plugin: scripts and agents keep that id (the orchestrator's `bin/orc` among them), so it
+/// stays an alias of `<plugin>:<plugin>` for good.
 pub(crate) fn canonical_key(inner: &Inner, key: &str) -> String {
-    if let Some(moved) = outside_path_key(inner, key) {
-        return moved;
-    }
-    let bare = crate::plugins::default_plugin(inner).and_then(|default| key.strip_prefix(&format!("{default}:")).map(str::to_owned));
-    bare.unwrap_or_else(|| key.to_owned())
+    outside_path_key(inner, key).unwrap_or_else(|| key.to_owned())
 }
 
 fn outside_path_key(inner: &Inner, key: &str) -> Option<String> {
@@ -581,21 +530,17 @@ fn outside_path_key(inner: &Inner, key: &str) -> Option<String> {
     store.statuses().find(|status| status.external && status.plugin.is_some() && crate::plugin_index::canonical(&status.path) == wanted).map(|status| status.dir.clone())
 }
 
-/// A workspace that lives in a plugin's folder is that plugin's: the root's create, rename and the like do not apply to it.
-fn plugin_of(inner: &Inner, key: &str) -> Option<String> {
-    lock(&inner.workspaces.service).store.as_ref().and_then(|store| store.status(key)).and_then(|status| status.plugin.clone())
-}
-
-pub(crate) fn not_found(id: &WorkspaceId) -> RpcError {
-    RpcError::new(ErrorKind::NotFound, format!("no workspace {id}")).hint("ktrl workspace list shows them")
+pub(crate) fn not_found(inner: &Inner, id: &WorkspaceId) -> RpcError {
+    let hint = crate::default_migrate::moved_hint(inner, "workspace", &id.key).unwrap_or_else(|| "ktrl workspace list shows them".to_owned());
+    RpcError::new(ErrorKind::NotFound, format!("no workspace {id}")).hint(hint)
 }
 
 fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, RpcError> {
     let id = canonical(inner, local_id(&input.workspace)?);
     let chats = chat_counts(&inner.state()).get(&id.key).copied().unwrap_or(0);
     let service = lock(&inner.workspaces.service);
-    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
-    let status = store.status(&id.key).ok_or_else(|| not_found(&id))?;
+    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(inner, &id)) };
+    let status = store.status(&id.key).ok_or_else(|| not_found(inner, &id))?;
     let missing = if status.workspace.is_some() { store.missing(&id.key, &inner.workspaces.shipped).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
     let mut row = row(status, store, settings, &inner.workspaces.shipped);
     row.chats = chats;
@@ -613,35 +558,6 @@ pub(crate) fn plugin_packages(inner: &Inner, folder: &Path) -> Vec<(String, Vec<
     let Ok(library) = load_skill_library(&skill_library_path(folder)) else { return Vec::new() };
     let names = skill_names(&inner.workspaces.shipped, &load_shared_skills(&folder.join(SKILLS_DIR)).unwrap_or_default());
     library.packages.iter().map(|(name, package)| (name.clone(), package.members(&names).into_iter().map(|skill| skill.slug).collect())).collect()
-}
-
-/// What the workspace root holds, for the drop-default migration: its own workspaces and its library, with the same names the
-/// resolvers see. Empty before the first read.
-#[derive(Default)]
-pub(crate) struct RootInventory {
-    /// Workspaces of the root itself: key and folder. External workspaces and plugin workspaces are not here.
-    pub workspaces: Vec<(String, PathBuf)>,
-    /// Every workspace key of the store with the plugin that holds it (none for the root's own).
-    pub keys: Vec<(String, Option<String>)>,
-    /// MCP servers of the root's `mcps.yaml`, and of each plugin as `<plugin>:<name>`. Shipped ones are left out.
-    pub mcps: Vec<String>,
-    /// Skill packages of the root's `skills.yml`, and of each plugin as `<plugin>:<name>`.
-    pub packages: Vec<String>,
-    /// Skills in the root's `.shared/skills/`.
-    pub shared_skills: Vec<String>,
-}
-
-pub(crate) fn root_inventory(inner: &Inner) -> RootInventory {
-    use ::workspaces::skills::{load_shared_skills, shared_skills_dir};
-    let service = lock(&inner.workspaces.service);
-    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return RootInventory::default() };
-    RootInventory {
-        workspaces: store.statuses().filter(|status| status.plugin.is_none() && !status.external).map(|status| (status.dir.clone(), status.path.clone())).collect(),
-        keys: store.statuses().map(|status| (status.dir.clone(), status.plugin.clone())).collect(),
-        mcps: store.catalogue().into_iter().filter(|entry| !entry.shipped).map(|entry| entry.id).collect(),
-        packages: store.packages(&inner.workspaces.shipped).into_iter().map(|(name, _)| name).collect(),
-        shared_skills: load_shared_skills(&shared_skills_dir(&settings.root)).unwrap_or_default().into_iter().map(|skill| skill.slug).collect(),
-    }
 }
 
 fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, RpcError> {
@@ -674,17 +590,6 @@ fn schedule_from(input: &ScheduleIn) -> Schedule {
     Schedule { id: input.id.clone(), name: input.name.clone(), cron: input.cron.clone(), prompt: input.prompt.clone(), disabled: input.disabled, on_missed: if input.on_missed.as_deref() == Some("skip") { OnMissed::Skip } else { OnMissed::Run } }
 }
 
-/// The root of this machine's workspaces, when it can take a write.
-fn writable_root(inner: &Arc<Inner>) -> Result<PathBuf, RpcError> {
-    let root = lock(&inner.workspaces.service).settings.as_ref().map(|s| s.root.clone());
-    let root = root.ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "the agent workspaces are not loaded yet"))?;
-    // A missing root is an unmounted volume or a wrong path, so a write must not create it from scratch.
-    if !root.is_dir() {
-        return Err(RpcError::new(ErrorKind::Unavailable, format!("the agent workspace root is not a folder: {}", root.display())).hint("agent_workspaces.root in daemon.json sets it"));
-    }
-    Ok(root)
-}
-
 fn this_machine(machine: &str) -> Result<(), RpcError> {
     if machine == LOCAL {
         return Ok(());
@@ -695,12 +600,12 @@ fn this_machine(machine: &str) -> Result<(), RpcError> {
 /// The row of `key` as the list shows it, after a write.
 fn row_of(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
     let chats = chat_counts(&inner.state()).get(key).copied().unwrap_or(0);
-    let mut row = lock(&inner.workspaces.service).rows.iter().find(|r| r.key == key).cloned().ok_or_else(|| not_found(&WorkspaceId::new(LOCAL, key)))?;
+    let mut row = lock(&inner.workspaces.service).rows.iter().find(|r| r.key == key).cloned().ok_or_else(|| not_found(inner, &WorkspaceId::new(LOCAL, key)))?;
     row.chats = chats;
     Ok(row)
 }
 
-/// Reloads the root so subscribers and the caller's next read see the write, then regenerates the workspace's agent files.
+/// Reloads the workspaces so subscribers and the caller's next read see the write, then regenerates the workspace's agent files.
 /// A manifest that cannot generate stays a row with a problem: the write itself worked.
 fn written(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
     reload(inner);
@@ -720,16 +625,10 @@ fn written(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
 fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow, RpcError> {
     this_machine(&input.machine)?;
     let _write = lock(&inner.workspaces.write_guard);
-    let (root, key) = match input.plugin.as_deref() {
-        Some(plugin) => {
-            let target = crate::plugin_move::create_target(inner, plugin)?;
-            let (key, dir) = plugin_target(inner, &input.dir, &target.name, &target.folder)?;
-            let root = dir.parent().map(Path::to_path_buf).ok_or_else(|| RpcError::new(ErrorKind::Internal, "internal error"))?;
-            std::fs::create_dir_all(&root).map_err(|e| nothing_changed(&format!("make {}", root.display()), &e))?;
-            (root, key)
-        }
-        None => (writable_root(inner)?, input.dir.clone()),
-    };
+    let target = crate::plugin_move::create_target(inner, input.plugin.as_deref())?;
+    let (key, dir) = plugin_target(&input.dir, &target.name, &target.folder)?;
+    let root = dir.parent().map(Path::to_path_buf).ok_or_else(|| RpcError::new(ErrorKind::Internal, "internal error"))?;
+    std::fs::create_dir_all(&root).map_err(|e| nothing_changed(&format!("make {}", root.display()), &e))?;
     let workspace = Workspace {
         version: WORKSPACE_VERSION,
         name: input.name.clone(),
@@ -751,7 +650,7 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
     let _write = lock(&inner.workspaces.write_guard);
     let (external, path, current, plugin) = {
         let service = lock(&inner.workspaces.service);
-        let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
+        let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(inner, &id))?;
         refuse_installed(status, &id)?;
         (status.external, status.path.clone(), status.workspace.clone().ok_or_else(|| status.error.clone()), status.plugin.clone())
     };
@@ -824,7 +723,7 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
     let _write = lock(&inner.workspaces.write_guard);
     let (external, path, plugin) = {
         let service = lock(&inner.workspaces.service);
-        let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
+        let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(inner, &id))?;
         refuse_installed(status, &id)?;
         (status.external, status.path.clone(), status.plugin.clone())
     };
@@ -862,14 +761,21 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
     Ok(WorkspaceDeleteOut { id: id.to_string(), machine: LOCAL.to_owned(), chats_deleted: u32::try_from(chats.len()).unwrap_or(u32::MAX), trashed })
 }
 
-/// Changes a workspace's key from `from` to `to` (`piece.rename`): renames its folder in the root and its Drive project, and moves its
-/// chats, schedule states, tags and memories. Refused for an external workspace, which is keyed by its path, and while any chat of the
-/// workspace could be resumed: the agent keeps a chat's conversation by its folder, so a resume after the move would not find it.
+/// Changes a workspace's key from `from` to `to` (`piece.rename`), both `<plugin>:<name>` of one plugin: renames its folder in the
+/// plugin's `workspaces/` and its Drive project, and moves its chats, schedule states, tags and memories. Refused for an outside path's
+/// workspace and for a plugin ktrlr does not write, and while any chat of the workspace could be resumed: the agent keeps a chat's
+/// conversation by its folder, so a resume after the move would not find it.
 ///
 /// The write guard, the scheduler's turn and the reload guard are held throughout, so no edit, fire or reload sees the folder moved
 /// while its rows are not. Each step is undone when a later one fails.
 pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
-    ::workspaces::write::validate_dir_name(to).map_err(write_error)?;
+    let (Some((plugin, _)), Some((to_plugin, to_name))) = (from.split_once(':'), to.split_once(':')) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("a workspace key is <plugin>:<name>, not {from:?} to {to:?}")));
+    };
+    if plugin != to_plugin {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("a rename keeps workspace {from} in plugin {plugin}")).hint(format!("move it with ktrl plugin move workspace {from} --to {to_plugin}")));
+    }
+    ::workspaces::write::validate_dir_name(to_name).map_err(write_error)?;
     {
         let _write = lock(&inner.workspaces.write_guard);
         let _turn = crate::scheduler::hold_turn(inner);
@@ -877,16 +783,16 @@ pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(),
         let id = WorkspaceId::new(LOCAL, from);
         let (external, from_dir) = {
             let service = lock(&inner.workspaces.service);
-            let status = service.store.as_ref().and_then(|store| store.status(from)).ok_or_else(|| not_found(&id))?;
+            let status = service.store.as_ref().and_then(|store| store.status(from)).ok_or_else(|| not_found(inner, &id))?;
             (status.external, status.path.clone())
         };
         if external {
             return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external: it is keyed by its folder's path, which ktrlr does not rename")));
         }
-        if let Some(plugin) = plugin_of(inner, from) {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is plugin {plugin}'s: rename its folder under workspaces/ in the plugin")));
+        if !crate::plugins::workflow_folders(inner).iter().any(|folder| folder.plugin == plugin && folder.writable) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is in plugin {plugin}, which ktrlr does not write into")).hint("copy it into a plugin of yours with ktrl plugin copy workspace"));
         }
-        let to_dir = writable_root(inner)?.join(to);
+        let to_dir = from_dir.parent().map_or_else(|| PathBuf::from(to_name), |parent| parent.join(to_name));
         if to_dir.exists() {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{} already exists", to_dir.display())).hint("pick another name"));
         }
@@ -899,13 +805,9 @@ pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(),
 /// Files and folders the generator and the agents write into a workspace: a copy leaves them behind and makes its own.
 const GENERATED: [&str; 10] = ["AGENTS.gen.md", "CLAUDE.md", ".mcp.json", ".codex", ".claude", ".agents", ".pi", ".gemini", ".ktrlr-installed", "docs"];
 
-/// Where a workspace goes in `plugin` (`plugin.move`, `plugin.copy`): its key there and its folder. The default plugin's workspaces
-/// stay in the root and keep bare keys.
-fn plugin_target(inner: &Arc<Inner>, name: &str, plugin: &str, folder: &Path) -> Result<(String, PathBuf), RpcError> {
+/// Where a workspace goes in `plugin` (`workspace.create`, `plugin.move`, `plugin.copy`): its key there and its folder.
+fn plugin_target(name: &str, plugin: &str, folder: &Path) -> Result<(String, PathBuf), RpcError> {
     ::workspaces::write::validate_dir_name(name).map_err(write_error)?;
-    if crate::plugins::default_plugin(inner).as_deref() == Some(plugin) {
-        return Ok((name.to_owned(), writable_root(inner)?.join(name)));
-    }
     Ok((format!("{plugin}:{name}"), folder.join(PLUGIN_WORKSPACES).join(name)))
 }
 
@@ -921,11 +823,11 @@ pub(crate) fn move_into_plugin(inner: &Arc<Inner>, from: &str, plugin: &str, fol
         let id = WorkspaceId::new(LOCAL, from);
         let (external, from_dir, owner) = {
             let service = lock(&inner.workspaces.service);
-            let status = service.store.as_ref().and_then(|store| store.status(from)).ok_or_else(|| not_found(&id))?;
+            let status = service.store.as_ref().and_then(|store| store.status(from)).ok_or_else(|| not_found(inner, &id))?;
             (status.external, status.path.clone(), status.plugin.clone())
         };
         let name = from.rsplit_once(':').map_or(from, |(_, name)| name);
-        let (to, to_dir) = plugin_target(inner, name, plugin, folder)?;
+        let (to, to_dir) = plugin_target(name, plugin, folder)?;
         if to == from {
             return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is already in plugin {plugin}; nothing changed")));
         }
@@ -955,6 +857,28 @@ pub(crate) fn move_into_plugin(inner: &Arc<Inner>, from: &str, plugin: &str, fol
     };
     written(inner, &to)?;
     Ok((to, backup))
+}
+
+/// Moves a loose workspace (one of the old root's) into a plugin for the drop-default migration: its folder, its records, and its
+/// chats' transcripts, so they still resume in the new folder. Unlike `move_into_plugin` it does not refuse a chat that could resume;
+/// the migration leaves a workspace with a running chat for later. A transcript that cannot move is logged, and its chat then starts
+/// fresh: the folder and the records have moved by then.
+pub(crate) fn move_loose_workspace(inner: &Arc<Inner>, (from, from_dir): (&str, &Path), (to, to_dir): (&str, &Path)) -> Result<(), RpcError> {
+    let _write = lock(&inner.workspaces.write_guard);
+    let _turn = crate::scheduler::hold_turn(inner);
+    let _no_reload = lock(&inner.workspaces.reload_guard);
+    if to_dir.exists() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} already exists; nothing changed", to_dir.display())));
+    }
+    if let Some(parent) = to_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| nothing_changed(&format!("make {}", parent.display()), &e))?;
+    }
+    let chats = workspace_chats(inner, from);
+    move_workspace(inner, (from, from_dir), (to, to_dir))?;
+    if let Err(e) = crate::conversation::carry_transcripts(inner, &chats, from_dir, to_dir) {
+        tracing::warn!(error = %e.message, workspace = to, "the chats of a moved workspace keep their transcripts at the old folder");
+    }
+    Ok(())
 }
 
 fn refuse_resumable(inner: &Arc<Inner>, id: &WorkspaceId, key: &str, what: &str) -> Result<(), RpcError> {
@@ -1024,7 +948,6 @@ pub(crate) enum Rekeyed {
 ///
 /// When `to` already holds session rows or a Drive project, nothing changes and the answer says why: two workspaces' records never
 /// merge.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn rekey_workspace(inner: &Arc<Inner>, from: (&str, &Path), to: (&str, &Path)) -> Result<Rekeyed, RpcError> {
     let mut state = inner.state();
     if state.sessions.list().map_err(crate::errors::session_error)?.iter().any(|s| s.workspace.as_deref() == Some(to.0)) {
@@ -1143,21 +1066,26 @@ mod tests {
         std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 6\nname: {dir} name\ncommand: claude {{{{ if .Prompt }}}}-- {{{{ .Prompt | shq }}}}{{{{ end }}}}\n{extra}")).unwrap();
     }
 
+    /// Plugin `p` with its workspaces in `<folder>/workspaces`, and the settings that load it.
+    fn plugin_p(folder: &Path, commands: BTreeMap<String, String>, more: Vec<PluginFolder>) -> (Store, Settings) {
+        let mut plugins = vec![PluginFolder { plugin: "p".into(), folder: folder.to_path_buf(), outside: false, mcps: None, removed: Vec::new(), run_root: None }];
+        plugins.extend(more);
+        (Store::new().with_plugins(&plugins), Settings { plugins, commands })
+    }
+
     #[test]
     fn a_row_names_its_machine_and_an_outside_one_takes_this_machines_command() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        write_workspace(root.path(), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
+        write_workspace(&root.path().join("workspaces"), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
         write_workspace(outside.path(), "gtm", "");
-        let plugins = vec![PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), default: false, outside: true, mcps: None, removed: Vec::new(), run_root: None }];
-        let store = Store::load(root.path()).with_plugins(&plugins);
-        let config = AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..Default::default() };
-        let settings = Settings::from_config(&config, Path::new("/unused"), plugins, BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]));
+        let gtm = PluginFolder { plugin: "gtm".into(), folder: outside.path().join("gtm"), outside: true, mcps: None, removed: Vec::new(), run_root: None };
+        let (store, settings) = plugin_p(root.path(), BTreeMap::from([("gtm:gtm".to_owned(), "codex".to_owned())]), vec![gtm]);
 
         let all = rows(&store, &settings, &[]);
-        let home = all.iter().find(|r| r.key == "home").unwrap();
+        let home = all.iter().find(|r| r.key == "p:home").unwrap();
         assert!(home.problems.is_empty(), "{:?}", home.problems);
-        assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.command.starts_with("claude")), ("local/workspace/home", "local", "home name", false, true));
+        assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.command.starts_with("claude")), ("local/workspace/p:home", "local", "home name", false, true));
         assert_eq!((home.schedules[0].id.as_str(), home.schedules[0].on_missed.as_str()), ("daily", "skip"));
         let external = all.iter().find(|r| r.external).unwrap();
         assert_eq!((external.id.as_str(), external.command.as_str(), external.plugin.as_deref()), ("local/workspace/gtm:gtm", "codex", Some("gtm")));
@@ -1214,26 +1142,25 @@ mod tests {
     #[test]
     fn a_broken_manifest_is_a_row_with_its_reason() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("bad")).unwrap();
-        std::fs::write(root.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
-        let store = Store::load(root.path());
-        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path(), Vec::new(), BTreeMap::new());
+        std::fs::create_dir_all(root.path().join("workspaces/bad")).unwrap();
+        std::fs::write(root.path().join("workspaces/bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+        let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new());
         let all = rows(&store, &settings, &[]);
-        assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("bad", "", 1));
+        assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("p:bad", "", 1));
     }
 
     #[test]
     fn changed_ids_lists_new_gone_and_different_rows() {
         let root = tempfile::tempdir().unwrap();
-        write_workspace(root.path(), "a", "");
-        write_workspace(root.path(), "b", "");
-        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path(), Vec::new(), BTreeMap::new());
-        let before = rows(&Store::load(root.path()), &settings, &[]);
-        std::fs::remove_dir_all(root.path().join("a")).unwrap();
-        write_workspace(root.path(), "b", "mcps: [x]\n");
-        write_workspace(root.path(), "c", "");
-        let after = rows(&Store::load(root.path()), &settings, &[]);
-        assert_eq!(changed_ids(&before, &after), ["local/workspace/a", "local/workspace/b", "local/workspace/c"]);
+        let dir = root.path().join("workspaces");
+        write_workspace(&dir, "a", "");
+        write_workspace(&dir, "b", "");
+        let before = { let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new()); rows(&store, &settings, &[]) };
+        std::fs::remove_dir_all(dir.join("a")).unwrap();
+        write_workspace(&dir, "b", "mcps: [x]\n");
+        write_workspace(&dir, "c", "");
+        let after = { let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new()); rows(&store, &settings, &[]) };
+        assert_eq!(changed_ids(&before, &after), ["local/workspace/p:a", "local/workspace/p:b", "local/workspace/p:c"]);
         assert!(changed_ids(&after, &after).is_empty());
     }
 }

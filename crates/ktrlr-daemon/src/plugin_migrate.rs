@@ -17,14 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ::plugins::edit::{self, NewEntry, Place};
-use ::plugins::index::{BUILT_IN, SCRATCH, valid_name};
+use ::plugins::index::{BUILT_IN, valid_name};
 use ::plugins::{INDEX_FILE, Registry};
 use ::workspaces::external::{EXTERNAL_FILE, load_external};
 use ::workspaces::store::{MANIFEST_FILE, plugin_key};
 use serde_json::{Value, json};
 use sessions::LOCAL_MACHINE;
 
-use crate::agent_workspaces::workspaces_root;
+use crate::default_migrate::legacy_root;
 use crate::paths::expand_home;
 use crate::plugin_index::{canonical, edit_index, own_collection, top_workspace_name, written_path};
 use crate::plugins::{JobEdit, Piece};
@@ -50,7 +50,7 @@ impl Run<'_> {
         let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.3fZ");
         let folder = paths.data_home.join("migrations").join(format!("{stamp}-plugins-workspaces"));
         std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
-        let root = workspaces_root(&lock(&self.inner.config).agent_workspaces, &paths.config_home);
+        let root = legacy_root(self.inner);
         let files = [(root.join(EXTERNAL_FILE), EXTERNAL_FILE), (paths.config_home.join(config::FILE), config::FILE), (paths.config_home.join("plugins.json"), "plugins.json")];
         let index = own.map(|dir| (dir.join(INDEX_FILE), INDEX_FILE));
         for (source, name) in files.into_iter().chain(index) {
@@ -101,7 +101,7 @@ fn registry(inner: &Inner) -> Registry {
 // ---- 1. external-workspaces.yml into the index --------------------------------------------------------------------------------
 
 fn move_registered_folders(inner: &Arc<Inner>, run: &mut Run) -> Result<(), String> {
-    let root = workspaces_root(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home);
+    let root = legacy_root(inner);
     let file = root.join(EXTERNAL_FILE);
     if !file.is_file() {
         return Ok(());
@@ -174,7 +174,7 @@ fn owner_folder(path: &Path) -> Option<String> {
 fn names_for(paths: &[PathBuf], taken: &BTreeSet<String>) -> Vec<String> {
     let bases: Vec<String> = paths.iter().map(|path| path.file_name().map(|name| slug(&name.to_string_lossy())).unwrap_or_default()).collect();
     let mut used = taken.clone();
-    let reserved = |name: &str| name == SCRATCH || name == BUILT_IN || !valid_name(name);
+    let reserved = |name: &str| name == BUILT_IN || !valid_name(name);
     bases
         .iter()
         .zip(paths)
@@ -216,12 +216,11 @@ fn old_keys(folder: &Path) -> BTreeSet<String> {
 fn move_path_keys(inner: &Arc<Inner>, run: &mut Run) {
     let registry = registry(inner);
     let Ok(own) = own_collection(&registry) else { return };
-    let default = crate::plugins::default_plugin(inner);
     let outside = registry.plugins.iter().filter(|plugin| plugin.collection_path == own && plugin.entry.get("path").is_some() && plugin.folder.join(MANIFEST_FILE).is_file());
     for plugin in outside {
-        let to = plugin_key(&plugin.name, &plugin.name, default.as_deref() == Some(plugin.name.as_str()));
+        let to = plugin_key(&plugin.name, &plugin.name);
         for from in old_keys(&plugin.folder) {
-            if let Err(e) = move_job_switches(inner, run, &own, &plugin.name, &from, &to) {
+            if let Err(e) = move_job_switches(inner, run, &own, &from, &to) {
                 tracing::warn!(error = %e, from = %from, "the job switches of an external workspace stay under its path");
             }
             let held = {
@@ -254,17 +253,17 @@ fn move_path_keys(inner: &Arc<Inner>, run: &mut Run) {
 
 /// Moves the switches of `from`'s schedules (`schedule:<path>#<id>`, which belong to no plugin) under the plugin, keyed by `to`, so
 /// a schedule that ran here keeps running and one switched off stays off. A switch already kept under `to` wins.
-fn move_job_switches(inner: &Arc<Inner>, run: &mut Run, own: &Path, plugin: &str, from: &str, to: &str) -> Result<(), String> {
+fn move_job_switches(inner: &Arc<Inner>, run: &mut Run, own: &Path, from: &str, to: &str) -> Result<(), String> {
     let prefix = format!("schedule:{from}#");
     let switched = crate::plugins::switched_jobs(inner);
     let mut edits = Vec::new();
-    for (job, on) in crate::plugins::job_switches(inner) {
+    for (job, on) in crate::plugins::legacy_job_switches(inner) {
         let Some(id) = job.strip_prefix(&prefix) else { continue };
         let moved = Piece::Schedule { workspace: to, id }.job();
         if !switched.contains(&moved) {
-            edits.push(JobEdit { owner: Some(plugin.to_owned()), job: moved, on: Some(on) });
+            edits.push(JobEdit { job: moved, on: Some(on) });
         }
-        edits.push(JobEdit { owner: None, job, on: None });
+        edits.push(JobEdit { job, on: None });
     }
     if edits.is_empty() {
         return Ok(());
@@ -305,7 +304,7 @@ fn move_key(inner: &Inner, from: &str, to: &str, folder: &Path) -> Result<(usize
 // ---- 3. Command overrides into plugins.json -----------------------------------------------------------------------------------
 
 /// The workspace keys an `agent_workspaces.external` key named: the folder at a path, or every folder with a name, as it matched before.
-fn keys_for(override_key: &str, registry: &Registry, own: &Path, default: Option<&str>) -> Vec<String> {
+fn keys_for(override_key: &str, registry: &Registry, own: &Path) -> Vec<String> {
     let outside = registry.plugins.iter().filter(|plugin| plugin.collection_path == own && plugin.entry.get("path").is_some());
     let expanded = expand_home(override_key);
     let wanted = expanded.is_absolute().then(|| canonical(&expanded));
@@ -314,7 +313,7 @@ fn keys_for(override_key: &str, registry: &Registry, own: &Path, default: Option
             Some(wanted) => canonical(&plugin.folder) == *wanted,
             None => plugin.folder.file_name().is_some_and(|name| name == override_key),
         })
-        .map(|plugin| plugin_key(&plugin.name, &plugin.name, default == Some(plugin.name.as_str())))
+        .map(|plugin| plugin_key(&plugin.name, &plugin.name))
         .collect()
 }
 
@@ -325,10 +324,9 @@ fn move_command_overrides(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Strin
     }
     let registry = registry(inner);
     let own = own_collection(&registry).map_err(|e| e.message)?;
-    let default = crate::plugins::default_plugin(inner);
     let existing = crate::plugins::command_overrides(inner);
     let mapped: Vec<(String, String, String)> =
-        commands.into_iter().flat_map(|(old, command)| keys_for(&old, &registry, &own, default.as_deref()).into_iter().map(move |key| (key, old.clone(), command.clone()))).collect();
+        commands.into_iter().flat_map(|(old, command)| keys_for(&old, &registry, &own).into_iter().map(move |key| (key, old.clone(), command.clone()))).collect();
     if mapped.is_empty() {
         return Ok(());
     }
@@ -372,9 +370,9 @@ mod tests {
 
     #[test]
     fn a_taken_reserved_or_unusable_name_is_made_unique() {
-        let paths: Vec<PathBuf> = ["/a/lab", "/b/scratch", "/c/My Folder", "/d/x/lab"].iter().map(PathBuf::from).collect();
+        let paths: Vec<PathBuf> = ["/a/lab", "/b/ktrlr", "/c/My Folder", "/d/x/lab"].iter().map(PathBuf::from).collect();
         let taken = BTreeSet::from(["lab".to_owned(), "a-lab".to_owned()]);
-        assert_eq!(names_for(&paths, &taken), ["a-lab-2", "b-scratch", "my-folder", "x-lab"]);
+        assert_eq!(names_for(&paths, &taken), ["a-lab-2", "b-ktrlr", "my-folder", "x-lab"]);
         assert_eq!(slug("Ktrlr GTM!"), "ktrlr-gtm");
         assert_eq!(slug("--"), "");
     }

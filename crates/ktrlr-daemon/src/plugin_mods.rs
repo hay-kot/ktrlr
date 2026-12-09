@@ -27,7 +27,6 @@ fn roots(inner: &Inner) -> Vec<ModRoot> {
             mods: existing(&folder.folder.join(PLUGIN_MODS)),
             layouts: existing(&folder.folder.join(PLUGIN_LAYOUTS)),
             plugin: folder.plugin,
-            bare: folder.default,
         })
         .filter(|root| root.mods.is_some() || root.layouts.is_some())
         .collect()
@@ -128,7 +127,7 @@ mod tests {
     use super::*;
 
     fn root(dir: &Path) -> ModRoot {
-        ModRoot { plugin: "lab".into(), bare: false, mods: existing(&dir.join("mods")), layouts: existing(&dir.join("layouts")) }
+        ModRoot { plugin: "lab".into(), mods: existing(&dir.join("mods")), layouts: existing(&dir.join("layouts")) }
     }
 
     #[test]

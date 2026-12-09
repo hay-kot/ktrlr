@@ -677,9 +677,8 @@ impl Validate for ModRootsIn {
 /// The mods and layouts folders of one enabled plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModRoot {
+    /// The plugin. Its mods and layouts are named `<plugin>:<name>`.
     pub plugin: String,
-    /// The default plugin (scratch): its mods and layouts keep bare names. Every other plugin's are `<plugin>:<name>`.
-    pub bare: bool,
     /// The plugin's `mods/` folder, when it has one.
     #[serde(default)]
     pub mods: Option<String>,
@@ -771,8 +770,8 @@ impl Op for PluginMigration {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List what the drop-default migration will move on a machine",
-        guidance: "Lists what the coming drop-default migration moves on the machine: the pieces of the old default plugin that get a <plugin>:<name> id,                    and the loose pieces (root workspaces, own workflows, root MCP servers and skills) that move into the target plugin.                    A piece it leaves alone is in skipped, with the reason. Nothing is applied yet: this op only reads.                    done says whether the migration ran on the machine.",
+        summary: "Show the drop-default migration of a machine",
+        guidance: "Shows the drop-default migration of the machine, which the daemon runs once there by itself: ids are the old default plugin's pieces that got a <plugin>:<name> id in place,                    loose the pieces (root workspaces, own workflows, root MCP servers and skills, personal mods and layouts) that moved into target. While done is false they list what moved so far and what is still to move,                    and skipped says what waits and why (a running chat, a move that failed, an index that has not loaded); once done is true they are the final id map. This op only reads.",
     };
     type In = MigrationIn;
     type Out = MigrationOut;

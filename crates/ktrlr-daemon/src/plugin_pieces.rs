@@ -24,7 +24,7 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
         let open: Vec<String> = state.workspace_rows.iter().filter_map(|row| row.get("id")?.as_str().map(str::to_owned)).collect();
         (open, crate::inbox::plugin_workflow_ids(&state, &plugin))
     };
-    let name = |piece: &str| ::workspaces::store::plugin_key(&plugin, piece, source.bare);
+    let name = |piece: &str| ::workspaces::store::plugin_key(&plugin, piece);
     let mut out = Vec::new();
 
     for workspace in folders(&source.folder.join(::workspaces::store::PLUGIN_WORKSPACES)) {

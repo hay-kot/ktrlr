@@ -744,7 +744,7 @@ impl WorkspaceView {
         let form = self.form(cx);
         match self.mode {
             Mode::Edit => !form.name.is_empty() && !form.command.is_empty() && self.detail.as_ref().is_some_and(|d| data::update_input(d, &form).is_some()) && data::schedule_problem(&form.schedules).is_none(),
-            Mode::Create => !form.name.is_empty() && !form.command.is_empty() && !self.effective_dir(&form, cx).is_empty(),
+            Mode::Create => !form.name.is_empty() && !form.command.is_empty() && !self.effective_dir(&form, cx).is_empty() && self.plugin.read(cx).chosen().is_some(),
             Mode::Add => !self.path.read(cx).value().trim().is_empty(),
         }
     }
@@ -1497,7 +1497,7 @@ mod tests {
     /// the first reply instead of "the folder exists"; a changed form is a new write with no key.
     #[gpui::test]
     fn retry_after_an_unanswered_create_repeats_its_op_id(cx: &mut TestAppContext) {
-        let backend = Fake { unanswered_creates: Arc::new(Mutex::new(2)), ..Fake::default() };
+        let backend = Fake { unanswered_creates: Arc::new(Mutex::new(2)), plugin_list: plugin_rows(), ..Fake::default() };
         let created = backend.created.clone();
         let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: false });
         view.update_in(cx, |v, window, cx| {
@@ -1521,13 +1521,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn create_sends_the_machine_and_then_edits_the_new_workspace(cx: &mut TestAppContext) {
-        let backend = Fake::default();
+    fn create_sends_the_machine_and_its_plugin_and_then_edits_the_new_workspace(cx: &mut TestAppContext) {
+        let backend = Fake { plugin_list: plugin_rows(), ..Fake::default() };
         let (created, libraries) = (backend.created.clone(), backend.libraries.clone());
         let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: false });
         assert_eq!(*libraries.lock().unwrap(), ["box"], "the picks are the chosen machine's");
         assert_eq!(cx.read(|cx| view.read(cx).command.read(cx).value().to_string()), "claude", "the first preset fills an empty command");
         assert!(!cx.read(|cx| view.read(cx).ready(cx)), "a name is needed");
+        view.update_in(cx, |v, window, cx| v.name.update(cx, |s, cx| s.set_value("GTM plan", window, cx)));
+        assert!(cx.read(|cx| view.read(cx).ready(cx)), "the box's only plugin is chosen");
+        view.update_in(cx, |v, window, cx| v.machine_picked("lonely".into(), window, cx));
+        assert!(!cx.read(|cx| view.read(cx).ready(cx)), "a machine with no plugin of its own makes nothing");
+        view.update_in(cx, |v, window, cx| v.machine_picked("box".into(), window, cx));
 
         view.update_in(cx, |v, window, cx| {
             v.name.update(cx, |s, cx| s.set_value("GTM plan", window, cx));
@@ -1535,7 +1540,7 @@ mod tests {
             v.submit(window, cx);
         });
         cx.run_until_parked();
-        assert_eq!(*created.lock().unwrap(), vec![json!({ "machine": "box", "dir": "gtm-plan", "name": "GTM plan", "command": "claude", "mcps": ["git"], "skills": [] })]);
+        assert_eq!(*created.lock().unwrap(), vec![json!({ "machine": "box", "plugin": "lab", "dir": "gtm-plan", "name": "GTM plan", "command": "claude", "mcps": ["git"], "skills": [] })]);
         assert_eq!(cx.read(|cx| (view.read(cx).mode, view.read(cx).id.clone())), (Mode::Edit, Some("box/workspace/gtm-plan".to_owned())));
         assert_eq!(cx.read(|cx| view.read(cx).detail.as_ref().map(|d| d.machine.clone())).as_deref(), Some("box"));
     }
@@ -1557,10 +1562,10 @@ mod tests {
     fn the_plugin_picker_lists_the_machines_own_enabled_plugins_and_follows_the_machine(cx: &mut TestAppContext) {
         let backend = Fake { plugin_list: plugin_rows(), ..Fake::default() };
         let (view, cx) = open(cx, backend, Target::Create { machine: None, existing: false });
-        assert_eq!(listed(&view, cx), ["", "home", "+new"], "this computer's own plugins that are on, between the loose row and the new row");
-        assert_eq!(cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned)), None, "nothing remembered: loose");
+        assert_eq!(listed(&view, cx), ["home", "+new"], "this computer's own plugins that are on, then the new row");
+        assert_eq!(cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned)), Some("home".to_owned()), "nothing remembered: the only plugin");
         view.update_in(cx, |v, window, cx| v.machine_picked("box".into(), window, cx));
-        assert_eq!(listed(&view, cx), ["", "lab", "+new"], "another machine, its own list");
+        assert_eq!(listed(&view, cx), ["lab", "+new"], "another machine, its own list");
     }
 
     #[gpui::test]
@@ -1579,7 +1584,7 @@ mod tests {
         let chosen = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned));
         assert_eq!(chosen(cx), Some("home".to_owned()));
         view.update_in(cx, |v, window, cx| v.machine_picked("box".into(), window, cx));
-        assert_eq!(chosen(cx), None, "a remembered plugin the machine no longer lists is not chosen");
+        assert_eq!(chosen(cx), Some("lab".to_owned()), "a remembered plugin the machine no longer lists gives way to its only one");
         view.update_in(cx, |v, window, cx| v.machine_picked("local".into(), window, cx));
         assert_eq!(chosen(cx), Some("home".to_owned()), "back on the machine, its choice is back");
 
@@ -1606,7 +1611,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(*made.lock().unwrap(), [json!({ "machine": "box", "name": "notes" })]);
-        assert_eq!(listed(&view, cx), ["", "lab", "notes", "+new"]);
+        assert_eq!(listed(&view, cx), ["lab", "notes", "+new"]);
         assert_eq!(cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned)), Some("notes".to_owned()));
         assert!(!cx.read(|cx| view.read(cx).plugin.read(cx).is_naming()));
     }

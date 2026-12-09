@@ -19,7 +19,7 @@ fn entry_properties() -> Value {
             "type": "string",
             "pattern": NAME_PATTERN,
             "not": {"const": crate::index::BUILT_IN},
-            "description": "The plugin's name: lowercase letters, digits and single hyphens. Unique in the index. \"ktrlr\" is the built-in plugin's, and \"scratch\" is only for the collection's default plugin."
+            "description": "The plugin's name: lowercase letters, digits and single hyphens. Unique in the index. \"ktrlr\" is the built-in plugin's."
         },
         "title": {
             "type": "string",
@@ -73,9 +73,8 @@ pub fn index_schema() -> Value {
                 "description": "The collection's name: lowercase letters, digits and single hyphens."
             },
             "default": {
-                "type": ["string", "null"],
-                "pattern": NAME_PATTERN,
-                "description": "The plugin that a bare id points at. It must name an entry of plugins."
+                "deprecated": true,
+                "description": "Not read anymore: ktrlr has no default plugin. A machine's one-time migration reads it to give the old default's pieces their plugin ids. Delete the line once every machine that reads this collection runs a ktrlr that migrated."
             },
             "plugins": {
                 "type": ["array", "null"],

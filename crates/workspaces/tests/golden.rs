@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tree::Tree;
-use workspaces::store::Store;
+use workspaces::store::{PluginFolder, Store, plugin_key};
 
 const WORKSPACE_DIR: &str = "ws";
 const STEP2_DIR: &str = "step2";
@@ -22,9 +22,69 @@ fn read_tree(path: &Path) -> Tree {
     tree::decode(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn open(root: &Path) {
-    let store = Store::load(root);
-    store.open(WORKSPACE_DIR, &[]).unwrap();
+const PLUGIN: &str = "p";
+
+/// A Hive fixture is a workspace root; the store reads plugin folders. This lays the fixture out as plugin `p`:
+/// `ws/` becomes `workspaces/ws/`, `.shared/skills/` becomes `skills/`, `skills.yml` stays, and the `servers:` of
+/// `mcps.yaml` become the plugin's `mcps` value.
+struct Plugin {
+    folder: tempfile::TempDir,
+    mcps: Option<serde_json::Value>,
+}
+
+impl Plugin {
+    fn new() -> Plugin {
+        Plugin { folder: tempfile::tempdir().unwrap(), mcps: None }
+    }
+
+    fn add(&mut self, fixture: &Tree) {
+        let raw = tempfile::tempdir().unwrap();
+        tree::unpack(fixture, raw.path());
+        let at = self.folder.path();
+        let workspace = raw.path().join(WORKSPACE_DIR);
+        if workspace.exists() {
+            merge(&workspace, &at.join("workspaces").join(WORKSPACE_DIR));
+        }
+        let skills = raw.path().join(".shared/skills");
+        if skills.exists() {
+            merge(&skills, &at.join("skills"));
+        }
+        let library = raw.path().join("skills.yml");
+        if library.exists() {
+            merge(&library, &at.join("skills.yml"));
+        }
+        let servers = raw.path().join("mcps.yaml");
+        if servers.exists() {
+            let text = fs::read_to_string(&servers).unwrap();
+            let library: serde_json::Value = serde_yaml::from_str(&text).unwrap();
+            self.mcps = library.get("servers").cloned();
+        }
+    }
+
+    fn open(&self) {
+        let folder = PluginFolder { plugin: PLUGIN.into(), folder: self.folder.path().to_owned(), mcps: self.mcps.clone(), ..PluginFolder::default() };
+        let store = Store::new().with_plugins(&[folder]);
+        store.open(&plugin_key(PLUGIN, WORKSPACE_DIR), &[]).unwrap();
+    }
+
+    fn generated(&self) -> Tree {
+        tree::pack(&self.folder.path().join("workspaces").join(WORKSPACE_DIR))
+    }
+}
+
+/// Moves `from` onto `to`, a file replacing a file and a folder merging into one, so a step's files keep their modes.
+fn merge(from: &Path, to: &Path) {
+    if from.is_dir() && to.is_dir() {
+        for entry in fs::read_dir(from).unwrap().flatten() {
+            merge(&entry.path(), &to.join(entry.file_name()));
+        }
+        return;
+    }
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    if to.exists() && !to.is_dir() {
+        fs::remove_file(to).unwrap();
+    }
+    fs::rename(from, to).unwrap();
 }
 
 fn run_case(case: &str) {
@@ -33,9 +93,9 @@ fn run_case(case: &str) {
         .into_iter()
         .partition(|(path, _)| path == STEP2_DIR || path.starts_with("step2/"));
 
-    let root = tempfile::tempdir().unwrap();
-    tree::unpack(&base, root.path());
-    open(root.path());
+    let mut plugin = Plugin::new();
+    plugin.add(&base);
+    plugin.open();
 
     if !step2.is_empty() {
         let overlay: Tree = step2
@@ -43,11 +103,11 @@ fn run_case(case: &str) {
             .filter(|(path, _)| path != STEP2_DIR)
             .map(|(path, entry)| (path[STEP2_DIR.len() + 1..].to_owned(), entry))
             .collect();
-        tree::unpack(&overlay, root.path());
-        open(root.path());
+        plugin.add(&overlay);
+        plugin.open();
     }
 
-    let got: Tree = tree::pack(&root.path().join(WORKSPACE_DIR));
+    let got: Tree = plugin.generated();
     let want = read_tree(&testdata().join("golden").join(format!("{case}.tree")));
     let report = tree::diff(&want, &got);
     assert!(

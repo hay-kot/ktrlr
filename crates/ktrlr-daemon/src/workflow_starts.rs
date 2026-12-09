@@ -145,7 +145,7 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     let mut props = Map::new();
     props.insert(NODE_PROP.to_owned(), json!(job.address()));
     props.insert(ITEM_PROP.to_owned(), json!(id));
-    let plugin = crate::plugins::owner_of(inner, crate::plugins::Piece::Workflow(&job.workflow_id));
+    let plugin = crate::plugins::owner_of(crate::plugins::Piece::Workflow(&job.workflow_id));
     let created = match &job.start {
         Start::Chat(chat) => start_chat(inner, plugin.as_deref(), job, chat, machine, title, message, props),
         Start::Session(session) => start_session(inner, plugin.as_deref(), job, session, machine, title, message, props),
@@ -199,7 +199,7 @@ fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start:
 
 fn start_chat(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, chat: &Chat, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<String, String> {
     let started_as = format!("the \"{}\" node of the workflow \"{}\"", job.node, job.workflow_name);
-    let workspace = crate::plugin_bindings::workspace_key(inner, plugin, &chat.workspace)?;
+    let workspace = crate::plugin_bindings::workspace_key(plugin, &chat.workspace)?;
     let text = crate::plugin_bindings::render_refs(inner, plugin, &chat.prompt, machine == LOCAL)?;
     let prompt = unattended::prompt(&started_as, &workspace, &template::render(&text, message), "A chat left active counts against the node's max_live, so it holds up the next one.");
     let chat = unattended::Chat { name: crate::actions::session_name(title, &job.node), machine, workspace: &workspace, prompt, props };

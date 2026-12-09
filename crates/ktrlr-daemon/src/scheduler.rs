@@ -355,7 +355,7 @@ fn list(inner: &Arc<Inner>, input: &ScheduleListIn) -> Result<ScheduleListOut, R
 
 fn find(inner: &Arc<Inner>, input: &ScheduleRef) -> Result<(ScheduleSource, Schedule), RpcError> {
     let id = crate::agent_workspaces::canonical(inner, local_id(&input.workspace)?);
-    let source = schedule_sources(inner).into_iter().find(|s| s.key == id.key).ok_or_else(|| not_found(&id))?;
+    let source = schedule_sources(inner).into_iter().find(|s| s.key == id.key).ok_or_else(|| not_found(inner, &id))?;
     let schedule = source.schedules.iter().find(|s| s.id == input.schedule).cloned().ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("workspace {id} has no schedule {:?}", input.schedule)).hint("ktrl schedule list shows them"))?;
     Ok((source, schedule))
 }

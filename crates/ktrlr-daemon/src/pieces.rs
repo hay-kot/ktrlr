@@ -30,11 +30,12 @@ fn rename(inner: &Arc<Inner>, input: &PieceRenameIn) -> Result<PieceRenameOut, R
         return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} is already the {}'s id", input.kind.as_str())));
     }
     if input.kind == PieceKind::Workflow {
-        if from.contains(':') || to.contains(':') {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} to {to:?}: piece rename changes the ids of the default plugin's workflows; a plugin's workflow keeps its file's name")).hint("rename the file in the plugin's workflows/ folder"));
+        let plugin = |id: &str| id.split_once(':').map(|(plugin, _)| plugin.to_owned());
+        if plugin(from).is_none() || plugin(from) != plugin(to) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} to {to:?}: a rename keeps the workflow in its plugin, so both ids are <plugin>:<name> of one plugin")).hint("ktrl workflow to-plugin moves a workflow to another plugin"));
         }
         if !workflow::valid_id(to) {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("{to:?} is not a workflow id: use letters, digits, '-', '_' and '.'")));
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{to:?} is not a workflow id: use letters, digits, '-', '_' and '.' after the plugin")));
         }
         refuse_live_sessions(inner, from)?;
     }

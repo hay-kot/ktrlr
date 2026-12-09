@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ::plugins::fetch::{self, Location, Spec, Want};
-use ::plugins::index::{BUILT_IN, SCRATCH, valid_name, valid_version};
+use ::plugins::index::{BUILT_IN, valid_name, valid_version};
 use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
@@ -302,7 +302,7 @@ fn usable_id(inner: &Inner, id: &str) -> Result<(), RpcError> {
         return Err(invalid(format!("{id:?} is not a plugin id: use lowercase letters, digits and single '-'")));
     }
     let taken = with_registry(inner, |registry: &Registry| {
-        if id == BUILT_IN || id == SCRATCH || registry.collections.iter().any(|c| c.default.as_deref() == Some(id)) {
+        if id == BUILT_IN {
             return Some(Err(invalid(format!("{id:?} is reserved")).hint("pass --as with another id")));
         }
         registry.plugin(id).map(|holder| match holder.origin {

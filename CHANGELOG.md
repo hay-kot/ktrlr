@@ -14,6 +14,16 @@
 
 - A chat that runs Codex can switch to the Conversation View and back. It keeps the thread Codex picks, and its terminal resumes that thread.
 
+### Plugins
+
+#### Features
+
+- Every workspace, workflow, mod and layout now belongs to a plugin, with a `<plugin>:<name>` id. On each machine, the daemon moves the loose pieces once: the old workspace root, the own workflows folder, the root MCP servers and skills, and your own mods and layouts go into your plugin (the old default plugin, else `personal`), and the old default plugin's pieces get their new ids in place. Chats, schedules, job switches, tags and memories keep working. It backs up first, waits for a running chat to end before it moves that workspace, and `ktrl plugin migration` shows what moved.
+
+#### Improvements
+
+- New workspace and New workflow no longer offer "No plugin": they start on the plugin you used last on that machine, or its only plugin, and Create waits until a plugin is chosen. An old bare id such as `ktrl workflow get mealie` says which id it has now.
+
 ## [0.1.182] - 2026-12-09
 
 ### Sessions

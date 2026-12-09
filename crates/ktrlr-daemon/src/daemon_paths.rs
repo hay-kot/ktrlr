@@ -21,7 +21,6 @@ const CONFIG_FOLDERS: &[&str] = &["mods", "themes", crate::inbox::DIR, "layouts"
 
 fn report(inner: &Arc<Inner>) -> DaemonPathsOut {
     let paths = &inner.options.paths;
-    let config = crate::lock(&inner.config).clone();
     let group = |id: &str, title: &str, rows: Vec<PathRow>| PathGroup { id: id.to_owned(), title: title.to_owned(), rows };
 
     let mut binaries = Vec::new();
@@ -42,7 +41,6 @@ fn report(inner: &Arc<Inner>) -> DaemonPathsOut {
     let roots = vec![
         row("Drive", &crate::drive::root_path(inner), PathKind::Folder),
         row("Checkouts", &inner.repos_dir, PathKind::Folder),
-        row("Agent workspaces", &crate::agent_workspaces::workspaces_root(&config.agent_workspaces, &paths.config_home), PathKind::Folder),
     ];
 
     DaemonPathsOut {

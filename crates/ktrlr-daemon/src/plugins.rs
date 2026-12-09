@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::plugins::index::{self, BUILT_IN, SCRATCH};
+use ::plugins::index::{self, BUILT_IN};
 use ::plugins::scan::Plugin;
 use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
 use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target};
@@ -32,10 +32,10 @@ const STATE_FILE: &str = "plugins.json";
 const STATE_ERROR_FILE: &str = "plugins.error";
 /// A save is several writes, and a sync brings many files at once: one reload after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(200);
-const DEFAULT_INDEX: &str = "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces that belong to no plugin yet.\n";
+/// The first-run collection. It has a plugin, because every workspace and workflow is made in one.
+const DEFAULT_INDEX: &str = "schema: 1\nname: personal\nplugins:\n  - name: personal\n    folder: personal\n    description: Your own workspaces and workflows.\n";
+const FIRST_PLUGIN: &str = "personal";
 const BUILT_IN_DESCRIPTION: &str = "The daemon's own pieces.";
-/// The default plugin's name when its entry gives no `title`.
-const SCRATCH_TITLE: &str = "Scratch";
 
 /// `plugins.json`: what this machine switched on or off. A key that this build does not know is refused, so a typo shows at once.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -43,7 +43,8 @@ const SCRATCH_TITLE: &str = "Scratch";
 struct StateFile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     plugins: BTreeMap<String, Switch>,
-    /// The switches of jobs that belong to no plugin yet: the schedules of external workspaces.
+    /// Switches of jobs that belonged to no plugin, from before every piece had one. Only the drop-default migration reads them: it moves
+    /// each under its plugin and drops this map.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     jobs: BTreeMap<String, bool>,
     /// This machine's changes to a workspace, keyed by its key (`orchestration:orchestration`).
@@ -122,11 +123,12 @@ pub(crate) struct Runtime {
     watching: Mutex<Watching>,
     /// Makes binding passes and binding ops run one after the other, so two never adopt or make the same inbox.
     pub(crate) binding_turn: Mutex<()>,
+    pub(crate) migration: crate::default_migrate::Runtime,
 }
 
 impl Runtime {
     pub(crate) fn open(data_home: &Path) -> anyhow::Result<Self> {
-        Ok(Runtime { reloading: Mutex::default(), view: Mutex::default(), db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?), watching: Mutex::default(), binding_turn: Mutex::default() })
+        Ok(Runtime { reloading: Mutex::default(), view: Mutex::default(), db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?), watching: Mutex::default(), binding_turn: Mutex::default(), migration: Default::default() })
     }
 }
 
@@ -205,7 +207,6 @@ pub(crate) fn row_of(inner: &Inner, name: &str) -> Result<PluginRow, RpcError> {
 /// problem, offers no workspaces here.
 pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::PluginFolder> {
     let view = lock(&inner.plugins.view);
-    let default = view.registry.collections.first().and_then(|collection| collection.default.clone());
     view.registry
         .plugins
         .iter()
@@ -213,7 +214,6 @@ pub(crate) fn workspace_folders(inner: &Inner) -> Vec<::workspaces::store::Plugi
         .map(|plugin| ::workspaces::store::PluginFolder {
             plugin: plugin.name.clone(),
             folder: plugin.folder.clone(),
-            default: plugin.origin == ::plugins::Origin::Mine && default.as_deref() == Some(plugin.name.as_str()),
             outside: plugin.entry.get("path").is_some(),
             mcps: plugin.manifest.as_ref().and_then(|manifest| manifest.get("mcps")).cloned(),
             removed: Vec::new(),
@@ -232,7 +232,7 @@ pub(crate) fn run_root(inner: &Inner, id: &str) -> PathBuf {
 #[derive(Clone, Copy)]
 pub(crate) enum Piece<'a> {
     Workflow(&'a str),
-    /// `workspace` is the workspace key: a folder name under the root, or the absolute path of an external workspace.
+    /// `workspace` is the workspace key, `<plugin>:<name>`.
     Schedule { workspace: &'a str, id: &'a str },
 }
 
@@ -246,39 +246,29 @@ impl Piece<'_> {
     }
 }
 
-/// The plugin a piece belongs to: `<plugin>` of a `<plugin>:<name>` key, else the default plugin, which bare ids point at. An
-/// external workspace, whose key is a path, belongs to no plugin.
-pub(crate) fn owner_of(inner: &Inner, piece: Piece) -> Option<String> {
-    owner_of_in(&lock(&inner.plugins.view), piece)
+/// The plugin a piece belongs to: `<plugin>` of its `<plugin>:<name>` id. A bare id, which no piece has since the drop-default
+/// migration, belongs to none.
+pub(crate) fn owner_of(piece: Piece) -> Option<String> {
+    let id = match piece {
+        Piece::Workflow(id) => id,
+        Piece::Schedule { workspace, .. } => workspace,
+    };
+    id.split_once(':').map(|(plugin, _)| plugin.to_owned())
 }
 
-/// The plugin a workspace key belongs to: `<plugin>` of `<plugin>:<name>`, the default plugin for a bare key, none for a path.
-pub(crate) fn workspace_owner(inner: &Inner, key: &str) -> Option<String> {
-    owner_of(inner, Piece::Schedule { workspace: key, id: "" })
+/// The plugin a workspace key belongs to.
+pub(crate) fn workspace_owner(key: &str) -> Option<String> {
+    owner_of(Piece::Schedule { workspace: key, id: "" })
 }
 
-/// The plugin that bare ids point at: the `default` of the first collection.
-pub(crate) fn default_plugin(inner: &Inner) -> Option<String> {
-    default_in(&lock(&inner.plugins.view))
-}
-
-fn default_in(view: &View) -> Option<String> {
-    view.registry.collections.first().and_then(|collection| collection.default.clone())
-}
-
-fn owner_of_in(view: &View, piece: Piece) -> Option<String> {
-    match piece {
-        Piece::Schedule { workspace, .. } if Path::new(workspace).is_absolute() => None,
-        Piece::Schedule { workspace, .. } if workspace.contains(':') => workspace.split_once(':').map(|(plugin, _)| plugin.to_owned()),
-        Piece::Workflow(id) if id.contains(':') => id.split_once(':').map(|(plugin, _)| plugin.to_owned()),
-        Piece::Workflow(_) | Piece::Schedule { .. } => default_in(view),
-    }
+/// The plugin of a job id (`workflow:core:mealie`, `schedule:core:notes#daily`).
+fn job_owner(job: &str) -> Option<String> {
+    let (_, id) = job.split_once(':')?;
+    id.split_once(':').map(|(plugin, _)| plugin.to_owned())
 }
 
 /// A folder of workflow files: `workflows/` of a plugin.
 pub(crate) struct WorkflowFolder {
-    /// The plugin, and None for the default plugin, whose workflows keep bare ids.
-    pub prefix: Option<String>,
     pub plugin: String,
     pub folder: PathBuf,
     /// Ops may write here: a folder plugin of this machine's own collection. Another collection's checkout and an outside path stay as
@@ -293,19 +283,14 @@ pub(crate) const PLUGIN_WORKFLOWS: &str = "workflows";
 /// stopped (`stopped`), so switching it off and on keeps their script state. A plugin that does not load has none.
 pub(crate) fn workflow_folders(inner: &Inner) -> Vec<WorkflowFolder> {
     let view = lock(&inner.plugins.view);
-    let default = default_in(&view);
     view.registry
         .plugins
         .iter()
         .filter(|plugin| plugin.loadable)
-        .map(|plugin| {
-            let is_default = plugin.origin == ::plugins::Origin::Mine && default.as_deref() == Some(plugin.name.as_str());
-            WorkflowFolder {
-                prefix: (!is_default).then(|| plugin.name.clone()),
-                plugin: plugin.name.clone(),
-                folder: plugin.folder.join(PLUGIN_WORKFLOWS),
-                writable: plugin.origin == ::plugins::Origin::Mine && plugin.entry.get("path").is_none(),
-            }
+        .map(|plugin| WorkflowFolder {
+            plugin: plugin.name.clone(),
+            folder: plugin.folder.join(PLUGIN_WORKFLOWS),
+            writable: plugin.origin == ::plugins::Origin::Mine && plugin.entry.get("path").is_none(),
         })
         .collect()
 }
@@ -335,7 +320,7 @@ impl JobState {
 }
 
 pub(crate) fn job_state(inner: &Inner, piece: Piece) -> JobState {
-    let owner = owner_of(inner, piece);
+    let owner = owner_of(piece);
     let plugin_off = owner.as_deref().filter(|plugin| switched_off(inner, plugin)).map(|plugin| format!("plugin {plugin} is disabled on this machine"));
     let switch = find_job(&lock(&inner.plugins.view).switches, owner.as_deref(), &piece.job());
     JobState { on: switch == Some(true), new: switch.is_none(), plugin_off }
@@ -346,20 +331,13 @@ pub(crate) fn stopped(inner: &Inner, piece: Piece) -> Option<String> {
     job_state(inner, piece).stopped()
 }
 
-/// A job's switch. It is looked for under its plugin first, then anywhere in the file: which plugin owns a bare id depends on the
-/// first collection's index, and an index that has not synced yet must not make every switch look missing.
+/// A job's switch, under its plugin only.
 fn find_job(file: &StateFile, owner: Option<&str>, job: &str) -> Option<bool> {
-    owner
-        .and_then(|plugin| file.plugins.get(plugin))
-        .and_then(|switch| switch.jobs.get(job))
-        .or_else(|| file.jobs.get(job))
-        .or_else(|| file.plugins.values().find_map(|switch| switch.jobs.get(job)))
-        .copied()
+    owner.and_then(|plugin| file.plugins.get(plugin)).and_then(|switch| switch.jobs.get(job)).copied()
 }
 
-/// Only the person's switch stops a plugin's pieces, never a problem on it. Today's bare pieces are defined outside the default
-/// plugin's folder, so a `scratch` folder that has not synced yet, or an index that lost its entry, must not stop every workflow and
-/// schedule of the machine.
+/// Only the person's switch stops a plugin's pieces, never a problem on it: an index that has not synced yet, or lost its entry, must
+/// not stop every workflow and schedule of the plugin.
 fn switched_off(inner: &Inner, plugin: &str) -> bool {
     let view = lock(&inner.plugins.view);
     view.registry.plugin(plugin).is_some_and(|found| explicit(&view, &found.name).or_else(|| default_enabled(&view, found)) == Some(false))
@@ -367,7 +345,7 @@ fn switched_off(inner: &Inner, plugin: &str) -> bool {
 
 /// Records how one run of a piece ended: its panic as the piece's job problem, a run without one as the end of that problem.
 pub(crate) fn report_job(inner: &Inner, piece: Piece, panic: Option<String>) {
-    if let Some(plugin) = owner_of(inner, piece) {
+    if let Some(plugin) = owner_of(piece) {
         set_job_problem(inner, &plugin, &piece.job(), panic);
     }
 }
@@ -492,7 +470,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     PluginRow {
         machine: LOCAL.to_owned(),
         name: plugin.name.clone(),
-        title: plugin.title.clone().or_else(|| (plugin.name == SCRATCH).then(|| SCRATCH_TITLE.to_owned())),
+        title: plugin.title.clone(),
         collection: Some(plugin.collection.clone()),
         origin: match plugin.origin {
             ::plugins::Origin::Mine => PluginOrigin::Mine,
@@ -584,13 +562,13 @@ pub(crate) fn default_collection_dir(workspaces_root: Option<&Path>, home: &Path
     }
 }
 
-/// Makes the collection folder, its `scratch` folder and its index, unless the index is there: an index is never overwritten.
+/// Makes the collection folder, its first plugin's folder and its index, unless the index is there: an index is never overwritten.
 fn create_default_collection(dir: &Path) -> io::Result<()> {
     let index = dir.join(INDEX_FILE);
     if index.exists() {
         return Ok(());
     }
-    std::fs::create_dir_all(dir.join("scratch"))?;
+    std::fs::create_dir_all(dir.join(FIRST_PLUGIN))?;
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&index) {
         Ok(mut file) => io::Write::write_all(&mut file, DEFAULT_INDEX.as_bytes()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -721,6 +699,11 @@ fn read_switches(config_home: &Path, previous: &StateFile) -> (StateFile, Option
 /// Reads the collections, the switches and the database again, replaces the registry, and sends `plugin.changed` when what a client
 /// sees is not what the last reload saw.
 pub(crate) fn reload(inner: &Arc<Inner>) {
+    read_again(inner);
+    crate::default_migrate::after_reload(inner);
+}
+
+fn read_again(inner: &Arc<Inner>) {
     let runtime = &inner.plugins;
     let _one_at_a_time = lock(&runtime.reloading);
     let raw_list = listed(inner);
@@ -824,7 +807,7 @@ pub(crate) fn set_updates(inner: &Inner, updates: BTreeMap<String, crate::plugin
 }
 
 /// A switch changes which pieces run, so the poller and the scheduler look now instead of at their next turn.
-fn publish_changed(inner: &Arc<Inner>) {
+pub(crate) fn publish_changed(inner: &Arc<Inner>) {
     inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
     crate::agent_workspaces::reload(inner);
     crate::inbox::wake(inner);
@@ -942,8 +925,6 @@ fn not_found(name: &str) -> RpcError {
 /// Where one plugin's pieces are, for `plugin.pieces`.
 pub(crate) struct PieceSource {
     pub folder: PathBuf,
-    /// The default plugin: its pieces have bare names.
-    pub bare: bool,
     pub enabled: bool,
     pub manifest: Value,
     /// Workspaces this machine removed from the built-in plugin (`built_in.removed`): they stay in its folder and do not load.
@@ -957,14 +938,13 @@ pub(crate) fn piece_source(inner: &Inner, name: &str) -> Result<Option<PieceSour
     if name == BUILT_IN {
         let removed = view.switches.built_in.as_ref().map(|built_in| built_in.removed.iter().filter_map(|piece| piece.strip_prefix("workspace:")).map(str::to_owned).collect()).unwrap_or_default();
         let folder = crate::built_in::folder_in(&inner.options.paths.data_home);
-        return Ok(Some(PieceSource { folder, bare: false, enabled: true, manifest: Value::Null, removed }));
+        return Ok(Some(PieceSource { folder, enabled: true, manifest: Value::Null, removed }));
     }
     let plugin = view.registry.plugin(name).ok_or_else(|| not_found(name))?;
     if !plugin.loadable {
         return Ok(None);
     }
-    let bare = plugin.origin == ::plugins::Origin::Mine && default_in(&view).as_deref() == Some(plugin.name.as_str());
-    Ok(Some(PieceSource { folder: plugin.folder.clone(), bare, enabled: is_enabled(&view, plugin), manifest: plugin.manifest.clone().unwrap_or(Value::Null), removed: BTreeSet::new() }))
+    Ok(Some(PieceSource { folder: plugin.folder.clone(), enabled: is_enabled(&view, plugin), manifest: plugin.manifest.clone().unwrap_or(Value::Null), removed: BTreeSet::new() }))
 }
 
 pub(crate) fn check_this_machine(machine: &str) -> Result<(), RpcError> {
@@ -1002,6 +982,22 @@ fn edit_state_file(inner: &Inner, edit: impl FnOnce(&mut Value)) -> Result<(), R
     std::fs::create_dir_all(config_home).map_err(|e| refuse(format!("cannot create {}: {e}", config_home.display())))?;
     let staged = config_home.join(format!("{STATE_FILE}.tmp"));
     std::fs::write(&staged, text).and_then(|()| std::fs::rename(&staged, &path)).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
+}
+
+/// Moves `overrides.<from>` to `overrides.<to>` for each pair. A `to` that has an override keeps it.
+pub(crate) fn rename_overrides(inner: &Inner, renames: &[(String, String)]) -> Result<(), RpcError> {
+    let present = lock(&inner.plugins.view).switches.overrides.keys().cloned().collect::<BTreeSet<String>>();
+    if !renames.iter().any(|(from, _)| present.contains(from)) {
+        return Ok(());
+    }
+    edit_state_file(inner, |document| {
+        let Some(overrides) = document.get_mut("overrides").and_then(Value::as_object_mut) else { return };
+        for (from, to) in renames {
+            if let Some(value) = overrides.remove(from) {
+                overrides.entry(to.clone()).or_insert(value);
+            }
+        }
+    })
 }
 
 /// Writes `plugins.<plugin>.inputs.<key>`, or with `None` removes it, keeping every other entry of the file.
@@ -1058,9 +1054,8 @@ pub(crate) fn adopt_built_in_removed(inner: &Inner, pieces: &BTreeSet<String>) -
     })
 }
 
-/// One change to a job's switch: `Some` sets it, `None` removes it.
+/// One change to a job's switch: `Some` sets it under the job's plugin, `None` removes it.
 pub(crate) struct JobEdit {
-    pub owner: Option<String>,
     pub job: String,
     pub on: Option<bool>,
 }
@@ -1082,8 +1077,10 @@ fn remove_job(document: &mut Value, job: &str) {
 fn apply_job_edit(document: &mut Value, edit: &JobEdit) {
     remove_job(document, &edit.job);
     let Some(on) = edit.on else { return };
-    match &edit.owner {
+    match job_owner(&edit.job) {
         Some(plugin) => document["plugins"][plugin.as_str()]["jobs"][edit.job.as_str()] = json!(on),
+        // Only the jobs migration writes a bare id, for a loose workflow of an old machine: the switch waits in the old top-level map,
+        // which nothing runs from, until the drop-default migration moves it to the workflow's new id.
         None => document["jobs"][edit.job.as_str()] = json!(on),
     }
 }
@@ -1098,8 +1095,8 @@ pub(crate) fn write_jobs(inner: &Arc<Inner>, edits: &[JobEdit]) -> Result<(), Rp
     Ok(())
 }
 
-/// Every job switch of the file that belongs to no plugin: the top-level `jobs` map.
-pub(crate) fn job_switches(inner: &Inner) -> Vec<(String, bool)> {
+/// The switches of the old top-level `jobs` map, which only migrations read.
+pub(crate) fn legacy_job_switches(inner: &Inner) -> Vec<(String, bool)> {
     lock(&inner.plugins.view).switches.jobs.iter().map(|(job, on)| (job.clone(), *on)).collect()
 }
 
@@ -1117,9 +1114,8 @@ pub(crate) fn made_here(inner: &Arc<Inner>, pieces: &[Piece]) {
         pieces
             .iter()
             .filter_map(|piece| {
-                let owner = owner_of_in(&view, *piece);
                 let job = piece.job();
-                find_job(&view.switches, owner.as_deref(), &job).is_none().then_some(JobEdit { owner, job, on: Some(true) })
+                find_job(&view.switches, owner_of(*piece).as_deref(), &job).is_none().then_some(JobEdit { job, on: Some(true) })
             })
             .collect()
     };
@@ -1130,7 +1126,7 @@ pub(crate) fn made_here(inner: &Arc<Inner>, pieces: &[Piece]) {
 
 /// Drops the switches of jobs that an op deleted, so a piece made again later under the same id does not inherit one.
 pub(crate) fn forget_jobs(inner: &Arc<Inner>, gone: impl Fn(&str) -> bool) {
-    let edits: Vec<JobEdit> = switched_jobs(inner).into_iter().filter(|job| gone(job)).map(|job| JobEdit { owner: None, job, on: None }).collect();
+    let edits: Vec<JobEdit> = switched_jobs(inner).into_iter().filter(|job| gone(job)).map(|job| JobEdit { job, on: None }).collect();
     if let Err(e) = write_jobs(inner, &edits) {
         tracing::warn!(error = %e.message, "cannot drop the switches of deleted jobs");
     }
@@ -1141,8 +1137,8 @@ pub(crate) fn rename_jobs(inner: &Arc<Inner>, rename: impl Fn(&str) -> Option<St
     let edits: Vec<JobEdit> = {
         let view = lock(&inner.plugins.view);
         let file = &view.switches;
-        let all = file.jobs.iter().map(|(job, on)| (None, job, *on)).chain(file.plugins.iter().flat_map(|(plugin, switch)| switch.jobs.iter().map(move |(job, on)| (Some(plugin.clone()), job, *on))));
-        all.filter_map(|(owner, job, on)| rename(job).map(|to| [JobEdit { owner: None, job: job.clone(), on: None }, JobEdit { owner, job: to, on: Some(on) }])).flatten().collect()
+        let all = file.jobs.iter().chain(file.plugins.values().flat_map(|switch| switch.jobs.iter()));
+        all.filter_map(|(job, on)| rename(job).map(|to| [JobEdit { job: job.clone(), on: None }, JobEdit { job: to, on: Some(*on) }])).flatten().collect()
     };
     write_jobs(inner, &edits)
 }
@@ -1264,19 +1260,19 @@ mod tests {
     }
 
     #[test]
-    fn the_default_collection_gets_an_index_and_a_scratch_folder_and_an_existing_index_stays() {
+    fn the_first_collection_gets_an_index_and_a_personal_plugin_and_an_existing_index_stays() {
         let dir = tempfile::tempdir().unwrap();
         let collection = dir.path().join("plugins/personal");
         create_default_collection(&collection).unwrap();
-        assert!(collection.join("scratch").is_dir());
+        assert!(collection.join(FIRST_PLUGIN).is_dir());
         let index = index::load(&collection, Path::new("/home")).unwrap();
-        assert_eq!((index.name.as_str(), index.default.as_deref(), index.entries.len()), ("personal", Some("scratch"), 1));
+        assert_eq!((index.name.as_str(), index.legacy_default.as_deref(), index.entries.len()), ("personal", None, 1));
 
         std::fs::write(collection.join(INDEX_FILE), "schema: 1\nname: mine\n").unwrap();
-        std::fs::remove_dir(collection.join("scratch")).unwrap();
+        std::fs::remove_dir(collection.join(FIRST_PLUGIN)).unwrap();
         create_default_collection(&collection).unwrap();
         assert_eq!(std::fs::read_to_string(collection.join(INDEX_FILE)).unwrap(), "schema: 1\nname: mine\n");
-        assert!(!collection.join("scratch").exists(), "nothing is made when the index is there");
+        assert!(!collection.join(FIRST_PLUGIN).exists(), "nothing is made when the index is there");
     }
 
     #[test]
@@ -1423,10 +1419,10 @@ mod tests {
         let row = plugin_row(&view, &view.registry.plugins[0]);
         assert_eq!((row.enabled, row.new, row.state, row.problems.len()), (true, false, PluginState::Ok, 0));
 
-        view.job_problems.insert(("lab".into(), "workflow:sweep".into()), "panicked".into());
+        view.job_problems.insert(("lab".into(), "workflow:lab:sweep".into()), "panicked".into());
         let row = plugin_row(&view, &view.registry.plugins[0]);
         assert_eq!((row.state, row.problems.len()), (PluginState::Problem, 1));
-        assert_eq!((row.problems[0].kind.as_str(), row.problems[0].piece.as_deref(), row.problems[0].message.as_str()), ("job", Some("workflow:sweep"), "panicked"));
+        assert_eq!((row.problems[0].kind.as_str(), row.problems[0].piece.as_deref(), row.problems[0].message.as_str()), ("job", Some("workflow:lab:sweep"), "panicked"));
         assert_eq!((row.problems[0].section.as_str(), row.problems[0].settings.as_deref()), ("jobs", Some("app.settings:plugin:lab#jobs@local")));
     }
 
@@ -1445,14 +1441,14 @@ mod tests {
         }
         let binding = format!("{}inbox.alerts", crate::plugin_bindings::PIECE_PREFIX);
         for kind in kind::ALL {
-            for piece in [None, Some("workflow:sweep"), Some(binding.as_str())] {
+            for piece in [None, Some("workflow:lab:sweep"), Some(binding.as_str())] {
                 let problem = Problem { kind: (*kind).to_owned(), message: String::new(), piece: piece.map(str::to_owned) };
                 assert!(section::ALL.contains(&problem_section(&problem)), "{kind} {piece:?}");
             }
         }
         let section_of = |kind: &str, piece: Option<&str>| to_row_problem(&Problem { kind: kind.to_owned(), message: String::new(), piece: piece.map(str::to_owned) }, Some("lab")).section;
         assert_eq!(
-            [section_of(kind::JOB, Some("workflow:sweep")), section_of(kind::PIECE, Some(&binding)), section_of(kind::PIECE, Some("mod:panel")), section_of(kind::PIECE, Some("skills:skills.yml")), section_of(kind::REQUIRES_PLUGIN, None), section_of(kind::FOLDER_MISSING, None), section_of(kind::PLUGIN_YAML, None)],
+            [section_of(kind::JOB, Some("workflow:lab:sweep")), section_of(kind::PIECE, Some(&binding)), section_of(kind::PIECE, Some("mod:panel")), section_of(kind::PIECE, Some("skills:skills.yml")), section_of(kind::REQUIRES_PLUGIN, None), section_of(kind::FOLDER_MISSING, None), section_of(kind::PLUGIN_YAML, None)],
             ["jobs", "bindings", "adds", "adds", "problems", "source", "source"],
         );
         let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None);
@@ -1492,18 +1488,18 @@ mod tests {
     fn a_job_problem_shows_on_its_plugin_until_it_is_cleared_and_only_a_switch_stops_pieces() {
         let collection = tempfile::tempdir().unwrap();
         std::fs::create_dir(collection.path().join("lab")).unwrap();
-        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\ndefault: lab\nplugins:\n  - {name: lab, folder: lab, description: d}\n  - {name: gone, folder: gone, description: d}\n").unwrap();
+        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\nplugins:\n  - {name: lab, folder: lab, description: d}\n  - {name: gone, folder: gone, description: d}\n").unwrap();
         let (_dir, daemon) = open_daemon(json!({}), collection.path());
         let inner = &daemon.inner;
         assert_eq!((switched_off(inner, "lab"), switched_off(inner, "gone"), switched_off(inner, "nothing")), (false, false, false), "a missing folder or an unknown id stops nothing");
-        assert_eq!(owner_of(inner, Piece::Workflow("sweep")).as_deref(), Some("lab"));
+        assert_eq!(owner_of(Piece::Workflow("lab:sweep")).as_deref(), Some("lab"));
 
-        set_job_problem(inner, "lab", "workflow:sweep", Some("panicked: boom".into()));
+        set_job_problem(inner, "lab", "workflow:lab:sweep", Some("panicked: boom".into()));
         let rows = plugin_rows(&lock(&inner.plugins.view));
         let lab = rows.iter().find(|row| row.name == "lab").unwrap();
-        assert_eq!((lab.state, lab.problems.len(), lab.problems[0].kind.as_str(), lab.problems[0].piece.as_deref()), (PluginState::Problem, 1, "job", Some("workflow:sweep")));
+        assert_eq!((lab.state, lab.problems.len(), lab.problems[0].kind.as_str(), lab.problems[0].piece.as_deref()), (PluginState::Problem, 1, "job", Some("workflow:lab:sweep")));
         assert!(!switched_off(inner, "lab"), "a failed job does not switch its plugin off");
-        set_job_problem(inner, "lab", "workflow:sweep", None);
+        set_job_problem(inner, "lab", "workflow:lab:sweep", None);
         let rows = plugin_rows(&lock(&inner.plugins.view));
         assert_eq!(rows.iter().find(|row| row.name == "lab").unwrap().state, PluginState::Ok);
     }
@@ -1520,62 +1516,50 @@ mod tests {
     }
 
     #[test]
-    fn workflows_and_root_schedules_belong_to_the_default_plugin_and_external_ones_to_none() {
-        let collection = tempfile::tempdir().unwrap();
-        std::fs::create_dir(collection.path().join("lab")).unwrap();
-        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\ndefault: lab\nplugins:\n  - {name: lab, folder: lab, description: d}\n").unwrap();
-        let (_dir, daemon) = open_daemon(json!({}), collection.path());
-        let inner = &daemon.inner;
-        let external = std::env::temp_dir().join("elsewhere");
-        let external = external.to_str().unwrap();
-        let owners: Vec<Option<String>> = [Piece::Workflow("ci"), Piece::Schedule { workspace: "home", id: "daily" }, Piece::Schedule { workspace: external, id: "daily" }].into_iter().map(|piece| owner_of(inner, piece)).collect();
+    fn a_piece_belongs_to_the_plugin_its_id_names_and_a_bare_id_to_none() {
+        let owners: Vec<Option<String>> = [Piece::Workflow("lab:ci"), Piece::Schedule { workspace: "lab:home", id: "daily" }, Piece::Workflow("ci")].into_iter().map(owner_of).collect();
         assert_eq!(owners, [Some("lab".to_owned()), Some("lab".to_owned()), None]);
-        assert_eq!(Piece::Workflow("ci").job(), "workflow:ci");
-        assert_eq!(Piece::Schedule { workspace: "home", id: "daily" }.job(), "schedule:home#daily");
+        assert_eq!(Piece::Workflow("lab:ci").job(), "workflow:lab:ci");
+        assert_eq!(Piece::Schedule { workspace: "lab:home", id: "daily" }.job(), "schedule:lab:home#daily");
+        assert_eq!((job_owner("workflow:lab:ci").as_deref(), job_owner("schedule:lab:home#daily").as_deref(), job_owner("workflow:ci")), (Some("lab"), Some("lab"), None));
     }
 
     #[test]
     fn a_job_runs_only_once_switched_on_and_its_plugin_switch_still_stops_it() {
         let collection = tempfile::tempdir().unwrap();
         std::fs::create_dir(collection.path().join("lab")).unwrap();
-        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\ndefault: lab\nplugins:\n  - {name: lab, folder: lab, description: d}\n").unwrap();
+        std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\nplugins:\n  - {name: lab, folder: lab, description: d}\n").unwrap();
         let (_dir, daemon) = open_daemon(json!({}), collection.path());
         let inner = &daemon.inner;
-        let ci = Piece::Workflow("ci");
+        let ci = Piece::Workflow("lab:ci");
         assert_eq!(stopped(inner, ci).as_deref(), Some("it is new on this machine and not switched on here"), "a job nobody switched is off");
         made_here(inner, &[ci]);
         assert_eq!(stopped(inner, ci), None);
         let file: Value = serde_json::from_str(&std::fs::read_to_string(inner.options.paths.config_home.join(STATE_FILE)).unwrap()).unwrap();
-        assert_eq!(file["plugins"]["lab"]["jobs"]["workflow:ci"], json!(true), "a bare id's switch sits under the default plugin");
+        assert_eq!(file["plugins"]["lab"]["jobs"]["workflow:lab:ci"], json!(true), "a switch sits under the plugin its id names");
 
-        write_jobs(inner, &[JobEdit { owner: Some("lab".into()), job: "workflow:ci".into(), on: Some(false) }]).unwrap();
+        write_jobs(inner, &[JobEdit { job: "workflow:lab:ci".into(), on: Some(false) }]).unwrap();
         made_here(inner, &[ci]);
         assert_eq!(stopped(inner, ci).as_deref(), Some("it is switched off on this machine"), "an op that writes the piece again keeps the person's switch");
 
-        write_jobs(inner, &[JobEdit { owner: Some("lab".into()), job: "workflow:ci".into(), on: Some(true) }]).unwrap();
+        write_jobs(inner, &[JobEdit { job: "workflow:lab:ci".into(), on: Some(true) }]).unwrap();
         write_switch(inner, "lab", false).unwrap();
         reload(inner);
         assert_eq!(stopped(inner, ci).as_deref(), Some("plugin lab is disabled on this machine"));
-
-        let external = std::env::temp_dir().join("elsewhere").join("gtm");
-        let gtm = Piece::Schedule { workspace: external.to_str().unwrap(), id: "weekly" };
-        made_here(inner, &[gtm]);
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(inner.options.paths.config_home.join(STATE_FILE)).unwrap()).unwrap();
-        assert_eq!(file["jobs"][gtm.job()], json!(true), "a job of no plugin is switched at the top level");
-        assert_eq!(stopped(inner, gtm), None);
     }
 
     #[test]
-    fn a_switch_is_found_wherever_it_sits_and_a_rename_moves_it() {
-        let file: StateFile = serde_json::from_value(json!({"plugins": {"old": {"jobs": {"workflow:ci": true}}}, "jobs": {"workflow:top": false}})).unwrap();
-        assert_eq!(find_job(&file, Some("lab"), "workflow:ci"), Some(true), "a default plugin that changed name still finds the switch");
-        assert_eq!(find_job(&file, None, "workflow:top"), Some(false));
-        assert_eq!(find_job(&file, Some("lab"), "workflow:none"), None);
+    fn a_switch_is_found_under_its_plugin_and_a_rename_moves_it() {
+        let file: StateFile = serde_json::from_value(json!({"plugins": {"lab": {"jobs": {"workflow:lab:ci": true}}}, "jobs": {"workflow:top": false}})).unwrap();
+        assert_eq!(find_job(&file, Some("lab"), "workflow:lab:ci"), Some(true));
+        assert_eq!(find_job(&file, None, "workflow:top"), None, "the old top-level map is only for the migration");
+        assert_eq!(find_job(&file, Some("lab"), "workflow:lab:none"), None);
 
-        let mut document = json!({"plugins": {"old": {"enabled": true, "jobs": {"workflow:ci": true}}}});
-        apply_job_edit(&mut document, &JobEdit { owner: None, job: "workflow:ci".into(), on: None });
-        apply_job_edit(&mut document, &JobEdit { owner: Some("lab".into()), job: "workflow:renamed".into(), on: Some(true) });
-        assert_eq!(document, json!({"plugins": {"old": {"enabled": true, "jobs": {}}, "lab": {"jobs": {"workflow:renamed": true}}}}));
+        let mut document = json!({"plugins": {"lab": {"enabled": true, "jobs": {"workflow:lab:ci": true}}}});
+        apply_job_edit(&mut document, &JobEdit { job: "workflow:lab:ci".into(), on: None });
+        apply_job_edit(&mut document, &JobEdit { job: "workflow:core:renamed".into(), on: Some(true) });
+        apply_job_edit(&mut document, &JobEdit { job: "workflow:bare".into(), on: Some(true) });
+        assert_eq!(document, json!({"plugins": {"lab": {"enabled": true, "jobs": {}}, "core": {"jobs": {"workflow:core:renamed": true}}}, "jobs": {"workflow:bare": true}}), "a bare id waits at the top level for the migration");
     }
 
     #[test]

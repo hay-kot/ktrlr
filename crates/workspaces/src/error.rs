@@ -1,5 +1,4 @@
 use std::io;
-use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -15,10 +14,6 @@ pub enum Error {
     Invalid(String),
     #[error("invalid skill slug: {0}")]
     InvalidSkillSlug(String),
-    #[error("workspace root unavailable: {}", .0.display())]
-    RootUnavailable(PathBuf),
-    #[error("workspace root is not a directory: {}", .0.display())]
-    RootNotADirectory(PathBuf),
     #[error("workspace {0} not found")]
     NotFound(String),
 }

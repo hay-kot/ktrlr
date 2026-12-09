@@ -49,7 +49,7 @@ fn run(inner: &Arc<Inner>, input: &PieceMoveIn, moving: bool) -> Result<PieceMov
         return move_workspace(inner, &from, &target, moving);
     }
     let stem = from.rsplit_once(':').map_or(from.as_str(), |(_, stem)| stem);
-    let to = if plugins::default_plugin(inner).as_deref() == Some(target.name.as_str()) { stem.to_owned() } else { format!("{}:{stem}", target.name) };
+    let to = format!("{}:{stem}", target.name);
     if to == from {
         return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {from} is already in plugin {}; nothing changed", target.name)));
     }
@@ -93,15 +93,30 @@ fn move_workspace(inner: &Arc<Inner>, from: &str, target: &Bindable, moving: boo
     Ok(PieceMoveOut { machine: LOCAL.to_owned(), kind: PieceKind::Workspace, from, to, backup: backup.map(|folder| folder.to_string_lossy().into_owned()), inboxes: Vec::new(), notes: Vec::new() })
 }
 
-/// The own plugin a create (`workspace.create`, `workflow.create`) puts its piece in. A plugin that is not this machine's own, or
-/// that does not load, is refused with the names of the own plugins that would do.
-pub(crate) fn create_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {
-    find_target(inner, name.trim()).map_err(|e| {
+/// Moves a workflow file of the old loose-workflow folder into plugin `plugin` as `to`, for the drop-default migration: the deliver
+/// nodes' inboxes become the plugin's keys as `plugin.move` does, and the rows move with it.
+pub(crate) fn move_loose_workflow(inner: &Arc<Inner>, from: &str, file: &Path, plugin: &str, to: &str) -> Result<(), RpcError> {
+    let target = find_target(inner, plugin)?;
+    let text = std::fs::read_to_string(file).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot read {}: {e}", file.display())))?;
+    let workflow = crate::inbox::parse_workflow(from, &text)?;
+    let rewrite = rewrite(inner, &target, &workflow, &text)?;
+    crate::inbox::parse_workflow(to, &rewrite.text)?;
+    declare_inboxes(inner, &target, &rewrite.inboxes)?;
+    crate::inbox::move_workflow_file(inner, (from, file), to, &rewrite.text)
+}
+
+/// The own plugin a create (`workspace.create`, `workflow.create`) puts its piece in. Every piece is in a plugin, so a create that names
+/// none is refused, as is a plugin that is not this machine's own or that does not load, with the names of the own plugins that would do.
+pub(crate) fn create_target(inner: &Inner, name: Option<&str>) -> Result<Bindable, RpcError> {
+    let hint = || {
         let mut own: Vec<String> = plugins::workflow_folders(inner).into_iter().filter(|folder| folder.writable).map(|folder| folder.plugin).collect();
         own.sort();
-        let hint = if own.is_empty() { "this machine has no plugin of its own yet: ktrl plugin new <name> makes one".to_owned() } else { format!("this machine's own plugins: {}", own.join(", ")) };
-        RpcError::new(ErrorKind::Invalid, e.message).hint(hint)
-    })
+        if own.is_empty() { "this machine has no plugin of its own yet: ktrl plugin new <name> makes one".to_owned() } else { format!("this machine's own plugins: {}", own.join(", ")) }
+    };
+    let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return Err(RpcError::new(ErrorKind::Invalid, "name the plugin to make it in (plugin, --plugin); nothing changed").hint(hint()));
+    };
+    find_target(inner, name).map_err(|e| RpcError::new(ErrorKind::Invalid, e.message).hint(hint()))
 }
 
 fn find_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {

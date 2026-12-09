@@ -1290,7 +1290,6 @@ pub(crate) fn launch_line(command: &str) -> Option<(String, String)> {
 /// `to`, so a chat whose folder changes still resumes. claude and pi key a transcript by folder; codex finds threads by id and
 /// needs nothing. A chat with no transcript is skipped. A transcript already at the destination is an error naming the file,
 /// and nothing is overwritten.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn carry_transcripts(inner: &Arc<Inner>, chats: &[Session], from: &Path, to: &Path) -> Result<(), RpcError> {
     let mut held = Vec::new();
     for chat in chats {

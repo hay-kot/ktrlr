@@ -11,8 +11,6 @@ use crate::{INDEX_FILE, SCHEMA};
 
 /// The built-in plugin's name. No entry may take it.
 pub const BUILT_IN: &str = "ktrlr";
-/// The default plugin's usual name. An entry may take it only when the collection's `default` names it.
-pub const SCRATCH: &str = "scratch";
 
 pub(crate) const ENTRY_KEYS: [&str; 7] = ["name", "title", "folder", "path", "description", "version", "renamed_from"];
 
@@ -51,8 +49,9 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Index {
     pub name: String,
-    /// The plugin that bare ids point at. It names an entry.
-    pub default: Option<String>,
+    /// The old `default:` line, when it names a plugin. Only the drop-default migration reads it, and nothing checks it: a collection
+    /// that both Macs read keeps the line until every machine has migrated.
+    pub legacy_default: Option<String>,
     pub entries: Vec<Parsed>,
 }
 
@@ -126,23 +125,14 @@ pub fn parse(text: &str, home: &Path) -> Result<Index, String> {
         Some(Yaml::String(name)) => return Err(format!("name {name:?} is not a collection name: use lowercase letters, digits and single '-'")),
         _ => return Err("name is missing: give the collection a name".into()),
     };
-    let default = match top.get("default") {
-        None | Some(Yaml::Null) => None,
-        Some(Yaml::String(default)) if valid_name(default) => Some(default.clone()),
-        Some(other) => return Err(format!("default must be a plugin name, not {}", describe(other))),
-    };
+    let legacy_default = top.get("default").and_then(Yaml::as_str).filter(|name| valid_name(name)).map(str::to_owned);
     let list: &[Yaml] = match top.get("plugins") {
         None | Some(Yaml::Null) => &[],
         Some(Yaml::Sequence(list)) => list,
         Some(other) => return Err(format!("plugins must be a list, not {}", describe(other))),
     };
-    if let Some(default) = &default
-        && !list.iter().any(|entry| entry.get("name").and_then(Yaml::as_str) == Some(default))
-    {
-        return Err(format!("default {default:?} names no entry of plugins"));
-    }
-    let entries = list.iter().enumerate().map(|(at, entry)| parse_entry(at, entry, default.as_deref(), home)).collect();
-    Ok(Index { name, default, entries })
+    let entries = list.iter().enumerate().map(|(at, entry)| parse_entry(at, entry, home)).collect();
+    Ok(Index { name, legacy_default, entries })
 }
 
 fn describe(value: &Yaml) -> String {
@@ -157,11 +147,11 @@ fn describe(value: &Yaml) -> String {
     }
 }
 
-fn parse_entry(at: usize, value: &Yaml, default: Option<&str>, home: &Path) -> Parsed {
+fn parse_entry(at: usize, value: &Yaml, home: &Path) -> Parsed {
     let raw = serde_json::to_value(value).unwrap_or(Value::Null);
     let named = value.get("name").and_then(Yaml::as_str);
     let label = named.map_or_else(|| format!("plugins[{at}]"), str::to_owned);
-    match check_entry(value, named, default, home, raw.clone()) {
+    match check_entry(value, named, home, raw.clone()) {
         Ok(entry) => Parsed::Good(entry),
         Err(problem) => Parsed::Bad(BadEntry { label, title: value.get("title").and_then(Yaml::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned), description: value.get("description").and_then(Yaml::as_str).map(str::to_owned), problem, raw }),
     }
@@ -171,14 +161,11 @@ fn entry_problem(message: impl Into<String>) -> Problem {
     Problem::new(kind::ENTRY, message)
 }
 
-fn check_entry(value: &Yaml, named: Option<&str>, default: Option<&str>, home: &Path, raw: Value) -> Result<Entry, Problem> {
+fn check_entry(value: &Yaml, named: Option<&str>, home: &Path, raw: Value) -> Result<Entry, Problem> {
     let Yaml::Mapping(map) = value else { return Err(entry_problem("an entry must be a mapping")) };
     let name = named.ok_or_else(|| entry_problem("name is missing or not a string"))?;
     if name == BUILT_IN {
         return Err(Problem::new(kind::RESERVED, format!("{BUILT_IN:?} is reserved for the built-in plugin")));
-    }
-    if name == SCRATCH && default != Some(SCRATCH) {
-        return Err(Problem::new(kind::RESERVED, format!("{SCRATCH:?} is reserved for the collection's default plugin: set `default: {SCRATCH}` to use it")));
     }
     if !valid_name(name) {
         return Err(entry_problem(format!("name {name:?} is not a plugin name: use lowercase letters, digits and single '-'")));
@@ -288,7 +275,7 @@ mod tests {
         let index = parse_ok(
             "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces.\n  - name: lab\n    title: Home Lab\n    path: ~/lab\n    description: Lab.\n    version: 0.2.0\n    renamed_from: [old-lab]\n",
         );
-        assert_eq!((index.name.as_str(), index.default.as_deref()), ("personal", Some("scratch")));
+        assert_eq!((index.name.as_str(), index.legacy_default.as_deref()), ("personal", Some("scratch")));
         let Parsed::Good(scratch) = &index.entries[0] else { panic!("{:?}", index.entries[0]) };
         assert_eq!((scratch.location.clone(), scratch.version.clone()), (Location::Folder("scratch".into()), None));
         let Parsed::Good(lab) = &index.entries[1] else { panic!("{:?}", index.entries[1]) };
@@ -309,8 +296,6 @@ mod tests {
             ("schema: 1\n", "name is missing"),
             ("schema: 1\nname: Bad_Name\n", "not a collection name"),
             ("schema: 1\nname: x\nplugins: nope\n", "plugins must be a list"),
-            ("schema: 1\nname: x\ndefault: scratch\nplugins: []\n", "names no entry"),
-            ("schema: 1\nname: x\ndefault: Not Ok\nplugins: []\n", "plugin name"),
         ] {
             let error = parse(text, Path::new(HOME)).unwrap_err();
             assert!(error.contains(reason), "{text:?}: {error}");
@@ -348,13 +333,23 @@ mod tests {
     }
 
     #[test]
-    fn ktrlr_is_reserved_and_scratch_only_as_the_default() {
+    fn ktrlr_is_reserved_and_scratch_is_an_ordinary_name() {
         let index = parse_ok("schema: 1\nname: c\nplugins:\n  - name: ktrlr\n    folder: k\n    description: d\n  - name: scratch\n    folder: s\n    description: d\n");
         assert_eq!(bad(&index, 0).problem.kind, "reserved");
         assert!(bad(&index, 0).problem.message.contains("built-in"));
-        assert_eq!(bad(&index, 1).problem.kind, "reserved");
-        let index = parse_ok("schema: 1\nname: c\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: s\n    description: d\n");
-        assert!(matches!(index.entries[0], Parsed::Good(_)));
+        assert!(matches!(index.entries[1], Parsed::Good(_)));
+    }
+
+    #[test]
+    fn an_old_default_line_is_kept_for_the_migration_and_never_a_problem() {
+        for (text, kept) in [
+            ("schema: 1\nname: x\ndefault: core\nplugins: []\n", Some("core")),
+            ("schema: 1\nname: x\ndefault: Not Ok\nplugins: []\n", None),
+            ("schema: 1\nname: x\ndefault: [a]\nplugins: []\n", None),
+            ("schema: 1\nname: x\nplugins: []\n", None),
+        ] {
+            assert_eq!(parse(text, Path::new(HOME)).unwrap().legacy_default.as_deref(), kept, "{text:?}");
+        }
     }
 
     #[test]

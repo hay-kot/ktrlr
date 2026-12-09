@@ -431,19 +431,18 @@ fn an_index_title_edit_under_a_running_daemon_changes_the_row_title_live_and_kee
 }
 
 #[test]
-fn without_plugins_collections_the_daemon_makes_a_default_collection_and_remembers_it() {
+fn without_plugins_collections_the_daemon_makes_a_collection_with_a_personal_plugin_and_remembers_it() {
     let h = Harness::start(None);
     let mut conn = h.conn();
     let personal = h.paths.config_home.join("plugins/personal");
-    assert!(personal.join("scratch").is_dir());
-    assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: Loose pieces that belong to no plugin yet.\n");
+    assert!(personal.join("personal").is_dir());
+    assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: personal\nplugins:\n  - name: personal\n    folder: personal\n    description: Your own workspaces and workflows.\n");
     let config: Value = serde_json::from_str(&std::fs::read_to_string(h.config_file("daemon.json")).unwrap()).unwrap();
     assert_eq!(config["plugins"]["collections"], json!([personal.to_str().unwrap()]));
 
-    let scratch = row(&mut conn, "personal", "scratch");
-    assert_eq!((scratch["origin"].clone(), scratch["enabled"].clone(), scratch["state"].clone(), scratch["new"].clone()), (json!("mine"), json!(true), json!("ok"), json!(false)), "{scratch}");
-    assert_eq!(scratch["description"], "Loose pieces that belong to no plugin yet.");
-    assert_eq!(scratch["title"], "Scratch", "the default plugin reads as Scratch without a title of its own");
+    let plugin = row(&mut conn, "personal", "personal");
+    assert_eq!((plugin["origin"].clone(), plugin["enabled"].clone(), plugin["state"].clone(), plugin["new"].clone()), (json!("mine"), json!(true), json!("ok"), json!(false)), "{plugin}");
+    assert_eq!(plugin["description"], "Your own workspaces and workflows.");
     let own = collection_named(&mut conn, "personal").unwrap();
     assert_eq!((own["own"].clone(), own["plugins"].clone(), own["path"].clone()), (json!(true), json!(1), json!(personal.to_str().unwrap())));
 }
@@ -461,7 +460,7 @@ fn an_index_the_person_already_made_in_the_default_place_is_never_overwritten() 
     options.built_in_plugin = false;
     let daemon = Daemon::open(options).unwrap();
     assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: mine\n");
-    assert!(!personal.join("scratch").exists());
+    assert!(!personal.join("personal").exists());
     assert!(std::fs::read_to_string(paths.config_home.join("daemon.json")).unwrap().contains("collections"));
     daemon.stop();
 }
@@ -512,7 +511,7 @@ fn mod_roots_name_the_mods_and_layouts_of_enabled_plugins_and_a_broken_mod_is_a_
     std::fs::create_dir_all(collection.join("orchestration/layouts")).unwrap();
     std::fs::write(collection.join("orchestration/layouts/orchestrate.json"), "{}").unwrap();
     std::fs::create_dir_all(collection.join("empty")).unwrap();
-    write_index(&collection, &format!("schema: 1\nname: mine\ndefault: scratch\nplugins:\n{}{}{}{}", entry("scratch", "scratch"), entry("orchestration", "orchestration"), entry("off", "off"), entry("empty", "empty")));
+    write_index(&collection, &format!("schema: 1\nname: mine\nplugins:\n{}{}{}{}", entry("scratch", "scratch"), entry("orchestration", "orchestration"), entry("off", "off"), entry("empty", "empty")));
     let mut conn = h.conn();
     conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
     conn.call("plugin.disable", json!({"plugin": "off"})).unwrap();
@@ -524,8 +523,8 @@ fn mod_roots_name_the_mods_and_layouts_of_enabled_plugins_and_a_broken_mod_is_a_
     assert_eq!(
         out["roots"],
         json!([
-            {"plugin": "scratch", "bare": true, "mods": path("scratch/mods"), "layouts": null},
-            {"plugin": "orchestration", "bare": false, "mods": path("orchestration/mods"), "layouts": path("orchestration/layouts")},
+            {"plugin": "scratch", "mods": path("scratch/mods"), "layouts": null},
+            {"plugin": "orchestration", "mods": path("orchestration/mods"), "layouts": path("orchestration/layouts")},
         ]),
         "a disabled plugin and one without mods or layouts have no row"
     );
@@ -566,66 +565,116 @@ fn triple(kind: &str, from: &str, to: &str) -> (String, String, String) {
     (kind.to_owned(), from.to_owned(), to.to_owned())
 }
 
+fn workflow(name: &str) -> String {
+    format!("name: {name}\nnodes: []\n")
+}
+
+fn migration(conn: &mut Conn) -> Value {
+    conn.call("plugin.migration", json!({})).unwrap()
+}
+
+/// This Mac's case: the root and the own workflows folder are loose, the shared index names `default: core`, and it syncs after the
+/// daemon started. The migration waits for it, then runs once.
 #[test]
-fn the_migration_plan_gives_the_old_default_ids_in_place_and_moves_loose_pieces_into_it() {
-    let h = Harness::start_with(Some(json!({"plugins": {"collections": []}})), |paths| {
-        workspace_manifest(&paths.config_home.join("workspaces/ktrlr"));
-        put(&paths.config_home.join("workflows/mealie.yaml"), "name: loose mealie\n");
-        put(&paths.config_home.join("workflows/misc.yaml"), "name: misc\n");
-        put(&paths.config_home.join("workspaces/mcps.yaml"), "version: 1\nservers:\n  tool:\n    command: npx\n");
+fn a_late_index_with_a_default_takes_the_loose_pieces_and_gives_its_own_pieces_ids() {
+    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+    let elsewhere = tempfile::Builder::new().prefix("kr").tempdir_in(tmp).unwrap();
+    let root = elsewhere.path().join("Personal/workspaces");
+    let h = Harness::start_with(Some(json!({"plugins": {"collections": []}, "agent_workspaces": {"root": root.to_str().unwrap()}})), |paths| {
+        workspace_manifest(&root.join("ktrlr"));
+        put(&root.join("mcps.yaml"), "version: 1\nservers:\n  tool:\n    command: npx\n");
+        put(&paths.config_home.join("workflows/mealie.yaml"), &workflow("loose mealie"));
+        put(&paths.config_home.join("workflows/misc.yaml"), &workflow("misc"));
+        put(&paths.config_home.join("mods/plain/main.js"), "export default () => null");
+        put(&paths.config_home.join("mods/menu/main.js"), "export default () => null");
+        put(&paths.config_home.join("layouts/board.json"), r#"{"children": [{"mod": "plain"}, {"mod": "menu"}]}"#);
+        put(&paths.config_home.join("installed.json"), r#"{"menu": {}}"#);
     });
+    let mut conn = h.conn();
+    let waiting = migration(&mut conn);
+    assert_eq!(waiting["done"], false, "{waiting}");
+    assert!(waiting["skipped"].as_array().unwrap().iter().any(|s| s["id"] == "plugin index"), "no index yet: it waits ({waiting})");
+    assert!(root.join("ktrlr").is_dir(), "nothing moved before the index loaded");
+
     let collection = h.dir("mine");
     workspace_manifest(&collection.join("core/workspaces/notes"));
-    put(&collection.join("core/workflows/mealie.yaml"), "name: core mealie\n");
+    put(&collection.join("core/workflows/mealie.yaml"), &workflow("core mealie"));
+    put(&collection.join("core/plugin.yaml"), "schema: 1\n");
     write_index(&collection, &format!("schema: 1\nname: mine\ndefault: core\nplugins:\n{}", entry("core", "core")));
-    let mut conn = h.conn();
     conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
 
     let mut out = Value::Null;
-    wait_for("the plan to see the root and the plugin", || {
-        out = conn.call("plugin.migration", json!({})).unwrap();
-        !moves(&out, "ids").is_empty() && !moves(&out, "loose").is_empty() && out["loose"].as_array().unwrap().iter().any(|m| m["kind"] == "mcp")
+    wait_for("the migration to finish", || {
+        out = migration(&mut conn);
+        out["done"] == true
     });
-    assert_eq!((out["machine"].as_str(), out["done"].as_bool(), out["target"].as_str(), out["backup"].clone()), (Some("local"), Some(false), Some("core"), Value::Null), "{out}");
+    assert_eq!(out["target"], "core", "{out}");
     assert_eq!(moves(&out, "ids"), [triple("workspace", "notes", "core:notes")], "{out}");
     let loose = moves(&out, "loose");
-    for expected in [triple("workspace", "ktrlr", "core:ktrlr"), triple("workflow", "mealie", "core:mealie-root"), triple("workflow", "misc", "core:misc"), triple("mcp", "tool", "core:tool")] {
+    for expected in [
+        triple("workspace", "ktrlr", "core:ktrlr"),
+        triple("workflow", "mealie", "core:mealie-root"),
+        triple("workflow", "misc", "core:misc"),
+        triple("mcp", "tool", "core:tool"),
+        triple("mod", "plain", "core:plain"),
+        triple("layout", "board", "core:board"),
+    ] {
         assert!(loose.contains(&expected), "{expected:?} in {out}");
     }
-    let skipped: Vec<(&str, &str)> = out["skipped"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap(), s["why"].as_str().unwrap())).collect();
-    assert_eq!(skipped, [("core:mealie", "shadowed by a loose piece; starts fresh as core:mealie")], "{out}");
+    assert!(!loose.iter().any(|(_, from, _)| from == "menu"), "a shipped mod stays: {out}");
+    assert!(out["skipped"].as_array().unwrap().iter().any(|s| s["id"] == "core:mealie"), "the shadowed core workflow starts fresh: {out}");
+
+    let core = collection.join("core");
+    assert!(core.join("workspaces/ktrlr/agent-workspace.yaml").is_file() && !root.join("ktrlr").exists());
+    assert!(core.join("workflows/mealie-root.yaml").is_file() && core.join("workflows/misc.yaml").is_file());
+    assert!(!h.paths.config_home.join("workflows/misc.yaml").exists());
+    assert!(std::fs::read_to_string(core.join("plugin.yaml")).unwrap().contains("tool:"));
+    assert!(core.join("mods/plain/main.js").is_file() && h.paths.config_home.join("mods/menu").is_dir());
+    let layout = std::fs::read_to_string(core.join("layouts/board.json")).unwrap();
+    assert!(layout.contains("\"core:plain\"") && layout.contains("\"menu\""), "{layout}");
+    let backup = PathBuf::from(out["backup"].as_str().unwrap());
+    assert!(backup.join("root/ktrlr/agent-workspace.yaml").is_file() && backup.join("workflows/misc.yaml").is_file() && backup.join("daemon.json").is_file(), "{out}");
+    let config = std::fs::read_to_string(h.config_file("daemon.json")).unwrap();
+    assert!(!config.contains("\"root\""), "the root key is gone: {config}");
+    assert!(std::fs::read_to_string(collection.join("ktrlr-plugins.yaml")).unwrap().contains("default: core"), "the shared index is never written");
+
+    let gone = conn.call("workflow.get", json!({"workflow": "misc"})).unwrap_err();
+    assert!(gone["data"]["hint"].as_str().unwrap_or_default().contains("core:misc"), "{gone}");
+    assert!(conn.call("workflow.get", json!({"workflow": "core:misc"})).is_ok());
+    let rows = conn.call("workspace.list", json!({})).unwrap();
+    let keys: Vec<&str> = rows["workspaces"].as_array().unwrap().iter().filter_map(|w| w["key"].as_str()).collect();
+    assert!(keys.contains(&"core:ktrlr") && keys.contains(&"core:notes"), "{keys:?}");
+
+    write_index(&collection, &format!("schema: 1\nname: mine\ndefault: core\nplugins:\n{}", entry("core", "core")));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(migration(&mut conn), out, "a done migration never runs again");
 }
 
 #[test]
-fn the_migration_plan_without_a_default_targets_a_new_personal_plugin() {
-    let h = Harness::start_with(Some(json!({"plugins": {"collections": []}})), |paths| {
-        workspace_manifest(&paths.config_home.join("workspaces/ktrlr"));
+fn without_a_default_the_loose_pieces_go_to_the_own_personal_plugin() {
+    let h = Harness::start_with(None, |paths| {
+        workspace_manifest(&paths.config_home.join("workspaces/home"));
     });
-    let collection = h.dir("mine");
-    write_index(&collection, &format!("schema: 1\nname: mine\nplugins:\n{}", entry("personal", "personal")));
-    std::fs::create_dir_all(collection.join("personal")).unwrap();
     let mut conn = h.conn();
-    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
-
     let mut out = Value::Null;
-    wait_for("the plan to see the root workspace", || {
-        out = conn.call("plugin.migration", json!({})).unwrap();
-        !moves(&out, "loose").is_empty()
+    wait_for("the migration to finish", || {
+        out = migration(&mut conn);
+        out["done"] == true
     });
-    assert_eq!(out["target"], "personal-2", "{out}");
-    assert_eq!(moves(&out, "loose"), [triple("workspace", "ktrlr", "personal-2:ktrlr")], "{out}");
-    assert!(out["ids"].as_array().unwrap().is_empty() && out["skipped"].as_array().unwrap().is_empty(), "{out}");
+    assert_eq!((out["target"].as_str(), moves(&out, "loose")), (Some("personal"), vec![triple("workspace", "home", "personal:home")]), "{out}");
+    assert!(h.paths.config_home.join("plugins/personal/personal/workspaces/home/agent-workspace.yaml").is_file());
 }
 
 #[test]
-fn the_migration_plan_is_empty_with_nothing_to_move_and_refuses_an_unknown_machine() {
-    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+fn with_nothing_to_move_the_migration_is_done_at_once_and_refuses_an_unknown_machine() {
+    let h = Harness::start(None);
     let mut conn = h.conn();
-    let out = conn.call("plugin.migration", json!({})).unwrap();
-    assert_eq!((out["done"].clone(), out["target"].clone()), (json!(false), json!("personal")), "{out}");
+    let out = migration(&mut conn);
+    assert_eq!(out["done"], true, "{out}");
     for key in ["ids", "loose", "skipped"] {
         assert!(out[key].as_array().unwrap().is_empty(), "{key} in {out}");
     }
+    assert!(!h.paths.data_home.join("migrations").exists(), "nothing to move: no backup");
     assert_eq!(conn.call("plugin.migration", json!({"machine": "nowhere"})).unwrap_err()["data"]["kind"], "not_found");
 }
 
@@ -634,7 +683,7 @@ fn two_plugins(h: &Harness) -> PathBuf {
     for name in ["core", "extra"] {
         std::fs::create_dir_all(collection.join(name)).unwrap();
     }
-    write_index(&collection, &format!("schema: 1\nname: mine\ndefault: core\nplugins:\n{}{}", entry("core", "core"), entry("extra", "extra")));
+    write_index(&collection, &format!("schema: 1\nname: mine\nplugins:\n{}{}", entry("core", "core"), entry("extra", "extra")));
     collection
 }
 
@@ -647,7 +696,7 @@ fn create_workspace(conn: &mut Conn, dir: &str, plugin: Option<&str>) -> Result<
 }
 
 #[test]
-fn a_workspace_made_in_a_plugin_lands_in_its_folder_with_the_plugin_key_and_one_made_without_stays_loose() {
+fn a_workspace_made_in_a_plugin_lands_in_its_folder_with_the_plugin_key_and_one_without_a_plugin_is_refused() {
     let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
     let collection = two_plugins(&h);
     let mut conn = h.conn();
@@ -658,9 +707,11 @@ fn a_workspace_made_in_a_plugin_lands_in_its_folder_with_the_plugin_key_and_one_
     assert_eq!(made["key"], "extra:notes", "{made}");
     assert!(collection.join("extra/workspaces/notes/agent-workspace.yaml").is_file());
 
-    let loose = create_workspace(&mut conn, "scratch", None).unwrap();
-    assert_eq!(loose["key"], "scratch", "{loose}");
-    assert!(h.paths.config_home.join("workspaces/scratch/agent-workspace.yaml").is_file());
+    let loose = create_workspace(&mut conn, "scratch", None).unwrap_err();
+    assert_eq!(loose["data"]["kind"], "invalid", "{loose}");
+    let hint = loose["data"]["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("core") && hint.contains("extra"), "the refusal lists the own plugins: {loose}");
+    assert!(!h.paths.config_home.join("workspaces/scratch").exists());
 
     let again = create_workspace(&mut conn, "notes", Some("extra")).unwrap_err();
     assert_eq!(again["data"]["kind"], "invalid", "{again}");
@@ -695,11 +746,44 @@ fn a_workflow_made_in_a_plugin_is_a_file_of_its_workflows_folder_with_the_plugin
     let stem = id.strip_prefix("extra:").unwrap_or_else(|| panic!("a plugin id: {made}"));
     assert!(collection.join(format!("extra/workflows/{stem}.yaml")).is_file(), "{made}");
 
-    let loose = conn.call("workflow.create", json!({"title": "Loose"})).unwrap();
-    let loose_id = loose["id"].as_str().unwrap().strip_prefix("local/").unwrap();
-    assert!(!loose_id.contains(':') && h.paths.config_home.join(format!("workflows/{loose_id}.yaml")).is_file(), "{loose}");
+    let loose = conn.call("workflow.create", json!({"title": "Loose"})).unwrap_err();
+    assert_eq!(loose["data"]["kind"], "invalid", "{loose}");
+    assert!(!h.paths.config_home.join("workflows").exists(), "{loose}");
 
     let listed = conn.call("workflow.list", json!({})).unwrap();
     let ids: Vec<&str> = listed["workflows"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
-    assert!(ids.iter().any(|listed| listed.ends_with(id)) && ids.iter().any(|listed| listed.ends_with(loose_id)), "{ids:?}");
+    assert!(ids.iter().any(|listed| listed.ends_with(id)), "{ids:?}");
+}
+
+#[test]
+fn a_workspace_with_a_running_chat_waits_and_a_piece_that_cannot_move_keeps_the_rest_going() {
+    let h = Harness::start_with(None, |paths| {
+        workspace_manifest(&paths.config_home.join("workspaces/busy"));
+        workspace_manifest(&paths.config_home.join("workspaces/idle"));
+        put(&paths.config_home.join("workflows/bad.yaml"), "nodes: [\n");
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        let mut store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+        let mut chat = sessions::new_session("s-busy".into(), "busy".into(), paths.config_home.join("workspaces/busy").to_string_lossy().into_owned(), String::new(), false, Default::default(), sessions::Timestamp(1));
+        chat.kind = sessions::Kind::Chat;
+        chat.workspace = Some("busy".into());
+        store.save(&chat).unwrap();
+    });
+    let mut conn = h.conn();
+    let personal = h.paths.config_home.join("plugins/personal/personal");
+    wait_for("the idle workspace to move", || personal.join("workspaces/idle/agent-workspace.yaml").is_file());
+    let out = migration(&mut conn);
+    assert_eq!(out["done"], false, "{out}");
+    let skipped: Vec<&str> = out["skipped"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert!(skipped.contains(&"busy") && skipped.contains(&"bad"), "{out}");
+    assert!(h.paths.config_home.join("workspaces/busy").is_dir(), "a running chat keeps its workspace where it is");
+    assert!(h.paths.config_home.join("workflows/bad.yaml").is_file(), "a workflow that does not read stays where it is");
+
+    put(&h.paths.config_home.join("workflows/bad.yaml"), &workflow("fixed"));
+    let index = h.paths.config_home.join("plugins/personal/ktrlr-plugins.yaml");
+    let text = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, text).unwrap();
+    wait_for("the next reload to move the fixed workflow", || personal.join("workflows/bad.yaml").is_file());
+    let out = migration(&mut conn);
+    assert_eq!(out["done"], false, "the running chat still holds its workspace: {out}");
+    assert!(moves(&out, "loose").contains(&triple("workflow", "bad", "personal:bad")), "{out}");
 }
