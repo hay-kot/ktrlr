@@ -40,6 +40,12 @@
 - A machine whose daemon starts slowly on a busy computer now links once that daemon is up, instead of failing with "the ktrl daemon exited at start" and backing off. The daemon answers on its socket before it sets up its plugin folder watch, and a ktrl client that finds another daemon starting or stopping waits for it.
 - An edit to `daemon.json`, `plugins.json` or `actions.yml` now applies within about a second on a busy computer, also when the file watch is slow to start or its events come late. Before, a machine added to `daemon.json` right after the daemon started could link over plain ssh and then wait out a long backoff.
 
+### CLI
+
+#### Improvements
+
+- `daemon.log` is now plain text with no colour codes, so `grep` finds its fields. The daemon now logs machines that connect, fail or lose their link, and panics with their thread and place. The app's log (stderr) now has daemon calls that fail or are slow, the text of error toasts, and images that cannot load.
+
 ## [0.1.192] - 2026-12-09
 
 ### Drive
