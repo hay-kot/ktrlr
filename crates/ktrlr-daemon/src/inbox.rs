@@ -301,7 +301,7 @@ fn store_error(error: InboxError) -> RpcError {
     match error {
         InboxError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("inbox.list shows the inboxes and folders"),
         InboxError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        InboxError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        InboxError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         InboxError::Db(cause) => {
             tracing::error!(error = %cause, "inbox store failed");
             RpcError::new(ErrorKind::Internal, "internal error")

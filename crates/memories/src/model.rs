@@ -459,8 +459,8 @@ pub enum MemoryError {
     Invalid(String),
     #[error("{0} looks like it holds a secret ({1}); memories travel between machines and agents, so they never hold one")]
     SecretSuspected(String, &'static str),
-    #[error("database is newer than this ktrl; update ktrl")]
-    TooNew { found: u32, known: u32 },
+    #[error(transparent)]
+    Open(#[from] ktrlr_kernel::db::OpenError),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }

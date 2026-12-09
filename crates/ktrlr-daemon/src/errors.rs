@@ -9,7 +9,7 @@ pub(crate) fn session_error(error: SessionError) -> RpcError {
         SessionError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         SessionError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
         SessionError::Git(message) => RpcError::new(ErrorKind::Unavailable, message),
-        SessionError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        SessionError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         SessionError::Db(cause) => {
             tracing::error!(error = %cause, "session store failed");
             RpcError::new(ErrorKind::Internal, "internal error")

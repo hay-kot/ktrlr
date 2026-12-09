@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::Duration;
 
 use gitdiff::Side;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -90,29 +89,12 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, ReviewError> {
-        let conn = Connection::open(path)?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if found as usize > MIGRATIONS.len() {
-            return Err(ReviewError::TooNew);
-        }
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        Self::configure(conn)
+        let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
+        Ok(Store { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }
 
     pub fn open_in_memory() -> Result<Self, ReviewError> {
-        Self::configure(Connection::open_in_memory()?)
-    }
-
-    fn configure(mut conn: Connection) -> Result<Self, ReviewError> {
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-            let tx = conn.transaction()?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", index as u32 + 1)?;
-            tx.commit()?;
-        }
+        let conn = ktrlr_kernel::db::open_in_memory(MIGRATIONS)?;
         Ok(Store { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }
 
@@ -703,6 +685,15 @@ mod tests {
 
     use gitdiff::Target;
 
+    #[test]
+    fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("reviews.db")).unwrap();
+        let on: bool = store.conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+        let mode: String = store.conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+        assert_eq!((on, mode.as_str()), (true, "wal"));
+    }
+
     use super::*;
     use crate::model::{NewComment, NewDraftComment};
 
@@ -1200,6 +1191,6 @@ mod tests {
         let path = dir.path().join("reviews.db");
         Store::open(&path).unwrap();
         Connection::open(&path).unwrap().pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1).unwrap();
-        assert!(matches!(Store::open(&path), Err(ReviewError::TooNew)));
+        assert!(matches!(Store::open(&path), Err(ReviewError::Open(ktrlr_kernel::db::OpenError::TooNew { .. }))));
     }
 }

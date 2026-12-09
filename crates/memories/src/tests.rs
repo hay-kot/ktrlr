@@ -237,7 +237,7 @@ fn a_newer_database_is_refused() {
     let path = dir.join("memories.db");
     MemoryStore::open(&path).unwrap();
     rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
-    assert!(matches!(MemoryStore::open(&path), Err(MemoryError::TooNew { found: 99, .. })));
+    assert!(matches!(MemoryStore::open(&path), Err(MemoryError::Open(ktrlr_kernel::db::OpenError::TooNew { found: 99, .. }))));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -573,4 +573,16 @@ fn pruning_drops_old_rows_and_rows_past_the_cap_and_the_totals_stay() {
     assert!(s.uses(&other.id, 10, None).unwrap().is_empty(), "older than the retention");
     assert_eq!(s.usage(&other.id).unwrap().uses.search, 1, "its count stays");
     assert_eq!(s.prune_uses(Timestamp(newest), std::time::Duration::from_secs(3600), 200).unwrap(), 0, "nothing left to drop");
+}
+
+#[test]
+fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-memories-pragma-{}-{}", std::process::id(), Timestamp::now().0));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = MemoryStore::open(&dir.join("memories.db")).unwrap();
+    let on: bool = store.conn_for_test().pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+    let mode: String = store.conn_for_test().pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+    assert_eq!((on, mode.as_str()), (true, "wal"));
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

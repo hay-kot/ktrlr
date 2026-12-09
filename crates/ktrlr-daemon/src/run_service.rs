@@ -76,7 +76,7 @@ pub(crate) struct RunSpec {
 pub(crate) fn run_error(error: RunError) -> RpcError {
     match error {
         RunError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        RunError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        RunError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         RunError::Db(cause) => {
             tracing::error!(error = %cause, "run store failed");
             RpcError::new(ErrorKind::Internal, "internal error")

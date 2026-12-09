@@ -18,7 +18,7 @@ pub(crate) fn task_error(error: TaskError) -> RpcError {
         TaskError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
         TaskError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         TaskError::Cycle { .. } | TaskError::ParentCycle { .. } => RpcError::new(ErrorKind::Conflict, error.to_string()),
-        TaskError::TooNew { .. } => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        TaskError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         TaskError::Db(cause) => {
             tracing::error!(error = %cause, "task store failed");
             RpcError::new(ErrorKind::Internal, "internal error")

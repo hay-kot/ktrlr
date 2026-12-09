@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -84,28 +83,12 @@ pub struct RunStore {
 
 impl RunStore {
     pub fn open(path: &Path) -> Result<Self, RunError> {
-        let conn = Connection::open(path)?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if found as usize > MIGRATIONS.len() {
-            return Err(RunError::TooNew);
-        }
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        Self::configure(conn)
+        let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
+        Ok(RunStore { conn, log_cap: LOG_CAP_BYTES })
     }
 
     pub fn open_in_memory() -> Result<Self, RunError> {
-        Self::configure(Connection::open_in_memory()?)
-    }
-
-    fn configure(mut conn: Connection) -> Result<Self, RunError> {
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-            let tx = conn.transaction()?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", index as u32 + 1)?;
-            tx.commit()?;
-        }
+        let conn = ktrlr_kernel::db::open_in_memory(MIGRATIONS)?;
         Ok(RunStore { conn, log_cap: LOG_CAP_BYTES })
     }
 
@@ -359,6 +342,15 @@ fn row_to_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogLine> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RunStore::open(&dir.path().join("runs.db")).unwrap();
+        let on: bool = store.conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+        let mode: String = store.conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+        assert_eq!((on, mode.as_str()), (true, "wal"));
+    }
+
     fn run(id: &str, status: Status, at: i64) -> Run {
         Run {
             id: id.into(),
@@ -558,6 +550,6 @@ mod tests {
         assert_eq!(RunStore::open(&path).unwrap().list(&RunFilter::default()).unwrap().len(), 1);
 
         Connection::open(&path).unwrap().pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1).unwrap();
-        assert!(matches!(RunStore::open(&path), Err(RunError::TooNew)));
+        assert!(matches!(RunStore::open(&path), Err(RunError::Open(ktrlr_kernel::db::OpenError::TooNew { .. }))));
     }
 }

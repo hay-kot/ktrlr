@@ -43,7 +43,7 @@ pub(crate) fn review_error(error: ReviewError) -> RpcError {
         ReviewError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
         ReviewError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
         ReviewError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        ReviewError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        ReviewError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         ReviewError::Db(cause) => {
             tracing::error!(error = %cause, "review store failed");
             RpcError::new(ErrorKind::Internal, "internal error")

@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -106,8 +105,8 @@ pub enum InboxError {
     NotFound(String),
     #[error("{0}")]
     Invalid(String),
-    #[error("database is newer than this ktrl; update ktrl")]
-    TooNew,
+    #[error(transparent)]
+    Open(#[from] ktrlr_kernel::db::OpenError),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }
@@ -341,28 +340,12 @@ const ITEM_COLUMNS: &str = "id, machine, key_kind, key_scope, key_id, title, url
 
 impl InboxStore {
     pub fn open(path: &Path) -> Result<Self, InboxError> {
-        let conn = Connection::open(path)?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if found as usize > MIGRATIONS.len() {
-            return Err(InboxError::TooNew);
-        }
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        Self::configure(conn)
+        let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
+        Ok(InboxStore { conn })
     }
 
     pub fn open_in_memory() -> Result<Self, InboxError> {
-        Self::configure(Connection::open_in_memory()?)
-    }
-
-    fn configure(mut conn: Connection) -> Result<Self, InboxError> {
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-            let tx = conn.transaction()?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", index as u32 + 1)?;
-            tx.commit()?;
-        }
+        let conn = ktrlr_kernel::db::open_in_memory(MIGRATIONS)?;
         Ok(InboxStore { conn })
     }
 
@@ -1134,6 +1117,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = InboxStore::open(&dir.path().join("inbox.db")).unwrap();
+        let on: bool = store.conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+        let mode: String = store.conn.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+        assert_eq!((on, mode.as_str()), (true, "wal"));
+    }
+
     fn observation(key: &str, title: &str, updated_at: i64) -> Observation {
         Observation {
             key_kind: "github".into(),
@@ -1492,7 +1484,7 @@ mod tests {
         assert_eq!(reopened.get(&reopened.conn.query_row("SELECT id FROM items", [], |r| r.get::<_, String>(0)).unwrap()).unwrap().title, "One");
         drop(reopened);
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 99u32).unwrap();
-        assert!(matches!(InboxStore::open(&path), Err(InboxError::TooNew)));
+        assert!(matches!(InboxStore::open(&path), Err(InboxError::Open(ktrlr_kernel::db::OpenError::TooNew { .. }))));
     }
 
     fn with_state(key: &str, state: &str, updated_at: i64, labels: &[&str]) -> Observation {

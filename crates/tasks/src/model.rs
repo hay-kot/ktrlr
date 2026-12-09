@@ -134,8 +134,8 @@ pub enum TaskError {
     Cycle { blocker: String, blocked: String },
     #[error("moving {item} under {parent} would make a cycle: {parent} is {item} or under it")]
     ParentCycle { item: String, parent: String },
-    #[error("database is newer than this ktrl; update ktrl")]
-    TooNew { found: u32, known: u32 },
+    #[error(transparent)]
+    Open(#[from] ktrlr_kernel::db::OpenError),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }

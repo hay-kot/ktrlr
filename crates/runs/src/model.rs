@@ -188,8 +188,8 @@ pub struct RunDetail {
 pub enum RunError {
     #[error("{0}")]
     NotFound(String),
-    #[error("database is newer than this ktrl; update ktrl")]
-    TooNew,
+    #[error(transparent)]
+    Open(#[from] ktrlr_kernel::db::OpenError),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }

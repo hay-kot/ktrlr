@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
 
 use ktrlr_kernel::{Timestamp, random_id};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, params};
@@ -69,25 +68,12 @@ pub struct TaskStore {
 
 impl TaskStore {
     pub fn open(path: &Path) -> Result<Self, TaskError> {
-        let conn = Connection::open(path)?;
-        // A newer database must be refused before any pragma or write touches it.
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let known = MIGRATIONS.len() as u32;
-        if found > known {
-            return Err(TaskError::TooNew { found, known });
-        }
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        Self::configure(conn)
+        let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
+        Ok(TaskStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(random_id) })
     }
 
     pub fn open_in_memory() -> Result<Self, TaskError> {
-        Self::configure(Connection::open_in_memory()?)
-    }
-
-    fn configure(mut conn: Connection) -> Result<Self, TaskError> {
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        migrate(&mut conn)?;
+        let conn = ktrlr_kernel::db::open_in_memory(MIGRATIONS)?;
         Ok(TaskStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(random_id) })
     }
 
@@ -487,21 +473,6 @@ fn move_under(tx: &Connection, item: &Item, parent_id: &str, now: Timestamp) -> 
     // An item in view brings its new parents into view, as a create under them does.
     if item.archived_at.is_none() {
         tx.execute(&format!("UPDATE task_items SET archived_at = 0 WHERE archived_at != 0 AND id IN ({ANCESTORS_AND_SELF})"), [&parent.id])?;
-    }
-    Ok(())
-}
-
-fn migrate(conn: &mut Connection) -> Result<(), TaskError> {
-    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let known = MIGRATIONS.len() as u32;
-    if found > known {
-        return Err(TaskError::TooNew { found, known });
-    }
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index as u32 + 1)?;
-        tx.commit()?;
     }
     Ok(())
 }

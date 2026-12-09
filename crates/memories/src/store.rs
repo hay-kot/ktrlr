@@ -105,25 +105,12 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     pub fn open(path: &Path) -> Result<Self, MemoryError> {
-        let conn = Connection::open(path)?;
-        // A newer database must be refused before any pragma or write touches it.
-        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let known = MIGRATIONS.len() as u32;
-        if found > known {
-            return Err(MemoryError::TooNew { found, known });
-        }
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
-        Self::configure(conn)
+        let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
+        Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }
 
     pub fn open_in_memory() -> Result<Self, MemoryError> {
-        Self::configure(Connection::open_in_memory()?)
-    }
-
-    fn configure(mut conn: Connection) -> Result<Self, MemoryError> {
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(Duration::from_millis(5000))?;
-        migrate(&mut conn)?;
+        let conn = ktrlr_kernel::db::open_in_memory(MIGRATIONS)?;
         Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }
 
@@ -613,17 +600,6 @@ impl MemoryStore {
 /// Whether a memory with these globs covers `path`. No globs covers every path.
 pub fn covers(globs: &[String], path: &str) -> bool {
     globs.is_empty() || globs.iter().any(|glob| glob_match(glob, path, false))
-}
-
-fn migrate(conn: &mut Connection) -> Result<(), MemoryError> {
-    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    for (at, migration) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(migration)?;
-        tx.pragma_update(None, "user_version", at as u32 + 1)?;
-        tx.commit()?;
-    }
-    Ok(())
 }
 
 fn status_or_active(status: &str) -> &str {

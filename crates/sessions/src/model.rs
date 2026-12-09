@@ -323,8 +323,8 @@ pub enum SessionError {
     Conflict(String),
     #[error("{0}")]
     Git(String),
-    #[error("database is newer than this ktrl; update ktrl")]
-    TooNew,
+    #[error(transparent)]
+    Open(#[from] ktrlr_kernel::db::OpenError),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 }

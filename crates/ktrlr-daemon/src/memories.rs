@@ -33,7 +33,7 @@ pub(crate) fn memory_error(error: MemoryError) -> RpcError {
         MemoryError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
         MemoryError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         MemoryError::SecretSuspected(..) => RpcError::new(ErrorKind::Invalid, error.to_string()).hint("leave the secret out: describe where it lives, or link a Drive document that names it"),
-        MemoryError::TooNew { .. } => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        MemoryError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         MemoryError::Db(cause) if stale_schema(&cause) => {
             tracing::error!(error = %cause, "memories.db does not match this build");
             RpcError::new(ErrorKind::Unavailable, "memories.db is from an older ktrlr build: delete memories.db from ktrlr's data folder and restart")

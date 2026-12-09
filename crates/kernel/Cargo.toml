@@ -1,7 +1,7 @@
 [package]
 name = "ktrlr-kernel"
 version = "0.1.0"
-description = "Timestamps, tag rules and random ids shared by the ktrlr domain crates."
+description = "Timestamps, tag rules, random ids and the SQLite open path shared by the ktrlr domain crates."
 license.workspace = true
 publish.workspace = true
 edition.workspace = true
@@ -9,7 +9,11 @@ edition.workspace = true
 [dependencies]
 getrandom = "0.3"
 jiff = "1.0"
+rusqlite = { version = "0.43", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
+
+[dev-dependencies]
+tempfile = "3"
