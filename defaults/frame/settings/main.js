@@ -59,6 +59,20 @@ const GROUPS = [
   { id: "plugins", title: "Plugins" },
 ];
 
+// Release channels, in the picker's order (t-nularfv5).
+const CHANNELS = ["stable", "dev"];
+const CHANNEL_ABOUT = {
+  stable: "Releases picked by hand after they ran on dev for a while. Calmer, less often.",
+  dev: "Every release, several a day. The newest features and the newest bugs.",
+};
+
+// `a` is a later x.y.z version than `b`.
+function versionAbove(a, b) {
+  const [x, y] = [a, b].map((v) => v.split("-")[0].split(".").map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+
 const SECTIONS = [
   { id: "setup", title: "Setup", icon: "check", group: "app" },
   { id: "look", title: "Look", icon: "palette", group: "app" },
@@ -3191,6 +3205,7 @@ export default class Settings extends View {
         ? "Starting\u2026"
         : `${d.error ?? "Not running."}${d.hint ? ` ${d.hint}` : ""}`;
     return v_flex().w_full().gap(GROUP_GAP)
+      .child(this.group(t, "Channel", this.channelRows(t, u)))
       .child(this.group(t, "Versions", [
         this.row(t, `Ktrlr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
           .when(Boolean(app[1]), (el) => el.child(app[1]))),
@@ -3199,6 +3214,46 @@ export default class Settings extends View {
       ], "Ktrlr looks for updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates. The ktrl daemon keeps tasks for the app, the ktrl command and agents; Ktrlr starts it and updates it with the app, and it keeps running when Ktrlr quits."));
   }
 
+
+  // The release channel (settings.json `updates.channel`, t-nularfv5). The app never installs an
+  // older version, so a row says when this build is ahead of its channel or the channel has no
+  // release yet; nothing to press there, only to wait.
+  channelRows(t, u) {
+    const chosen = this.person?.updates?.channel ?? "stable";
+    const spec = shell().status.channel;
+    const pick = "st-channel";
+    const { open, trigger } = this.pickerButton(t, pick, spec[chosen].label, !u.app.updates);
+    const choices = CHANNELS.map((c) => [c, v_flex().gap(1)
+      .child(div().text_size(TEXT.field).child(spec[c].label))
+      .child(div().text_size(TEXT.detail).text_color(t.dim).child(CHANNEL_ABOUT[c])), (cx) => this.selectChannel(c, chosen, cx), c === chosen]);
+    const control = Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, null)));
+    const title = h_flex().gap(8).items_center().child("Channel")
+      .child(Chip.new("st-channel-chip", { label: spec[chosen].label, tone: spec[chosen].tone }));
+    const rows = [this.row(t, title, u.app.updates ? CHANNEL_ABOUT[chosen] : "A build from source: it updates with git, not from a channel.", u.app.updates ? control : div().tooltip("A build from source has no channel").opacity(FADE.disabled).child(trigger))];
+    // What the last check found, once it looked at the channel chosen now.
+    const seen = u.channel?.name === chosen ? u.channel : null;
+    if (u.app.updates && seen?.missing) {
+      rows.push(this.row(t, `No ${spec[chosen].label.toLowerCase()} release yet`, `Ktrlr stays on ${u.app.version} until the first one comes out.`, div()).id("st-channel-missing"));
+    } else if (u.app.updates && seen?.version && versionAbove(u.app.version, seen.version)) {
+      rows.push(this.row(t, `You're ahead of ${spec[chosen].label.toLowerCase()}`, `Ktrlr stays on ${u.app.version} and takes the first ${spec[chosen].label.toLowerCase()} release after it. ${spec[chosen].label} is ${seen.version} now.`, div()).id("st-channel-ahead"));
+    }
+    return rows;
+  }
+
+  selectChannel(channel, chosen, cx) {
+    this.picking = null;
+    this.handle.focus();
+    if (channel === chosen && this.person?.updates?.channel) return cx.notify();
+    // The checker reads the channel from settings.json, so it looks again once the file says so.
+    cx.spawn(async (cx) => {
+      const failed = await this.save((p) => {
+        p.updates = { ...(p.updates ?? {}), channel };
+      });
+      if (failed) notify({ ...failed, level: "needs" });
+      else run("app.check_updates");
+      cx.notify();
+    });
+  }
 
   // Once per Settings: the notes don't change while it is open. Never blocks the page: it draws a quiet line until they come.
   loadReleaseNotes(cx) {

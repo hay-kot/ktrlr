@@ -778,6 +778,7 @@ export function shell(): {
     file: Record<"A" | "M" | "D" | "R", { token: string; label: string }>;
     run: Record<"queued" | "running" | "succeeded" | "failed" | "cancelled", { token: string; label: string; tone: string }>;
     link: Record<"connected" | "connecting" | "offline", { token: string; label: string }>;
+    channel: Record<"stable" | "dev", { token: string; label: string; tone: string }>;
   };
 };
 
@@ -829,6 +830,9 @@ export function fonts(): string[];
  *  (`app.check_updates` starts a look). */
 export function updates(): {
   app: { version: string; ready: string | null; updates: boolean; path: string };
+  /** What the last check found on the release channel it read (settings.json `updates.channel`):
+   *  the channel's version, or `missing` when it has no release yet. Null before the first check. */
+  channel: { name: "stable" | "dev"; version: string | null; missing: boolean } | null;
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
   daemon: { state: "starting" | "connected" | "failed" | "off"; version: string | null; newer: boolean; replaced: string | null; error: string | null; hint: string | null };

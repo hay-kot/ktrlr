@@ -280,6 +280,7 @@ fn main() {
     launch_log::mark("cli_link", "");
     daemon::start();
     launch_log::mark("daemon_thread", "");
+    update::settle_channel();
     update::start();
     launch_log::mark("update_start", "");
     bench::start();

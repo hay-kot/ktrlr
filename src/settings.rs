@@ -717,6 +717,9 @@ pub struct Person {
     /// Ask to update the machines `machine.list` marks outdated (the machine-update dialog).
     #[serde(skip_serializing_if = "is_true")]
     pub machine_update_prompt: bool,
+    /// Which release channel the app updates from (`update.rs`).
+    #[serde(skip_serializing_if = "AppUpdates::is_unset")]
+    pub updates: AppUpdates,
     /// A draggable scroll position thumb at a terminal pane's right edge.
     #[serde(skip_serializing_if = "is_true")]
     pub pane_scrollbars: bool,
@@ -884,6 +887,52 @@ impl OptionAsAlt {
     }
 }
 
+/// settings.json `updates`: the release channel. Unset means the start has not chosen one yet:
+/// `update::settle_channel` writes it on an installed release's first start.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppUpdates {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<UpdateChannel>,
+}
+
+impl AppUpdates {
+    fn is_unset(&self) -> bool {
+        self.channel.is_none()
+    }
+}
+
+/// A release channel (t-nularfv5): `dev` gets every release, `stable` the ones Hayden promotes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Dev,
+}
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UpdateChannel::Stable => "stable",
+            UpdateChannel::Dev => "dev",
+        }
+    }
+}
+
+/// Writes `updates.channel` into settings.json and leaves every other key as it is.
+pub fn write_update_channel(channel: UpdateChannel) -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous.unwrap_or("{}"))?;
+        let updates = raw.entry("updates").or_insert_with(|| serde_json::json!({}));
+        if !updates.is_object() {
+            *updates = serde_json::json!({});
+        }
+        updates["channel"] = serde_json::Value::from(channel.as_str());
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
@@ -910,6 +959,7 @@ impl Default for Person {
             clipboard_write: true,
             copy_on_select: true,
             machine_update_prompt: true,
+            updates: AppUpdates::default(),
             pane_scrollbars: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
@@ -2129,6 +2179,7 @@ mod tests {
             clipboard_write: false,
             copy_on_select: false,
             machine_update_prompt: false,
+            updates: AppUpdates { channel: Some(UpdateChannel::Dev) },
             editor: crate::editor::Editor::Zed,
             editor_line: crate::editor::EditorLine::Colon,
             appearance: Appearance::Light,
@@ -2145,6 +2196,18 @@ mod tests {
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn the_update_channel_is_unset_until_written_and_takes_only_a_known_channel() {
+        let unset = super::parse_person("{}").unwrap();
+        assert_eq!(unset.updates.channel, None);
+        assert!(serde_json::to_value(&unset).unwrap().get("updates").is_none(), "an unset channel is not written");
+        let dev = super::parse_person(r#"{"updates":{"channel":"dev"}}"#).unwrap();
+        assert_eq!(dev.updates.channel, Some(UpdateChannel::Dev));
+        assert_eq!(serde_json::to_value(&dev).unwrap()["updates"], serde_json::json!({"channel": "dev"}));
+        assert!(super::parse_person(r#"{"updates":{"channel":"beta"}}"#).is_err());
+        assert!(super::parse_person(r#"{"updates":{"chanel":"dev"}}"#).is_err());
     }
 
     #[test]

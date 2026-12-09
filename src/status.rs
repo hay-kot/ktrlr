@@ -578,6 +578,55 @@ impl Link {
     }
 }
 
+/// A release channel (settings.json `updates.channel`): what Settings > Updates names and tints it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
+    Stable,
+    Dev,
+}
+
+impl Channel {
+    pub const ALL: [Channel; 2] = [Channel::Stable, Channel::Dev];
+
+    #[cfg(test)]
+    pub fn parse(word: &str) -> Option<Channel> {
+        match word {
+            "stable" => Some(Channel::Stable),
+            "dev" => Some(Channel::Dev),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Dev => "dev",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Channel::Stable => "working",
+            Channel::Dev => "dim",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Channel::Stable => "Stable",
+            Channel::Dev => "Dev",
+        }
+    }
+
+    /// Stable reads as the calm, checked one; dev is a plain label, not a warning.
+    pub fn tone(self) -> Tone {
+        match self {
+            Channel::Stable => Tone::Success,
+            Channel::Dev => Tone::Neutral,
+        }
+    }
+}
+
 /// Every theme token a status is drawn in, for the test that every theme has them.
 #[cfg(test)]
 pub fn tokens() -> Vec<&'static str> {
@@ -590,6 +639,7 @@ pub fn tokens() -> Vec<&'static str> {
     all.extend(FileChange::ALL.iter().map(|s| s.token()));
     all.extend(RunStatus::ALL.iter().map(|s| s.token()));
     all.extend(Link::ALL.iter().map(|s| s.token()));
+    all.extend(Channel::ALL.iter().map(|s| s.token()));
     all.sort_unstable();
     all.dedup();
     all
@@ -623,6 +673,7 @@ pub fn spec() -> Value {
         "file": table(&FileChange::ALL, FileChange::letter, |s| json!({ "token": s.token(), "label": s.label() })),
         "run": table(&RunStatus::ALL, RunStatus::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "link": table(&Link::ALL, Link::as_str, |s| json!({ "token": s.token(), "label": s.label() })),
+        "channel": table(&Channel::ALL, Channel::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
     })
 }
 
@@ -682,6 +733,9 @@ mod tests {
         for s in Link::ALL {
             assert_eq!(Link::parse(s.as_str()), s);
         }
+        for s in Channel::ALL {
+            assert_eq!(Channel::parse(s.as_str()), Some(s));
+        }
     }
 
     #[test]
@@ -704,7 +758,7 @@ mod tests {
         assert_eq!(spec["agent"]["blocked"]["rank"], 4);
         assert_eq!(spec["level"]["error"]["token"], "danger");
         assert_eq!(spec["file"]["M"]["token"], "git_modified");
-        for family in ["agent", "level", "pr", "ci", "file", "run", "link"] {
+        for family in ["agent", "level", "pr", "ci", "file", "run", "link", "channel"] {
             assert!(spec[family].as_object().is_some_and(|m| !m.is_empty()), "{family}");
         }
     }

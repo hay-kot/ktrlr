@@ -25,7 +25,7 @@ export function shellStub(extra: Record<string, unknown> = {}) {
     motion: { micro: 80, short: 160, spin: 900, flash: 1600 },
     setting: { rowMin: 52, padX: 16, padY: 12, gap: 12, textGap: 3, aboutLine: 17, radius: 10 },
     status: {
-      agent: family(true), level: family(), pr: family(), ci: family(), file: family(), run: family(), link: family(),
+      agent: family(true), level: family(), pr: family(), ci: family(), file: family(), run: family(), link: family(), channel: family(),
     },
     ...extra,
   };

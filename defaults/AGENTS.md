@@ -1852,6 +1852,14 @@ What's about the user, never a look:
   after an update and when such a machine connects. Update runs `machine.update`; Later
   closes it until another machine needs one or the app starts again; Don't ask again
   writes this key. Settings > Machines keeps every machine's Update button either way.
+- `updates`: `{"channel": "stable" | "dev"}`, the release channel an installed app updates
+  from. `dev` gets every release (several a day); `stable` gets the releases picked by hand
+  after they ran on dev. The first start of an installed release writes it: `dev` where an
+  earlier build already ran, `stable` on a new install. The app reads
+  `releases/download/channels/<channel>.json` at each check and never installs an older
+  version: after a switch from `dev` to `stable` it stays on its build until stable passes it,
+  and with no stable release yet it stays put. Settings > Updates picks it (the Channel
+  card) and checks at once. A build from source has no channel.
 - `editor`: where `file.edit` opens a file: `"terminal"` (default: `$VISUAL`
   or `$EDITOR` in a pane beside, on the file's machine), `"zed"` or `"code"`
   (through their URL; a file on another machine opens in their ssh remote mode,

@@ -100,6 +100,7 @@ let pluginsChanged = 0;
 let releaseReads = 0;
 let releaseFeed: any[] = [];
 const overlays: any[] = [];
+let updatesState: any = { core: { version: "0.1.22" }, daemon: { state: "connected", version: "0.2.0" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } };
 const values: Record<string, any> = {
   shell: () => shellStub(),
   View: class {},
@@ -116,7 +117,7 @@ const values: Record<string, any> = {
   plugins: () => ({ changed: pluginsChanged }),
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
-  updates: () => ({ core: { version: "0.1.22" }, daemon: { state: "connected", version: "0.2.0" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } }),
+  updates: () => updatesState,
   releaseNotes: async () => {
     releaseReads++;
     return releaseFeed;
@@ -2051,7 +2052,7 @@ test("group headings are section labels and every page spaces its groups by one 
   }
 });
 
-test("Updates lists Ktrlr, herdr-core and the daemon in one Versions card, without repeating their names as headings", () => {
+test("Updates lists Ktrlr, herdr-core and the daemon in one Versions card under the Channel card, without repeating their names as headings", () => {
   record = true;
   try {
     const view = new Settings();
@@ -2060,9 +2061,45 @@ test("Updates lists Ktrlr, herdr-core and the daemon in one Versions card, witho
     expect(words.filter((w) => w === "Versions")).toHaveLength(1);
     for (const name of ["Ktrlr", "herdr-core", "ktrl daemon"]) expect(words, `${name} is a heading only inside its row`).not.toContain(name);
     expect(words).toEqual(expect.arrayContaining(["Ktrlr 0.2.0", "herdr-core 0.1.22", "ktrl daemon 0.2.0"]));
-    expect(Array.from(renderedItems(page)).filter((i) => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-h-"))).toHaveLength(1);
+    expect(Array.from(renderedItems(page)).filter((i) => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-h-")).map((i) => i.id)).toEqual(["st-h-channel", "st-h-versions"]);
   } finally {
     record = false;
+  }
+});
+
+test("the Channel row picks stable or dev, and says when this build is ahead of its channel or the channel has no release yet", async () => {
+  record = true;
+  const shown = updatesState;
+  try {
+    const view = new Settings();
+    Object.assign(view, { person: {}, handle: { focus: () => {} } });
+    updatesState = { ...shown, app: { ...shown.app, updates: true }, channel: { name: "stable", version: "0.1.190", missing: false } };
+    let page = view.updates({});
+    expect(texts(page)).toContain("Channel");
+    expect(control(page, "st-channel-chip"), "an unset channel is stable").toBeTruthy();
+    expect(control(page, "st-channel-ahead"), "0.2.0 is past stable's 0.1.190").toBeTruthy();
+    expect(texts(page).join(" ")).toContain("Ktrlr stays on 0.2.0");
+    expect(control(page, "st-channel-missing")).toBeUndefined();
+
+    updatesState = { ...updatesState, channel: { name: "stable", version: null, missing: true } };
+    page = view.updates({});
+    expect(control(page, "st-channel-missing"), "no stable yet: the app stays put and says so").toBeTruthy();
+    expect(control(page, "st-channel-ahead")).toBeUndefined();
+
+    updatesState = { ...updatesState, channel: { name: "stable", version: "0.3.0", missing: false } };
+    page = view.updates({});
+    expect(control(page, "st-channel-ahead"), "a channel ahead of the build is a plain update").toBeUndefined();
+
+    view.person = { updates: { channel: "dev" } };
+    page = view.updates({});
+    expect(control(page, "st-channel-ahead"), "the last check looked at stable, not dev: no claim about dev").toBeUndefined();
+
+    updatesState = { ...shown, app: { ...shown.app, updates: false } };
+    page = view.updates({});
+    expect(control(page, "st-channel")?.click, "a build from source has no channel to pick").toBeUndefined();
+  } finally {
+    record = false;
+    updatesState = shown;
   }
 });
 

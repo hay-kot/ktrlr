@@ -10,6 +10,12 @@
 //! builds) sets `KTRLR_APP_RELEASE`. `scripts/install-macos` makes a
 //! Ktrlr.app too, so the install's shape alone can't tell.
 //!
+//! Updates come from a release channel (settings.json `updates.channel`, t-nularfv5): dev gets
+//! every release, stable the ones Hayden promotes. The channel's manifest is
+//! `<releases>/download/channels/<channel>.json`, written by `scripts/channel-publish`. An
+//! install never moves to an older version, so a switch from dev to stable waits for stable to
+//! pass the running build.
+//!
 //! The core follows the app: each app release pins one herdr-core
 //! (`distribution/core-pin`), and the first start after an app update brings
 //! the core to that pin. Herdr's own core feed is never read.
@@ -19,6 +25,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
+
+use crate::settings::UpdateChannel;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 /// After a failed check or download (offline, a damaged file).
@@ -79,8 +87,51 @@ fn latest_url(releases: &str) -> String {
     format!("{releases}/latest/download/latest.json")
 }
 
+fn channel_url(releases: &str, channel: UpdateChannel) -> String {
+    format!("{releases}/download/channels/{}.json", channel.as_str())
+}
+
 fn asset_url(releases: &str, version: &str, file: &str) -> String {
     format!("{releases}/download/v{version}/{file}")
+}
+
+/// What the last check found on its channel: the channel's version, or `missing` when the channel
+/// has no release yet (no stable before the first promotion).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ChannelInfo {
+    pub name: &'static str,
+    pub version: Option<String>,
+    pub missing: bool,
+}
+
+static CHANNEL: Mutex<Option<ChannelInfo>> = Mutex::new(None);
+
+/// The channel settings.json names. Read from the file at each check, on the checker's thread:
+/// the app's settings live on the UI thread, and a check an hour apart (or right after a switch,
+/// which runs `app.check_updates`) needs no faster path to follow an edit.
+fn channel() -> UpdateChannel {
+    crate::settings::load_person().ok().and_then(|person| person.updates.channel).unwrap_or_default()
+}
+
+/// The first start of an installed release that has channels writes one: dev for an install an
+/// earlier build already ran in (it was on the train every release rode), stable for a new one.
+pub fn settle_channel() {
+    if checks_app().is_none() {
+        return;
+    }
+    let Ok(person) = crate::settings::load_person() else { return };
+    if person.updates.channel.is_some() {
+        return;
+    }
+    let channel = initial_channel(crate::mods::app_dir().join("update-notes.json").exists());
+    match crate::settings::write_update_channel(channel) {
+        Ok(()) => tracing::info!("update channel: {}", channel.as_str()),
+        Err(e) => tracing::warn!("update channel: {e}"),
+    }
+}
+
+fn initial_channel(ran_before: bool) -> UpdateChannel {
+    if ran_before { UpdateChannel::Dev } else { UpdateChannel::Stable }
 }
 
 /// The version downloaded and waiting for a restart.
@@ -141,6 +192,7 @@ pub fn status() -> serde_json::Value {
         "notes": crate::update_notes::notes(ready().as_deref()),
         "core": core(),
         "daemon": crate::daemon::status(),
+        "channel": CHANNEL.lock().unwrap().clone(),
         "checked": *CHECKED.lock().unwrap(),
         "checks": RUNNING.load(Ordering::Relaxed),
         "checking": CHECKING.load(Ordering::Relaxed),
@@ -227,14 +279,40 @@ pub fn update_core() {
 
 /// Downloads the latest release if it's newer. Ok(Some): a version is ready.
 fn check(root: &Path) -> Result<Option<String>, String> {
-    check_from(root, &releases())
+    check_from(root, &releases(), channel())
 }
 
-fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
-    let path = "latest.json";
-    let text = curl_text(&latest_url(releases))?;
+/// The channel's manifest, or None when the channel has no release yet. Dev falls back to the
+/// newest release's latest.json, which is what dev is; stable never does.
+fn channel_manifest(releases: &str, channel: UpdateChannel) -> Result<Option<String>, String> {
+    if let Some(text) = curl_found(&channel_url(releases, channel))? {
+        return Ok(Some(text));
+    }
+    match channel {
+        UpdateChannel::Dev => curl_text(&latest_url(releases)).map(Some),
+        UpdateChannel::Stable => Ok(None),
+    }
+}
+
+/// What the channel offers: its manifest, and what the Updates page says about the channel.
+fn read_channel(releases: &str, channel: UpdateChannel) -> Result<(ChannelInfo, Option<serde_json::Value>), String> {
+    let path = format!("{}.json", channel.as_str());
+    let Some(text) = channel_manifest(releases, channel)? else {
+        return Ok((ChannelInfo { name: channel.as_str(), version: None, missing: true }, None));
+    };
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
+    let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?.to_owned();
+    Ok((ChannelInfo { name: channel.as_str(), version: Some(version), missing: false }, Some(manifest)))
+}
+
+fn check_from(root: &Path, releases: &str, channel: UpdateChannel) -> Result<Option<String>, String> {
+    let (info, manifest) = read_channel(releases, channel)?;
+    *CHANNEL.lock().unwrap() = Some(info.clone());
+    let (Some(manifest), Some(version)) = (manifest, info.version) else {
+        return Ok(None);
+    };
+    let version = version.as_str();
+    // Never an older version: a switch to a channel behind this build waits for it.
     if !newer(version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
@@ -332,6 +410,21 @@ pub(crate) fn curl_text(url: &str) -> Result<String, String> {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+/// Like `curl_text`, but a 404 is Ok(None): the file does not exist (yet), which is not a failure.
+fn curl_found(url: &str) -> Result<Option<String>, String> {
+    let out = crate::spawn::command(system("curl")).args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
+    match code.trim() {
+        "200" => Ok(Some(body.to_owned())),
+        "404" => Ok(None),
+        code => Err(format!("{url}: HTTP {code}")),
+    }
 }
 
 pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
@@ -665,7 +758,7 @@ mod tests {
                     stream.read_exact(&mut byte).unwrap();
                     request.push(byte[0]);
                 }
-                assert!(request.starts_with(b"GET /latest/download/latest.json HTTP/1.1\r\n"));
+                assert!(request.starts_with(b"GET /download/channels/stable.json HTTP/1.1\r\n"));
                 if recover {
                     let body = format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -675,15 +768,95 @@ mod tests {
         let home = std::env::temp_dir().join(format!("ktrlr-offline-check-{}", std::process::id()));
         let mut checked = checked_at(true, 100);
         assert_eq!(checked, Some(100));
-        let failed = check_from(&home, &url);
+        let failed = check_from(&home, &url, UpdateChannel::Stable);
         assert!(failed.is_err(), "a dropped connection must fail: {failed:?}");
         checked = checked_at(failed.is_ok(), 200);
         assert_eq!(checked, None);
-        let recovered = check_from(&home, &url);
+        let recovered = check_from(&home, &url, UpdateChannel::Stable);
         assert_eq!(recovered, Ok(None));
         checked = checked_at(recovered.is_ok(), 300);
         assert_eq!(checked, Some(300));
         server.join().unwrap();
+    }
+
+    /// A release server on localhost that answers `requests` requests from `routes` (path, status,
+    /// body; anything else is a 404) and returns the paths it was asked for.
+    fn serve(routes: Vec<(&'static str, u16, String)>, requests: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let path = String::from_utf8_lossy(&request).split(' ').nth(1).unwrap_or_default().to_owned();
+                let (status, body) = routes.iter().find(|(p, ..)| *p == path).map_or((404, String::new()), |(_, status, body)| (*status, body.clone()));
+                write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                asked.push(path);
+            }
+            asked
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn each_channel_reads_its_own_manifest() {
+        let body = |v: &str| format!(r#"{{"version":"{v}","targets":{{}},"channel":"x"}}"#);
+        let (url, server) = serve(vec![("/download/channels/stable.json", 200, body("0.1.210")), ("/download/channels/dev.json", 200, body("0.1.214"))], 2);
+        let (stable, _) = read_channel(&url, UpdateChannel::Stable).unwrap();
+        let (dev, _) = read_channel(&url, UpdateChannel::Dev).unwrap();
+        assert_eq!(stable, ChannelInfo { name: "stable", version: Some("0.1.210".into()), missing: false });
+        assert_eq!(dev, ChannelInfo { name: "dev", version: Some("0.1.214".into()), missing: false });
+        assert_eq!(server.join().unwrap(), ["/download/channels/stable.json", "/download/channels/dev.json"]);
+    }
+
+    #[test]
+    fn stable_with_no_release_yet_stays_put_and_never_falls_back_to_dev() {
+        let (url, server) = serve(vec![("/latest/download/latest.json", 200, r#"{"version":"99.0.0"}"#.into())], 1);
+        let home = std::env::temp_dir().join(format!("ktrlr-no-stable-{}", std::process::id()));
+        assert_eq!(check_from(&home, &url, UpdateChannel::Stable), Ok(None));
+        assert_eq!(server.join().unwrap(), ["/download/channels/stable.json"], "no request for dev's latest.json");
+        let (url, server) = serve(vec![], 1);
+        assert_eq!(read_channel(&url, UpdateChannel::Stable).unwrap().0, ChannelInfo { name: "stable", version: None, missing: true });
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn dev_without_its_manifest_reads_the_newest_release() {
+        let (url, server) = serve(vec![("/latest/download/latest.json", 200, r#"{"version":"0.1.214"}"#.into())], 2);
+        let (dev, _) = read_channel(&url, UpdateChannel::Dev).unwrap();
+        assert_eq!(dev.version.as_deref(), Some("0.1.214"));
+        assert_eq!(server.join().unwrap(), ["/download/channels/dev.json", "/latest/download/latest.json"]);
+    }
+
+    #[test]
+    fn a_channel_behind_this_build_downloads_nothing() {
+        let behind = format!(r#"{{"version":"0.0.1","targets":{{"{}":{{"url":"http://127.0.0.1:9/never","sha256":"00"}}}}}}"#, target());
+        let (url, server) = serve(vec![("/download/channels/stable.json", 200, behind)], 1);
+        let home = std::env::temp_dir().join(format!("ktrlr-behind-{}", std::process::id()));
+        assert_eq!(check_from(&home, &url, UpdateChannel::Stable), Ok(None));
+        assert_eq!(server.join().unwrap(), ["/download/channels/stable.json"], "no notes and no download for an older version");
+        assert!(!beside(&home, ".download").exists());
+    }
+
+    #[test]
+    fn a_server_error_is_a_failed_check_not_a_missing_channel() {
+        let (url, server) = serve(vec![("/download/channels/stable.json", 503, String::new())], 1);
+        assert!(read_channel(&url, UpdateChannel::Stable).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_first_start_picks_dev_where_an_earlier_build_ran_and_stable_on_a_new_install() {
+        assert_eq!(initial_channel(true), UpdateChannel::Dev);
+        assert_eq!(initial_channel(false), UpdateChannel::Stable);
     }
 
     #[test]

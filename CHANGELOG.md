@@ -16,6 +16,10 @@
 
 ### Settings
 
+#### Features
+
+- Settings > Updates has a Channel row: Stable gets the releases picked by hand after they ran on dev, Dev gets every release. A new install starts on Stable, and an install that already ran an earlier release starts on Dev. Ktrlr never installs an older version: when you switch to a channel that is behind your build, it says so and waits for that channel to pass it. With no stable release out yet, a Stable install stays on its build. The choice is settings.json `updates.channel`.
+
 #### Fixes
 
 - The default dark and light themes no longer show a brown or peach highlight on the keyboard row of menus, the command palette, selects and question cards. The row is now a neutral grey that stays clear of the hover colour. A theme that sets `selected` itself keeps its colour.
