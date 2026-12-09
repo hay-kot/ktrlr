@@ -17,7 +17,16 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Old command name, new command name.
-pub const COMMANDS: &[(&str, &str)] = &[("page.scope", "page.machine")];
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("page.scope", "page.machine"),
+    ("view.list", "saved_view.list"),
+    ("view.open", "saved_view.open"),
+    ("view.apply", "saved_view.apply"),
+    ("view.menu", "saved_view.menu"),
+    ("view.save", "saved_view.save"),
+    ("view.icon", "saved_view.icon"),
+    ("view.delete", "saved_view.delete"),
+];
 
 /// A rule edits a parsed file and returns one note per kind of change it made, none when nothing matched.
 type Rule = fn(&mut Value) -> Vec<String>;
@@ -349,12 +358,12 @@ mod tests {
     const OLD_KEYS: &str = r#"{
       "global": {
         "ctrl-shift-m": "page.scope",
-        "ctrl-shift-v": "page.filter:repo:a",
-        "ctrl-shift-s": { "command": "page.scope", "args": { "machine": "box" } },
+        "ctrl-shift-v": "view.open:tasks",
+        "ctrl-shift-s": { "command": "view.save", "args": { "new": true } },
         "ctrl-shift-t": "tab.new",
-        "ctrl-shift-x": "send:page.scope"
+        "ctrl-shift-x": "send:view.save"
       },
-      "layout:code": { "ctrl-k": "page.scope" },
+      "layout:code": { "ctrl-k": "view.menu" },
       "mod:editor": { "ctrl-s": "editor.save" }
     }"#;
 
@@ -373,12 +382,12 @@ mod tests {
                 json!({
                   "global": {
                     "ctrl-shift-m": "page.machine",
-                    "ctrl-shift-v": "page.filter:repo:a",
-                    "ctrl-shift-s": { "command": "page.machine", "args": { "machine": "box" } },
+                    "ctrl-shift-v": "saved_view.open:tasks",
+                    "ctrl-shift-s": { "command": "saved_view.save", "args": { "new": true } },
                     "ctrl-shift-t": "tab.new",
-                    "ctrl-shift-x": "send:page.scope"
+                    "ctrl-shift-x": "send:view.save"
                   },
-                  "layout:code": { "ctrl-k": "page.machine" },
+                  "layout:code": { "ctrl-k": "saved_view.menu" },
                   "mod:editor": { "ctrl-s": "editor.save" }
                 })
             );

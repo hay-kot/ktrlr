@@ -8873,15 +8873,15 @@ impl AppWindow {
                 crate::pages::save(&tabs);
                 return;
             }
-            "page.open" | "page.select" | "page.close" | "view.open" => {
+            "page.open" | "page.select" | "page.close" | "saved_view.open" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
                 self.remember_space(&mut tabs);
                 let mut opened = None;
                 let shown = match name {
-                    "view.open" => {
+                    "saved_view.open" => {
                         let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else {
-                            return self.fail("view.open needs kind and id (see views())");
+                            return self.fail("saved_view.open needs kind and id (see views())");
                         };
                         let Some(view) = self.person.views.get(kind, id).cloned() else {
                             return self.fail(format!("no {kind} view {id:?} (see views())"));
@@ -8940,7 +8940,7 @@ impl AppWindow {
                 }
                 return;
             }
-            "view.list" => {
+            "saved_view.list" => {
                 let views = serde_json::to_value(&self.person.views).unwrap_or_default();
                 let reply = match Self::arg(a, "kind") {
                     Some(kind) => self.person.views.of(kind).map(|v| json!(v)),
@@ -8949,7 +8949,7 @@ impl AppWindow {
                 self.answer(reply);
                 return;
             }
-            "view.menu" => {
+            "saved_view.menu" => {
                 let tabs = crate::pages::load(&crate::pages::kinds());
                 let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
                 if tabs.get(&page).is_none_or(|t| !crate::views::KINDS.contains(&t.kind.as_str())) {
@@ -8958,7 +8958,7 @@ impl AppWindow {
                 self.open_menu("view", json!({ "id": page }), None, window, cx);
                 return;
             }
-            "view.apply" => {
+            "saved_view.apply" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
                 let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
@@ -8982,7 +8982,7 @@ impl AppWindow {
                 }
                 return;
             }
-            "view.save" => {
+            "saved_view.save" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
                 let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page to save a view from") };
@@ -8992,7 +8992,7 @@ impl AppWindow {
                 // Save as from a menu: ask for the name first.
                 if person && new && name.is_none() {
                     let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380,
-                        "props": { "title": "save view as", "value": "", "hint": "the name in the page menu and the tab", "command": { "name": "view.save", "args": { "id": page, "new": true } } } });
+                        "props": { "title": "save view as", "value": "", "hint": "the name in the page menu and the tab", "command": { "name": "saved_view.save", "args": { "id": page, "new": true } } } });
                     self.open_overlay("rename".into(), spec, window, cx);
                     return;
                 }
@@ -9018,11 +9018,11 @@ impl AppWindow {
                 self.answer(Ok(json!({ "id": id })));
                 return;
             }
-            "view.icon" => {
+            "saved_view.icon" => {
                 let tabs = crate::pages::load(&crate::pages::kinds());
                 let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
                 let Some(tab) = tabs.get(&page).cloned() else { return self.fail(format!("no page {page:?}")) };
-                let Some(view) = tab.view.clone() else { return self.fail(format!("page {page:?} shows no view: save it as a view first (view.save)")) };
+                let Some(view) = tab.view.clone() else { return self.fail(format!("page {page:?} shows no view: save it as a view first (saved_view.save)")) };
                 let icon = match a.get("icon") {
                     None if person => {
                         let current = self.person.views.get(&tab.kind, &view).and_then(|v| v.icon.clone());
@@ -9030,7 +9030,7 @@ impl AppWindow {
                         self.open_menu("icon", json!({ "id": page, "icons": icons, "current": current }), None, window, cx);
                         return;
                     }
-                    None => return self.fail("view.icon needs icon (a name, or null for the page's own)"),
+                    None => return self.fail("saved_view.icon needs icon (a name, or null for the page's own)"),
                     Some(Value::Null) => None,
                     Some(Value::String(icon)) => Some(icon.as_str()),
                     Some(other) => return self.fail(format!("icon is a name or null, not {other}")),
@@ -9045,8 +9045,8 @@ impl AppWindow {
                 self.put_views(views, tabs, window, cx);
                 return;
             }
-            "view.delete" => {
-                let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("view.delete needs kind and id") };
+            "saved_view.delete" => {
+                let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("saved_view.delete needs kind and id") };
                 let mut views = self.person.views.clone();
                 if let Err(e) = views.delete(kind, id) {
                     return self.fail(e);
@@ -17427,13 +17427,13 @@ mod tests {
         let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap()["views"].clone();
         let (one, two) = view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
-            let one = this.run_as("view.open", json!({ "kind": "tasks", "id": "orch" }), false, window, cx)["id"].as_str().expect("a tab").to_owned();
+            let one = this.run_as("saved_view.open", json!({ "kind": "tasks", "id": "orch" }), false, window, cx)["id"].as_str().expect("a tab").to_owned();
             assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("tag:orchestrator".to_owned(), true), "the tab shows the view's search and board");
-            let two = this.run_as("view.open", json!({ "kind": "tasks", "id": "orch" }), false, window, cx)["id"].as_str().expect("a tab").to_owned();
+            let two = this.run_as("saved_view.open", json!({ "kind": "tasks", "id": "orch" }), false, window, cx)["id"].as_str().expect("a tab").to_owned();
             assert_ne!(one, two, "each open is its own tab");
-            assert!(this.run_as("view.open", json!({ "kind": "code", "id": "watched" }), false, window, cx)["id"].is_string(), "a Code view opens a Code tab");
+            assert!(this.run_as("saved_view.open", json!({ "kind": "code", "id": "watched" }), false, window, cx)["id"].is_string(), "a Code view opens a Code tab");
             assert_eq!(this.code_filter.read(cx).text(cx), "tag:watched", "a Code view fills the sidebar's filter");
-            assert!(this.run_as("view.open", json!({ "kind": "tasks", "id": "nope" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("saved_view.open", json!({ "kind": "tasks", "id": "nope" }), false, window, cx)["error"].is_string());
             (one, two)
         });
         assert_eq!(shown(&one)["title"], "Orchestrator Backlog", "titled after its view");
@@ -17444,7 +17444,7 @@ mod tests {
         });
         assert_eq!(shown(&one)["view"]["edited"], true, "an edited query shows as edited");
         view.update_in(cx, |this, window, cx| {
-            let reply = this.run_as("view.save", json!({ "id": one }), false, window, cx);
+            let reply = this.run_as("saved_view.save", json!({ "id": one }), false, window, cx);
             assert_eq!(reply, json!({ "id": "orch" }), "Save updates the tab's view");
         });
         assert_eq!(saved()["tasks"][0]["query"], "tag:orchestrator is:assigned", "written to settings.json");
@@ -17453,43 +17453,43 @@ mod tests {
         assert_eq!(shown(&two)["query"], "tag:other", "a tab someone edited keeps its own query");
         // t-obogg7u4: a view picks the icon its tabs show, and null puts the page's own back.
         view.update_in(cx, |this, window, cx| {
-            assert!(this.run_as("view.icon", json!({ "id": one, "icon": "rocket" }), false, window, cx)["error"].is_string(), "only the picker's icons");
-            assert!(this.run_as("view.icon", json!({ "id": one }), false, window, cx)["error"].is_string(), "an agent names the icon");
-            assert!(this.run_as("view.icon", json!({ "id": one, "icon": "board" }), false, window, cx).get("error").is_none());
+            assert!(this.run_as("saved_view.icon", json!({ "id": one, "icon": "rocket" }), false, window, cx)["error"].is_string(), "only the picker's icons");
+            assert!(this.run_as("saved_view.icon", json!({ "id": one }), false, window, cx)["error"].is_string(), "an agent names the icon");
+            assert!(this.run_as("saved_view.icon", json!({ "id": one, "icon": "board" }), false, window, cx).get("error").is_none());
         });
         assert_eq!(saved()["tasks"][0]["icon"], "board", "written to settings.json");
         assert_eq!((shown(&one)["icon"].clone(), shown(&two)["icon"].clone()), (json!("board"), json!("board")), "every tab on the view shows it");
         view.update_in(cx, |this, window, cx| {
-            assert!(this.run_as("view.icon", json!({ "id": one, "icon": null }), false, window, cx).get("error").is_none());
+            assert!(this.run_as("saved_view.icon", json!({ "id": one, "icon": null }), false, window, cx).get("error").is_none());
         });
         assert_eq!(shown(&one)["icon"], "tasks", "null puts the page's own icon back");
         assert!(saved()["tasks"][0].get("icon").is_none());
         view.update_in(cx, |this, window, cx| {
-            assert!(this.run_as("view.save", json!({ "id": two, "new": true }), false, window, cx)["error"].as_str().unwrap().contains("name"));
-            let reply = this.run_as("view.save", json!({ "id": two, "new": true, "name": "Other work" }), false, window, cx);
+            assert!(this.run_as("saved_view.save", json!({ "id": two, "new": true }), false, window, cx)["error"].as_str().unwrap().contains("name"));
+            let reply = this.run_as("saved_view.save", json!({ "id": two, "new": true, "name": "Other work" }), false, window, cx);
             assert_eq!(reply, json!({ "id": "other-work" }), "Save as makes a view from the tab");
         });
         assert_eq!(shown(&two)["title"], "Other work");
         assert_eq!(saved()["tasks"][1], json!({ "id": "other-work", "name": "Other work", "query": "tag:other", "mode": "board" }));
         view.update_in(cx, |this, window, cx| {
-            assert!(this.run_as("view.delete", json!({ "kind": "tasks", "id": "other-work" }), false, window, cx).get("error").is_none());
+            assert!(this.run_as("saved_view.delete", json!({ "kind": "tasks", "id": "other-work" }), false, window, cx).get("error").is_none());
         });
         assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!("tag:other")), "a deleted view's tab keeps its query");
         assert_eq!(saved()["tasks"].as_array().map(Vec::len), Some(1));
         // Option B: the switcher puts a view in the tab, or shows everything again.
         view.update_in(cx, |this, window, cx| {
             this.run_as("page.select", json!({ "id": two }), false, window, cx);
-            assert!(this.run_as("view.apply", json!({ "id": two, "view": "orch" }), false, window, cx).get("error").is_none());
+            assert!(this.run_as("saved_view.apply", json!({ "id": two, "view": "orch" }), false, window, cx).get("error").is_none());
             assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("tag:orchestrator is:assigned".to_owned(), true), "the tab shows the view's search and board");
-            assert!(this.run_as("view.apply", json!({ "id": two, "view": "nope" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("saved_view.apply", json!({ "id": two, "view": "nope" }), false, window, cx)["error"].is_string());
         });
         assert_eq!(shown(&two)["view"], json!({ "id": "orch", "name": "Orchestrator Backlog", "edited": false }));
         view.update_in(cx, |this, window, cx| {
-            this.run_as("view.apply", json!({ "id": two }), false, window, cx);
+            this.run_as("saved_view.apply", json!({ "id": two }), false, window, cx);
             assert_eq!(this.shown_tasks_view().read(cx).scope(cx), (String::new(), false), "no view: everything");
             let menus = this.overlays.len();
-            assert!(this.run_as("view.menu", json!({ "id": two }), false, window, cx).get("error").is_none());
-            assert_eq!(this.overlays.len(), menus + 1, "view.menu opens the menu");
+            assert!(this.run_as("saved_view.menu", json!({ "id": two }), false, window, cx).get("error").is_none());
+            assert_eq!(this.overlays.len(), menus + 1, "saved_view.menu opens the menu");
         });
         assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!(null)));
     }
@@ -17545,14 +17545,14 @@ mod tests {
             this.model.select_tab("a2");
             this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
             assert_eq!(tab_of(this).as_deref(), Some("a2"));
-            let chats = this.run_as("view.open", json!({ "kind": "code", "id": "chats" }), false, window, cx)["id"].as_str().expect("the Chats tab").to_owned();
+            let chats = this.run_as("saved_view.open", json!({ "kind": "code", "id": "chats" }), false, window, cx)["id"].as_str().expect("the Chats tab").to_owned();
             assert_ne!(this.model.active.as_deref(), Some("s-1"), "a new tab never shows the session the tab it left showed");
             (code, chats)
         });
         cx.run_until_parked();
         let flows_tab = view.update_in(cx, |this, window, cx| {
             assert_eq!(this.model.active.as_deref(), Some("c-1"), "the new Chats tab opens the first chat of its sidebar");
-            this.run_as("view.open", json!({ "kind": "code", "id": "workflows" }), false, window, cx)["id"].as_str().expect("the Workflows tab").to_owned()
+            this.run_as("saved_view.open", json!({ "kind": "code", "id": "workflows" }), false, window, cx)["id"].as_str().expect("the Workflows tab").to_owned()
         });
         cx.run_until_parked();
         view.update_in(cx, |this, window, cx| {
@@ -17624,15 +17624,15 @@ mod tests {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             assert_eq!(shown(this), ["sessions", "terminals", "agents"]);
-            let reply = this.run_as("view.open", json!({ "kind": "code", "id": "watched" }), false, window, cx);
+            let reply = this.run_as("saved_view.open", json!({ "kind": "code", "id": "watched" }), false, window, cx);
             let page = reply["id"].as_str().unwrap_or_else(|| panic!("a tab: {reply}")).to_owned();
             assert_eq!(shown(this), ["sessions"], "the view's sections show and the others hide; one the layout lacks is skipped");
             this.run_as("layout.show", json!({ "id": "agents" }), false, window, cx);
-            assert_eq!(this.run_as("view.save", json!({ "id": page }), false, window, cx), json!({ "id": "watched" }));
+            assert_eq!(this.run_as("saved_view.save", json!({ "id": page }), false, window, cx), json!({ "id": "watched" }));
             let first = crate::pages::load(&crate::pages::kinds()).open.iter().find(|t| t.kind == "code" && t.id != page).map(|t| t.id.clone()).expect("the first Code tab");
             this.run_as("page.select", json!({ "id": first }), false, window, cx);
             assert_eq!(shown(this), ["sessions", "terminals", "agents"], "another Code tab keeps its own sections");
-            this.run_as("view.apply", json!({ "id": first, "view": "watched" }), false, window, cx);
+            this.run_as("saved_view.apply", json!({ "id": first, "view": "watched" }), false, window, cx);
             assert_eq!(shown(this), ["sessions", "agents"], "Save kept the sections the tab showed");
         });
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
@@ -17851,7 +17851,7 @@ mod tests {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             let first = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
-            let c = this.run_as("view.open", json!({ "kind": "code", "id": "inbox" }), false, window, cx)["id"].as_str().expect("the Inbox view's tab").to_owned();
+            let c = this.run_as("saved_view.open", json!({ "kind": "code", "id": "inbox" }), false, window, cx)["id"].as_str().expect("the Inbox view's tab").to_owned();
             let shown: Vec<String> = this.sidebar_sections().into_iter().filter(|(_, on)| *on).map(|(id, _)| id).collect();
             assert_eq!(shown, ["inbox"], "Hayden's Inbox view shows only the Inbox section");
             let list = this.inbox_panel.as_ref().expect("the feature is on").0.focus_handle(cx);
@@ -17938,7 +17938,7 @@ mod tests {
             let reply: serde_json::Value = serde_json::from_str(listing).unwrap();
             let panel = this.inbox_panel.as_ref().expect("the feature is on").0.clone();
             panel.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&reply)), cx));
-            let opened = this.run_as("view.open", json!({ "kind": "code", "id": "work-inboxes" }), false, window, cx);
+            let opened = this.run_as("saved_view.open", json!({ "kind": "code", "id": "work-inboxes" }), false, window, cx);
             assert!(opened["id"].is_string(), "a Code view opens a Code tab: {opened}");
             assert_eq!(this.code_filter.read(cx).text(cx), "kind:inbox tag:work");
             let shown: Vec<String> = this.sidebar_sections().into_iter().filter(|(_, s)| *s).map(|(id, _)| id).collect();
@@ -18010,7 +18010,7 @@ mod tests {
             this.inbox_panel.as_ref().expect("the feature is on").0.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&reply)), cx));
             let reply: serde_json::Value = serde_json::from_str(workflows).unwrap();
             this.workflows_panel.as_ref().expect("the feature is on").0.update(cx, |p, cx| p.apply(Ok(crate::flow_view::panel::Listing::from_reply(&reply)), cx));
-            let opened = this.run_as("view.open", json!({ "kind": "code", "id": "demo" }), false, window, cx);
+            let opened = this.run_as("saved_view.open", json!({ "kind": "code", "id": "demo" }), false, window, cx);
             assert!(opened["id"].is_string(), "a Code view opens a Code tab: {opened}");
             assert_eq!(this.code_filter.read(cx).text(cx), "tag:project/demo");
         });

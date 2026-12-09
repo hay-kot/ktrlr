@@ -794,7 +794,7 @@ impl AppWindow {
         sidebar_icons::header_button("sessions-views", Icon::Bookmark)
             .tooltip(|_, cx| cx.new(|_| Tip("Views".into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| this.run("view.menu", json!({ "id": page }), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.run("saved_view.menu", json!({ "id": page }), window, cx)))
             .when(edited, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
     }
 

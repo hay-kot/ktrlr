@@ -49,7 +49,7 @@ export default class PageMenu extends View {
     const guide = div().relative().w(14).h_full().flex_none()
       .child(div().absolute().left(6).top(0).w(1).h(last ? MENU_ROW / 2 : MENU_ROW).bg(line))
       .child(div().absolute().left(6).top(MENU_ROW / 2).w(8).h(1).bg(line));
-    return this.row(`page-menu-view-${kind}-${v.id}`, guide, v.name, () => run("view.open", { kind, id: v.id }), v.query && `Filter: ${v.query}`);
+    return this.row(`page-menu-view-${kind}-${v.id}`, guide, v.name, () => run("saved_view.open", { kind, id: v.id }), v.query && `Filter: ${v.query}`);
   }
   keys(el, cx) {
     return el.on_key_down((e) => {

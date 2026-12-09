@@ -1702,7 +1702,7 @@ Open an http or https address in the system browser. Anything else is refused. A
 |---|---|
 | `url` | yes |
 
-## `view.list`
+## `saved_view.list`
 
 The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?}.
 
@@ -1710,7 +1710,7 @@ The saved views (settings.json views): {code, tasks}, or one kind's list. Each i
 |---|---|
 | `kind` | no |
 
-## `view.open`
+## `saved_view.open`
 
 Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board), and show it. The tab is titled after the view until someone renames it.
 
@@ -1719,7 +1719,7 @@ Open a saved view as a new page tab of its kind (code or tasks), with the view's
 | `kind` | yes |
 | `id` | yes |
 
-## `view.apply`
+## `saved_view.apply`
 
 Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again.
 
@@ -1728,7 +1728,7 @@ Put a saved view in a page tab (default: the shown one): its query, board and la
 | `id` | no |
 | `view` | no |
 
-## `view.menu`
+## `saved_view.menu`
 
 Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab.
 
@@ -1736,7 +1736,7 @@ Open a Code or Tasks tab's view menu (default: the shown tab): its views, then S
 |---|---|
 | `id` | no |
 
-## `view.save`
+## `saved_view.save`
 
 Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.
 
@@ -1746,7 +1746,7 @@ Save a page tab's query (default: the shown tab) as a view. A tab that came from
 | `name` | no |
 | `new` | no |
 
-## `view.icon`
+## `saved_view.icon`
 
 Set the icon on the tabs of a page tab's view (default: the shown tab): one of code, chats, inbox, tasks, board, drive, terminal, runs, flow, diff, conversation; null puts the page's own back. A tab with no view saves one first. From a menu, no icon opens the picker.
 
@@ -1755,7 +1755,7 @@ Set the icon on the tabs of a page tab's view (default: the shown tab): one of c
 | `id` | no |
 | `icon` | no |
 
-## `view.delete`
+## `saved_view.delete`
 
 Delete a saved view. Its tabs stay open with their queries and go back to their page's own title.
 

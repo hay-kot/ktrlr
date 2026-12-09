@@ -113,7 +113,7 @@ const HIDDEN = new Set([
 
 function titleOf(name) {
   const [kind, verb] = name.split(".");
-  const noun = kind === "space" ? "session" : kind;
+  const noun = (kind === "space" ? "session" : kind).replace(/_/g, " ");
   return { group: noun.charAt(0).toUpperCase() + noun.slice(1), title: `${verb.replace(/_/g, " ")} ${noun}`.replace(/^./, (c) => c.toUpperCase()) };
 }
 

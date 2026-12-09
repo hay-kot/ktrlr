@@ -604,7 +604,7 @@ export interface SavedView {
   sections?: string[];
 }
 
-/** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
+/** The saved views by page kind; `saved_view.open {kind, id}` opens one as a tab. */
 export function views(): { code: SavedView[]; tasks: SavedView[] };
 
 /** The kinds of page there are now, grouped (each names its `group`): Work

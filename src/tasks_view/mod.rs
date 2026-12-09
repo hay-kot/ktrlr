@@ -895,7 +895,7 @@ impl TasksView {
             .when_some(self.page.clone(), |d, page| {
                 let (label, edited) = crate::views::switch_label(&page, "All tasks");
                 d.child(ui::view_switch("tasks-view-switch", label.into(), edited).on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(TasksEvent::Run("view.menu", json!({ "id": page })));
+                    cx.emit(TasksEvent::Run("saved_view.menu", json!({ "id": page })));
                 })))
             })
             .child(

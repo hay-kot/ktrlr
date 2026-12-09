@@ -1722,7 +1722,7 @@ What's about the user, never a look:
   Conversation steps it. An edit shows at once.
 - `views`: saved views, named queries for Code and Tasks tabs. The
   page menu lists them under their page and opens one as its own tab
-  (`view.open`), titled after the view:
+  (`saved_view.open`), titled after the view:
   ```json
   "views": {
     "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched", "sections": ["pinned", "sessions"] }],
@@ -1737,14 +1737,14 @@ What's about the user, never a look:
   (code only, optional) names the sidebar sections the view shows; opening
   or switching to it hides the others, as clicks on that tab. Saving the shown Code tab records the sections it shows,
   and `edited` looks only at the query. A tab keeps its
-  own copy of the query: editing it leaves the view alone until `view.save`,
+  own copy of the query: editing it leaves the view alone until `saved_view.save`,
   which updates the view and every other tab on it that still showed the old
-  query. A tab with no view saves a new one (`view.save {name}`), as does
-  `view.save {name, new: true}`. `view.delete {kind, id}` leaves its tabs open
+  query. A tab with no view saves a new one (`saved_view.save {name}`), as does
+  `saved_view.save {name, new: true}`. `saved_view.delete {kind, id}` leaves its tabs open
   with their queries. The ids stay when a view is renamed. `icon` (optional)
   is the icon the view's tabs show in the page bar instead of the page's own:
   one of `code`, `chats`, `inbox`, `tasks`, `board`, `drive`, `terminal`,
-  `runs`, `flow`, `diff`, `conversation`. `view.icon {id?, icon}` sets it on
+  `runs`, `flow`, `diff`, `conversation`. `saved_view.icon {id?, icon}` sets it on
   the view a page tab shows (`null` puts the page's own back); Icon… in the
   tab's right-click menu and in its view switcher picks one.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
@@ -2240,14 +2240,14 @@ when the feature is on again; only closing a tab removes it.
 - `page.open {"kind": "tasks"}` shows a page of a kind: the active tab when
   it is that kind, else its first tab, else a new one. Add `"new": true` for
   another tab of a kind that opens several (what the page menu does).
-- `view.open {"kind": "tasks", "id": "orch"}` opens a saved view (settings.json
-  `views`, `view.list`) as a new tab; the page menu lists them under their page.
+- `saved_view.open {"kind": "tasks", "id": "orch"}` opens a saved view (settings.json
+  `views`, `saved_view.list`) as a new tab; the page menu lists them under their page.
   `pages()[].view` is `{id, name, edited}` for a tab that came from one:
   `edited` when its query or board differs from the view's. Each Code and
-  Tasks tab also has a switcher (`view.menu`): the button before the tasks
+  Tasks tab also has a switcher (`saved_view.menu`): the button before the tasks
   search, and the bookmark button in the Code filter bar. A dot marks an
   edited tab. Its menu puts a view in the tab
-  (`view.apply {id?, view}`, no view: everything), saves an edited tab to its
+  (`saved_view.apply {id?, view}`, no view: everything), saves an edited tab to its
   view or reverts it, and saves the tab as a new view.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
   Every tab owns its pane area: the plain Code tab and each view tab (Chats,
@@ -4529,7 +4529,7 @@ or folder heading with none left goes too. A machine or workflow that
 reports a problem stays while the filter lets inboxes through, so the reason
 is not hidden. There is no saved view of its own for inboxes: a Code view
 whose query is `kind:inbox tag:work` and whose `sections` is `["inbox"]` opens
-into the section with only the work inboxes (`view.save` on a Code tab keeps
+into the section with only the work inboxes (`saved_view.save` on a Code tab keeps
 both).
 
 ### Actions on inbox items and sessions: `actions.yml`

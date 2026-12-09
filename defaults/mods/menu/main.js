@@ -78,7 +78,7 @@ function items(p) {
         ["Rename", "page-bar.rename", { id: tg.id }],
         ["Filter…", "page.filter", { id: tg.id }],
         // The icon belongs to the tab's saved view, so a tab without one has nothing to set.
-        ...(pages().find((pg) => pg.id === tg.id)?.view ? [["Icon…", "view.icon", { id: tg.id }]] : []),
+        ...(pages().find((pg) => pg.id === tg.id)?.view ? [["Icon…", "saved_view.icon", { id: tg.id }]] : []),
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
       ];
@@ -89,20 +89,20 @@ function items(p) {
       const on = page.view?.id;
       const all = page.layout === "tasks" ? "All tasks" : "All sessions";
       return [
-        [all, "view.apply", { id: tg.id, view: null }, !on && !page.query],
-        ...(views()[page.layout] ?? []).map((v) => [v.name, "view.apply", { id: tg.id, view: v.id }, on === v.id]),
+        [all, "saved_view.apply", { id: tg.id, view: null }, !on && !page.query],
+        ...(views()[page.layout] ?? []).map((v) => [v.name, "saved_view.apply", { id: tg.id, view: v.id }, on === v.id]),
         ...(on && page.view.edited
-          ? [[`Save to ${page.view.name}`, "view.save", { id: tg.id }], ["Revert", "view.revert", { id: tg.id, view: on }]]
+          ? [[`Save to ${page.view.name}`, "saved_view.save", { id: tg.id }], ["Revert", "saved_view.revert", { id: tg.id, view: on }]]
           : []),
-        ["Save as view…", "view.save", { id: tg.id, new: true }],
-        ...(on ? [["Icon…", "view.icon", { id: tg.id }]] : []),
+        ["Save as view…", "saved_view.save", { id: tg.id, new: true }],
+        ...(on ? [["Icon…", "saved_view.icon", { id: tg.id }]] : []),
       ];
     }
     case "icon":
       // The app sends the icons a view can take (views::ICONS) and the one it has.
       return [
-        ["Default", "view.icon", { id: tg.id, icon: null }, !tg.current],
-        ...(tg.icons ?? []).map(([icon, label]) => [label, "view.icon", { id: tg.id, icon }, tg.current === icon]),
+        ["Default", "saved_view.icon", { id: tg.id, icon: null }, !tg.current],
+        ...(tg.icons ?? []).map(([icon, label]) => [label, "saved_view.icon", { id: tg.id, icon }, tg.current === icon]),
       ];
     case "tab": {
       // A tab holding one terminal pins that terminal; a split tab has no single one to name.
@@ -133,8 +133,8 @@ function items(p) {
 }
 
 function menuIcon(command, args) {
-  if (command === "view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
-  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "view.apply" ? "search" : command === "view.save" ? (args?.new ? "plus" : "square-pen") : command === "view.revert" ? "rotate-ccw" : command === "view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
+  if (command === "saved_view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
+  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
   return `icons/ui/${name}.svg`;
 }
 
@@ -161,7 +161,7 @@ export default class Menu extends View {
     if (it[1] === "page-bar.rename") { setShared("page-bar.rename", it[2].id); run("page-bar.rename"); }
     // The filter field is the shown tab's: show the tab, then give the field the keyboard.
     else if (it[1] === "page.filter") { run("page.select", it[2]); run("page.filter", it[2]); }
-    else if (it[1] === "view.revert") run("view.apply", it[2]);
+    else if (it[1] === "saved_view.revert") run("saved_view.apply", it[2]);
     else run(it[1], it[2]);
   }
 
@@ -187,7 +187,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("view.") && list[i - 1][1] === "view.apply" && it[1] !== "view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("saved_view.") && list[i - 1][1] === "saved_view.apply" && it[1] !== "saved_view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(MENU_ROW)

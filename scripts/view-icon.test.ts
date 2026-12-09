@@ -24,7 +24,7 @@ const plain = { id: "p1", layout: "code", view: null };
 
 test("a page tab on a saved view offers Icon…, and one without a view does not", async () => {
   const viewTab = await menuItems({ tab: "page", target: { id: "p2" } }, [plain, onView]);
-  expect(viewTab.items.find(i => i[0] === "Icon…")).toEqual(["Icon…", "view.icon", { id: "p2" }]);
+  expect(viewTab.items.find(i => i[0] === "Icon…")).toEqual(["Icon…", "saved_view.icon", { id: "p2" }]);
   const plainTab = await menuItems({ tab: "page", target: { id: "p1" } }, [plain, onView]);
   expect(plainTab.items.map(i => i[0])).not.toContain("Icon…");
 });
@@ -39,12 +39,12 @@ test("the icon picker lists the app's icons with the view's one checked, after D
   const icons = [["code", "Code"], ["inbox", "Inbox"], ["chats", "Chats"]];
   const { items, menuIcon } = await menuItems({ tab: "icon", target: { id: "p2", icons, current: "inbox" } }, [onView]);
   expect(items).toEqual([
-    ["Default", "view.icon", { id: "p2", icon: null }, false],
-    ["Code", "view.icon", { id: "p2", icon: "code" }, false],
-    ["Inbox", "view.icon", { id: "p2", icon: "inbox" }, true],
-    ["Chats", "view.icon", { id: "p2", icon: "chats" }, false],
+    ["Default", "saved_view.icon", { id: "p2", icon: null }, false],
+    ["Code", "saved_view.icon", { id: "p2", icon: "code" }, false],
+    ["Inbox", "saved_view.icon", { id: "p2", icon: "inbox" }, true],
+    ["Chats", "saved_view.icon", { id: "p2", icon: "chats" }, false],
   ]);
-  expect(menuIcon("view.icon", { id: "p2", icon: "inbox" })).toBe("mods/page-bar/inbox.svg");
+  expect(menuIcon("saved_view.icon", { id: "p2", icon: "inbox" })).toBe("mods/page-bar/inbox.svg");
   const unset = await menuItems({ tab: "icon", target: { id: "p2", icons, current: null } }, [onView]);
   expect(unset.items[0][3]).toBe(true);
 });
