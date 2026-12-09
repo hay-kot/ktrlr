@@ -444,11 +444,6 @@ pub struct Prefill {
     pub source_item: Option<(String, String)>,
 }
 
-/// The machine an item id names; a bare id is this machine's.
-fn item_machine(item: &str) -> &str {
-    item.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
-}
-
 /// Adds where the session comes from to `session.create` params: the branch to start on, for a repository cloned from a
 /// remote, and the item it is for. The item goes only to its own machine: a machine stores an item link as its own item.
 pub fn with_origin(mut input: Value, machine: &str, branch: &str, source_item: Option<&str>) -> Value {
@@ -456,7 +451,7 @@ pub fn with_origin(mut input: Value, machine: &str, branch: &str, source_item: O
     if !branch.is_empty() && input.get("remote").is_some() {
         input["branch"] = json!(branch);
     }
-    if let Some(item) = source_item.filter(|item| item_machine(item) == machine) {
+    if let Some(item) = source_item.filter(|item| crate::address::machine_name(item) == machine) {
         input["source_item"] = json!(item);
     }
     input
@@ -705,7 +700,7 @@ impl NewSession {
     /// The line under the fields that names the item the session is for, or why it will not be linked.
     fn source_line(&self) -> Option<String> {
         let (item, label) = self.source_item.as_ref()?;
-        let theirs = item_machine(item);
+        let theirs = crate::address::machine_name(item);
         let place = if theirs == LOCAL_MACHINE { "this computer" } else { theirs };
         Some(if theirs == self.machine { format!("For {label}") } else { format!("For {label}. Not linked to it: the item is on {place}.") })
     }

@@ -259,7 +259,7 @@ impl AgentChoice {
 pub fn session_machine(items: &BTreeMap<String, Value>, id: &str) -> String {
     match items.get(id) {
         Some(item) => crate::daemon::machine_of(item).to_owned(),
-        None => id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine).to_owned(),
+        None => crate::address::machine_name(id).to_owned(),
     }
 }
 

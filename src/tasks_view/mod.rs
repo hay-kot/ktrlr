@@ -277,11 +277,6 @@ fn new_task(text: &str) -> NewTask {
 
 /// The `task.create` input for the title field: a child of `parent` (the daemon takes its machine from the parent),
 /// or an epic, which names its machine only when that is not this computer. A parent of an offline machine is an error with the reason.
-/// The machine of a session as the app keys it: `box/s-1` is box's, a bare id is this computer's.
-fn session_machine(session: &str) -> &str {
-    session.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
-}
-
 /// The repo is the typed one, else the parent's, else `scope_repo`: the one repo the search narrows to.
 fn create_params(field: &str, items: &BTreeMap<String, Value>, linked: &[Value], parent: Option<&str>, chosen: &str, scope_repo: Option<&str>) -> Result<Value, String> {
     let typed = new_task(field);
@@ -585,7 +580,7 @@ impl TasksView {
         let scope_session = query.session().map(str::to_owned);
         // A task assigned to a session must live on that session's machine.
         let chosen = match (&scope_session, &self.selected) {
-            (Some(session), None) => session_machine(session).to_owned(),
+            (Some(session), None) => crate::address::machine_name(session).to_owned(),
             _ => self.machine_chosen.clone(),
         };
         let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &chosen, scope_repo.as_deref()) {
@@ -1108,7 +1103,7 @@ mod tests {
 
     #[test]
     fn a_session_names_its_machine_in_its_key() {
-        assert_eq!((crate::tasks_view::session_machine("box/c-1"), crate::tasks_view::session_machine("c-1")), ("box", crate::daemon::LOCAL_MACHINE));
+        assert_eq!((crate::address::machine_name("box/c-1"), crate::address::machine_name("c-1")), ("box", crate::daemon::LOCAL_MACHINE));
     }
 
     #[test]
