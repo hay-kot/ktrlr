@@ -656,7 +656,16 @@ pub fn after_update(connected: std::sync::Arc<core_client::Core>) {
         return;
     }
     std::thread::spawn(move || {
-        if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string())) {
+        let status = connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string());
+        let on_pin = runs_pinned(&status, crate::core_bin::pinned_version());
+        if after_update_managed(status) {
+            return;
+        }
+        // A restart drops every pane's connection for a second or more and replays every screen (t-fou947d9). With
+        // the core already on the pin it changes nothing, so only a new pin restarts it (Hayden).
+        if on_pin {
+            tracing::info!("herdr-core already runs the pinned {}", crate::core_bin::pinned_version());
+            remove_previous_app();
             return;
         }
         CORE.lock().unwrap().updating = true;
@@ -665,11 +674,7 @@ pub fn after_update(connected: std::sync::Arc<core_client::Core>) {
         core.updating = false;
         match result {
             Ok(now) => {
-                if let Some(root) = root()
-                    && let Err(e) = remove_old(&beside(&root, ".old"))
-                {
-                    tracing::warn!("update: {e}");
-                }
+                remove_previous_app();
                 tracing::info!("herdr-core is {now}");
                 core.version = Some(now.trim_start_matches("hc ").to_owned());
                 core.error = None;
@@ -680,6 +685,19 @@ pub fn after_update(connected: std::sync::Arc<core_client::Core>) {
             }
         }
     });
+}
+
+fn remove_previous_app() {
+    if let Some(root) = root()
+        && let Err(e) = remove_old(&beside(&root, ".old"))
+    {
+        tracing::warn!("update: {e}");
+    }
+}
+
+/// Whether the core that answered `server.status` is the pinned release.
+fn runs_pinned(status: &Result<serde_json::Value, String>, pinned: &str) -> bool {
+    status.as_ref().ok().and_then(|s| s["version"].as_str()).is_some_and(|v| v.trim_start_matches("hc ") == pinned)
 }
 
 fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
@@ -706,6 +724,17 @@ mod tests {
         assert_eq!(relaunch_exe(None, Some("1.0")), None);
         let root = PathBuf::from("install");
         assert_eq!(relaunch_exe(Some(root.clone()), None), Some(exe_in(&root)));
+    }
+
+    #[test]
+    fn only_a_core_off_the_pin_is_restarted_after_an_app_update() {
+        let status = |version: &str| Ok(serde_json::json!({ "version": version }));
+        assert!(runs_pinned(&status("0.1.23"), "0.1.23"));
+        assert!(runs_pinned(&status("hc 0.1.23"), "0.1.23"));
+        assert!(!runs_pinned(&status("0.1.22"), "0.1.23"), "an older core moves to the pin");
+        assert!(!runs_pinned(&status("0.1.24"), "0.1.23"), "a core off the pin moves to it");
+        assert!(!runs_pinned(&Ok(serde_json::json!({})), "0.1.23"));
+        assert!(!runs_pinned(&Err("connection closed".into()), "0.1.23"), "an unknown version still updates");
     }
 
     #[cfg(unix)]

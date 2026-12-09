@@ -13,6 +13,7 @@
 #### Improvements
 
 - The first frame comes about 10 ms sooner when the app starts: mods no longer build their editor type declarations again for each mod.
+- The first launch after an app update no longer restarts herdr-core when the update keeps the same core version. Before, every update cut every terminal off for 1 to 6 seconds right after launch, and then drew each one again from blank.
 
 #### Fixes
 
