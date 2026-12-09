@@ -357,10 +357,6 @@ impl Catalog {
         Ok(Catalog { ops: self.ops.iter().filter(wanted).cloned().collect() })
     }
 
-    pub fn layer(&self, layer: Layer) -> Catalog {
-        Catalog { ops: self.ops.iter().filter(|op| op.spec.layer == layer).cloned().collect() }
-    }
-
     /// The whole catalog as JSON, sorted by op name. Clients and the checked-in catalog file read this,
     /// so the output must stay deterministic: schemars sorts nothing, and serde_json keeps object keys sorted.
     pub fn describe(&self) -> Value {

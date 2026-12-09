@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use clap::Command;
 use serde_json::{Value, json};
 
-use crate::{Catalog, Layer, cli, mcp};
+use crate::{Catalog, cli, mcp};
 
 fn root() -> Command {
     cli::command(&Catalog::all(), Command::new("ktrl"))
@@ -118,8 +118,6 @@ fn select_accepts_layer_names() {
     let catalog = Catalog::all();
     assert_eq!(catalog.select(&["core".to_string()]).unwrap().iter().count(), 101);
     assert_eq!(catalog.select(&["agent".to_string()]).unwrap().iter().count(), 124);
-    assert_eq!(catalog.layer(Layer::Core).iter().count(), 101);
-    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 124);
 }
 
 #[test]
