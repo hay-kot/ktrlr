@@ -12,7 +12,7 @@ These are Hayden's standing rules. `.hive/design-docs/hayden-preferences.md` kee
 - The app is a view pane over its daemon: no domain logic in the app, everything through daemon ops ("Where code goes").
 - Every feature is multi-machine from the start: sessions, tasks, chats, inboxes, workspaces, Drive and tracked repos ("Where code goes").
 - Daemon config reloads live: every key, always, with a test ("Code").
-- Nothing talks to herdr's servers or sends herdr anything: no updater, telemetry or feedback endpoints of theirs. The one allowed contact is the download of the pinned herdr-core from releases.herdr.dev (`src/core_bin.rs`).
+- Nothing talks to herdr's servers or sends herdr anything: no updater, telemetry or feedback endpoints of theirs. The one allowed contact is the download of the pinned herdr-core from releases.herdr.dev (`src/core_bin.rs`; on WSL, core's own `install.sh` from there, `src/wsl.rs`).
 - Every op is open to agents: never refuse a call because an agent session made it (Hayden, 8643cf67 and bde5e4cd removed such gates). An op may record who made a call, as `memory.approve` does. Unenforced: no test can tell a refusal from a real check.
 - Features are hackable: pages, views and sidebar sections come from registered kinds and features, so a feature or a mod adds one without editing menus.
 
@@ -30,7 +30,7 @@ The full `just build` and `just test` run on `main` after the push, in a dedicat
 Builds share one machine with other sessions. Several checkouts that built at once with every core locked it up and forced a hard reboot, so:
 
 - Run cargo through `just` (`just build`, `just test`, `just cargo <args>`), never bare. The recipes cap jobs at 6 (`CARGO_BUILD_JOBS`, also set in `mise.toml`) and run under `nice -n 10`.
-- Scripts in `scripts/` follow the same rule: they call `just cargo ...`, and `scripts/cargo-calls.test.ts` fails on a bare cargo call. The CI jobs that run them install a pinned `just` (`JUST_VERSION`).
+- Scripts in `scripts/` follow the same rule: they call `just cargo ...`, and `scripts/cargo-calls.test.ts` fails on a bare cargo call. The one exception is `scripts/box`, whose build runs inside the rust container, where the host's `just` does not exist. The CI jobs that run them install a pinned `just` (`JUST_VERSION`).
 - Subagents never build or test in their own git worktree. Builds and tests run only in the session's main checkout, where cargo's build lock queues them.
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. It is disabled on GitHub (`gh workflow disable ci`): Actions runs only `release-platforms.yml`, which adds the Linux app and static Linux ktrl to each published release and to its `latest.json` (Hayden, #181 and #29), and `site.yml`. It also builds and smoke-tests the Ktrlr Cloud image, and pushes it to ghcr.io only when the repository variable `CLOUD_IMAGE_PUBLISH` is `true` (unset: Hayden has not approved a registry push). Its build-only `workflow_dispatch` builds any ref and publishes nothing, and also builds and tests on Windows: run it (`gh workflow run release-platforms.yml -f ref=main`) to check Windows work, since there is no Windows machine here (#34). Add no workflow that runs on push or pull requests, and do not enable `ci`. Commits are signed.
@@ -71,7 +71,7 @@ Run `just trim` after each slice you push. Every release bumps the workspace ver
 
 A dev build (anything not made by `scripts/package`) run without `KTRLR_APP_HOME` uses `~/.config/ktrlr-dev`, and without `KTRLR_HC_SESSION` the core session `ktrlr-dev` (`dev_env` in `src/build_info.rs`), so it never opens on your real setup or the installed app's daemon. All dev builds of every checkout share that dev home, so still point `KTRLR_APP_HOME` at a scratch home and set `KTRLR_HC_SESSION` to a test name for a test. A dev window names itself: `Ktrlr (dev · <session> · <commit>)` in its title and a chip in the page bar. Subcommands and `--help` only talk.
 
-On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <command> [json]`, `status`, `shot` (screenshot), `move|click|drag` (pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `hc ...`, `ktrl ...`, `restart`, `down`. It has its own core session, home and headless display (Weston + Xwayland) under `/var/tmp/ktrlr-sandbox`. Never fake input on a real display. Run `scripts/sandbox down` when done.
+On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <command> [json]`, `status`, `shot` (screenshot), `record` (video), `move|click|drag|hold|release` (pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `log`, `opened` (links the window asked to open), `hc ...`, `ktrl ...`, `restart`, `down`. It has its own core session, home and headless display (Weston + Xwayland) under `/var/tmp/ktrlr-sandbox`. Never fake input on a real display. Run `scripts/sandbox down` when done.
 
 Clean up what you start. A session that launches the app, a `ktrl` daemon or capture fixtures stops them when the check or screenshot is done, and always before it posts `DONE:`. Run `just dev-stop` before a handoff or a stop: it ends every dev app, daemon and scratch core started from this checkout, and nothing else. A dev build's daemon stops with the app that started it, and tests tie theirs to the test process (`KTRLR_DAEMON_EXIT_WITH`).
 
