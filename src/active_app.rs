@@ -54,7 +54,7 @@ pub fn report_input() {
     #[cfg(not(test))]
     std::thread::spawn(|| {
         if let Err(e) = crate::daemon::call("input.active", serde_json::json!({ "app": app_id() })) {
-            tracing::debug!("input.active: {}", e.message);
+            tracing::debug!("input.active: {}", ktrlr_proto::log::redact(&e.message));
         }
     });
 }

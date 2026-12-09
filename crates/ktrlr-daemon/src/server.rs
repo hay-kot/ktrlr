@@ -265,13 +265,14 @@ fn op_level(result: &Result<Value, RpcError>, took: Duration, held: bool) -> OpL
 }
 
 /// One line per answered op with what ties it to the client's side: the op, the request id on this connection, the
-/// client's name from `hello`, and the session it acts for. Never the params or the reply: they can hold prompts.
+/// client's name from `hello`, and the session it acts for. Never the params or the reply: they can hold prompts. A refusal
+/// logs only its kind, because its message can quote a param; a fault logs its message redacted.
 fn log_op(op: &OpLog, result: &Result<Value, RpcError>) {
     let (method, request, client, caller, took_ms) = (op.method, op.request, op.client.unwrap_or("-"), op.caller.map_or("-", |c| c.id.as_str()), op.took.as_millis() as u64);
     match (op_level(result, op.took, op.held), result) {
-        (OpLevel::Warn, Err(e)) => tracing::warn!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op failed: {}", e.message),
+        (OpLevel::Warn, Err(e)) => tracing::warn!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op failed: {}", ktrlr_proto::log::redact(&e.message)),
         (OpLevel::Warn, Ok(_)) => tracing::warn!(op = method, %request, client, caller, took_ms, "slow op"),
-        (_, Err(e)) => tracing::debug!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op refused: {}", e.message),
+        (_, Err(e)) => tracing::debug!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op refused"),
         (_, Ok(_)) => tracing::trace!(op = method, %request, client, caller, took_ms, "op"),
     }
 }
@@ -363,6 +364,40 @@ fn status(inner: &Inner) -> Value {
 #[cfg(test)]
 mod op_log_tests {
     use super::*;
+
+    /// What the log writer puts down for the events `log` sends, at debug.
+    fn logged(log: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let out = buffer.clone();
+        let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).with_ansi(false).with_writer(move || ktrlr_proto::log::OneLine(out.clone())).finish();
+        tracing::subscriber::with_default(subscriber, log);
+        String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn an_op_log_line_never_quotes_a_request_value_and_stays_on_one_line() {
+        let op = OpLog { method: "task.list", request: &json!(7), client: Some("test"), caller: None, took: Duration::from_millis(5), held: false };
+        let refused = Err(RpcError::new(ErrorKind::InvalidParams, r#"invalid type: string "tok3n", expected u32"#));
+        let fault = Err(RpcError::new(ErrorKind::Internal, "kv store holds bad JSON: \"tok3n\"\n2026-01-01T00:00:00Z ERROR forged"));
+        let log = logged(|| {
+            log_op(&op, &refused);
+            log_op(&op, &fault);
+        });
+        assert!(!log.contains("tok3n"), "{log}");
+        assert_eq!(log.lines().count(), 2, "one line per op: {log}");
+        assert!(log.lines().next().is_some_and(|line| line.contains("op refused") && line.contains("invalid_params")), "{log}");
+    }
 
     #[test]
     fn faults_and_slow_ops_are_warned_and_refusals_are_not() {

@@ -536,7 +536,7 @@ impl Create {
         match &outcome {
             Ok(()) => tracing::info!(session = %self.session_id, "session created"),
             Err(_) if handle.is_cancelled() => tracing::info!(session = %self.session_id, "session create cancelled"),
-            Err(e) => tracing::warn!(session = %self.session_id, kind = e.kind().as_str(), "session create failed: {}", e.message),
+            Err(e) => tracing::warn!(session = %self.session_id, kind = e.kind().as_str(), "session create failed: {}", ktrlr_proto::log::redact(&e.message)),
         }
         if outcome.is_err() {
             fail_session(&self.inner, &self.session_id);

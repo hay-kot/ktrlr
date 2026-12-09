@@ -245,6 +245,7 @@ fn main() {
                 .unwrap_or_else(|_| "warn,ktrlr=info,ktrlr_shell=info,gpui_shell=info".into()),
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .with_writer(|| ktrlr_proto::log::OneLine(std::io::stderr()))
         .init();
     log_panics();
 

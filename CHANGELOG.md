@@ -8,6 +8,12 @@
 
 - An edit to settings, keys, themes, layouts or a mod in the app's home folder now applies within about a second on a busy Mac, also when the file watch is slow to start or its events come late. Opening a window no longer waits for the file watch to start.
 
+### CLI
+
+#### Fixes
+
+- `daemon.log` and the app's log no longer quote the values a request carried: a refused call logs only its error kind, and a failure, error toast, failed command or refused config edit logs its text with every quoted value replaced by `"…"`. A line break inside a logged message is written as `\n`, so each event stays on one line.
+
 ## [0.1.195] - 2026-12-09
 
 ### Drive

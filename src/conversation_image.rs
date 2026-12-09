@@ -39,7 +39,7 @@ pub fn load(session: &str, terminal: Option<&str>, image: &str) -> Result<Arc<Re
     }
     let result = crate::daemon::call("conversation.image", params).map_err(|e| e.message).and_then(|reply| decode(&reply));
     if let Err(e) = &result {
-        tracing::warn!(session, image, "cannot show a conversation image: {e}");
+        tracing::warn!(session, image, "cannot show a conversation image: {}", ktrlr_proto::log::redact(e));
     }
     result
 }

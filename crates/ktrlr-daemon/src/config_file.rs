@@ -143,7 +143,7 @@ fn watch_folder(folder: &Path, file: &'static str, signals: mpsc::Sender<Signal>
 
 /// Records why the newest text of `file` was refused, in `error_file` beside it, and logs it.
 pub fn write_error(file: &Path, error_file: &Path, reason: &str) {
-    tracing::warn!(path = %file.display(), %reason, "config file not applied; the last good one stays");
+    tracing::warn!(path = %file.display(), reason = %ktrlr_proto::log::redact(reason), "config file not applied; the last good one stays");
     if let Err(e) = std::fs::write(error_file, format!("{reason}\n")) {
         tracing::warn!(error = %e, path = %error_file.display(), "cannot write the config error file");
     }

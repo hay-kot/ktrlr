@@ -6509,7 +6509,7 @@ impl AppWindow {
     /// The toast for a failed action. Its title never names the op (people
     /// don't know `pane.split`); the error says what went wrong. `name` is for the log.
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        tracing::warn!(command = name, "{error}");
+        tracing::warn!(command = name, "{}", ktrlr_proto::log::redact(error));
         self.open_error_toast("Couldn't do that", error, window, cx);
     }
 
@@ -6576,7 +6576,7 @@ impl AppWindow {
     /// toast is not logged again.
     fn notice_error(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.overlays.iter().any(|o| o.id == error_toast_id(title, body)) {
-            tracing::warn!(toast = title, "{body}");
+            tracing::warn!(toast = title, "{}", ktrlr_proto::log::redact(body));
         }
         self.open_error_toast(title, body, window, cx);
     }
@@ -6701,7 +6701,7 @@ impl AppWindow {
         let reply = self.reply.take().unwrap_or_else(|| json!({ "ok": true }));
         // A person's failed command is logged with its toast (`command_error`).
         if !person && let Some(error) = reply.get("error").and_then(Value::as_str) {
-            tracing::warn!(command = name, "command failed: {error}");
+            tracing::warn!(command = name, "command failed: {}", ktrlr_proto::log::redact(error));
         }
         reply
     }
@@ -9344,7 +9344,7 @@ impl AppWindow {
     }
 
     fn error_notice(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
-        tracing::warn!(toast = title, "{body}");
+        tracing::warn!(toast = title, "{}", ktrlr_proto::log::redact(body));
         let spec = json!({"kind":"toast", "notification":{"title":title, "body":body, "level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }

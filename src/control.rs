@@ -52,7 +52,7 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
                 Ok(reply) => {
                     // A failed command is warned where it ran (`run_as`); a refusal here is the caller's to read.
                     if let Some(error) = reply.get("error").and_then(Value::as_str) {
-                        tracing::debug!(command = %name, "ktrlr do failed: {error}");
+                        tracing::debug!(command = %name, "ktrlr do failed: {}", ktrlr_proto::log::redact(error));
                     }
                     reply
                 }
@@ -63,7 +63,7 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
             }
         }
         Err(e) => {
-            tracing::warn!("ktrlr do: bad request: {e}");
+            tracing::warn!("ktrlr do: bad request: {}", ktrlr_proto::log::redact(&e.to_string()));
             json!({ "error": format!("bad request: {e}") })
         }
     };

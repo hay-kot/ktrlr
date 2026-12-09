@@ -32,7 +32,7 @@ pub fn init_logging(config: &Config) -> LogHandle {
     let (filter, handle) = reload::Layer::new(filter);
     // The client that starts the daemon points stderr at daemon.log: colour codes would land in the file.
     let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let _ = tracing_subscriber::registry().with(filter).with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(ansi)).try_init();
+    let _ = tracing_subscriber::registry().with(filter).with(tracing_subscriber::fmt::layer().with_writer(|| ktrlr_proto::log::OneLine(std::io::stderr())).with_ansi(ansi)).try_init();
     log_panics();
     LogHandle { filter: handle }
 }

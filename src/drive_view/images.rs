@@ -85,7 +85,7 @@ impl Asset for DocImage {
             match image {
                 Ok(image) => Ok(Arc::new(image)),
                 Err(e) => {
-                    tracing::warn!(project = %at.project, path = %at.path, "cannot show a Drive image: {e}");
+                    tracing::warn!(project = %at.project, path = %at.path, "cannot show a Drive image: {}", ktrlr_proto::log::redact(&e.to_string()));
                     Err(SharedString::from(format!("{}: {e}", at.path)))
                 }
             }

@@ -11,6 +11,7 @@ use std::io::{self, BufRead, Write};
 
 pub mod glob;
 pub mod glossary;
+pub mod log;
 mod paths;
 pub use paths::Paths;
 

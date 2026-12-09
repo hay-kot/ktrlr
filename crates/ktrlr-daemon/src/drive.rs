@@ -387,7 +387,7 @@ fn logged_error(error: DriveError, project: Option<&str>, path: Option<&str>) ->
         DriveError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
         DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, error.to_string()).hint("drive.read with offset reads a large text a page at a time"),
         DriveError::Io { .. } | DriveError::Index(_) => {
-            tracing::error!(project, path, %error, "drive operation failed");
+            tracing::error!(project, path, error = %ktrlr_proto::log::redact(&error.to_string()), "drive operation failed");
             RpcError::new(ErrorKind::Internal, error.to_string())
         }
     }
