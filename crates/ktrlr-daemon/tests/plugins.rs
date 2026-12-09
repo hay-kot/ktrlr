@@ -787,3 +787,30 @@ fn a_workspace_with_a_running_chat_waits_and_a_piece_that_cannot_move_keeps_the_
     assert_eq!(out["done"], false, "the running chat still holds its workspace: {out}");
     assert!(moves(&out, "loose").contains(&triple("workflow", "bad", "personal:bad")), "{out}");
 }
+
+#[test]
+fn a_root_key_put_back_after_the_migration_is_a_config_problem_live() {
+    let h = Harness::start(None);
+    let mut conn = h.conn();
+    wait_for("the migration to finish", || migration(&mut conn)["done"] == true);
+    let config_check = |conn: &mut Conn| {
+        let checks = conn.call("setup.check", json!({})).unwrap();
+        checks["checks"].as_array().unwrap().iter().find(|c| c["key"] == "config").cloned().unwrap()
+    };
+    assert_eq!(config_check(&mut conn)["state"], "ok");
+
+    let file = h.config_file("daemon.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    config["agent_workspaces"] = json!({"root": "~/workspaces"});
+    std::fs::write(&file, config.to_string()).unwrap();
+    let mut check = Value::Null;
+    wait_for("the edit to show as a config problem", || {
+        check = config_check(&mut conn);
+        check["state"] == "warn"
+    });
+    assert!(check["detail"].as_str().unwrap().contains("agent_workspaces.root") && check["detail"].as_str().unwrap().contains("delete the key"), "{check}");
+
+    config["agent_workspaces"] = json!({});
+    std::fs::write(&file, config.to_string()).unwrap();
+    wait_for("the problem to clear once the key is gone", || config_check(&mut conn)["state"] == "ok");
+}

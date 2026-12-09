@@ -3588,6 +3588,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds) and
   `agent_workspaces` (no key of its own any more: every workspace lives in a plugin.
   An old `root` is read once by the drop-default migration, which then takes it out;
+  a `root` set again after that is a warning on the `config` row of `ktrl doctor`;
   which schedules run here are job switches in `plugins.json`, and so is a
   workspace's command override, `overrides`),
   `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,

@@ -45,9 +45,10 @@ fn run(inner: &Arc<Inner>, input: SetupCheckIn) -> Result<SetupCheckOut, RpcErro
     let config = lock(&inner.config).clone();
     let config_error = inner.state().config_error.clone();
     let mut checks = vec![check("daemon", "ktrl daemon", CheckState::Ok, format!("{} on {}", env!("CARGO_PKG_VERSION"), inner.machines.machine_id))];
-    checks.push(match config_error {
-        None => check("config", "daemon.json", CheckState::Ok, "loaded"),
-        Some(e) => check("config", "daemon.json", CheckState::Fail, format!("not applied, the last good one runs: {e}")),
+    checks.push(match (config_error, crate::default_migrate::leftover_root_problem(inner)) {
+        (Some(e), _) => check("config", "daemon.json", CheckState::Fail, format!("not applied, the last good one runs: {e}")),
+        (None, Some(problem)) => check("config", "daemon.json", CheckState::Warn, problem),
+        (None, None) => check("config", "daemon.json", CheckState::Ok, "loaded"),
     });
     checks.push(core(inner));
 

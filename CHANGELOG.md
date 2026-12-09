@@ -18,7 +18,7 @@
 
 #### Features
 
-- Every workspace, workflow, mod and layout now belongs to a plugin, with a `<plugin>:<name>` id. On each machine, the daemon moves the loose pieces once: the old workspace root, the own workflows folder, the root MCP servers and skills, and your own mods and layouts go into your plugin (the old default plugin, else `personal`), and the old default plugin's pieces get their new ids in place. Chats, schedules, job switches, tags and memories keep working. It backs up first, waits for a running chat to end before it moves that workspace, and `ktrl plugin migration` shows what moved.
+- Every workspace, workflow, mod and layout now belongs to a plugin, with a `<plugin>:<name>` id. On each machine, the daemon moves the loose pieces once: the old workspace root, the own workflows folder, the root MCP servers and skills, and your own mods and layouts go into your plugin (the old default plugin, else `personal`), and the old default plugin's pieces get their new ids in place. Chats, schedules, job switches, tags and memories keep working. It backs up first, waits for a running chat to end before it moves that workspace, and `ktrl plugin migration` shows what moved. Once it is done, an `agent_workspaces.root` that comes back into `daemon.json` shows as a warning on the daemon.json row of `ktrl doctor`.
 
 #### Improvements
 

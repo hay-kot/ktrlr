@@ -440,6 +440,14 @@ pub(crate) fn moved_hint(inner: &Inner, kind: &str, id: &str) -> Option<String> 
     })
 }
 
+/// The problem with `daemon.json` once the migration is done and `agent_workspaces.root` is set again (by hand, or by an older ktrlr
+/// on a config folder that two machines share). Before then the migration still needs the key, so it is no problem.
+pub(crate) fn leftover_root_problem(inner: &Inner) -> Option<String> {
+    let root = lock(&inner.config).agent_workspaces.root.clone()?;
+    meta(inner, DONE_KEY)?;
+    Some(format!("agent_workspaces.root ({root}) is set, but ktrlr does not read a workspace root anymore: every workspace is in a plugin; delete the key"))
+}
+
 fn shown(inner: &Inner, input: &MigrationIn) -> Result<MigrationOut, RpcError> {
     if input.machine != LOCAL {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {:?}", input.machine)).hint("the hub forwards a read to its machine"));
