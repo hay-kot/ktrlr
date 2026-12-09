@@ -35,20 +35,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Each fence's name to write in a new document. `of` also takes the older `hive-` names.
+    /// Each fence's name to write in a new document. `of` also takes the older `hive-` names and `ktrlr-glossary`.
     pub const NAMES: [(&str, Kind); 6] =
         [("ktrlr-tree", Kind::Tree), ("ktrlr-calls", Kind::Calls), ("ktrlr-forge", Kind::Forge), ("ktrlr-chart", Kind::Chart), ("mermaid", Kind::Mermaid), ("glossary", Kind::Glossary)];
+    const ALIASES: [(&str, Kind); 4] = [("hive-tree", Kind::Tree), ("hive-calls", Kind::Calls), ("hive-forge", Kind::Forge), ("ktrlr-glossary", Kind::Glossary)];
 
     pub fn of(lang: &str) -> Option<Kind> {
-        match lang {
-            "ktrlr-tree" | "hive-tree" => Some(Kind::Tree),
-            "ktrlr-calls" | "hive-calls" => Some(Kind::Calls),
-            "ktrlr-forge" | "hive-forge" => Some(Kind::Forge),
-            "ktrlr-chart" => Some(Kind::Chart),
-            "mermaid" => Some(Kind::Mermaid),
-            "glossary" | "ktrlr-glossary" => Some(Kind::Glossary),
-            _ => None,
-        }
+        Self::NAMES.iter().chain(&Self::ALIASES).find(|(name, _)| *name == lang).map(|(_, kind)| *kind)
     }
 }
 

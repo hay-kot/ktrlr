@@ -51,6 +51,10 @@
 
 - The sidebar button in the page bar now folds Drive's file tree, in the same place as on every other page. The extra button in Drive's top bar is gone.
 
+#### Fixes
+
+- A histogram draws each bin as wide as its edges are apart, so uneven bins read on a true scale, and a threshold label at the top of a chart no longer crowds the data. Ktrlr Cloud draws both the same way.
+
 ### Cloud
 
 #### Features

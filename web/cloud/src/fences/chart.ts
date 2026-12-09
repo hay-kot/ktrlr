@@ -719,9 +719,27 @@ export function axisLabels(axis: YAxis, unit: Unit): string[] {
   return axis.ticks.map((t) => formatAxis(unit, t, axis.step, top));
 }
 
-/** A threshold label's baseline offset from a line at y: above it, or under it near the plot's top. */
+/** A threshold label's baseline for a line at y: always above it, so it never sits on the data under it. */
 export function thresholdLabelY(y: number): number {
-  return y < 16 ? y + 13 : y - 4;
+  return y - 4;
+}
+
+/** The caption's cap height over its baseline plus air, which the label over a threshold needs. */
+const THRESHOLD_LABEL_ROOM = 17;
+
+/**
+ * The plot's top margin, grown from top so the label over each labelled threshold fits in the SVG.
+ * y gives a value's pixel down a plot that does not change height with the margin.
+ */
+export function thresholdHeadroom(
+  top: number,
+  thresholds: ChartThreshold[],
+  y: (value: number) => number,
+): number {
+  return thresholds.reduce(
+    (room, t) => (t.label ? Math.max(room, THRESHOLD_LABEL_ROOM - y(t.value)) : room),
+    top,
+  );
 }
 
 // Band axes: bars, a line over categories, histogram bins
@@ -736,9 +754,47 @@ const GROUP_SHARE = 0.8;
 export const BAND_ROW = 26;
 
 /** The band under a point at pixels along an axis length long cut into count bands, or undefined off it. */
-export function bandAt(count: number, length: number, at: number): number | undefined {
-  if (count === 0 || length <= 0 || at < 0 || at >= length) return undefined;
-  return Math.min(count - 1, Math.floor((at / length) * count));
+export function bandAt(starts: number[], length: number, at: number): number | undefined {
+  const count = starts.length - 1;
+  if (count <= 0 || length <= 0 || at < 0 || at >= length) return undefined;
+  const share = at / length;
+  const index = starts.slice(1).findIndex((end) => share < end);
+  return index === -1 ? count - 1 : index;
+}
+
+/**
+ * Where each band starts along the band axis as a share of its length, then 1 for the end.
+ * Categories share the axis equally; a histogram's bins are as wide as their edges are apart, so
+ * the axis reads as a linear scale of the measure.
+ */
+export function bandStarts(chart: ChartData): number[] {
+  const edges = chart.edges;
+  const first = edges[0];
+  const last = edges[edges.length - 1];
+  if (chart.kind === "histogram" && first !== undefined && last !== undefined && last > first) {
+    return edges.map((e) => (e - first) / (last - first));
+  }
+  const count = Math.max(1, chart.categories.length);
+  return Array.from({ length: chart.categories.length + 1 }, (_, i) => i / count);
+}
+
+/**
+ * Which edge labels to draw, centred at at with widths widths, so none overlaps the one before.
+ * The last edge wins over a neighbour that would crowd it, so the axis always shows where it ends.
+ */
+export function edgeLabels(at: number[], widths: number[], gap: number): number[] {
+  const fits = (a: number, b: number) => at[b]! - widths[b]! / 2 >= at[a]! + widths[a]! / 2 + gap;
+  const shown: number[] = [];
+  for (let i = 0; i < at.length; i++) {
+    const prev = shown[shown.length - 1];
+    if (prev === undefined || fits(prev, i)) shown.push(i);
+  }
+  const last = at.length - 1;
+  if (at.length > 1 && shown[shown.length - 1] !== last) {
+    while (shown.length > 1 && !fits(shown[shown.length - 1]!, last)) shown.pop();
+    shown.push(last);
+  }
+  return shown;
 }
 
 /**

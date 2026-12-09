@@ -559,9 +559,10 @@ impl Plot {
         let widest = y_labels.iter().map(|label| measure_text_width(label, font, window)).fold(0.0, f32::max);
         let gap = z(6.0).as_f32();
         let left = widest + gap * 2.0;
-        let top = font.as_f32() / 2.0 + 2.0;
         let right = z(10.0).as_f32();
         let bottom = font.as_f32() + z(10.0).as_f32();
+        let labelled = self.chart.thresholds.iter().filter(|t| t.label.is_some()).map(|t| t.value);
+        let top = scale::threshold_headroom(font.as_f32() / 2.0 + 2.0, bottom, bounds.size.height.as_f32(), font.as_f32(), &y_axis, labelled);
         let plot_width = bounds.size.width.as_f32() - left - right;
         let plot_height = bounds.size.height.as_f32() - top - bottom;
         if plot_width < 20.0 || plot_height < 20.0 {

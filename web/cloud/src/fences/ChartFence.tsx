@@ -14,6 +14,7 @@ import {
   timeAt,
   timeLabel,
   timeTicks,
+  thresholdHeadroom,
   thresholdLabelY,
   valueAxis,
   valueRange,
@@ -77,6 +78,7 @@ function TimeChart(props: { data: ChartData }) {
   const yMin = () => axis().ticks[0]!;
   const yMax = () => axis().ticks[axis().ticks.length - 1]!;
   const y = (value: number) => PLOT_HEIGHT - ((value - yMin()) / (yMax() - yMin())) * PLOT_HEIGHT;
+  const top = () => thresholdHeadroom(MARGIN.top, props.data.thresholds, y);
   const baseline = () => y(Math.min(Math.max(0, yMin()), yMax()));
 
   const xTicks = createMemo(() => {
@@ -228,11 +230,11 @@ function TimeChart(props: { data: ChartData }) {
           <svg
             class="chart-svg"
             width={width()}
-            height={PLOT_HEIGHT + MARGIN.top + MARGIN.bottom}
+            height={PLOT_HEIGHT + top() + MARGIN.bottom}
             role="img"
             aria-label={props.data.title}
           >
-            <g transform={`translate(${MARGIN.left} ${MARGIN.top})`}>
+            <g transform={`translate(${MARGIN.left} ${top()})`}>
               <For each={axis().ticks}>
                 {(tick, n) => (
                   <>
@@ -344,7 +346,7 @@ function TimeChart(props: { data: ChartData }) {
               <div
                 class="chart-tooltip"
                 style={{
-                  top: `${MARGIN.top + 4}px`,
+                  top: `${top() + 4}px`,
                   ...(r().onLeft
                     ? { right: `${width() - MARGIN.left - r().at + 12}px` }
                     : { left: `${MARGIN.left + r().at + 12}px` }),

@@ -4,6 +4,10 @@ import {
   MAX_CATEGORIES,
   axisLabels,
   bandAt,
+  bandStarts,
+  edgeLabels,
+  thresholdHeadroom,
+  thresholdLabelY,
   bandRange,
   currentValue,
   formatAxis,
@@ -30,6 +34,9 @@ import {
   yAxis,
   zoomRange,
 } from "./chart";
+
+/** A value's pixel down a 200 px plot of 0 to 100. */
+const plotY = (value: number) => 200 - value * 2;
 
 const STEPPED =
   "title: Request rate\nunit: req/s\nstart: 1796744400\nstep: 60\nseries:\n  - name: checkout\n    values: [42.1, 43.0, null, 44.2]\n  - name: search\n    values: [28.3, 27.9, 29.1, 28.8]\nlinks:\n  - label: Grafana\n    url: https://example.grafana.net/d/abc\n";
@@ -395,15 +402,42 @@ describe("chart kinds", () => {
   });
 
   test("bands: a point falls in its band, bars cap at 24 px, labels thin out", () => {
+    const four = [0, 0.25, 0.5, 0.75, 1];
     expect([
-      bandAt(4, 400, 0),
-      bandAt(4, 400, 100),
-      bandAt(4, 400, 399),
-      bandAt(4, 400, 400),
+      bandAt(four, 400, 0),
+      bandAt(four, 400, 100),
+      bandAt(four, 400, 399),
+      bandAt(four, 400, 400),
     ]).toEqual([0, 1, 3, undefined]);
     expect(slots(200, 1, false)).toEqual([(200 - 24) / 2, 24]);
     expect(slots(30, 1, true)).toEqual([1, 28]);
     expect([labelEvery(80, 40, 6), labelEvery(20, 40, 6)]).toEqual([1, 3]);
+  });
+
+  test("histogram bins are as wide as their edges are apart, as in the app", () => {
+    const h = parseChart(
+      "title: T\nkind: histogram\nedges: [0, 25, 50, 500, 1000]\nseries:\n  - name: n\n    values: [1, 2, 3, 4]\n",
+    );
+    const starts = bandStarts(h);
+    expect(starts).toEqual([0, 0.025, 0.05, 0.5, 1]);
+    expect([bandAt(starts, 1000, 30), bandAt(starts, 1000, 600)]).toEqual([1, 3]);
+    const bars = parseChart(
+      "title: T\nkind: bar\ncategories: [a, b]\nseries:\n  - name: n\n    values: [1, 2]\n",
+    );
+    expect(bandStarts(bars)).toEqual([0, 0.5, 1]);
+  });
+
+  test("edge labels skip crowded edges and always show the last", () => {
+    expect(edgeLabels([0, 100, 200], [40, 40, 40], 6)).toEqual([0, 1, 2]);
+    expect(edgeLabels([0, 10, 20, 500, 1000], [40, 40, 40, 40, 40], 6)).toEqual([0, 3, 4]);
+    expect(edgeLabels([0, 500, 980, 1000], [40, 40, 40, 40], 6)).toEqual([0, 1, 3]);
+  });
+
+  test("a labelled threshold at the top gets room for its label above it", () => {
+    expect(thresholdHeadroom(8, [{ value: 50, label: "mid" }], plotY)).toBe(8);
+    expect(thresholdHeadroom(8, [{ value: 100, label: "top" }], plotY)).toBe(17);
+    expect(thresholdHeadroom(8, [{ value: 100 }], plotY)).toBe(8);
+    expect(thresholdLabelY(0)).toBe(-4);
   });
 
   test("bars range from zero, stacks to their tallest total, and thresholds stay in view", () => {

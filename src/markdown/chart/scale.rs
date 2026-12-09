@@ -79,10 +79,29 @@ impl YAxis {
     }
 }
 
-/// A threshold label's top, from the plot's top, for a line `at` pixels down: above the line, or under it when the
-/// line runs too near the top for the label to fit over it.
+/// A threshold label's top, from the plot's top, for a line `at` pixels down: always above the line, so it never
+/// sits on the data under it. `threshold_headroom` makes room for a line near the top.
 pub fn threshold_label_y(at: f32, font: f32) -> f32 {
-    if at < font * 1.6 { at + 3.0 } else { at - font * 1.4 }
+    at - font * 1.4
+}
+
+/// The plot's top margin, grown from `top` so the label over each labelled threshold at `values` fits inside a
+/// chart `height` tall with a `bottom` margin. A line at the top of the axis would otherwise push its label
+/// out of the card or onto the data.
+pub fn threshold_headroom(top: f32, bottom: f32, height: f32, font: f32, axis: &YAxis, values: impl Iterator<Item = f64>) -> f32 {
+    let span = axis.max() - axis.min();
+    if span <= 0.0 {
+        return top;
+    }
+    values.fold(top, |top, value| {
+        let down = ((axis.max() - value) / span).clamp(0.0, 1.0) as f32;
+        if down >= 1.0 {
+            return top;
+        }
+        // The label's top is top + down * (height - top - bottom) - 1.4 font; solve for it at 2 px.
+        let need = (font * 1.4 + 2.0 - down * (height - bottom)) / (1.0 - down);
+        top.max(need)
+    })
 }
 
 /// Tick spacings in seconds: 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, 1, 2 and 7 days. Past those, a nice number of weeks.
@@ -141,6 +160,18 @@ pub fn stamp(seconds: f64, offset: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_labelled_threshold_at_the_top_gets_room_for_its_label_above_it() {
+        let axis = YAxis { ticks: vec![0.0, 50.0, 100.0], step: 50.0 };
+        assert_eq!(threshold_headroom(8.0, 20.0, 200.0, 12.0, &axis, [50.0].into_iter()), 8.0, "a line mid-plot already has room");
+        let top = threshold_headroom(8.0, 20.0, 200.0, 12.0, &axis, [100.0].into_iter());
+        assert_eq!(top, 12.0 * 1.4 + 2.0, "a line on the top tick moves the plot down by its label");
+        assert!(top + threshold_label_y(0.0, 12.0) >= 0.0, "the label stays inside the chart");
+        let near = threshold_headroom(8.0, 20.0, 200.0, 12.0, &axis, [95.0].into_iter());
+        let at = (100.0 - 95.0) / 100.0 * (200.0 - near - 20.0);
+        assert!((near + threshold_label_y(at as f32, 12.0) - 2.0).abs() < 0.01, "a line near the top gets just enough room");
+    }
 
     #[test]
     fn a_stamp_reads_the_offset_clock() {

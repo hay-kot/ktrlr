@@ -55,12 +55,34 @@ impl Geometry {
     }
 }
 
-/// The band under a point `at` pixels along an axis `length` long cut into `count` bands, or `None` off the axis.
-pub fn band_at(count: usize, length: f32, at: f32) -> Option<usize> {
+/// Where each band starts along the band axis as a share of its length, then 1 for the end. Categories
+/// share the axis equally; a histogram's bins are as wide as their edges are apart, so the axis reads
+/// as a linear scale of the measure.
+pub fn band_starts(chart: &Chart) -> Vec<f32> {
+    let count = chart.categories.len();
+    if chart.kind == Kind::Histogram
+        && let (Some(first), Some(last)) = (chart.edges.first(), chart.edges.last())
+        && last > first
+    {
+        return chart.edges.iter().map(|e| ((e - first) / (last - first)) as f32).collect();
+    }
+    (0..=count).map(|i| i as f32 / count.max(1) as f32).collect()
+}
+
+/// Band `index`'s start and length in pixels on an axis `length` long.
+pub fn band_span(starts: &[f32], length: f32, index: usize) -> (f32, f32) {
+    let (a, b) = (starts[index], starts[index + 1]);
+    (a * length, (b - a) * length)
+}
+
+/// The band under a point `at` pixels along an axis `length` long, or `None` off the axis.
+pub fn band_at(starts: &[f32], length: f32, at: f32) -> Option<usize> {
+    let count = starts.len().saturating_sub(1);
     if count == 0 || length <= 0.0 || !(0.0..length).contains(&at) {
         return None;
     }
-    Some(((at / length * count as f32) as usize).min(count - 1))
+    let share = at / length;
+    Some(starts[1..].iter().position(|end| share < *end).unwrap_or(count - 1))
 }
 
 /// Where `bars` bars side by side sit in a band `band` px long: the first bar's offset from the band's
@@ -83,6 +105,26 @@ pub fn label_every(band: f32, widest: f32, gap: f32) -> usize {
         return 1;
     }
     ((widest + gap) / band).ceil().max(1.0) as usize
+}
+
+/// Which edge labels to draw, centred at `at` with widths `widths`, so none overlaps the one before. The
+/// last edge wins over a neighbour that would crowd it, so the axis always shows where it ends.
+pub fn edge_labels(at: &[f32], widths: &[f32], gap: f32) -> Vec<usize> {
+    let fits = |a: usize, b: usize| at[b] - widths[b] / 2.0 >= at[a] + widths[a] / 2.0 + gap;
+    let mut shown: Vec<usize> = Vec::new();
+    for i in 0..at.len() {
+        if shown.last().is_none_or(|&last| fits(last, i)) {
+            shown.push(i);
+        }
+    }
+    let last = at.len().saturating_sub(1);
+    if at.len() > 1 && shown.last() != Some(&last) {
+        while shown.len() > 1 && !fits(*shown.last().expect("not empty"), last) {
+            shown.pop();
+        }
+        shown.push(last);
+    }
+    shown
 }
 
 /// The value range the plot spans for the shown series: stacks to their tallest total, bars from zero, and
@@ -118,7 +160,7 @@ pub fn plot_view(chart: &Rc<Chart>, key: usize, height: f32, state: &Entity<Char
     let range = value_range(chart, hidden);
     let plot = Plot { chart: chart.clone(), colors: colors.to_vec(), hidden: hidden.to_vec(), range, index, geometry: geometry.clone() };
     let tooltip = index.zip(geometry.get()).map(|(i, g)| tooltip(chart, hidden, colors, i, g));
-    let count = chart.categories.len();
+    let starts: Rc<[f32]> = band_starts(chart).into();
     div()
         .id(SharedString::from(format!("fence-chart-{key}-plot")))
         .debug_selector(|| "chart-plot".into())
@@ -138,7 +180,7 @@ pub fn plot_view(chart: &Rc<Chart>, key: usize, height: f32, state: &Entity<Char
                 let Some(g) = geometry.get() else { return };
                 let at = if g.horizontal { event.position.y - g.plot.origin.y } else { event.position.x - g.plot.origin.x };
                 let across = if g.horizontal { event.position.x >= g.bounds.left() } else { event.position.y >= g.bounds.top() };
-                set_index(&state, band_at(count, g.band_length(), at.as_f32()).filter(|_| across), cx);
+                set_index(&state, band_at(&starts, g.band_length(), at.as_f32()).filter(|_| across), cx);
             }
         })
         .on_hover({
@@ -175,7 +217,7 @@ fn tooltip(chart: &Chart, hidden: &[bool], colors: &[Hsla], index: usize, g: Geo
         rows.push(row(chart.value_unit().format_value(total), "Total".to_owned(), None));
     }
     let width = g.bounds.size.width.as_f32();
-    let band = g.band_length() / chart.categories.len() as f32;
+    let (b0, band) = band_span(&band_starts(chart), g.band_length(), index);
     let gap = z(TOOLTIP_GAP).as_f32();
     let card = div()
         .debug_selector(move || format!("chart-tooltip-{index}"))
@@ -194,13 +236,13 @@ fn tooltip(chart: &Chart, hidden: &[bool], colors: &[Hsla], index: usize, g: Geo
         .child(div().text_color(c("dim")).child(chart.categories[index].clone()))
         .children(rows);
     if g.horizontal {
-        let top = (g.plot.origin.y - g.bounds.origin.y).as_f32() + band * (index as f32 + 1.0) + GAP;
+        let top = (g.plot.origin.y - g.bounds.origin.y).as_f32() + b0 + band + GAP;
         let height = g.bounds.size.height.as_f32();
         // Under its bar, or over it near the bottom, so the tooltip never covers the bar it describes.
         let card = card.right(z(4.0)).max_w(px(width * 0.6));
         return if top < height * 0.7 { card.top(px(top)) } else { card.bottom(px(height - top + band + GAP * 2.0)) };
     }
-    let at = (g.plot.origin.x - g.bounds.origin.x).as_f32() + band * (index as f32 + 0.5);
+    let at = (g.plot.origin.x - g.bounds.origin.x).as_f32() + b0 + band / 2.0;
     let (side, room) = match interact::tooltip_side(at, width) {
         side @ Side::Right => (side, width - at - gap),
         side @ Side::Left => (side, at - gap),
@@ -223,14 +265,22 @@ struct Plot {
     geometry: Rc<Cell<Option<Geometry>>>,
 }
 
-/// The plot's two axes in pixels from its origin: `band` runs along the categories, `value` across them.
+/// The plot's two axes in pixels from its origin: the bands run along the categories, `value` across them.
+/// `band` is the mean band's length, which sizes labels and dots.
 struct Axes {
     horizontal: bool,
     band: f32,
+    length: f32,
+    starts: Vec<f32>,
     value: ScaleLinear<f64>,
 }
 
 impl Axes {
+    /// Band `index`'s start and length in pixels.
+    fn span(&self, index: usize) -> (f32, f32) {
+        band_span(&self.starts, self.length, index)
+    }
+
     /// A rectangle from `b0` along the band axis, `thick` px thick, between two value pixels.
     fn rect(&self, plot: Bounds<Pixels>, b0: f32, thick: f32, v0: f32, v1: f32) -> Bounds<Pixels> {
         let (lo, len) = (v0.min(v1), (v1 - v0).abs());
@@ -285,7 +335,9 @@ impl Plot {
             let top = if labelled { font.as_f32() + z(8.0).as_f32() } else { z(4.0).as_f32() };
             (widest + gap * 2.0, top, widest_value / 2.0 + z(4.0).as_f32(), font.as_f32() + z(10.0).as_f32())
         } else {
-            (widest_value + gap * 2.0, font.as_f32() / 2.0 + 2.0, z(10.0).as_f32(), font.as_f32() + z(10.0).as_f32())
+            let bottom = font.as_f32() + z(10.0).as_f32();
+            let top = scale::threshold_headroom(font.as_f32() / 2.0 + 2.0, bottom, height, font.as_f32(), &axis, labelled_values(chart));
+            (widest_value + gap * 2.0, top, z(10.0).as_f32(), bottom)
         };
         let (plot_width, plot_height) = (width - left - right, height - top - bottom);
         if plot_width < 20.0 || plot_height < 20.0 {
@@ -294,7 +346,7 @@ impl Plot {
         let plot = Bounds::new(point(bounds.origin.x + px(left), bounds.origin.y + px(top)), size(px(plot_width), px(plot_height)));
         let band_length = if horizontal { plot_height } else { plot_width };
         let value = if horizontal { ScaleLinear::new([axis.min(), axis.max()], [0.0, plot_width]) } else { ScaleLinear::new([axis.min(), axis.max()], [plot_height, 0.0]) };
-        let axes = Axes { horizontal, band: band_length / count as f32, value };
+        let axes = Axes { horizontal, band: band_length / count as f32, length: band_length, starts: band_starts(chart), value };
 
         let mut labels: Vec<Text> = Vec::new();
         let grid = c("chart_grid");
@@ -311,12 +363,12 @@ impl Plot {
         self.band_labels(&mut labels, &names, &axes, (left, top, plot_height), font, window);
 
         if let Some(index) = self.index.filter(|i| *i < count) {
-            let b0 = axes.band * index as f32;
+            let (b0, band) = axes.span(index);
             if chart.kind == Kind::Line {
-                let at = b0 + axes.band / 2.0;
+                let at = b0 + band / 2.0;
                 window.paint_quad(fill(axes.rect(plot, at, 1.0, 0.0, plot_height), c("chart_crosshair")));
             } else {
-                window.paint_quad(fill(axes.rect(plot, b0, axes.band, 0.0, value_span_of(&axes, plot)), c("chart_selection")));
+                window.paint_quad(fill(axes.rect(plot, b0, band, 0.0, value_span_of(&axes, plot)), c("chart_selection")));
             }
         }
         match chart.kind {
@@ -335,7 +387,8 @@ impl Plot {
         if axes.horizontal {
             for (i, name) in names.iter().enumerate() {
                 let name = truncate_text_to_width(name, font, left - gap * 2.0, window);
-                let centre = top + axes.band * (i as f32 + 0.5);
+                let (start, band) = axes.span(i);
+                let centre = top + start + band / 2.0;
                 labels.push(Text::new(name, point(px(left - gap), px(centre - font.as_f32() * 0.6)), ink).font_size(font).align(TextAlign::Right));
             }
             return;
@@ -344,10 +397,10 @@ impl Plot {
         if self.chart.kind == Kind::Histogram {
             let step = self.chart.edges.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min);
             let edges: Vec<SharedString> = self.chart.edges.iter().map(|e| SharedString::from(self.chart.unit.format(*e, step))).collect();
-            let widest = edges.iter().map(|l| measure_text_width(l, font, window)).fold(0.0, f32::max);
-            let every = label_every(axes.band, widest, gap);
-            for (i, edge) in edges.iter().enumerate().step_by(every) {
-                labels.push(Text::new(edge.clone(), point(px(left + axes.band * i as f32), px(below)), ink).font_size(font).align(TextAlign::Center));
+            let at: Vec<f32> = axes.starts.iter().map(|s| s * axes.length).collect();
+            let widths: Vec<f32> = edges.iter().map(|l| measure_text_width(l, font, window)).collect();
+            for i in edge_labels(&at, &widths, gap) {
+                labels.push(Text::new(edges[i].clone(), point(px(left + at[i]), px(below)), ink).font_size(font).align(TextAlign::Center));
             }
             return;
         }
@@ -356,7 +409,8 @@ impl Plot {
         let room = axes.band * every as f32 - gap;
         for (i, name) in names.iter().enumerate().step_by(every) {
             let name = truncate_text_to_width(name, font, room, window);
-            labels.push(Text::new(name, point(px(left + axes.band * (i as f32 + 0.5)), px(below)), ink).font_size(font).align(TextAlign::Center));
+            let (start, band) = axes.span(i);
+            labels.push(Text::new(name, point(px(left + start + band / 2.0), px(below)), ink).font_size(font).align(TextAlign::Center));
         }
     }
 
@@ -365,12 +419,13 @@ impl Plot {
         let shown = self.shown();
         let stacked = matches!(chart.kind, Kind::Bar { stacked: true, .. });
         let bins = chart.kind == Kind::Histogram;
-        let (offset, thick) = slots(axes.band, if stacked { 1 } else { shown.len() }, bins);
         let Some(zero) = axes.value.tick(&0.0) else { return };
         // Larger values run up a vertical chart (smaller pixels) and right on a horizontal one.
         let rising = |v: f32| if axes.horizontal { v > zero } else { v < zero };
         for at in 0..chart.categories.len() {
-            let b0 = axes.band * at as f32 + offset;
+            let (start, band) = axes.span(at);
+            let (offset, thick) = slots(band, if stacked { 1 } else { shown.len() }, bins);
+            let b0 = start + offset;
             if stacked {
                 let segments: Vec<(usize, f64)> = shown.iter().filter_map(|&i| chart.series[i].values[at].filter(|v| *v > 0.0).map(|v| (i, v))).collect();
                 let mut sum = 0.0;
@@ -397,7 +452,10 @@ impl Plot {
 
     fn paint_lines(&self, plot: Bounds<Pixels>, axes: &Axes, window: &mut Window) {
         let chart = &self.chart;
-        let centre = |i: usize| axes.band * (i as f32 + 0.5);
+        let centre = |i: usize| {
+            let (start, band) = axes.span(i);
+            start + band / 2.0
+        };
         let plot_height = plot.size.height.as_f32();
         type Point2 = (f32, f32);
         for &i in &self.shown() {
@@ -442,23 +500,28 @@ impl Plot {
     }
 }
 
+fn labelled_values(chart: &Chart) -> impl Iterator<Item = f64> + '_ {
+    chart.thresholds.iter().filter(|t| t.label.is_some()).map(|t| t.value)
+}
+
 fn value_span_of(axes: &Axes, plot: Bounds<Pixels>) -> f32 {
     if axes.horizontal { plot.size.width.as_f32() } else { plot.size.height.as_f32() }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Chart, GAP, GROUP_SHARE, MAX_BAR, ROW, band_at, height, label_every, slots, value_range};
+    use super::{Chart, GAP, GROUP_SHARE, MAX_BAR, ROW, band_at, band_span, band_starts, edge_labels, height, label_every, slots, value_range};
 
     #[test]
     fn a_point_falls_in_the_band_under_it_and_off_the_axis_in_none() {
-        assert_eq!(band_at(4, 400.0, 0.0), Some(0));
-        assert_eq!(band_at(4, 400.0, 99.9), Some(0));
-        assert_eq!(band_at(4, 400.0, 100.0), Some(1));
-        assert_eq!(band_at(4, 400.0, 399.0), Some(3));
-        assert_eq!(band_at(4, 400.0, 400.0), None);
-        assert_eq!(band_at(4, 400.0, -1.0), None);
-        assert_eq!(band_at(0, 400.0, 10.0), None);
+        let four = [0.0, 0.25, 0.5, 0.75, 1.0];
+        assert_eq!(band_at(&four, 400.0, 0.0), Some(0));
+        assert_eq!(band_at(&four, 400.0, 99.9), Some(0));
+        assert_eq!(band_at(&four, 400.0, 100.0), Some(1));
+        assert_eq!(band_at(&four, 400.0, 399.0), Some(3));
+        assert_eq!(band_at(&four, 400.0, 400.0), None);
+        assert_eq!(band_at(&four, 400.0, -1.0), None);
+        assert_eq!(band_at(&[0.0], 400.0, 10.0), None);
     }
 
     #[test]
@@ -477,6 +540,25 @@ mod tests {
         assert_eq!(label_every(80.0, 40.0, 6.0), 1);
         assert_eq!(label_every(20.0, 40.0, 6.0), 3);
         assert_eq!(label_every(0.0, 40.0, 6.0), 1);
+    }
+
+    #[test]
+    fn histogram_bins_are_as_wide_as_their_edges_are_apart() {
+        let h = chart("title: T\nkind: histogram\nedges: [0, 25, 50, 500, 1000]\nseries:\n  - name: n\n    values: [1, 2, 3, 4]\n");
+        let starts = band_starts(&h);
+        assert_eq!(starts, [0.0, 0.025, 0.05, 0.5, 1.0]);
+        assert_eq!(band_span(&starts, 1000.0, 3), (500.0, 500.0), "the 500 to 1000 bin takes half the axis");
+        assert_eq!(band_at(&starts, 1000.0, 30.0), Some(1));
+        assert_eq!(band_at(&starts, 1000.0, 600.0), Some(3));
+        let bars = chart("title: T\nkind: bar\ncategories: [a, b]\nseries:\n  - name: n\n    values: [1, 2]\n");
+        assert_eq!(band_starts(&bars), [0.0, 0.5, 1.0], "categories share the axis equally");
+    }
+
+    #[test]
+    fn edge_labels_skip_crowded_edges_and_always_show_the_last() {
+        assert_eq!(edge_labels(&[0.0, 100.0, 200.0], &[40.0; 3], 6.0), [0, 1, 2]);
+        assert_eq!(edge_labels(&[0.0, 10.0, 20.0, 500.0, 1000.0], &[40.0; 5], 6.0), [0, 3, 4], "the edges packed at the start thin out");
+        assert_eq!(edge_labels(&[0.0, 500.0, 980.0, 1000.0], &[40.0; 4], 6.0), [0, 1, 3], "the last edge replaces a neighbour that crowds it");
     }
 
     fn chart(body: &str) -> Chart {

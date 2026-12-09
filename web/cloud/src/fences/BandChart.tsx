@@ -5,11 +5,14 @@ import {
   axisLabels,
   axisName,
   bandAt,
+  bandStarts,
+  edgeLabels,
   bandRange,
   formatValue,
   labelEvery,
   runs,
   slots,
+  thresholdHeadroom,
   thresholdLabelY,
   valueAxis,
   valueUnit,
@@ -60,6 +63,16 @@ export function BandChart(props: { data: ChartData }) {
   const plotHeight = () => height() - (horizontal() ? margin().top : 0);
   const bandLength = () => (horizontal() ? plotHeight() : plotWidth());
   const band = () => bandLength() / Math.max(1, count());
+  const starts = createMemo(() => bandStarts(props.data));
+  /** Band index's start and length in pixels. */
+  const bandSpan = (index: number): [number, number] => {
+    const s = starts();
+    return [s[index]! * bandLength(), (s[index + 1]! - s[index]!) * bandLength()];
+  };
+  const bandCentre = (index: number) => {
+    const [start, length] = bandSpan(index);
+    return start + length / 2;
+  };
   const shown = () => props.data.series.flatMap((_, i) => (hidden().has(i) ? [] : [i]));
   const unit = () => valueUnit(props.data);
 
@@ -94,14 +107,15 @@ export function BandChart(props: { data: ChartData }) {
   const bars = createMemo(() => {
     const out: { x: number; y: number; width: number; height: number; i: number; d: string }[] = [];
     if (props.data.kind === "line") return out;
-    const [offset, thick] = slots(
-      band(),
-      props.data.stacked ? 1 : shown().length,
-      props.data.kind === "histogram",
-    );
     const zero = v(0);
     for (let at = 0; at < count(); at++) {
-      const b0 = band() * at + offset;
+      const [start, length] = bandSpan(at);
+      const [offset, thick] = slots(
+        length,
+        props.data.stacked ? 1 : shown().length,
+        props.data.kind === "histogram",
+      );
+      const b0 = start + offset;
       if (props.data.stacked) {
         const parts = shown().flatMap((i) => {
           const value = props.data.series[i]!.values[at];
@@ -149,14 +163,12 @@ export function BandChart(props: { data: ChartData }) {
 
   const lines = createMemo(() => {
     if (props.data.kind !== "line") return [];
-    const half = band() / 2;
-    const centre = (at: number) => half * (2 * at + 1);
     return shown().map((i) => {
       const values = props.data.series[i]!.values;
       return {
         i,
         runs: runs(values).map((run) => {
-          const points = run.map((at) => ({ x: centre(at), y: v(values[at]!) }));
+          const points = run.map((at) => ({ x: bandCentre(at), y: v(values[at]!) }));
           const line = points
             .map((p, n) => `${n ? "L" : "M"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
             .join("");
@@ -179,13 +191,18 @@ export function BandChart(props: { data: ChartData }) {
       const edges = props.data.edges;
       for (let i = 1; i < edges.length; i++) step = Math.min(step, edges[i]! - edges[i - 1]!);
       const texts = edges.map((e) => formatValue(props.data.unit, e, step));
-      const every = labelEvery(band(), Math.max(...texts.map((t) => t.length * CHAR_WIDTH)), 8);
-      return texts.flatMap((text, i) => (i % every === 0 ? [{ at: band() * i, text }] : []));
+      const at = starts().map((s) => s * bandLength());
+      const kept = edgeLabels(
+        at,
+        texts.map((t) => t.length * CHAR_WIDTH),
+        8,
+      );
+      return kept.map((i) => ({ at: at[i]!, text: texts[i]! }));
     }
     if (horizontal()) {
       const room = Math.max(1, Math.floor((margin().left - 12) / CHAR_WIDTH));
       return props.data.categories.map((text, i) => ({
-        at: band() * (i + 0.5),
+        at: bandCentre(i),
         text: text.length > room ? `${text.slice(0, Math.max(1, room - 1))}…` : text,
       }));
     }
@@ -195,7 +212,7 @@ export function BandChart(props: { data: ChartData }) {
     );
     const every = labelEvery(band(), widest, 8);
     return props.data.categories.flatMap((text, i) =>
-      i % every === 0 ? [{ at: band() * (i + 0.5), text }] : [],
+      i % every === 0 ? [{ at: bandCentre(i), text }] : [],
     );
   });
 
@@ -214,13 +231,14 @@ export function BandChart(props: { data: ChartData }) {
       props.data.stacked && rows.length > 1
         ? rows.reduce((sum, r) => sum + (r.value ?? 0), 0)
         : undefined;
-    return { index, at: band() * (index + 0.5), rows, total };
+    const [start, length] = bandSpan(index);
+    return { index, at: start + length / 2, rows, total };
   });
 
   const onPointerMove = (event: PointerEvent) => {
     const box = (event.currentTarget as Element).getBoundingClientRect();
     const at = horizontal() ? event.clientY - box.top : event.clientX - box.left;
-    setHover(bandAt(count(), bandLength(), at));
+    setHover(bandAt(starts(), bandLength(), at));
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -239,7 +257,9 @@ export function BandChart(props: { data: ChartData }) {
     setHover(next);
   };
 
-  const svgHeight = () => height() + (horizontal() ? 0 : MARGIN.top) + margin().bottom;
+  const top = () =>
+    horizontal() ? margin().top : thresholdHeadroom(MARGIN.top, props.data.thresholds, v);
+  const svgHeight = () => height() + (horizontal() ? 0 : top()) + margin().bottom;
   const showLegend = () => props.data.series.length > 1 || props.data.moreSeries > 0;
 
   return (
@@ -293,9 +313,7 @@ export function BandChart(props: { data: ChartData }) {
             role="img"
             aria-label={props.data.title}
           >
-            <g
-              transform={`translate(${margin().left} ${horizontal() ? margin().top : MARGIN.top})`}
-            >
+            <g transform={`translate(${margin().left} ${top()})`}>
               <For each={axis().ticks}>
                 {(tick, n) =>
                   horizontal() ? (
@@ -358,8 +376,7 @@ export function BandChart(props: { data: ChartData }) {
                     <rect
                       class="chart-selection"
                       {...rect(
-                        band() * r().index,
-                        band(),
+                        ...bandSpan(r().index),
                         0,
                         horizontal() ? plotWidth() : plotHeight(),
                       )}
@@ -446,9 +463,12 @@ export function BandChart(props: { data: ChartData }) {
                 class="chart-tooltip"
                 style={
                   horizontal()
-                    ? { top: `${margin().top + band() * (r().index + 1) + 2}px`, right: "4px" }
+                    ? {
+                        top: `${margin().top + bandSpan(r().index)[0] + bandSpan(r().index)[1] + 2}px`,
+                        right: "4px",
+                      }
                     : {
-                        top: `${MARGIN.top + 4}px`,
+                        top: `${top() + 4}px`,
                         ...(r().at > plotWidth() / 2
                           ? { right: `${width() - MARGIN.left - r().at + 12}px` }
                           : { left: `${MARGIN.left + r().at + 12}px` }),
