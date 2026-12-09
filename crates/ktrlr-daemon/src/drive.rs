@@ -310,7 +310,7 @@ fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> notify::Result<()
     }
     watcher.watch(dir, RecursiveMode::NonRecursive)?;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let shown = entry.file_name().to_str().is_some_and(|name| !ktrlr_drive::is_hidden(name));
+        let shown = entry.file_name().to_str().is_some_and(|name| !ktrlr_drive::is_skipped(name));
         if shown && entry.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = watch_tree(watcher, &entry.path());
         }

@@ -555,11 +555,6 @@ pub fn split_project(full: &str) -> Option<(&str, &str)> {
     is_project(&project.split('/').collect::<Vec<_>>()).then(|| (project, rest.trim_start_matches('/')))
 }
 
-/// A folder or file name Drive skips: dot names and `node_modules`.
-pub fn is_hidden(name: &str) -> bool {
-    is_skipped(name)
-}
-
 fn project_segments(project: &str) -> Result<Vec<&str>, DriveError> {
     let parts = segments(project)?;
     if !is_project(&parts) {
@@ -590,8 +585,9 @@ fn segments(path: &str) -> Result<Vec<&str>, DriveError> {
     Ok(parts)
 }
 
-/// The vault holds virtual environments and dependency folders that can be gigabytes.
-fn is_skipped(name: &str) -> bool {
+/// A folder or file name Drive skips: dot names and `node_modules`. The vault holds virtual environments and dependency folders that
+/// can be gigabytes.
+pub fn is_skipped(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules"
 }
 
