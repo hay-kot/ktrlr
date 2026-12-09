@@ -237,7 +237,10 @@ branch (`git_added`, `git_removed`), marks for uncommitted changes and unpushed
 commits (a click on the branch opens the `branch-picker` popup, which finds,
 switches to or creates a branch, and `ktrlr do mod.open {"name":"branch-picker"}` opens it for the shown session; a click on the line counts and the marks opens the diff), the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
 `ci_fail`, `ci_pending`; a click opens it, the button beside it copies a
-Markdown link) and the session's tags (a click edits them). It reads
+Markdown link), the session's tags (a click edits them), and at the right the
+next git step from the daemon's `git.next`: Commit opens the Changes panel,
+Push runs `branch.push`, and Catch up and Up to date stay in place, faded,
+with a tooltip that says why. It reads
 `spaces()[i].git`, `.pr` and `.tags`. A chat or a plain space gets no bar, and
 the Code layout's `status_bar` option (Settings > Look) turns it off.
 

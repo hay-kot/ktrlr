@@ -22,17 +22,17 @@ class Element {
 async function statusBar() {
   const ran: unknown[] = [];
   const source = await readFile(new URL("../defaults/mods/session-status/main.js", import.meta.url), "utf8");
-  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip };";
+  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip, nextStep };";
   const element = (path?: string) => new Element(path);
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, h_flex: element,
     daemonCall: async () => ({ ok: false }), spaces: () => [], machines: () => [], run: (...args: unknown[]) => ran.push(args),
-    theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {},
+    theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {}, notify() {},
   };
-  const { SessionStatus, diffChip } = new Function(...Object.keys(values), text)(...Object.values(values));
+  const { SessionStatus, diffChip, nextStep } = new Function(...Object.keys(values), text)(...Object.values(values));
   const button = (action: Record<string, unknown>) =>
     SessionStatus.prototype.actionButton.call({}, {}, { id: "local/s-1" }, { type: "shell", inputs: [], icon: null, statusbar_label: true, ...action }) as Element;
-  return { ran, button, diffChip };
+  return { ran, button, diffChip, nextStep };
 }
 
 const glyph = (button: Element) => (button.nodes[0] as Element).calls.path[0];
@@ -66,4 +66,17 @@ test("the status bar's git group draws a zero count dim and a real count in its 
   expect(colors({ additions: 5, deletions: 0 })).toEqual(["green", "grey"]);
   expect(colors({ additions: 0, deletions: 2 })).toEqual(["grey", "red"]);
   expect(colors({ additions: 3, deletions: 1 })).toEqual(["green", "red"]);
+});
+
+test("the next-step button follows the daemon's git.next and stays in place when there is nothing to do", async () => {
+  const { nextStep } = await statusBar();
+  const step = (git: Record<string, unknown> | null, pushing = false) => nextStep(git, pushing);
+  expect(step({ next: "commit", dirty: 2 })).toMatchObject({ step: "commit", label: "Commit", enabled: true });
+  expect(step({ next: "push", ahead: null, ahead_base: 3 }).tip).toBe("Push 3 commits the remote does not have");
+  expect(step({ next: "push", ahead: 1 }, true)).toMatchObject({ label: "Pushing", enabled: false, busy: true });
+  expect(step({ next: "catch_up", behind: 0, behind_base: 1, base: "trunk" })).toMatchObject({ label: "Catch up", enabled: false });
+  expect(step({ next: "catch_up", behind: 0, behind_base: 1, base: "trunk" }).tip).toContain("1 commit behind trunk");
+  expect(step({ next: "up_to_date" })).toMatchObject({ label: "Up to date", enabled: false });
+  expect(step({ dirty: 1 })).toBeNull();
+  expect(step(null)).toBeNull();
 });
