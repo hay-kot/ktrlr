@@ -80,7 +80,13 @@ pub fn clone(runner: &dyn GitRunner, remote: &str, dest: &Path) -> Result<(), Se
 /// poll never does (`--no-optional-locks`): a ktrlr checkout of 2,473 files took 243 ms per status that way and 7 ms
 /// after one refresh. Done once, before the agent starts, when nothing else holds `index.lock`. Best effort: a checkout
 /// git cannot refresh still works, only slower.
+///
+/// It first waits for the next whole second. Git compares a file's mtime with the index's in whole seconds, so an index
+/// written in the same second as the files still marks them racily clean: a worktree refreshed at once still took
+/// 194 ms per status, and 13 ms when refreshed a second later.
 pub(crate) fn refresh_index(runner: &dyn GitRunner, path: &Path) {
+    let into_second = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    std::thread::sleep(Duration::from_nanos(u64::from(1_000_000_000 - into_second)) + Duration::from_millis(10));
     let _ = git(runner, Some(path), &["update-index", "-q", "--refresh"]);
 }
 

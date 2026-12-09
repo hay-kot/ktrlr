@@ -139,7 +139,14 @@ mod tests {
     #[test]
     fn a_new_clone_or_worktree_refreshes_its_index_once() {
         let root = tempfile::tempdir().unwrap();
-        let remote = origin_repo(root.path());
+        let seed = root.path().join("seed");
+        std::fs::create_dir(&seed).unwrap();
+        run(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("README.md"), "hello\n").unwrap();
+        run(&seed, &["add", "README.md"]);
+        run(&seed, &["commit", "-q", "-m", "one"]);
+        let remote = root.path().join("origin.git").to_string_lossy().into_owned();
+        git(&SYSTEM, None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &remote]).unwrap();
         let refresh = || vec!["update-index".to_owned(), "-q".to_owned(), "--refresh".to_owned()];
         let calls = Recording(Mutex::new(Vec::new()));
         let clone = root.path().join("clone");
@@ -149,7 +156,14 @@ mod tests {
         let tree = root.path().join("tree");
         add(&calls, &base, &tree, "feat/x", &default).unwrap();
         let refreshed: Vec<_> = calls.0.lock().unwrap().iter().filter(|(_, args)| *args == refresh()).map(|(dir, _)| dir.clone()).collect();
-        assert_eq!(refreshed, [Some(clone), Some(tree)]);
+        assert_eq!(refreshed, [Some(clone.clone()), Some(tree.clone())]);
+
+        // Git compares mtimes in whole seconds: an index from the same second as a file leaves that file racily clean.
+        let second = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for (checkout, index) in [(&clone, clone.join(".git/index")), (&tree, base.join("worktrees/tree/index"))] {
+            let file = checkout.join("README.md");
+            assert!(second(&index) > second(&file), "{} has an index from a later second than its files", checkout.display());
+        }
     }
 
     #[test]
