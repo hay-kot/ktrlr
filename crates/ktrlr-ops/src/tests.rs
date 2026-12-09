@@ -117,9 +117,9 @@ fn update_help_lists_flags() {
 fn select_accepts_layer_names() {
     let catalog = Catalog::all();
     assert_eq!(catalog.select(&["core".to_string()]).unwrap().iter().count(), 101);
-    assert_eq!(catalog.select(&["agent".to_string()]).unwrap().iter().count(), 122);
+    assert_eq!(catalog.select(&["agent".to_string()]).unwrap().iter().count(), 124);
     assert_eq!(catalog.layer(Layer::Core).iter().count(), 101);
-    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 122);
+    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 124);
 }
 
 #[test]
