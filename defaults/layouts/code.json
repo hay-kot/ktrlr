@@ -144,22 +144,6 @@
                   }
                 },
                 {
-                  "id": "spaces",
-                  "title": "Sessions",
-                  "type": "block",
-                  "background": "section_body",
-                  "size": {
-                    "weight": 1
-                  },
-                  "min": 90,
-                  "content": {
-                    "mod": "sheet-side",
-                    "props": {
-                      "part": "spaces"
-                    }
-                  }
-                },
-                {
                   "id": "inbox",
                   "title": "Inbox",
                   "type": "block",

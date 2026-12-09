@@ -26,7 +26,7 @@ async function page(name: string) {
 }
 
 test("the Code page's sidebar sections are its titled blocks, without the ones a feature hides (Inbox, Workflows and Tasks are off by default, Schedules, Runs and Drive start hidden)", async () => {
-  const s = await sections(await page("code"), ["spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive"]);
+  const s = await sections(await page("code"), ["inbox", "workflows", "tasks", "schedules", "runs", "drive"]);
   expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "agents", "terminals", "sessions", "chats"]);
   expect(s.sidebarSections().every((x: { shown: boolean }) => x.shown)).toBe(true);
   expect(s.sidebarSections()[0]).toMatchObject({ id: "pinned", title: "Pinned", icon: "pin" });
@@ -111,9 +111,9 @@ test("the Code page's quiet sections follow their rows and Sessions fills what i
   const root = await page("code");
   const lists = root.children[1].children[0].children.find((n: { id: string }) => n.id === "sidebar-lists");
   const byId = Object.fromEntries(lists.children.map((n: { id: string }) => [n.id, n]));
-  expect(lists.children.map((n: { id: string }) => n.id)).toEqual(["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
+  expect(lists.children.map((n: { id: string }) => n.id)).toEqual(["pinned", "agents", "terminals", "sessions", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
   expect(["pinned", "agents", "terminals"].map(id => byId[id].auto)).toEqual([true, true, true]);
-  expect([byId.sessions.auto, byId.spaces.auto, byId.chats.auto]).toEqual([undefined, undefined, undefined]);
+  expect([byId.sessions.auto, byId.chats.auto]).toEqual([undefined, undefined]);
   expect(byId.chats.collapsed).toBe(true);
 });
 

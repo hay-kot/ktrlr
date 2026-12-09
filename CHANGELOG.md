@@ -8,6 +8,10 @@
 
 - `pane.menu {pane?}` opens a pane's right-click menu from a key, the palette or a script.
 
+#### Improvements
+
+- The Code page no longer carries a second, hidden Sessions section. It only showed with the Coding sessions feature off, and then the Code page itself is off too: the plain spaces list of the main layout takes its place. A saved click on it is ignored.
+
 #### Fixes
 
 - Long right-click menus are no longer cut off. A menu is as tall as its rows up to the window and scrolls past that, so the pane menu keeps its Close pane row, and it widens for a long row such as "Split right with Agent..." before it cuts the label short. The sidebar's session and Sections menus and the + page menu do the same.

@@ -31,17 +31,6 @@ pub struct Feature {
     pub experimental: bool,
     #[serde(default)]
     pub adds: Adds,
-    /// What it stands in for while it is on: the plain spaces list gives way
-    /// to the sessions tree, and comes back when sessions are turned off.
-    #[serde(default)]
-    pub hides: Hides,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Hides {
-    /// Layout block ids of sidebar sections.
-    pub sections: Vec<String>,
 }
 
 /// What a feature adds to the UI. Each name belongs to at most one feature.
@@ -413,11 +402,7 @@ pub fn layout_enabled(name: &str) -> bool {
 }
 
 pub fn node_enabled(id: &str) -> bool {
-    registry().iter().all(|f| {
-        let on = enabled(&f.id);
-        let owns = |names: &[String]| names.iter().any(|n| n == id);
-        (on || !owns(&f.adds.sections)) && (!on || !owns(&f.hides.sections))
-    })
+    registry().iter().all(|f| enabled(&f.id) || !f.adds.sections.iter().any(|n| n == id))
 }
 
 /// The groups every page list shows page kinds in, in order, and the built-in
@@ -828,14 +813,6 @@ mod tests {
         assert_eq!(kind.places, ["commands"], "no menu lists it");
         install(parse(r#"{ "drive": false }"#).unwrap());
         assert!(!views().iter().any(|v| v.kind == "diagram"));
-    }
-
-    #[test]
-    fn the_sessions_tree_stands_in_for_the_spaces_list() {
-        reset_for_test();
-        assert!(node_enabled("sessions") && !node_enabled("spaces"));
-        install(parse(r#"{ "sessions": false }"#).unwrap());
-        assert!(!node_enabled("sessions") && node_enabled("spaces"));
     }
 
     #[test]

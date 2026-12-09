@@ -1879,7 +1879,7 @@ palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
 The features: `sessions` (Coding sessions: the Code page, the sessions tree
-in the sidebar, which takes the plain spaces list's place, the Files and
+in the sidebar, the Files and
 Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
 `chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default),
@@ -2920,7 +2920,7 @@ All of it is in `ktrlr.d.ts`. In short:
   `{ id, title, about, experimental, enabled, adds }`; `adds` lists its `mods`, `layouts`, `sections` (the sidebar sections it owns, by block id), `commands`, `settings` and `pages`), `featureEnabled(id)` and
   `modEnabled(name)` (false when a feature that is off owns the mod: hide
   your buttons and menu entries for it), `nodeEnabled(id)` (the same for a
-  layout node, also false when a feature that is on replaces it).
+  layout node).
   `focused().agent` is the agent an agent block shows.
   `focused().space`/`tab` describe the current window context. With a layout terminal
   block focused, `pane` and `shown` are null; `terminal` and `cwd` describe that block,

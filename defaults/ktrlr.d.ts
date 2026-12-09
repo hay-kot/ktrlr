@@ -650,8 +650,7 @@ export function featureEnabled(id: string): boolean;
 /** Whether a mod may show: false when a feature that is off owns it. */
 export function modEnabled(name: string): boolean;
 
-/** Whether a layout node may show: false when a feature that is off owns it,
- *  or one that is on replaces it (Sessions replaces the Spaces list). */
+/** Whether a layout node may show: false when a feature that is off owns it. */
 export function nodeEnabled(id: string): boolean;
 
 /** Every command the app runs: its name, arguments and what it does (as `ktrlr commands`).

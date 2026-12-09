@@ -579,9 +579,22 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_removed_spaces_section_is_ignored() {
+        let shipped = shipped_code();
+        assert!(shipped.find("spaces").is_none());
+        let state: State = serde_json::from_value(json!({
+            "nodes": { "spaces": { "hidden": false, "size": { "px": 80 } }, "sidebar-lists": { "order": ["spaces", "sessions", "pinned"] } }
+        }))
+        .unwrap();
+        let mut shown = shipped.clone();
+        state.apply(&mut shown);
+        assert_eq!(section_ids(&shown).iter().take(2).collect::<Vec<_>>(), ["sessions", "pinned"], "the unknown id takes no place");
+    }
+
+    #[test]
     fn the_sections_someone_reordered_take_the_shipped_order_once_it_changes() {
         let shipped = shipped_code();
-        assert_eq!(section_ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
+        assert_eq!(section_ids(&shipped), ["pinned", "agents", "terminals", "sessions", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
 
         // The order the file had before: Sessions second, Agents after Spaces.
         let mut before = shipped.clone();
