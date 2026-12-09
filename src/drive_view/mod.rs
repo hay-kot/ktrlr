@@ -1215,7 +1215,7 @@ impl DriveView {
             Kind::Html => self.show_html(&doc, window, cx),
             Kind::Image => {
                 self.web = None;
-                self.marking.follow(&doc.path);
+                self.marking.follow(&doc.project, &doc.path);
             }
             Kind::Other => {
                 self.web = None;

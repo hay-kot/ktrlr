@@ -67,15 +67,16 @@ pub(super) struct Marking {
     pub(super) zoom: Zoom,
     /// Space is down while the view has the keyboard: a drag pans instead of drawing a box.
     pub(super) space_held: bool,
-    /// The image the zoom and scroll are for: another one starts at Fit, at the top.
-    path: String,
+    /// The image the zoom and scroll are for, as its project and path: another one starts at Fit, at the top.
+    image: (String, String),
 }
 
 impl Marking {
-    /// Starts over at Fit when `path` is another image than the one shown; a reload of the same one keeps its zoom.
-    pub(super) fn follow(&mut self, path: &str) {
-        if self.path != path {
-            *self = Marking { path: path.to_owned(), ..Marking::default() };
+    /// Starts over at Fit when the image is another than the one shown, also the same path in another project or on another
+    /// machine; a reload of the same one keeps its zoom.
+    pub(super) fn follow(&mut self, project: &str, path: &str) {
+        if self.image.0 != project || self.image.1 != path {
+            *self = Marking { image: (project.to_owned(), path.to_owned()), ..Marking::default() };
         }
     }
 
@@ -544,7 +545,18 @@ fn storable(image: Image) -> Result<(Vec<u8>, &'static str), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoxLook, Region, box_colors, fit, region_of, shown_rect, utc_stamp};
+    use super::{BoxLook, Marking, Region, Zoom, box_colors, fit, region_of, shown_rect, utc_stamp};
+
+    #[test]
+    fn the_same_path_in_another_project_starts_at_fit() {
+        let mut marking = Marking::default();
+        marking.follow("local/drive/shared", "shot.png");
+        marking.zoom = Zoom::Scale(4.0);
+        marking.follow("local/drive/shared", "shot.png");
+        assert_eq!(marking.zoom, Zoom::Scale(4.0), "a reload keeps the zoom");
+        marking.follow("box/drive/shared", "shot.png");
+        assert_eq!(marking.zoom, Zoom::Fit);
+    }
 
     #[test]
     fn a_region_drawn_at_one_scale_covers_the_same_pixels_at_another() {
