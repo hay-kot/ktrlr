@@ -13,16 +13,15 @@ use ktrlr_proto::RpcError;
 use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::adapter::{self, AgentAdapter, Fold as FoldApi};
+use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item, settle};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
+use super::{Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
 
 /// The longest tool output an item keeps, as for claude.
-const MAX_OUTPUT: usize = 16 * 1024;
 
 /// The line that runs `agent` (the session's pi command) in structured mode on conversation `id`. pi opens the
 /// folder's session with that id, or creates it, so a fresh start and a resume are the same line.
@@ -224,12 +223,7 @@ pub(crate) fn load(text: &str) -> Transcript {
     for entry in branch.iter().rev().filter(|e| e["type"] == "message") {
         message_end(&mut items, &entry["message"], true);
     }
-    for item in &mut items.items {
-        item.streaming = false;
-        if let Some(tool) = item.tool.as_mut().filter(|t| t.status == ToolStatus::Running) {
-            tool.status = ToolStatus::Done;
-        }
-    }
+    items.items.iter_mut().for_each(settle);
     items
 }
 
@@ -256,7 +250,7 @@ fn images_of(items: &mut Transcript, content: &Value) -> Vec<ImageRef> {
 }
 
 fn new_item(id: &str, kind: ItemKind) -> Item {
-    Item { id: id.to_owned(), kind, text: String::new(), tool: (kind == ItemKind::Tool).then(ToolCall::default), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
+    Item { tool: (kind == ItemKind::Tool).then(ToolCall::default), ..item(id, kind) }
 }
 
 /// Settles one whole message into items. `with_user` keeps the person's messages: the file has them, but live, the
@@ -316,7 +310,7 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<
             if tool.name.is_empty() {
                 tool.name = message["toolName"].as_str().unwrap_or_default().to_owned();
             }
-            tool.output = clip(&text_of(&message["content"]));
+            tool.output = clip(&text_of(&message["content"]), MAX_OUTPUT);
             tool.status = if message["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
             let images = images_of(items, &message["content"]);
             if let Some(item) = items.get_mut(id).filter(|_| !images.is_empty()) {
@@ -385,10 +379,6 @@ impl Fold {
 }
 
 impl FoldApi for Fold {
-    fn agent(&self) -> Agent {
-        Agent::Pi
-    }
-
     /// The records that ask pi for its model and its models.
     fn start(&mut self) -> Vec<Value> {
         vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), json!({ "id": "commands-1", "type": "get_commands" })]
@@ -586,27 +576,16 @@ fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
         "tool_execution_update" => {
             let partial = text_of(&record["partialResult"]["content"]);
             if !partial.is_empty() {
-                tool.output = clip(&partial);
+                tool.output = clip(&partial, MAX_OUTPUT);
             }
         }
         "tool_execution_end" => {
-            tool.output = clip(&text_of(&record["result"]["content"]));
+            tool.output = clip(&text_of(&record["result"]["content"]), MAX_OUTPUT);
             tool.status = if record["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
         }
         _ => tool.status = ToolStatus::Running,
     }
     vec![id.to_owned()]
-}
-
-fn clip(text: &str) -> String {
-    if text.len() <= MAX_OUTPUT {
-        return text.to_owned();
-    }
-    let mut end = MAX_OUTPUT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
 }
 
 #[cfg(test)]
@@ -793,6 +772,17 @@ mod tests {
         assert_eq!(rows, [("u100", ItemKind::User, "run it"), ("m108:0", ItemKind::Thinking, "plan"), (TOOL, ItemKind::Tool, ""), ("m2423:0", ItemKind::Assistant, "One file.")]);
         let tool = items.items[2].tool.as_ref().unwrap();
         assert_eq!((tool.status, tool.output.as_str()), (ToolStatus::Done, "a.txt"));
+    }
+
+    #[test]
+    fn a_history_ending_in_a_tool_call_with_no_result_settles_with_nothing_pending() {
+        let line = |v: Value| format!("{v}\n");
+        let mut file = line(json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"go","timestamp":1}}));
+        file += &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"ls"}}],"timestamp":2}}));
+        let items = load(&file);
+        let tool = items.items.last().and_then(|i| i.tool.as_ref()).unwrap();
+        assert_eq!((tool.status, tool.request.as_deref()), (ToolStatus::Done, None));
+        assert!(items.items.iter().all(|i| !i.streaming));
     }
 
     #[test]

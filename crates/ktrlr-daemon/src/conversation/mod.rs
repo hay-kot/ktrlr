@@ -105,6 +105,17 @@ pub(crate) struct ModelNews {
     /// The model and effort the agent runs with.
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
+    /// The permission mode the agent says it is in.
+    pub(crate) mode: Option<String>,
+    /// A mode or model change the agent refused, with what it said.
+    pub(crate) refused: Option<(Refused, String)>,
+}
+
+/// What an agent refused to change while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    Mode,
+    Model,
 }
 
 /// The CLIs with a structured mode.
@@ -790,13 +801,7 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
                 fold.apply(&mut transcript, &record);
             }
         }
-        for item in &mut transcript.items {
-            item.streaming = false;
-            if let Some(tool) = item.tool.as_mut().filter(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking)) {
-                tool.status = ToolStatus::Done;
-                tool.request = None;
-            }
-        }
+        transcript.items.iter_mut().for_each(adapter::settle);
     }
     let mut state = inner.state();
     let conversation = entry(&mut state, &slot.key, agent);
@@ -1179,7 +1184,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let item = if images.is_empty() && skills::runs_skill(&conversation.commands, &shown) {
             conversation.transcript.entry(&id, || Item { started_at: Some(now), ended_at: Some(now), ..skills::item(&id, &shown, "") }).clone()
         } else {
-            conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: shown, tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images, parent: None }).clone()
+            conversation.transcript.entry(&id, || Item { text: shown, started_at: Some(now), ended_at: Some(now), images, ..adapter::item(id.clone(), ItemKind::User) }).clone()
         };
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
@@ -1338,9 +1343,6 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
     Ok(view_of(&inner.state(), &slot.key, &slot.session, agent.as_str(), false))
 }
 
-/// The request id prefix of `set_permission_mode` requests, so their error replies find their way to the view.
-const MODE_REQUEST: &str = "mode-";
-
 /// Stores `value` as conversation `key`'s prop `prop` (removes it for none) and tells the view, when it moved.
 fn keep_prop(inner: &Arc<Inner>, key: &ConvKey, prop: &'static str, value: Option<&str>) {
     if inner.state().sessions.get(&key.session).is_ok_and(|s| as_slot(&s, key).props.get(prop).and_then(Value::as_str) == value) {
@@ -1387,13 +1389,14 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
     if !agent.adapter().modes().contains(&input.mode.as_str()) {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {}", agent.as_str(), input.mode)).hint(format!("one of: {}", agent.adapter().modes().join(", "))));
     }
-    let (stdin, stopped) = {
+    let (live, stopped) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
         conversation.error = None;
         conversation.mode_before = mode_of(session).map(str::to_owned);
         if agent.adapter().sets_mode_live() {
-            (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), None)
+            let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
+            (stdin.zip(conversation.driver.as_mut().map(|d| d.set_mode(&input.mode))), None)
         } else {
             // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
             if in_turn(conversation.status) {
@@ -1411,17 +1414,16 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
     stop_process(stopped);
     let value = Value::String(input.mode.clone());
     update_slot(inner, &slot.key, move |props, _| drop(props.insert(MODE_PROP.to_owned(), value)))?;
-    if let Some(stdin) = stdin {
-        write_record(&stdin, &claude::set_mode(&format!("{MODE_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), &input.mode))?;
+    if let Some((stdin, records)) = live {
+        for record in &records {
+            write_record(&stdin, record)?;
+        }
     }
     let session = as_slot(&resolve(&inner.state(), &session.id)?, &slot.key);
     let mut state = inner.state();
     publish_changed(&mut state, &slot.key);
     Ok(view_of(&state, &slot.key, &session, agent.as_str(), false))
 }
-
-/// The request id prefix of `set_model` requests, so their error replies find their way to the view.
-const MODEL_REQUEST: &str = "model-";
 
 /// Whether `model` and `effort` are options the agent lists. With no list yet the CLI judges, so a bad name fails at its
 /// next launch with its own words.
@@ -1598,22 +1600,18 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let Some(driver) = conversation.driver.as_mut() else { return };
-    let claude = driver.agent() == Agent::Claude;
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
-    let news = driver.take_news();
-    let codex = driver.agent() == Agent::Codex;
+    let ready_on_record = driver.ready_on_record();
+    let mut news = driver.take_news();
     let mut status_moved = false;
-    // claude names its mode at start and after each change; it refuses a `set_permission_mode` with an error reply.
-    let mut mode_seen = (claude && record["type"] == "system").then(|| record["permissionMode"].as_str().map(str::to_owned)).flatten();
-    if claude && record["type"] == "control_response" && record["response"]["subtype"] == "error" && record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(MODE_REQUEST)) {
-        conversation.error = Some(record["response"]["error"].as_str().unwrap_or("claude refused the mode").to_owned());
-        mode_seen = conversation.mode_before.take();
-        status_moved = true;
-    }
+    let mut mode_seen = news.mode.take();
     let mut model_seen = None;
-    if claude && record["type"] == "control_response" && record["response"]["subtype"] == "error" && record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(MODEL_REQUEST)) {
-        conversation.error = Some(record["response"]["error"].as_str().unwrap_or("claude refused the model").to_owned());
-        model_seen = Some(conversation.model_before.take());
+    if let Some((refused, message)) = news.refused.take() {
+        conversation.error = Some(message);
+        match refused {
+            Refused::Mode => mode_seen = conversation.mode_before.take(),
+            Refused::Model => model_seen = Some(conversation.model_before.take()),
+        }
         status_moved = true;
     }
     status_moved |= keep_news(conversation, news);
@@ -1638,9 +1636,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
             conversation.status = ConversationStatus::Blocked;
             status_moved = true;
         }
-        // codex is ready once it names its thread; claude and pi once they say anything. A process starts with the
-        // view, before any turn: a send sets the turn going itself.
-        Signal::SessionId(id) if codex => {
+        // A process starts with the view, before any turn: a send sets the turn going itself.
+        Signal::SessionId(id) => {
             if conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Idle;
                 status_moved = true;
@@ -1654,8 +1651,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
             conversation.error = None;
             status_moved = true;
         }
-        Signal::SessionId(_) | Signal::TurnBegan | Signal::None => {
-            if !codex && conversation.status == ConversationStatus::Starting {
+        Signal::TurnBegan | Signal::None => {
+            if ready_on_record && conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Idle;
                 status_moved = true;
             }

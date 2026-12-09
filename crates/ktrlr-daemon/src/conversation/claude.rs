@@ -12,17 +12,16 @@ use ktrlr_proto::RpcError;
 use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::adapter::{self, AgentAdapter, Fold as FoldApi};
+use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, MODEL_REQUEST, ModelNews, REQUESTS, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Inner, ModelNews, Refused, REQUESTS, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
 pub(crate) const STRUCTURED_FLAGS: &str = "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --include-hook-events --permission-prompt-tool stdio";
 
 /// The longest tool output an item keeps. A build log or a file read can be megabytes; the item is for reading at a glance.
-const MAX_OUTPUT: usize = 16 * 1024;
 
 /// The line that runs `agent` (the session's claude command) in structured mode on conversation `id`.
 pub(crate) fn line(agent: &str, id: &str, resume: bool) -> String {
@@ -75,6 +74,12 @@ pub(crate) fn with_mode(command: &str, mode: Option<&str>, structured: bool) -> 
 pub(crate) fn set_mode(request_id: &str, mode: &str) -> Value {
     json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "set_permission_mode", "mode": mode } })
 }
+
+/// The request id prefix of `set_permission_mode` requests, so their error replies find their way to the view.
+const MODE_REQUEST: &str = "mode-";
+
+/// The request id prefix of `set_model` requests, so their error replies find their way to the view.
+const MODEL_REQUEST: &str = "model-";
 
 /// The request id prefix of the `initialize` request, whose reply lists the models.
 pub(crate) const INITIALIZE_REQUEST: &str = "init-";
@@ -298,6 +303,7 @@ impl Fold {
                 _ => {}
             }
         }
+        self.report_mode(record);
         let (changed, signal) = self.apply_record(items, record);
         if let Some(parent) = record["parent_tool_use_id"].as_str() {
             for id in &changed {
@@ -307,6 +313,23 @@ impl Fold {
             }
         }
         (changed, signal)
+    }
+
+    /// claude names its mode at start and after each change, and refuses a `set_permission_mode` or `set_model` with an
+    /// error reply.
+    fn report_mode(&mut self, record: &Value) {
+        if record["type"] == "system" {
+            self.news.mode = record["permissionMode"].as_str().map(str::to_owned);
+        }
+        if record["type"] == "control_response" && record["response"]["subtype"] == "error" {
+            let request = record["response"]["request_id"].as_str().unwrap_or_default();
+            let error = |fallback: &str| record["response"]["error"].as_str().unwrap_or(fallback).to_owned();
+            if request.starts_with(MODE_REQUEST) {
+                self.news.refused = Some((Refused::Mode, error("claude refused the mode")));
+            } else if request.starts_with(MODEL_REQUEST) {
+                self.news.refused = Some((Refused::Model, error("claude refused the model")));
+            }
+        }
     }
 
     fn apply_record(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal) {
@@ -339,7 +362,7 @@ impl Fold {
                 let request = &record["request"];
                 let Some(request_id) = record["request_id"].as_str() else { return (Vec::new(), Signal::None) };
                 let tool_id = request["tool_use_id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ask-{request_id}"));
-                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                let item = items.entry(&tool_id, || Item { tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), ..item(tool_id.clone(), ItemKind::Tool) });
                 if let Some(tool) = item.tool.as_mut() {
                     tool.status = ToolStatus::Asking;
                     tool.request = Some(request_id.to_owned());
@@ -365,7 +388,7 @@ impl Fold {
             ("content_block_start", "tool_use") => {
                 let (Some(block_id), Some(id)) = (self.stream_block_id(event), block["id"].as_str()) else { return Vec::new() };
                 let tool = ToolCall { name: block["name"].as_str().unwrap_or_default().to_owned(), input: Value::Null, ..ToolCall::default() };
-                items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(tool), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                items.entry(id, || Item { tool: Some(tool), streaming: true, ..item(id.to_owned(), ItemKind::Tool) });
                 self.tool_blocks.insert(block_id, id.to_owned());
                 vec![id.to_owned()]
             }
@@ -376,7 +399,7 @@ impl Fold {
                 let raw = self.partial_input.entry(id.clone()).or_default();
                 raw.push_str(event["delta"]["partial_json"].as_str().unwrap_or_default());
                 let input = partial_fields(raw);
-                let Some(tool) = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }).tool.as_mut() else { return Vec::new() };
+                let Some(tool) = items.entry(&id, || Item { tool: Some(ToolCall::default()), streaming: true, ..item(id.clone(), ItemKind::Tool) }).tool.as_mut() else { return Vec::new() };
                 if tool.input != input {
                     tool.input = input;
                     return vec![id];
@@ -387,7 +410,7 @@ impl Fold {
                 let Some(block_id) = self.stream_block_id(event) else { return Vec::new() };
                 if let Some(id) = self.tool_blocks.remove(&block_id) {
                     let raw = self.partial_input.remove(&id).unwrap_or_default();
-                    let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                    let item = items.entry(&id, || Item { tool: Some(ToolCall::default()), streaming: true, ..item(id.clone(), ItemKind::Tool) });
                     item.streaming = false;
                     if let (Some(tool), Ok(input)) = (item.tool.as_mut(), serde_json::from_str::<Value>(if raw.trim().is_empty() { "{}" } else { &raw })) {
                         tool.input = input;
@@ -410,7 +433,7 @@ impl Fold {
     /// Opens or grows the streaming text or thought of the event's block.
     fn grow(&self, items: &mut Transcript, event: &Value, kind: ItemKind, delta: &str) -> Vec<String> {
         let Some(id) = self.stream_block_id(event) else { return Vec::new() };
-        let item = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+        let item = items.entry(&id, || Item { streaming: true, ..item(id.clone(), kind) });
         item.text.push_str(delta);
         vec![id]
     }
@@ -430,7 +453,7 @@ impl Fold {
             match block["type"].as_str().unwrap_or_default() {
                 "text" => {
                     let text = block["text"].as_str().unwrap_or_default().to_owned();
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                    let item = items.entry(&block_id, || item(block_id.clone(), ItemKind::Assistant));
                     item.text = text;
                     item.streaming = false;
                     changed.push(block_id);
@@ -440,7 +463,7 @@ impl Fold {
                     if text.trim().is_empty() && items.get(&block_id).is_none() {
                         continue;
                     }
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                    let item = items.entry(&block_id, || item(block_id.clone(), ItemKind::Thinking));
                     if !text.trim().is_empty() {
                         item.text = text.to_owned();
                     }
@@ -449,7 +472,7 @@ impl Fold {
                 }
                 "tool_use" => {
                     let Some(id) = block["id"].as_str() else { continue };
-                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                    let item = items.entry(id, || Item { tool: Some(ToolCall::default()), ..item(id.to_owned(), ItemKind::Tool) });
                     let tool = item.tool.get_or_insert_with(ToolCall::default);
                     tool.name = block["name"].as_str().unwrap_or_default().to_owned();
                     tool.input = block["input"].clone();
@@ -482,7 +505,7 @@ impl Fold {
         if let Some(call) = record["sourceToolUseID"].as_str()
             && let Some(tool) = items.get_mut(call).and_then(|i| i.tool.as_mut())
         {
-            tool.output = skills::clip(body);
+            tool.output = clip(body, skills::MAX_BODY);
             return Some(vec![call.to_owned()]);
         }
         if let Some(command) = record["parentUuid"].as_str()
@@ -494,7 +517,7 @@ impl Fold {
         // The stream names neither, but the body follows its call's result at once.
         if let Some(call) = items.items.iter_mut().rev().find(|i| i.tool.as_ref().is_some_and(|t| t.name == "Skill" && t.output.starts_with("Launching skill"))) {
             if let Some(tool) = call.tool.as_mut() {
-                tool.output = skills::clip(body);
+                tool.output = clip(body, skills::MAX_BODY);
             }
             return Some(vec![call.id.clone()]);
         }
@@ -523,14 +546,14 @@ fn user(items: &mut Transcript, record: &Value) -> Vec<String> {
                     "tool_result" => {
                         let Some(id) = block["tool_use_id"].as_str() else { continue };
                         let shown: Vec<ImageRef> = block["content"].as_array().into_iter().flatten().filter_map(|b| items.images.block(b, "Image".to_owned())).collect();
-                        let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                        let item = items.entry(id, || Item { tool: Some(ToolCall::default()), ..item(id.to_owned(), ItemKind::Tool) });
                         for image in shown {
                             if !item.images.iter().any(|i| i.id == image.id) {
                                 item.images.push(image);
                             }
                         }
                         let tool = item.tool.get_or_insert_with(ToolCall::default);
-                        tool.output = clip(&result_text(&block["content"]));
+                        tool.output = clip(&result_text(&block["content"]), MAX_OUTPUT);
                         tool.request = None;
                         tool.status = match (block["is_error"] == true, tool.status) {
                             (_, ToolStatus::Denied) => ToolStatus::Denied,
@@ -602,13 +625,13 @@ fn meta(items: &mut Transcript, record: &Value, content: &Value) -> Vec<String> 
 /// own markers when the record has no origin).
 fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut images: Vec<ImageRef>) -> Vec<String> {
     if let Some(event) = harness_event(origin, text) {
-        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: text.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(event), images, parent: None });
+        items.entry(id, || Item { text: text.to_owned(), event: Some(event), images, ..item(id.to_owned(), ItemKind::Event) });
         return vec![id.to_owned()];
     }
     let words = without_reminders(text);
     let trimmed = words.trim_start();
     if trimmed.starts_with("[Request interrupted") {
-        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: trimmed.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }), images: Vec::new(), parent: None });
+        items.entry(id, || Item { text: trimmed.to_owned(), event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }), ..item(id.to_owned(), ItemKind::Event) });
         return vec![id.to_owned()];
     }
     if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:")) {
@@ -621,7 +644,7 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
         images.push(items.images.file(&path));
     }
     let words = words.trim().to_owned();
-    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: words, tool: None, streaming: false, started_at: None, ended_at: None, event: None, images, parent: None });
+    items.entry(id, || Item { text: words, images, ..item(id.to_owned(), ItemKind::User) });
     vec![id.to_owned()]
 }
 
@@ -735,17 +758,6 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-pub(crate) fn clip(text: &str) -> String {
-    if text.len() <= MAX_OUTPUT {
-        return text.to_owned();
-    }
-    let mut end = MAX_OUTPUT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
-}
-
 /// claude's side of `AgentAdapter`.
 pub(crate) struct Adapter;
 
@@ -815,10 +827,6 @@ impl AgentAdapter for Adapter {
 }
 
 impl FoldApi for Fold {
-    fn agent(&self) -> Agent {
-        Agent::Claude
-    }
-
     fn start(&mut self) -> Vec<Value> {
         vec![initialize(&format!("{INITIALIZE_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
     }
@@ -844,6 +852,10 @@ impl FoldApi for Fold {
         std::mem::take(&mut self.news)
     }
 
+    fn set_mode(&mut self, mode: &str) -> Vec<Value> {
+        vec![set_mode(&format!("{MODE_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), mode)]
+    }
+
     /// claude takes an effort only at launch, so it gets the model alone.
     fn choose(&mut self, model: Option<&str>, _effort: Option<&str>) -> Vec<Value> {
         model.map(|m| set_model(&format!("{MODEL_REQUEST}{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), m)).into_iter().collect()
@@ -862,6 +874,30 @@ impl FoldApi for Fold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fold_reports_the_mode_claude_names_and_the_changes_it_refuses_as_news() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        fold.apply(&mut items, &json!({"type":"system","subtype":"init","model":"m","permissionMode":"plan"}));
+        let news = FoldApi::take_news(&mut fold);
+        assert_eq!((news.mode.as_deref(), news.refused), (Some("plan"), None));
+        fold.apply(&mut items, &json!({"type":"control_response","response":{"subtype":"error","request_id":"mode-3","error":"not allowed"}}));
+        assert_eq!(FoldApi::take_news(&mut fold).refused, Some((Refused::Mode, "not allowed".to_owned())));
+        fold.apply(&mut items, &json!({"type":"control_response","response":{"subtype":"error","request_id":"model-4"}}));
+        assert_eq!(FoldApi::take_news(&mut fold).refused, Some((Refused::Model, "claude refused the model".to_owned())));
+        fold.apply(&mut items, &json!({"type":"control_response","response":{"subtype":"error","request_id":"interrupt-5","error":"x"}}));
+        fold.apply(&mut items, &json!({"type":"control_response","response":{"subtype":"success","request_id":"mode-6"}}));
+        assert_eq!(FoldApi::take_news(&mut fold), ModelNews::default());
+    }
+
+    #[test]
+    fn setting_the_mode_writes_a_request_whose_error_reply_finds_its_way_back() {
+        let records = FoldApi::set_mode(&mut Fold::default(), "plan");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["request"]["mode"], "plan");
+        assert!(records[0]["request_id"].as_str().unwrap().starts_with(MODE_REQUEST));
+    }
 
     #[test]
     fn a_message_with_attachments_carries_their_paths_in_its_content() {
@@ -1132,7 +1168,7 @@ mod tests {
     #[test]
     fn long_tool_output_is_clipped_on_a_char_boundary() {
         let text = "é".repeat(MAX_OUTPUT);
-        let clipped = clip(&text);
+        let clipped = clip(&text, MAX_OUTPUT);
         assert!(clipped.len() < text.len() && clipped.contains("more bytes"));
     }
 

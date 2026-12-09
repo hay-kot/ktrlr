@@ -3,11 +3,13 @@
 
 use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, Item, ItemKind};
 
+use super::adapter::{self, clip};
+
 /// How claude starts the SKILL.md it hands the model, for a `Skill` tool call and a typed `/skill` alike.
 const CLAUDE_BODY: &str = "Base directory for this skill:";
 
 /// A skill body is read whole, so it gets more room than a tool's output.
-const MAX_BODY: usize = 64 * 1024;
+pub(crate) const MAX_BODY: usize = 64 * 1024;
 
 /// The text claude sent the model when it loaded a skill, if `text` is one.
 pub(crate) fn claude_body(text: &str) -> Option<&str> {
@@ -52,31 +54,13 @@ pub(crate) fn runs_skill(commands: &[CommandChoice], text: &str) -> bool {
     !first.is_empty() && commands.iter().any(|c| c.kind == "skill" && c.insert == first)
 }
 
-pub(crate) fn clip(text: &str) -> String {
-    if text.len() <= MAX_BODY {
-        return text.to_owned();
-    }
-    let mut end = MAX_BODY;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
-}
-
 /// The row of a skill the person ran: `summary` is what they typed, `text` the Markdown the agent got (empty until it
 /// is known; a live claude stream never sends it).
 pub(crate) fn item(id: &str, typed: &str, body: &str) -> Item {
     Item {
-        id: id.to_owned(),
-        kind: ItemKind::Event,
-        text: clip(body),
-        tool: None,
-        streaming: false,
-        started_at: None,
-        ended_at: None,
+        text: clip(body, MAX_BODY),
         event: Some(HarnessEvent { kind: EventKind::Skill, summary: typed.trim().to_owned(), failed: false }),
-        images: Vec::new(),
-        parent: None,
+        ..adapter::item(id, ItemKind::Event)
     }
 }
 

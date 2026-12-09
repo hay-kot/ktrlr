@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
-use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
+use super::{ModelNews, Settings, Signal, Slot, Transcript};
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolStatus};
 use crate::Inner;
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
@@ -87,9 +88,6 @@ pub(crate) trait AgentAdapter: Sync {
 
 /// One process's side of its CLI's protocol: folds what it says into items and writes what we say.
 pub(crate) trait Fold: Send {
-    /// Which agent this folds.
-    fn agent(&self) -> Agent;
-
     /// The records that open the conversation.
     fn start(&mut self) -> Vec<Value>;
 
@@ -115,9 +113,49 @@ pub(crate) trait Fold: Send {
     /// What an answer to `request` needs later, kept when the tool asks.
     fn held_for(&self, request: &str, tool_input: Value) -> Value;
 
+    /// The records that ask the running agent to switch to permission `mode`, for the agents that take it at once.
+    fn set_mode(&mut self, _mode: &str) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Whether the agent's first record, whatever it is, shows it is up. codex is ready only once it names its thread.
+    fn ready_on_record(&self) -> bool {
+        true
+    }
+
     /// Whether a Stop hook the agent started still runs, so ending its process would end the hook.
     fn stop_hook_running(&self) -> bool {
         false
+    }
+}
+
+/// How much of a tool's output an item keeps.
+pub(super) const MAX_OUTPUT: usize = 16 * 1024;
+
+/// `text` cut to at most `max` bytes on a character boundary, with a note of what was left out.
+pub(super) fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
+}
+
+/// An empty item of `kind`: the starting point every fold fills in with struct update syntax.
+pub(super) fn item(id: impl Into<String>, kind: ItemKind) -> Item {
+    Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
+}
+
+/// An item from a loaded history is finished: nothing in it streams or waits any more, so no tool stays running or
+/// asking, and no approval request outlives the process that held it.
+pub(super) fn settle(item: &mut Item) {
+    item.streaming = false;
+    if let Some(tool) = item.tool.as_mut().filter(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking)) {
+        tool.status = ToolStatus::Done;
+        tool.request = None;
     }
 }
 
@@ -153,9 +191,22 @@ pub(super) fn structured_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::Agent;
+    use ktrlr_ops::agent::conversation::ToolCall;
 
     fn settings() -> Settings<'static> {
         Settings { mode: Some("plan"), model: Some("m-1"), effort: Some("high") }
+    }
+
+    #[test]
+    fn settling_a_loaded_item_ends_its_stream_and_clears_a_question_nobody_can_answer() {
+        let mut asking = Item { streaming: true, tool: Some(ToolCall { status: ToolStatus::Asking, request: Some("r1".into()), ..ToolCall::default() }), ..item("t", ItemKind::Tool) };
+        settle(&mut asking);
+        let tool = asking.tool.as_ref().unwrap();
+        assert_eq!((asking.streaming, tool.status, tool.request.as_deref()), (false, ToolStatus::Done, None));
+        let mut failed = Item { tool: Some(ToolCall { status: ToolStatus::Failed, ..ToolCall::default() }), ..item("f", ItemKind::Tool) };
+        settle(&mut failed);
+        assert_eq!(failed.tool.unwrap().status, ToolStatus::Failed);
     }
 
     #[test]

@@ -16,8 +16,7 @@ use ktrlr_proto::RpcError;
 use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::claude::clip;
-use super::adapter::{AgentAdapter, Fold as FoldApi};
+use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore, find_by_suffix};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
@@ -393,7 +392,7 @@ impl Fold {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let Some(tool) = params["itemId"].as_str().map(str::to_owned) else { return (Vec::new(), Signal::None, vec![answer(id, false)]) };
                 let request = id.to_string();
-                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                let item = items.entry(&tool, || Item { tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), ..adapter::item(tool.clone(), ItemKind::Tool) });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
@@ -404,7 +403,7 @@ impl Fold {
                 let tool = params["itemId"].as_str().map_or_else(|| format!("ask-{id}"), str::to_owned);
                 let request = id.to_string();
                 let input = json!({ "questions": params["questions"] });
-                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "request_user_input".into(), input: input.clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+                let item = items.entry(&tool, || Item { tool: Some(ToolCall { name: "request_user_input".into(), input: input.clone(), ..ToolCall::default() }), ..adapter::item(tool.clone(), ItemKind::Tool) });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.input = input;
                 call.status = ToolStatus::Asking;
@@ -424,7 +423,7 @@ impl Fold {
                 let Some(id) = params["itemId"].as_str() else { return (Vec::new(), Signal::None) };
                 let Some(item) = items.items.iter_mut().find(|i| i.id == id) else { return (Vec::new(), Signal::None) };
                 if let Some(tool) = item.tool.as_mut() {
-                    tool.output = clip(&format!("{}{}", tool.output, params["delta"].as_str().unwrap_or_default()));
+                    tool.output = clip(&format!("{}{}", tool.output, params["delta"].as_str().unwrap_or_default()), MAX_OUTPUT);
                 }
                 (vec![id.to_owned()], Signal::None)
             }
@@ -444,10 +443,6 @@ impl Fold {
 }
 
 impl FoldApi for Fold {
-    fn agent(&self) -> Agent {
-        Agent::Codex
-    }
-
     /// The records that open the conversation: the handshake, then the thread once codex answers it.
     fn start(&mut self) -> Vec<Value> {
         vec![self.request("initialize", initialize_params(), Pending::Initialize)]
@@ -495,6 +490,10 @@ impl FoldApi for Fold {
 
     fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
         if held["questions"] == true { answer_questions(&held["id"], answers) } else { answer(&held["id"], allow) }
+    }
+
+    fn ready_on_record(&self) -> bool {
+        false
     }
 
     fn take_news(&mut self) -> ModelNews {
@@ -591,7 +590,7 @@ impl AgentAdapter for Adapter {
 /// A streamed piece of an answer or a reasoning summary.
 fn grow(items: &mut Transcript, params: &Value, kind: ItemKind) -> Vec<String> {
     let Some(id) = params["itemId"].as_str() else { return Vec::new() };
-    let item = items.entry(id, || Item { id: id.to_owned(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+    let item = items.entry(id, || Item { streaming: true, ..adapter::item(id.to_owned(), kind) });
     item.text.push_str(params["delta"].as_str().unwrap_or_default());
     item.streaming = true;
     vec![id.to_owned()]
@@ -637,7 +636,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             let actions = item["commandActions"].as_array().filter(|a| a.len() == 1);
             let command = actions.and_then(|a| a[0]["command"].as_str()).or(item["command"].as_str()).unwrap_or_default();
             let failed = item["exitCode"].as_i64().is_some_and(|code| code != 0);
-            let call = ToolCall { name: "Shell".into(), input: json!({ "command": command, "cwd": item["cwd"] }), output: clip(item["aggregatedOutput"].as_str().unwrap_or_default()), status: tool_status(item["status"].as_str().unwrap_or_default(), failed), request: None };
+            let call = ToolCall { name: "Shell".into(), input: json!({ "command": command, "cwd": item["cwd"] }), output: clip(item["aggregatedOutput"].as_str().unwrap_or_default(), MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), failed), request: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "fileChange" => {
@@ -645,7 +644,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             let paths: Vec<&str> = changes.iter().filter_map(|c| c["path"].as_str()).collect();
             // Each file with its own diff, so a client draws them per file: `kind` is add, delete or update, and `diff`
             // is a unified diff for an update and the whole text for an add or a delete.
-            let files: Vec<Value> = changes.iter().map(|c| json!({ "path": c["path"], "kind": c["kind"]["type"], "diff": clip(c["diff"].as_str().unwrap_or_default()) })).collect();
+            let files: Vec<Value> = changes.iter().map(|c| json!({ "path": c["path"], "kind": c["kind"]["type"], "diff": clip(c["diff"].as_str().unwrap_or_default(), MAX_OUTPUT) })).collect();
             let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths, "files": files }), output: String::new(), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -659,7 +658,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 (_, Value::Null) => String::new(),
                 (_, result) => serde_json::to_string_pretty(result).unwrap_or_default(),
             };
-            let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None };
+            let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output, MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "imageView" => {
@@ -670,7 +669,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
         "webSearch" => (ItemKind::Tool, String::new(), Some(ToolCall { name: "WebSearch".into(), input: json!({ "query": item["query"] }), status: ToolStatus::Done, ..ToolCall::default() })),
         _ => return None,
     };
-    let held = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
+    let held = items.entry(&id, || adapter::item(id.clone(), kind));
     if !text.is_empty() || held.tool.is_none() {
         held.text = text;
     }
@@ -776,15 +775,6 @@ pub(crate) fn turns_page(thread: &str, cursor: Option<&str>) -> Value {
 pub(crate) fn page(items: &mut Transcript, result: &Value) -> (Vec<String>, Option<String>) {
     let changed = history(items, &json!({ "turns": result["data"] }));
     (changed, result["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned))
-}
-
-/// An item from history is finished: nothing in it streams or waits any more.
-fn settle(item: &mut Item) {
-    item.streaming = false;
-    if let Some(tool) = item.tool.as_mut().filter(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking)) {
-        tool.status = ToolStatus::Done;
-        tool.request = None;
-    }
 }
 
 #[cfg(test)]
