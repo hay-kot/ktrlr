@@ -1,5 +1,5 @@
 //! The window's shell, one spec for every page (t-ax8lu2ht): the page bar and
-//! every bar right under it (the sidebar's scope row, a pane's tab bar, the
+//! every bar right under it (the sidebar's filter row, a pane's tab bar, the
 //! Tasks toolbar, Drive's top bar) are `BAR` tall, so their bottom lines meet
 //! across the sidebar divider. Page tabs and pane tabs share one tab: `TAB`
 //! tall, `TAB_RADIUS` round, the `tab_selected` fill when selected and
@@ -138,11 +138,11 @@ mod tests {
         assert_eq!([0, 7, 42, 99, 100, 250].map(badge_text), ["0", "7", "42", "99", "99+", "99+"]);
     }
 
-    /// Every block of a shipped page layout that is a bar of the shell: the top bar, a sidebar's scope row, a column's
+    /// Every block of a shipped page layout that is a bar of the shell: the top bar, a sidebar's filter row, a column's
     /// tab bar, and the footers along the bottom edge.
     fn bars(node: &Value, out: &mut Vec<(String, f64)>) {
         let id = node.get("id").and_then(Value::as_str).unwrap_or_default();
-        if matches!(id, "topbar" | "scope" | "tabs" | "sidebar-footer" | "session-status")
+        if matches!(id, "topbar" | "filter" | "tabs" | "sidebar-footer" | "session-status")
             && let Some(px) = node.pointer("/size/px").and_then(Value::as_f64)
         {
             out.push((id.to_owned(), px));

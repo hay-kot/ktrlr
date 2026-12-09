@@ -75,7 +75,7 @@ export default class SheetSide extends View {
       return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(toggle);
     }
 
-    // The sidebar's one Sections button sits at the top, as the Code sidebar's scope bar has it (Hayden, t-vup1auor).
+    // The sidebar's one Sections button sits at the top, as the Code sidebar's filter bar has it (Hayden, t-vup1auor).
     const sections = this.button(t, "sheet-sections", "layers", "Sidebar sections", () => openSectionsMenu());
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.

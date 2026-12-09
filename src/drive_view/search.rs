@@ -194,7 +194,7 @@ impl DriveView {
                 cx.notify();
             }))
         });
-        // The Code tabs' scope row, field and all (t-vs8xubmq): the section header band, the titles' 16 px inset and a line under it.
+        // The Code tabs' filter row, field and all (t-vs8xubmq): the section header band, the titles' 16 px inset and a line under it.
         div()
             .flex()
             .flex_none()

@@ -268,7 +268,7 @@ impl AppWindow {
                 Some(flow) => flow.clone().into_any_element(),
                 None => div().into_any_element(),
             },
-            "scope" => self.render_scope_bar(block, cx),
+            "filter" => self.render_filter_bar(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
             crate::drive_view::VIEW => match self.drive_views.get(block).or(self.drive_page.as_ref()) {
@@ -764,7 +764,7 @@ impl AppWindow {
             )
     }
 
-    /// Gives the scope bar's filter field the keyboard.
+    /// Gives the filter bar's filter field the keyboard.
     pub(super) fn open_code_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.code_filter.update(cx, |q, cx| q.focus(window, cx));
         cx.notify();
@@ -781,7 +781,7 @@ impl AppWindow {
         }
     }
 
-    /// The shown Code tab, when the window shows one: its filter and views live in the scope bar.
+    /// The shown Code tab, when the window shows one: its filter and views live in the filter bar.
     pub(super) fn code_page(&self) -> Option<String> {
         let tabs = crate::pages::load(&crate::pages::kinds());
         tabs.active_tab().filter(|t| t.kind == self.layout_name && t.kind == "code").map(|t| t.id.clone())
@@ -808,14 +808,14 @@ impl AppWindow {
             .on_click(cx.listener(|this, _, window, cx| this.open_sections_menu(None, window, cx)))
     }
 
-    /// The Code tab's scope bar, at the top of the sidebar: the filter that every section answers to and
+    /// The Code tab's filter bar, at the top of the sidebar: the filter that every section answers to and
     /// the tab's views. It is the page's filter, not one section's, so it sits above them all (t-rjx45255).
     /// The views button shows only on a Code tab, which has views; the field keeps its place either way.
-    fn render_scope_bar(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_filter_bar(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let page = self.code_page();
         div()
-            .id("scope-bar")
+            .id("filter-bar")
             .size_full()
             .flex()
             .items_center()
@@ -829,7 +829,7 @@ impl AppWindow {
             .border_color(c("border"))
             .text_size(z(tokens::text::BODY))
             .when(!narrow, |d| {
-                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone())).when_some(page, |d, page| d.child(self.views_button(page, cx))).child(self.sections_button(cx))
+                d.child(div().id("filter-field").flex_1().min_w_0().child(self.code_filter.clone())).when_some(page, |d, page| d.child(self.views_button(page, cx))).child(self.sections_button(cx))
             })
             .into_any_element()
     }

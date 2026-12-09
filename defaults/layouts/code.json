@@ -63,13 +63,13 @@
           "resizable": false,
           "children": [
             {
-              "id": "scope",
+              "id": "filter",
               "type": "block",
               "size": {
                 "px": 40
               },
               "content": {
-                "view": "scope"
+                "view": "filter"
               }
             },
             {

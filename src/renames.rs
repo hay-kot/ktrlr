@@ -23,10 +23,10 @@ pub const COMMANDS: &[(&str, &str)] = &[];
 type Rule = fn(&mut Value) -> Vec<String>;
 
 /// Rules for `layouts/*.json`, and for a layout file read from outside the home.
-const LAYOUT_RULES: &[Rule] = &[];
+const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar];
 
 /// Rules for `layouts/.state/*.json`, the clicks keyed by node id.
-const STATE_RULES: &[Rule] = &[];
+const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks];
 
 pub fn renamed_command(name: &str) -> Option<&'static str> {
     renamed_in(COMMANDS, name)
@@ -85,6 +85,78 @@ fn rewrite(path: &Path, backup: &Path, rules: &[Rule]) -> std::io::Result<Vec<St
     std::fs::copy(path, backup)?;
     crate::persist::write_atomic(path, serde_json::to_string_pretty(&value).unwrap_or_default() + "\n")?;
     Ok(notes)
+}
+
+/// The Code sidebar's filter row was the view kind and block id `scope`; it is `filter`. A node's `scope` id and a
+/// `{"view": "scope"}` content change, as does a node id an option's `set` names. A view's `props.scope` is another word and stays.
+fn scope_bar_is_filter_bar(layout: &mut Value) -> Vec<String> {
+    let changed = rename_in_layout(layout, None);
+    if changed { vec![SCOPE_IS_FILTER.to_owned()] } else { Vec::new() }
+}
+
+const SCOPE_IS_FILTER: &str = "\"scope\" is now \"filter\"";
+
+fn rename_in_layout(value: &mut Value, key: Option<&str>) -> bool {
+    let mut changed = false;
+    match value {
+        Value::Object(map) => {
+            if key == Some("content") && map.get("view").and_then(Value::as_str) == Some("scope") {
+                map.insert("view".into(), "filter".into());
+                changed = true;
+            }
+            // A node has an id and a type; a `props` object that happens to have an id does not.
+            if map.get("type").is_some_and(Value::is_string) && map.get("id").and_then(Value::as_str) == Some("scope") {
+                map.insert("id".into(), "filter".into());
+                changed = true;
+            }
+            if map.get("kind").is_some_and(Value::is_string)
+                && let Some(Value::Object(sets)) = map.get_mut("set")
+            {
+                for targets in sets.values_mut().filter_map(Value::as_object_mut) {
+                    changed |= rename_key(targets, "scope", "filter");
+                }
+            }
+            for (child_key, child) in map.iter_mut() {
+                changed |= rename_in_layout(child, Some(child_key));
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                changed |= rename_in_layout(child, None);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+/// Moves `old` to `new` in an object. A `new` that is already there wins, and the old one goes.
+fn rename_key(map: &mut serde_json::Map<String, Value>, old: &str, new: &str) -> bool {
+    let Some(value) = map.remove(old) else { return false };
+    map.entry(new).or_insert(value);
+    true
+}
+
+/// A click on the block `scope` is a click on `filter`: the clicks are keyed by node id, a node's `order` lists child ids,
+/// and `file` holds the layout the clicks were made on.
+fn scope_bar_clicks_are_filter_bar_clicks(state: &mut Value) -> Vec<String> {
+    let mut changed = false;
+    if let Some(nodes) = state.get_mut("nodes").and_then(Value::as_object_mut) {
+        changed |= rename_key(nodes, "scope", "filter");
+        for order in nodes.values_mut().filter_map(|node| node.get_mut("order")).filter_map(Value::as_array_mut) {
+            for id in order.iter_mut().filter(|id| id.as_str() == Some("scope")) {
+                *id = "filter".into();
+                changed = true;
+            }
+        }
+    }
+    if let Some(floats) = state.get_mut("floats").and_then(Value::as_object_mut) {
+        changed |= rename_key(floats, "scope", "filter");
+    }
+    if let Some(file) = state.get_mut("file") {
+        changed |= rename_in_layout(file, None);
+    }
+    if changed { vec![SCOPE_IS_FILTER.to_owned()] } else { Vec::new() }
 }
 
 fn apply(rules: &[Rule], value: &mut Value) -> Vec<String> {
@@ -174,6 +246,83 @@ mod tests {
         assert!(later.is_empty());
         let backups: Vec<_> = std::fs::read_dir(home.join("backups")).unwrap().collect();
         assert_eq!(backups.len(), 1, "a second run makes no new backup");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    const OLD_LAYOUT: &str = r#"{
+      "id": "root", "type": "column",
+      "options": { "bar": { "kind": "switch", "set": { "off": { "scope": { "hidden": true } } } } },
+      "children": [
+        { "id": "scope", "type": "block", "content": { "view": "scope" } },
+        { "id": "tree", "type": "block", "content": { "view": "tasks", "props": { "scope": "repo:a/app", "id": "scope" } } }
+      ]
+    }"#;
+
+    fn new_layout() -> Value {
+        json!({
+          "id": "root", "type": "column",
+          "options": { "bar": { "kind": "switch", "set": { "off": { "filter": { "hidden": true } } } } },
+          "children": [
+            { "id": "filter", "type": "block", "content": { "view": "filter" } },
+            { "id": "tree", "type": "block", "content": { "view": "tasks", "props": { "scope": "repo:a/app", "id": "scope" } } }
+          ]
+        })
+    }
+
+    const OLD_STATE: &str = r#"{
+      "nodes": { "scope": { "size": { "px": 30 } }, "sidebar": { "order": ["scope", "lists"] } },
+      "file": { "id": "scope", "type": "block", "content": { "view": "scope" } }
+    }"#;
+
+    #[test]
+    fn the_scope_bar_becomes_the_filter_bar_in_a_home_and_its_clicks() {
+        let home = scratch("scope");
+        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
+        std::fs::write(home.join("layouts/mine.json"), OLD_LAYOUT).unwrap();
+        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), OLD_STATE).unwrap();
+        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+
+        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, at);
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
+        assert_eq!(read("layouts/mine.json"), new_layout());
+        assert_eq!(
+            read("layouts/.state/mine@mine-2.json"),
+            json!({
+              "nodes": { "filter": { "size": { "px": 30 } }, "sidebar": { "order": ["filter", "lists"] } },
+              "file": { "id": "filter", "type": "block", "content": { "view": "filter" } }
+            })
+        );
+        let backups = home.join("backups/20261209T120000Z-renames/layouts");
+        assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_LAYOUT);
+        assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), OLD_STATE);
+
+        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, at + 60).is_empty());
+        assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_layout_outside_the_home_is_migrated_in_memory_and_says_so() {
+        let mut layout: Value = serde_json::from_str(OLD_LAYOUT).unwrap();
+        assert_eq!(migrate_layout_in_memory(&mut layout), [SCOPE_IS_FILTER]);
+        assert_eq!(layout, new_layout());
+        assert!(migrate_layout_in_memory(&mut layout).is_empty());
+
+        let text = r#"{ "id": "root", "type": "column", "children": [{ "id": "scope", "type": "block", "content": { "view": "scope" } }] }"#;
+        let (node, notes) = crate::layout::parse_file("/plugins/a/layouts/board.json", text).unwrap();
+        assert_eq!(notes, ["/plugins/a/layouts/board.json: \"scope\" is now \"filter\""]);
+        assert!(node.find("filter").is_some() && node.find("scope").is_none());
+    }
+
+    #[test]
+    fn a_home_layout_keeps_its_formatting_order() {
+        let home = scratch("order");
+        std::fs::create_dir_all(home.join("layouts")).unwrap();
+        std::fs::write(home.join("layouts/mine.json"), r#"{"id":"root","type":"column","children":[{"id":"scope","type":"block","content":{"view":"scope"}}]}"#).unwrap();
+        migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, 0);
+        let text = std::fs::read_to_string(home.join("layouts/mine.json")).unwrap();
+        assert!(text.find("\"id\"").unwrap() < text.find("\"type\"").unwrap() && text.find("\"type\"").unwrap() < text.find("\"children\"").unwrap(), "{text}");
         std::fs::remove_dir_all(home).unwrap();
     }
 }

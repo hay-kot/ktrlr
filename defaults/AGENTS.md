@@ -2213,7 +2213,7 @@ when the feature is on again; only closing a tab removes it.
   `pages()[].view` is `{id, name, edited}` for a tab that came from one:
   `edited` when its query or board differs from the view's. Each Code and
   Tasks tab also has a switcher (`view.menu`): the button before the tasks
-  search, and the bookmark button in the Code scope bar. A dot marks an
+  search, and the bookmark button in the Code filter bar. A dot marks an
   edited tab. Its menu puts a view in the tab
   (`view.apply {id?, view}`, no view: everything), saves an edited tab to its
   view or reverts it, and saves the tab as a new view.
@@ -2268,8 +2268,8 @@ when the feature is on again; only closing a tab removes it.
   Drive page (a folder opens its project), and its menu has Edit tags...
   (`drive.edit {"id": "local/drive/hay-kot/ktrlr/plans/a.md"}`), as a Drive
   row's menu does. On a Tasks tab `page.filter` sets its
-  search instead, in the tasks grammar. The scope bar at the top of the
-  sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
+  search instead, in the tasks grammar. The filter bar at the top of the
+  sidebar (`{"view": "filter"}` in a layout) holds the field that edits the
   shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does,
   drawn as a sidebar row (hover it for the grammar): its Filter icon (accent
   with a dot while a filter is on) ticks machines, repositories, tags,

@@ -14433,11 +14433,10 @@ mod tests {
         assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/home/me/.config/ktrlr/workflows/wf-1.yaml:4"));
     }
 
-    /// A window with the scope bar over the sessions tree, one local session in it, and the keyboard on the tree.
+    /// A window with the filter bar over the sessions tree, one local session in it, and the keyboard on the tree.
     fn open_sessions_filter<'a>(cx: &'a mut gpui::TestAppContext) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
-        let layout =
-            json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"filter","type":"block","size":{"px":41},"content":{"view":"filter"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
@@ -14452,11 +14451,11 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_filter_lives_in_the_scope_bar() {
+    fn the_sessions_filter_lives_in_the_filter_bar() {
         in_own_process("sessions_search");
     }
 
-    /// t-rjx45255: the filter sits in the scope bar for good; / and Cmd+F give it the keyboard, Esc clears it and then leaves it.
+    /// t-rjx45255: the filter sits in the filter bar for good; / and Cmd+F give it the keyboard, Esc clears it and then leaves it.
     #[gpui::test]
     fn sessions_search(cx: &mut gpui::TestAppContext) {
         if !running_alone("sessions_search") {
@@ -14483,26 +14482,25 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_bar_has_the_one_sidebar_sections_button() {
-        in_own_process("scope_bar_sections");
+    fn the_filter_bar_has_the_one_sidebar_sections_button() {
+        in_own_process("filter_bar_sections");
     }
 
-    /// t-vup1auor: the sidebar has one Sections button, in the scope bar at the top; the inbox swap that wore the
+    /// t-vup1auor: the sidebar has one Sections button, in the filter bar at the top; the inbox swap that wore the
     /// same icon there is gone (inbox.panel and the Sections menu still show the inbox).
     #[gpui::test]
-    fn scope_bar_sections(cx: &mut gpui::TestAppContext) {
+    fn filter_bar_sections(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("scope_bar_sections") {
+        if !running_alone("filter_bar_sections") {
             return;
         }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
-        let layout =
-            json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"filter","type":"block","size":{"px":41},"content":{"view":"filter"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
         cx.run_until_parked();
-        let button = cx.debug_bounds("sidebar-sections").expect("the scope bar has the Sections button");
+        let button = cx.debug_bounds("sidebar-sections").expect("the filter bar has the Sections button");
         let before = view.update(cx, |this, _| this.overlays.len());
         cx.simulate_click(button.center(), Default::default());
         cx.run_until_parked();

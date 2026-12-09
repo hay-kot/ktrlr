@@ -59,7 +59,7 @@ const ROW_HEIGHT: f32 = ui::tree::ROW_HEIGHT;
 /// The tree folds away from the reader's top bar. Narrower than `min` and the project picker
 /// clips its name; the reader keeps at least 40% of the view.
 const TREE: Spec = Spec { key: "drive.tree", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
-/// The view's top row: a bar under the page bar, so its line meets the Code sidebar's scope row.
+/// The view's top row: a bar under the page bar, so its line meets the Code sidebar's filter row.
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
 const NOTE_ROW_HEIGHT: f32 = 30.0;

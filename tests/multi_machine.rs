@@ -361,6 +361,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/mods/spawned.rs", "home-only: spawn runs mods' long programs on this computer; remote work goes through exec's `on`"),
     ("src/persist.rs", "app state: atomic writes for app files"),
     ("src/place.rs", "app state: window placement"),
+    ("src/renames.rs", "home-only: rewrites the app home's own layouts and layout clicks after a rename, with a backup beside them"),
     ("src/process_cwd.rs", "home-only: cwd of a local terminal's process"),
     ("src/programs.rs", "app state: programs.json"),
     ("src/record.rs", "home-only: records this window"),

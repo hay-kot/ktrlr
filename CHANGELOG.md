@@ -15,6 +15,7 @@
 - The command palette's group headings now share one quiet style, with no letter tile. Chats are a group of their own, and tabs with the same name get a dim second label that tells them apart. The mode row and the search line are as tall as the bars.
 - The Filter menu's one-line rows are as tall as every other menu's, and the + menu fits its rows instead of a fixed height.
 - In the Code sidebar, every terminal row's mark sits in one 16 px box, so agent and shell labels line up. The + in the Terminals, Sessions and Chats headers is one column: the count and the fold chevron have fixed slots, and extra buttons sit to its left.
+- Breaking: the Code sidebar's filter row is the view kind `filter` (was `scope`). Layouts and layout clicks in the app home are rewritten on start, with a copy in backups/; a plugin layout that still says `scope` loads and shows a problem naming the new word.
 
 #### Fixes
 
