@@ -14,6 +14,10 @@ the skill's Markdown as claude streams it (a `user` record with `isSynthetic`). 
 A message that contains "ask" gets a question instead: an AskUserQuestion call that waits on the
 person's answer (a can_use_tool control request), then a short reply that names the answer.
 
+A message that contains "plan" gets a turn that first writes a todo list (a TodoWrite call) and runs
+one subagent (a Task call), each with its result, then answers. The conversation rail's Plan and
+Subagents sections draw from them.
+
 DEMO_STREAM_SPEED scales every delay (default 1; 0.2 for a quick run).
 """
 import json
@@ -122,6 +126,36 @@ def skill_turn(session_id):
     answer_with(session_id, NOTES)
 
 
+TODOS = [
+    {"content": "Read the config loader", "status": "completed", "activeForm": "Reading the config loader"},
+    {"content": "Add the rate limit setting", "status": "completed", "activeForm": "Adding the rate limit setting"},
+    {"content": "Wire the limiter into the login route", "status": "in_progress", "activeForm": "Wiring the limiter into the login route"},
+    {"content": "Write the tests", "status": "pending", "activeForm": "Writing the tests"},
+]
+SUBAGENT = {
+    "description": "Find the config loader",
+    "subagent_type": "Explore",
+    "prompt": "Find where the app loads its config and name the file and the function.",
+}
+PLAN_ANSWER = "The plan has four steps. The first two are done and I am wiring the limiter into the login route now.".split(" ")
+
+
+def tool_call(session_id, message, name, tool_input, result, pause):
+    tool = f"toolu_{uuid.uuid4().hex[:12]}"
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": tool, "name": name, "input": tool_input}]}})
+    wait(pause)
+    out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": result, "is_error": False}]}})
+
+
+def plan_turn(session_id):
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    wait(0.4)
+    tool_call(session_id, message, "TodoWrite", {"todos": TODOS}, "Todos have been modified successfully.", 0.4)
+    tool_call(session_id, message, "Task", SUBAGENT, "The config loads in `src/config.ts`, in `loadConfig()`.", 1.5)
+    answer_with(session_id, PLAN_ANSWER)
+
+
 QUESTIONS = [{"question": "Which store should the limiter use?", "header": "Store", "multiSelect": False, "options": [
     {"label": "In memory", "description": "Simplest; resets on restart and is per process."},
     {"label": "Redis", "description": "Shared across instances; needs the Redis client."},
@@ -188,6 +222,8 @@ def main():
                 answer_with(session_id, NOTES)
             elif "skill" in content.lower():
                 skill_turn(session_id)
+            elif "plan" in content.lower():
+                plan_turn(session_id)
             elif "ask" in content.lower():
                 asking = ask(session_id)
             else:
