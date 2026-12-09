@@ -1,7 +1,8 @@
-//! An image in the reader: fitted to the pane's width, never larger than its own pixels, and pasted in from the
-//! clipboard as a new file of the shown folder. A drag on it draws a box that a comment covers, and each region
-//! comment shows as a numbered box. Regions are kept in the image's own pixels (`region_of`, `shown_rect`), so the
-//! reader's width, zoom and the display's scale never move them.
+//! An image in the reader: fitted to the pane's width, never larger than its own pixels, until it is zoomed
+//! (`zoom`), and pasted in from the clipboard as a new file of the shown folder. A drag on it draws a box that a
+//! comment covers, and each region comment shows as a numbered box. Space+drag, or a drag where no box can be drawn,
+//! pans. Regions are kept in the image's own pixels (`region_of`, `shown_rect`), so the reader's width, the image's
+//! zoom and the display's scale never move them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,6 +14,7 @@ use super::DriveView;
 use super::comments::{Place, arrange};
 use super::data::{DocComment, Document, Region};
 use super::images;
+use super::zoom::{self, Zoom};
 use crate::settings::{DRAG, color as c, z};
 use crate::ui::{self, tokens};
 
@@ -55,21 +57,87 @@ const CLICK: f32 = 4.0;
 pub(super) struct Marking {
     /// The shown image's bounds in the window, from the last frame.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The scrolled area's bounds in the window, from the last frame.
+    viewport: Rc<Cell<Bounds<Pixels>>>,
     /// A box being drawn: where the press was and where the pointer is, in window coordinates.
     drag: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// A pan: where the press was and the scroll offset then.
+    pan: Option<(Point<Pixels>, Point<Pixels>)>,
     pub(super) scroll: ScrollHandle,
+    pub(super) zoom: Zoom,
+    /// Space is down while the view has the keyboard: a drag pans instead of drawing a box.
+    pub(super) space_held: bool,
+    /// The image the zoom and scroll are for: another one starts at Fit, at the top.
+    path: String,
+}
+
+impl Marking {
+    /// Starts over at Fit when `path` is another image than the one shown; a reload of the same one keeps its zoom.
+    pub(super) fn follow(&mut self, path: &str) {
+        if self.path != path {
+            *self = Marking { path: path.to_owned(), ..Marking::default() };
+        }
+    }
+
+    fn margin() -> f32 {
+        f32::from(z(PICTURE_MARGIN))
+    }
+
+    fn viewport_size(&self) -> (f32, f32) {
+        let size = self.viewport.get().size;
+        (f32::from(size.width), f32::from(size.height))
+    }
+
+    /// The scale the image shows at now.
+    pub(super) fn scale(&self, pixels: (u32, u32)) -> f32 {
+        zoom::scale_of(self.zoom, pixels, self.viewport_size().0 - Self::margin() * 2.0)
+    }
+
+    /// The scrolled area's size, and where the image sits in it, at `scale`.
+    fn layout(&self, pixels: (u32, u32), scale: f32) -> ((f32, f32), (f32, f32)) {
+        zoom::layout(self.viewport_size(), zoom::shown_at(pixels, scale), Self::margin())
+    }
+
+    /// Shows the image at `to`, keeping the image pixel under `at` (window coordinates; the pane's centre when None)
+    /// where it is.
+    pub(super) fn zoom_to(&mut self, pixels: (u32, u32), to: Zoom, at: Option<Point<Pixels>>) {
+        let viewport = self.viewport.get();
+        let cursor = at.unwrap_or_else(|| viewport.center());
+        let cursor = (f32::from(cursor.x), f32::from(cursor.y));
+        let image = self.bounds.get().origin;
+        let anchor = zoom::pixel_at(cursor, (f32::from(image.x), f32::from(image.y)), self.scale(pixels));
+        self.zoom = to;
+        let scale = self.scale(pixels);
+        let (content, image_in_content) = self.layout(pixels, scale);
+        let origin = (f32::from(viewport.origin.x), f32::from(viewport.origin.y));
+        let offset = zoom::anchored_offset(cursor, anchor, scale, origin, self.viewport_size(), content, image_in_content);
+        self.scroll.set_offset(point(px(offset.0), px(offset.1)));
+    }
+
+    /// Steps or scales from the shown level with `step`, around `at`.
+    pub(super) fn zoom_by(&mut self, pixels: (u32, u32), step: impl FnOnce(f32) -> f32, at: Option<Point<Pixels>>) {
+        let next = step(self.scale(pixels));
+        self.zoom_to(pixels, Zoom::Scale(next), at);
+    }
+
+    /// Whether a press on the image pans rather than draws a box.
+    fn pans(&self, commentable: bool) -> bool {
+        self.space_held || !commentable
+    }
 }
 
 impl DriveView {
     pub(super) fn render_picture(&self, doc: &Document, cx: &mut Context<Self>) -> AnyElement {
         let source = images::source(self.backend.clone(), doc.project.clone(), doc.path.clone(), doc.modified.clone());
-        let pane = self.pane_width.clone();
         let margin = z(PICTURE_MARGIN);
+        // Outside the scrolled area, so its bounds are the viewport's and not the scrolled content's.
         let measure = canvas(
             {
-                let pane: Rc<Cell<Pixels>> = pane.clone();
+                let pane: Rc<Cell<Pixels>> = self.pane_width.clone();
+                let viewport = self.marking.viewport.clone();
                 move |bounds, window, _| {
-                    if pane.replace(bounds.size.width) != bounds.size.width {
+                    pane.set(bounds.size.width);
+                    if viewport.replace(bounds) != bounds {
                         window.on_next_frame(|window, _| window.refresh());
                     }
                 }
@@ -78,29 +146,54 @@ impl DriveView {
         )
         .absolute()
         .size_full();
-        let picture = match doc.pixels {
+        let content = match doc.pixels {
             Some(pixels) => {
-                let shown = fit(pixels, f32::from(pane.get() - margin * 2.0));
-                self.render_marked(source, pixels, shown, cx)
+                let scale = self.marking.scale(pixels);
+                let shown = zoom::shown_at(pixels, scale);
+                let (size, at) = self.marking.layout(pixels, scale);
+                div()
+                    .relative()
+                    .w(px(size.0))
+                    .h(px(size.1))
+                    .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                        if !event.modifiers.secondary(cx) {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                        this.marking.zoom_by(pixels, |s| zoom::wheel(s, dy), Some(event.position));
+                        cx.notify();
+                    }))
+                    .on_pinch(cx.listener(move |this, event: &PinchEvent, _, cx| {
+                        this.marking.zoom_by(pixels, |s| zoom::pinched(s, event.delta), Some(event.position));
+                        cx.notify();
+                    }))
+                    .child(div().absolute().left(px(at.0)).top(px(at.1)).child(self.render_marked(source, pixels, shown, size, cx)))
+                    .into_any_element()
             }
-            // A header the daemon could not read: the image sizes itself and takes no marks.
-            None => div().relative().flex_none().max_w_full().child(img(source).max_w_full()).into_any_element(),
+            // A header the daemon could not read: the image sizes itself and takes no marks or zoom.
+            None => div().flex().justify_center().p(margin).child(div().relative().flex_none().max_w_full().child(img(source).max_w_full())).into_any_element(),
         };
         div()
-            .id("drive-picture")
-            .debug_selector(|| "drive-picture".into())
             .relative()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.marking.scroll)
             .child(measure)
-            .child(div().flex().justify_center().p(margin).child(picture))
+            .child(
+                div()
+                    .id("drive-picture")
+                    .debug_selector(|| "drive-picture".into())
+                    .absolute()
+                    .inset_0()
+                    .overflow_scroll()
+                    .track_scroll(&self.marking.scroll)
+                    .child(content),
+            )
             .into_any_element()
     }
 
     /// The image at its shown size with a box per region comment, the box being drawn, and the one the open composer is
     /// for.
-    fn render_marked(&self, source: ImageSource, pixels: (u32, u32), shown: (f32, f32), cx: &mut Context<Self>) -> AnyElement {
+    fn render_marked(&self, source: ImageSource, pixels: (u32, u32), shown: (f32, f32), content: (f32, f32), cx: &mut Context<Self>) -> AnyElement {
         let bounds = self.marking.bounds.clone();
         // Pinned to the corner: an absolute element with no inset sits where it would flow, under the image, and the
         // bounds it records would put every pointer above the image.
@@ -126,6 +219,11 @@ impl DriveView {
             drawing((left, top, (right - left).max(0.0), (bottom - top).max(0.0)))
         });
         let commentable = self.can_comment() && self.comments.composer.is_none();
+        let cursor = match (self.marking.pan.is_some(), self.marking.pans(commentable)) {
+            (true, _) => CursorStyle::ClosedHand,
+            (false, true) => CursorStyle::OpenHand,
+            (false, false) => CursorStyle::Crosshair,
+        };
         div()
             .id("drive-picture-image")
             .debug_selector(|| "drive-picture-image".into())
@@ -138,28 +236,31 @@ impl DriveView {
             .children(marks)
             .children(pending)
             .children(drawing_now)
-            .when(commentable, |d| {
-                d.cursor(CursorStyle::Crosshair).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        // The press stops here, so the view's own click-to-focus never sees it: take the keyboard
-                        // here, which Cmd+V needs to paste into this folder.
-                        cx.stop_propagation();
-                        if !this.focus.contains_focused(window, cx) {
-                            window.focus(&this.focus, cx);
-                        }
+            .cursor(cursor)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    // The press stops here, so the view's own click-to-focus never sees it: take the keyboard
+                    // here, from the tree too, which Cmd+V and the zoom keys need. An open composer keeps it.
+                    cx.stop_propagation();
+                    if !this.focus.is_focused(window) && this.comments.composer.is_none() {
+                        window.focus(&this.focus, cx);
+                    }
+                    if this.marking.pans(commentable) {
+                        this.marking.pan = Some((event.position, this.marking.scroll.offset()));
+                    } else {
                         this.marking.drag = Some((event.position, event.position));
-                        cx.notify();
-                    }),
-                )
-            })
-            .when(self.marking.drag.is_some(), |d| d.child(Self::draw_listener(pixels, shown, cx)))
+                    }
+                    cx.notify();
+                }),
+            )
+            .when(self.marking.drag.is_some() || self.marking.pan.is_some(), |d| d.child(Self::pointer_listener(pixels, shown, content, cx)))
             .into_any_element()
     }
 
-    /// Follows the pointer from the window's capture phase while a box is drawn, so a drag past the image's edge
-    /// still ends it.
-    fn draw_listener(pixels: (u32, u32), shown: (f32, f32), cx: &mut Context<Self>) -> AnyElement {
+    /// Follows the pointer from the window's capture phase while a box is drawn or the image is panned, so a drag
+    /// past the image's edge still ends it.
+    fn pointer_listener(pixels: (u32, u32), shown: (f32, f32), content: (f32, f32), cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         canvas(|_, _, _| {}, move |_, _, window, _| {
             let v = view.clone();
@@ -168,15 +269,26 @@ impl DriveView {
                     return;
                 }
                 let _ = v.update(cx, |this, cx| {
-                    let Some((_, to)) = &mut this.marking.drag else { return };
-                    *to = ev.position;
+                    if let Some((_, to)) = &mut this.marking.drag {
+                        *to = ev.position;
+                    } else if let Some((from, start)) = this.marking.pan {
+                        let moved = start + (ev.position - from);
+                        let offset = zoom::clamp_offset((f32::from(moved.x), f32::from(moved.y)), content, this.marking.viewport_size());
+                        this.marking.scroll.set_offset(point(px(offset.0), px(offset.1)));
+                    }
                     cx.notify();
                 });
             });
             let v = view.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = v.update(cx, |this, cx| this.end_drawing(ev.position, pixels, shown, window, cx));
+                    let _ = v.update(cx, |this, cx| {
+                        if this.marking.pan.take().is_some() {
+                            cx.notify();
+                        } else {
+                            this.end_drawing(ev.position, pixels, shown, window, cx);
+                        }
+                    });
                 }
             });
         })
@@ -219,12 +331,82 @@ impl DriveView {
             .map(|(_, id)| id)
     }
 
-    /// Scrolls the image so the box of `region` is in view.
+    /// The open image's size in pixels, while one is shown and its header was read.
+    pub(super) fn shown_pixels(&self) -> Option<(u32, u32)> {
+        match &self.document {
+            Some(super::Load::Ready(doc)) if doc.kind == super::Kind::Image => doc.pixels,
+            _ => None,
+        }
+    }
+
+    /// The top bar's zoom group for an image: the level, then Fit and 100%, which are selected when they are the zoom.
+    pub(super) fn render_zoom_controls(&self, pixels: (u32, u32), cx: &mut Context<Self>) -> AnyElement {
+        let zoom = self.marking.zoom;
+        let level = div()
+            .debug_selector(|| "drive-zoom-level".into())
+            .flex_none()
+            .w(z(ZOOM_LEVEL_WIDTH))
+            .text_right()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("muted"))
+            .child(zoom::percent(self.marking.scale(pixels)));
+        let pick = |id: &'static str, label: &'static str, to: Zoom, tip: &'static str| {
+            ui::segment(id, label, None, zoom == to).tooltip(ui::tip(tip)).on_click(cx.listener(move |this, _, _, cx| {
+                this.marking.zoom_to(pixels, to, None);
+                cx.notify();
+            }))
+        };
+        let fit = pick("drive-zoom-fit", "Fit", Zoom::Fit, "Fit to the pane (0)");
+        let actual = pick("drive-zoom-actual", "100%", Zoom::Scale(1.0), "Actual size (1)");
+        div().flex().flex_none().items_center().gap(z(6.0)).child(level).child(ui::segmented().child(fit).child(actual)).into_any_element()
+    }
+
+    /// The image's own keys while the reader itself has the keyboard (not the tree, a field or a composer): 0 fits,
+    /// 1 shows the image at 100%, and Space held makes a drag pan.
+    pub(super) fn picture_key(&mut self, keystroke: &Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(pixels) = self.shown_pixels() else { return false };
+        if !self.focus.is_focused(window) || self.menu.is_some() || self.dialog.is_some() || keystroke.modifiers.modified() {
+            return false;
+        }
+        match keystroke.key.as_str() {
+            "0" => self.marking.zoom_to(pixels, Zoom::Fit, None),
+            "1" => self.marking.zoom_to(pixels, Zoom::Scale(1.0), None),
+            "space" => self.marking.space_held = true,
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn picture_key_up(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if keystroke.key == "space" && self.marking.space_held {
+            self.marking.space_held = false;
+            cx.notify();
+        }
+    }
+
+    /// Cmd +/- (`app.zoom_in`, `app.zoom_out`) step the shown image's zoom instead of the app's. False: no image.
+    pub(super) fn picture_zoom_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+        let Some(pixels) = self.shown_pixels() else { return false };
+        let step = match action {
+            "app.zoom_in" => zoom::step_in,
+            "app.zoom_out" => zoom::step_out,
+            _ => return false,
+        };
+        self.marking.zoom_by(pixels, step, None);
+        cx.notify();
+        true
+    }
+
+    /// Scrolls the image so the box of `region` is in view: centred across, with some room above it.
     pub(super) fn reveal_region(&mut self, region: Region, pixels: (u32, u32)) {
-        let shown = fit(pixels, f32::from(self.pane_width.get() - z(PICTURE_MARGIN) * 2.0));
-        let (_, top, _, _) = shown_rect(region, pixels, shown);
-        let offset = (top + f32::from(z(PICTURE_MARGIN)) - f32::from(z(REVEAL_ROOM))).max(0.0);
-        self.marking.scroll.set_offset(point(px(0.0), px(-offset)));
+        let scale = self.marking.scale(pixels);
+        let (content, at) = self.marking.layout(pixels, scale);
+        let viewport = self.marking.viewport_size();
+        let (left, top, width, _) = shown_rect(region, pixels, zoom::shown_at(pixels, scale));
+        let want = (-(at.0 + left - (viewport.0 - width) / 2.0), -(at.1 + top - f32::from(z(REVEAL_ROOM))));
+        let offset = zoom::clamp_offset(want, content, viewport);
+        self.marking.scroll.set_offset(point(px(offset.0), px(offset.1)));
     }
 
     /// Cmd+V (Ctrl+Shift+V off macOS) with an image on the clipboard writes it as a new file into the folder of the
@@ -274,6 +456,8 @@ fn utc_stamp(secs: u64) -> String {
 
 /// Room around the picture, as the reader leaves around its text.
 const PICTURE_MARGIN: f32 = 28.0;
+/// The zoom level's slot in the top bar: wide enough for "800%", so the buttons beside it never move.
+const ZOOM_LEVEL_WIDTH: f32 = 40.0;
 /// Room left above a box the image scrolls to.
 const REVEAL_ROOM: f32 = 60.0;
 
@@ -418,13 +602,16 @@ mod tests {
         use gpui::{Modifiers, MouseButton, Point, Pixels, TestAppContext, VisualTestContext, point, px};
         use serde_json::json;
 
-        use super::super::super::data::{Document, Entry, FileBytes, FileError, Moved, Project, ProjectKind, Projects, ReadError, Region, WriteError};
+        use super::super::super::data::{DocComment, DocComments, Document, Entry, FileBytes, FileError, Moved, Project, ProjectKind, Projects, ReadError, Region, WriteError};
+        use super::super::super::zoom::{self, Zoom};
         use super::super::super::{Backend, DriveView, Kind};
 
         #[derive(Default)]
         struct Picture {
             pixels: (u32, u32),
             uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
+            /// A draft comment on this region, when set.
+            region: Option<Region>,
         }
 
         impl Backend for Picture {
@@ -443,6 +630,10 @@ mod tests {
             }
             fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
                 Err(FileError::NotFound(path.into()))
+            }
+            fn comments(&self, _: &str, _: &str) -> Result<DocComments, WriteError> {
+                let draft = self.region.map(|region| DocComment { id: "c1".into(), text: "this".into(), quote: String::new(), sent: false, lines: None, region: Some(region), anchor: None });
+                Ok(DocComments { draft: draft.into_iter().collect(), ..DocComments::default() })
             }
             fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
                 unreachable!()
@@ -535,6 +726,84 @@ mod tests {
             let scale = 800.0 / shown;
             let region = region.expect("the composer opens for the box");
             assert!((region.y as f32 - top * scale).abs() <= 1.0 + scale, "{region:?}");
+        }
+
+        fn redraw(cx: &mut VisualTestContext) {
+            for _ in 0..2 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+        }
+
+        fn size(b: gpui::Bounds<Pixels>) -> (f32, f32) {
+            (f32::from(b.size.width), f32::from(b.size.height))
+        }
+
+        /// t-p03xfybg: at 300% a stored region's box is three times its size, and a box drawn there is the image
+        /// pixels under the pointer, a third of the drag.
+        #[gpui::test]
+        fn a_zoomed_image_draws_and_marks_in_its_own_pixels(cx: &mut TestAppContext) {
+            let stored = Region { x: 40, y: 60, w: 100, h: 150 };
+            let (view, cx) = opened_with(cx, Arc::new(Picture { pixels: (400, 300), region: Some(stored), ..Picture::default() }), "shot.png");
+            redraw(cx);
+            let at_fit = cx.debug_bounds("drive-picture-mark-0").expect("the stored region shows");
+            assert_eq!(size(at_fit), (100.0, 150.0), "a small image shows at its own size");
+            view.update(cx, |v, cx| {
+                v.marking.zoom_to((400, 300), Zoom::Scale(3.0), None);
+                v.marking.scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            });
+            redraw(cx);
+            assert_eq!(size(cx.debug_bounds("drive-picture-image").unwrap()), (1200.0, 900.0));
+            assert_eq!(size(cx.debug_bounds("drive-picture-mark-0").unwrap()), (300.0, 450.0), "the box grows with the zoom");
+            let (_, region) = drag(&view, cx, (30.0, 30.0), (330.0, 180.0));
+            assert_eq!(region, Some(Region { x: 10, y: 10, w: 100, h: 50 }));
+        }
+
+        /// Space held: a drag pans the image and draws no box.
+        #[gpui::test]
+        fn space_and_drag_pans_instead_of_drawing(cx: &mut TestAppContext) {
+            let (view, cx) = opened(cx, (400, 300));
+            view.update(cx, |v, cx| {
+                v.marking.zoom_to((400, 300), Zoom::Scale(6.0), None);
+                v.marking.scroll.set_offset(point(px(-500.0), px(-500.0)));
+                v.marking.space_held = true;
+                cx.notify();
+            });
+            redraw(cx);
+            let image = cx.debug_bounds("drive-picture-image").unwrap();
+            let from = image.origin + point(px(700.0), px(700.0));
+            cx.simulate_mouse_move(from, None, Modifiers::none());
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(from + point(px(120.0), px(80.0)), Some(MouseButton::Left), Modifiers::none());
+            cx.simulate_mouse_up(from + point(px(120.0), px(80.0)), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.marking.scroll.offset(), point(px(-380.0), px(-420.0)), "the image follows the pointer");
+                assert!(v.comments.composer.is_none(), "no box was drawn");
+            });
+        }
+
+        /// 1 shows the image at 100% and 0 fits it, while the reader has the keyboard; Cmd+= steps the image's zoom,
+        /// not the app's.
+        #[gpui::test]
+        fn keys_zoom_the_image_once_it_has_the_keyboard(cx: &mut TestAppContext) {
+            use ktrlr_shell::action::ShellAction;
+            let (view, cx) = opened(cx, (8000, 6000));
+            cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-=", ShellAction::new("app.zoom_in"), None)]));
+            let image = cx.debug_bounds("drive-picture-image").unwrap();
+            cx.simulate_click(image.center(), Modifiers::none());
+            let fitted = view.read_with(cx, |v, _| v.marking.scale((8000, 6000)));
+            assert!(fitted < 0.5, "a big image starts fitted: {fitted}");
+            cx.simulate_keystrokes("1");
+            view.read_with(cx, |v, _| assert_eq!(v.marking.zoom, Zoom::Scale(1.0)));
+            cx.simulate_keystrokes("0");
+            view.read_with(cx, |v, _| assert_eq!(v.marking.zoom, Zoom::Fit));
+            cx.simulate_keystrokes("cmd-=");
+            view.read_with(cx, |v, _| assert_eq!(v.marking.zoom, Zoom::Scale(zoom::step_in(fitted))));
+            redraw(cx);
+            let level = cx.debug_bounds("drive-zoom-level").expect("the top bar shows the level");
+            assert!(f32::from(level.size.width) > 0.0);
         }
 
         /// Cmd+V after a click on the image: the click gives the reader the keyboard, and the clipboard's image is

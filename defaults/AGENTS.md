@@ -1247,7 +1247,12 @@ The main ones:
   box. Each region shows as a numbered box with the number of its card; a
   click on a card or a box marks it and scrolls the image to it. A region is
   kept in the image's own pixels (`drive.comment --region x,y,w,h`), so the
-  reader's width and zoom never move it. `ktrl drive comments` gives each
+  reader's width and zoom never move it. The image zooms around the pointer
+  with a pinch or Cmd+scroll (Ctrl off macOS), and Cmd +/- step it while it is
+  open (instead of the app's zoom); the top bar shows the level with Fit and
+  100%, and with the reader focused `0` fits and `1` shows 100%. A drag draws
+  a box; Space+drag, or a drag while no box can be drawn, pans. Zoom resets
+  when another image opens. `ktrl drive comments` gives each
   region comment its `region` and `crop` (a PNG of its pixels on the
   document's machine) and the review `marked` (the image with every region
   outlined and numbered), and Send names the marked image and each crop when

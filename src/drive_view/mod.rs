@@ -1141,7 +1141,10 @@ impl DriveView {
     fn show_document(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) {
         match doc.kind {
             Kind::Html => self.show_html(&doc, window, cx),
-            Kind::Image => self.web = None,
+            Kind::Image => {
+                self.web = None;
+                self.marking.follow(&doc.path);
+            }
             Kind::Other => {
                 self.web = None;
                 match &self.code {
@@ -1840,6 +1843,10 @@ impl DriveView {
         };
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
+        let controls = match (doc.kind, doc.pixels) {
+            (Kind::Image, Some(pixels)) => Some(div().flex().flex_none().items_center().gap(z(12.0)).child(self.render_zoom_controls(pixels, cx)).children(controls).into_any_element()),
+            _ => controls,
+        };
         let page = self.shows_page();
         let commentable = self.file.is_none() && (matches!(doc.kind, Kind::Markdown | Kind::Image) || page);
         let column = (commentable && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
@@ -2054,16 +2061,20 @@ impl Render for DriveView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.menu_key(&event.keystroke, window, cx) || this.tree_key(&event.keystroke, window, cx) || (this.menu.is_none() && this.memories_key(&event.keystroke, window, cx)) {
+                if this.picture_key(&event.keystroke, window, cx) || this.menu_key(&event.keystroke, window, cx) || this.tree_key(&event.keystroke, window, cx) || (this.menu.is_none() && this.memories_key(&event.keystroke, window, cx)) {
                     cx.stop_propagation();
                 }
             }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| this.picture_key_up(&event.keystroke, cx)))
             // The window binds F2 to tab.rename, and a key binding is dispatched before any key listener, so a key
             // handler here would never run. The action reaches this view first because the focus is inside it.
             .on_action(cx.listener(|this, action: &ShellAction, window, cx| {
                 // An image on the clipboard becomes a file of the shown folder. Text goes on to the field that has the
                 // keyboard, which takes its own paste before this.
                 if action.id() == "terminal.paste" && this.dialog.is_none() && (this.paste_files(window, cx) || this.paste_image(window, cx)) {
+                    return;
+                }
+                if this.dialog.is_none() && this.picture_zoom_action(action.id(), cx) {
                     return;
                 }
                 if action.id() != "tab.rename" || (this.path.is_none() && this.dialog.is_none()) {

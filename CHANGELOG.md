@@ -9,6 +9,12 @@
 - A codex session or chat that the daemon starts now runs `codex --no-daemon`, as the new-tab menu does. Before, it joined your shared Codex daemon, and its commands ran as the terminal that first started that daemon, without the session's own `ktrl` access.
 - Starting a stopped session brings its agent back in the Conversation View, resuming the same conversation, instead of switching it to a terminal. The view keeps showing the conversation while the session is stopped.
 
+### Drive
+
+#### Features
+
+- An image in Drive now zooms and pans: pinch, Cmd+scroll or Cmd +/- zoom around the pointer, the top bar shows the level with Fit and 100% buttons, and 0 and 1 fit it or show it at 100%. Space+drag pans. A region comment drawn at any zoom covers the same image pixels, so comments, crops and the marked image stay right, and their boxes grow with the zoom. While an image is open, Cmd +/- zoom the image instead of the app.
+
 ### Cloud
 
 #### Features
