@@ -2199,7 +2199,7 @@ fn deleting_a_chat_drops_its_pin() {
     let mut conn = h.conn();
     let mut sub = h.conn();
     chat_folder(&h);
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_chat(&mut conn);
     conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
     sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
     conn.call("session.delete", json!({"session": id})).unwrap();
@@ -2555,6 +2555,11 @@ fn chat_harness() -> Harness {
     })
 }
 
+/// Starts the chat "Plan it" in chat_harness's Home workspace and answers its id.
+fn create_chat(conn: &mut Conn) -> String {
+    conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned()
+}
+
 fn chat_folder(h: &Harness) -> String {
     personal(&h.paths.config_home).join("workspaces/home").to_string_lossy().into_owned()
 }
@@ -2707,7 +2712,7 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
 fn a_chat_whose_workspace_is_gone_does_not_start() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_chat(&mut conn);
     conn.call("session.stop", json!({"session": &id})).unwrap();
     std::fs::remove_dir_all(chat_folder(&h)).unwrap();
     let error = conn.call("session.start", json!({"session": &id})).unwrap_err();
@@ -2724,7 +2729,7 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     let mut conn = h.conn();
     let folder = chat_folder(&h);
     std::fs::write(std::path::Path::new(&folder).join("notes.md"), "keep").unwrap();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_chat(&mut conn);
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions", "workspaces"]})).unwrap();
 
@@ -3091,7 +3096,7 @@ fn session_show_without_a_session_shows_the_callers_own_else_the_one_at_cwd() {
 fn session_end_waits_for_its_delay() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_chat(&mut conn);
     let token = token_of(&h, &id);
     let reply = conn_as(&h, Some(&id), Some(&token)).call("session.end", json!({"delay_s": 2})).unwrap();
     assert_eq!(reply["delay_s"], 2);
@@ -3104,7 +3109,7 @@ fn session_end_waits_for_its_delay() {
 fn session_end_refuses_a_caller_without_a_valid_token() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_chat(&mut conn);
     let token = token_of(&h, &id);
     let wrong = "0".repeat(64);
 
@@ -3129,7 +3134,7 @@ fn session_end_refuses_a_caller_without_a_valid_token() {
 fn a_restart_mints_a_new_token_and_the_old_one_stops_verifying() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create_chat(&mut conn);
     let first = token_of(&h, &id);
 
     conn.call("session.stop", json!({"session": &id})).unwrap();
