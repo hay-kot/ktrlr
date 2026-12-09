@@ -280,6 +280,7 @@ export default class KitchenSink extends View {
     this.input.set_value("seed");
     this.input.set_masked(false);
     this.input.set_loading(false);
+    this.input.set_placeholder("Type here");
     this.input.on("change", (_ev, cx) => {
       this.events.push(`input-change:${this.input.value()}`);
       cx.notify();
