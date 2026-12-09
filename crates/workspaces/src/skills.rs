@@ -353,24 +353,15 @@ mod tests {
     }
 
     #[test]
-    fn library_validate_rejects_a_package_that_could_never_select_anything() {
-        let lib = library(&[("empty", SkillPackage::default())]);
-        let err = lib.validate().unwrap_err().to_string();
-        assert!(err.contains("at least one include pattern"), "{err}");
-    }
-
-    #[test]
-    fn library_validate_rejects_a_pattern_that_cannot_compile() {
-        let lib = library(&[("broken", package(&["hive-["], &[]))]);
-        let err = lib.validate().unwrap_err().to_string();
-        assert!(err.contains("pattern \"hive-[\""), "{err}");
-    }
-
-    #[test]
-    fn library_validate_rejects_a_package_name_that_is_not_a_segment() {
-        let lib = library(&[("../escape", package(&["*"], &[]))]);
-        let err = lib.validate().unwrap_err().to_string();
-        assert!(err.contains("path-safe"), "{err}");
+    fn library_validate_rejects_packages_that_cannot_work() {
+        for (case, name, pkg, needle) in [
+            ("no include pattern can select anything", "empty", SkillPackage::default(), "at least one include pattern"),
+            ("a pattern that cannot compile", "broken", package(&["hive-["], &[]), "pattern \"hive-[\""),
+            ("a name that is not one path segment", "../escape", package(&["*"], &[]), "path-safe"),
+        ] {
+            let err = library(&[(name, pkg)]).validate().unwrap_err().to_string();
+            assert!(err.contains(needle), "{case}: {err}");
+        }
     }
 
     #[test]

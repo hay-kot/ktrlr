@@ -447,10 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn haydens_command_supports_resume_and_prompt() {
-        let template = parse(HAYDEN).unwrap();
-        assert!(template.supports_resume());
-        assert!(template.supports_prompt());
+    fn prompt_and_resume_need_their_placeholders() {
         let plain = parse("claude").unwrap();
         assert!(!plain.supports_resume());
         assert!(!plain.supports_prompt());
