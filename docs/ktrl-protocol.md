@@ -433,7 +433,7 @@ Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon kee
 - **Noisy login shells.** Lines before the `hello` reply that are not that reply are skipped, up to 64 KiB. The link is then `connected` with a `warning` that quotes the first one.
 #### Idempotency keys (`op_id`)
 
-A write can carry `op_id` in its params: a string of 1 to 128 characters, a UUID by convention. It is not part of any op's input schema. The daemon removes it before the op reads its params, so it works on every write of `session.*`, `run.*` and `task.*` and the op schemas do not list it. A read ignores it.
+A write can carry `op_id` in its params: a string of 1 to 128 characters, a UUID by convention. It is not part of any op's input schema. The daemon removes it before the op reads its params, so the op schemas do not list it. It works on every write of `session.*`, `conversation.*`, `run.*`, `task.*`, `memory.*`, `kv.*`, `repo.*`, `review.*`, `workspace.*` and `schedule.*`, and on `drive.upload`, `drive.mkdir`, `drive.move`, `drive.delete` and `workflow.run` (`takes_key` in `crates/ktrlr-daemon/src/op_ids.rs`). Any other call, a read included, ignores it.
 
 - **Same key, same call.** The daemon that runs the write keeps the key and its reply for an hour, in `op_ids.db` in its data folder. A repeat with the same key, the same method and the same params gets the first reply and runs nothing. The key survives a daemon restart. Only a successful reply is kept: a write that failed changed nothing, so a repeat runs again.
 - **A key names one call.** The same key with another method or other params is a `conflict` and runs nothing. A repeat that arrives while the first still runs waits for it and gets its reply.
