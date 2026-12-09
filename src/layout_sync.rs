@@ -569,6 +569,15 @@ mod tests {
         saved
     }
 
+    /// What `saved` shows when it loads on `file`, as the app does at start.
+    fn shown_after_load(saved: &State, file: &Node) -> Node {
+        let mut loaded = saved.clone();
+        loaded.forget_since_saved(file);
+        let mut shown = file.clone();
+        loaded.apply(&mut shown);
+        shown
+    }
+
     #[test]
     fn the_sections_someone_reordered_take_the_shipped_order_once_it_changes() {
         let shipped = shipped_code();
@@ -580,10 +589,7 @@ mod tests {
         reorder(before.find_mut("sidebar-lists").unwrap(), &old_order);
         let saved = saved_reorder(&before, "chats");
 
-        let mut loaded = saved.clone();
-        loaded.forget_since_saved(&shipped);
-        let mut shown = shipped.clone();
-        loaded.apply(&mut shown);
+        let shown = shown_after_load(&saved, &shipped);
         assert_eq!(section_ids(&shown), section_ids(&shipped), "the shipped order wins over the saved one, one time");
 
         let mut again = State::between(&shipped, &shown);
@@ -592,9 +598,7 @@ mod tests {
         move_to(&mut next, "chats", 0);
         let mut moved = State::between(&shipped, &next);
         moved.file = serde_json::to_value(&shipped).ok();
-        moved.forget_since_saved(&shipped);
-        let mut shown = shipped.clone();
-        moved.apply(&mut shown);
+        let shown = shown_after_load(&moved, &shipped);
         assert_eq!(section_ids(&shown).first().map(String::as_str), Some("chats"), "a move made on the new order is kept");
         assert!(again.nodes.is_empty());
     }
@@ -706,10 +710,7 @@ mod tests {
         let saved = saved_reorder(&before, "chats");
         assert_eq!(saved.nodes["sidebar-lists"].order.as_deref().map(<[String]>::len), Some(before.find("sidebar-lists").unwrap().children().len()));
 
-        let mut loaded = saved.clone();
-        loaded.forget_since_saved(&shipped);
-        let mut shown = shipped.clone();
-        loaded.apply(&mut shown);
+        let shown = shown_after_load(&saved, &shipped);
         assert_eq!(section_ids(&shown), section_ids(&shipped), "the file adding a section wins over the saved order, so Pinned is first");
 
         let mut unversioned = saved;
@@ -731,11 +732,9 @@ mod tests {
 
         let mut before = shipped.clone();
         before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "chats");
-        let mut saved = saved_reorder(&before, "agents");
+        let saved = saved_reorder(&before, "agents");
 
-        saved.forget_since_saved(&shipped);
-        let mut shown = shipped.clone();
-        saved.apply(&mut shown);
+        let shown = shown_after_load(&saved, &shipped);
         assert_eq!(section_ids(&shown), section_ids(&shipped), "the file adding a section wins over the saved order, so Chats is last");
     }
 
