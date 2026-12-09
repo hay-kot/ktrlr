@@ -8,6 +8,12 @@
 
 - After Claude reads a large image, the conversation view no longer shows Claude's own note about the image's size as a message from you.
 
+### Chats
+
+#### Features
+
+- A chat that runs Codex can switch to the Conversation View and back. It keeps the thread Codex picks, and its terminal resumes that thread.
+
 ## [0.1.182] - 2026-12-09
 
 ### Sessions

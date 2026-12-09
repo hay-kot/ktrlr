@@ -10196,6 +10196,49 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
     assert_eq!(argv_flag(&agents[0], "--resume"), conversation);
 }
 
+/// t-irntmvvo: a codex chat moves to the conversation view. The chat minted its id before codex started, so the id
+/// becomes the thread codex picks, and the terminal resumes that thread.
+#[test]
+fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start_seeded(|paths, _| {
+        let bin = paths.config_home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let codex = bin.join("codex");
+        std::fs::write(&codex, STUB_CODEX).unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = format!("{} --ask-for-approval on-request {{{{ if .Resume }}}}resume {{{{ .SessionID }}}}{{{{ end }}}}", codex.display());
+        let dir = paths.config_home.join("workspaces/cx");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cx\ncommand: {}\n", json!(command))).unwrap();
+    });
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Codex chat", "workspace": "local/workspace/cx"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!((switched["view"].as_str(), switched["agent"].as_str()), (Some("conversation"), Some("codex")), "{switched}");
+    assert!(chat_terminals(&h).is_empty(), "the agent terminal closed");
+
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(asking["agent_session_id"], "th-1", "the thread codex picked is the chat's conversation");
+    conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let args = std::fs::read_to_string(h.paths.config_home.join("bin/codex.args")).unwrap();
+    assert!(args.contains("--ask-for-approval on-request") && args.trim_end().ends_with("app-server") && !args.contains("{{"), "the workspace command, rendered: {args}");
+
+    let folder = created["path"].as_str().unwrap();
+    let day = h.paths.data_home.join("codex/sessions/2026/12/08");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-08T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
+    let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    assert_eq!(back["view"], "terminal", "{back}");
+    let agents = chat_terminals(&h);
+    assert_eq!(agents.len(), 1, "the agent terminal is back");
+    assert!(agents[0].argv.last().unwrap().contains("--ask-for-approval on-request resume th-1"), "{:?}", agents[0].argv);
+}
+
 fn inbox_counts(conn: &mut Conn) -> (u64, u64) {
     let listed = conn.call("inbox.list", json!({})).unwrap();
     let row = &listed["inboxes"][0];

@@ -127,7 +127,8 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     let template = parse_command(&command, &key)?;
 
     let can_resume = template.supports_resume();
-    let previous = session.agent_session_id.clone().filter(|id| can_resume && has_conversation(&command, id, inner.options.claude_config_dir.as_deref()));
+    let codex_home = crate::conversation::codex_home(inner);
+    let previous = session.agent_session_id.clone().filter(|id| can_resume && has_conversation(&command, id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
     let (agent_session_id, note) = match previous {
         Some(id) => (id, None),
         None if can_resume => (sessions::new_uuid(), Some("started a new conversation: the agent has none to resume")),
@@ -206,9 +207,11 @@ fn agent_of(command: &str) -> String {
 
 /// Whether the agent holds a conversation under `id`. True when it cannot tell: a wrong "absent" abandons a real conversation without a word, while a wrong "present" only brings back the resume error the agent would show anyway.
 /// Only claude has a probe. It writes `<config>/projects/<project>/<id>.jsonl` on the first message, never at launch.
-fn has_conversation(command: &str, id: &str, claude_config_dir: Option<&Path>) -> bool {
+fn has_conversation(command: &str, id: &str, claude_config_dir: Option<&Path>, codex_home: Option<&Path>) -> bool {
     match agent_of(command).as_str() {
         "claude" => claude_conversation_exists(claude_config_dir, id),
+        // A chat mints its id before codex starts, and codex picks its own: the id is codex's only once it holds the thread.
+        "codex" => codex_home.is_none_or(|home| crate::conversation::codex::has_thread(home, id)),
         _ => true,
     }
 }
@@ -256,6 +259,17 @@ mod tests {
 
     #[test]
     fn an_agent_with_no_probe_is_taken_to_have_a_conversation() {
-        assert!(has_conversation("codex --x", "id", None));
+        assert!(has_conversation("aider --x", "id", None, None));
+        assert!(has_conversation("codex --x", "id", None, None), "no codex home: cannot tell, so resume");
+    }
+
+    #[test]
+    fn codex_has_a_conversation_only_once_it_holds_the_thread() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!has_conversation("codex --x", "th-1", None, Some(home.path())), "the id the chat minted is not codex's");
+        let day = home.path().join("sessions/2026/12/08");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-2026-12-08T00-00-00-th-1.jsonl"), "{}\n").unwrap();
+        assert!(has_conversation("codex --x", "th-1", None, Some(home.path())));
     }
 }

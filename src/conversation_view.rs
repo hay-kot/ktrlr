@@ -2578,7 +2578,7 @@ impl Render for ConversationView {
         };
         let agent = view["agent"].as_str().unwrap_or_default();
         let body: AnyElement = if agent.is_empty() {
-            ui::empty_state("No conversation view for this agent", Some("Only claude and pi sessions and codex coding sessions can show their agent as a conversation so far.".into())).into_any_element()
+            ui::empty_state("No conversation view for this agent", Some("Only claude, codex and pi sessions and chats can show their agent as a conversation so far.".into())).into_any_element()
         } else if view["view"] != "conversation" {
             ui::empty_state("The agent is going back to its terminal", Some("This pane shows it as soon as it runs again.".into())).into_any_element()
         } else {

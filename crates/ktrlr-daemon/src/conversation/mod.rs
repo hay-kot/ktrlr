@@ -123,7 +123,7 @@ impl Agent {
     fn of(session: &Session, command: &str) -> Option<Agent> {
         match (program(command).as_str(), session.kind) {
             ("claude", _) => Some(Agent::Claude),
-            ("codex", Kind::Code) => Some(Agent::Codex),
+            ("codex", _) => Some(Agent::Codex),
             ("pi", _) => Some(Agent::Pi),
             _ => None,
         }
@@ -813,6 +813,15 @@ impl Conversations {
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static REQUESTS: AtomicU64 = AtomicU64::new(1);
 
+/// The codex command a structured codex starts from: a code session's agent with ktrlr's MCP wiring, or a chat's
+/// workspace command rendered fresh, since `codex app-server` takes its thread over the protocol, not the line.
+fn codex_command(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<String, RpcError> {
+    match session.kind {
+        Kind::Code => Ok(agent_sessions::wired(inner, command)),
+        Kind::Chat => Ok(crate::chats::agent_line(inner, session, session.agent_session_id.as_deref().unwrap_or_default(), false)?.0),
+    }
+}
+
 /// The agent command a session runs: its launch agent, or a chat's workspace command.
 fn agent_command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
     match session.kind {
@@ -829,7 +838,7 @@ fn claude_config_dir(inner: &Inner) -> Option<PathBuf> {
     inner.options.claude_config_dir.clone().or_else(crate::chats::claude_config_dir_from_env)
 }
 
-fn codex_home(inner: &Inner) -> Option<PathBuf> {
+pub(crate) fn codex_home(inner: &Inner) -> Option<PathBuf> {
     inner.options.codex_home.clone().or_else(codex::home_from_env)
 }
 
@@ -979,8 +988,8 @@ const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Transcript, String> {
     let mut transcript = Transcript::default();
     let Some(thread) = session.agent_session_id.as_deref().filter(|id| has_transcript(inner, session, Agent::Codex, id)) else { return Ok(transcript) };
-    let command = Agent::Codex.with_settings(command, &settings_of(session), true);
-    let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&agent_sessions::wired(inner, &command)));
+    let command = Agent::Codex.with_settings(&codex_command(inner, session, command).map_err(|e| e.message)?, &settings_of(session), true);
+    let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
@@ -1224,6 +1233,14 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         (Some(id), Kind::Code) if key.terminal.is_some() => {
             let command = agent.with_settings(&command, &settings, false);
             fresh_line(agent, &command, id).unwrap_or(command)
+        }
+        // codex names its own thread, so a chat's id is codex's only once codex wrote that thread.
+        (Some(id), Kind::Chat) if agent == Agent::Codex => {
+            let resume = has_transcript(inner, &session, agent, id);
+            match crate::chats::agent_line(inner, &session, id, resume)? {
+                (line, false) if resume => codex::terminal_line(&agent.with_settings(&line, &settings, false), id),
+                (line, _) => agent.with_settings(&line, &settings, false),
+            }
         }
         (Some(id), Kind::Chat) => match crate::chats::agent_line(inner, &session, id, true)? {
             (line, true) => agent.with_settings(&line, &settings, false),
@@ -1728,8 +1745,8 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Arc<M
         }
         Agent::Codex => {
             let resume = session.agent_session_id.clone().filter(|id| has_transcript(inner, session, agent, id));
-            let command = agent.with_settings(command, &settings, true);
-            (codex::line(&agent_sessions::wired(inner, &command)), Driver::Codex(codex::Fold::new(resume, &session.path, &command)))
+            let command = agent.with_settings(&codex_command(inner, session, command)?, &settings, true);
+            (codex::line(&command), Driver::Codex(codex::Fold::new(resume, &session.path, &command)))
         }
     };
     let opening = match &mut driver {

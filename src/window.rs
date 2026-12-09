@@ -11918,7 +11918,7 @@ fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<crate:
 /// `terminal` names an agent opened beside the session's own (None for the main agent); its terminal name starts with
 /// its program's (`claude-2`).
 fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String> {
-    const SUPPORTED: &str = "The conversation view supports Claude Code and Pi, and Codex in code sessions.";
+    const SUPPORTED: &str = "The conversation view supports Claude Code, Codex and Pi.";
     if crate::daemon::with_conversation(session, terminal, |c| c.is_some_and(|c| c.view["agent"].as_str().is_some_and(|a| !a.is_empty()))) {
         return None;
     }
@@ -11933,11 +11933,8 @@ fn conversation_refusal(session: &str, terminal: Option<&str>) -> Option<String>
         let agent = agent.and_then(|t| t["name"].as_str());
         let agent = agent.map(program_of_terminal_name);
         let Some(agent) = agent.map(str::to_lowercase) else { return Some(format!("{name} has no agent running to show as a conversation. Start it first.")) };
-        let chat = item["kind"] != "code";
         match agent.as_str() {
-            "claude" | "pi" => None,
-            "codex" if !chat => None,
-            "codex" => Some(format!("{name} is a Codex chat. {SUPPORTED}")),
+            "claude" | "codex" | "pi" => None,
             _ => Some(format!("{name} runs {agent}. {SUPPORTED}")),
         }
     })
@@ -21634,7 +21631,7 @@ export default class Probe extends View { render() { return div().child("probe")
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
         fake.calls.lock().unwrap().clear();
         let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
-        assert_eq!(reply["error"], "app runs aider. The conversation view supports Claude Code and Pi, and Codex in code sessions.", "{reply}");
+        assert_eq!(reply["error"], "app runs aider. The conversation view supports Claude Code, Codex and Pi.", "{reply}");
         assert!(fake.calls.lock().unwrap().is_empty());
         view.update(cx, |this, cx| this.publish_model(cx));
         let panes = crate::mods::panes_for_test();

@@ -1749,16 +1749,16 @@ Pages need no feature to be hidden: the bar shows only what was opened (see Page
 
 ### The conversation view
 
-Experimental, behind the `conversation` feature. The agent of a claude or pi
-session or a codex coding session can show as a conversation instead of its terminal:
+Experimental, behind the `conversation` feature. The agent of a claude, codex
+or pi session or chat can show as a conversation instead of its terminal:
 messages, the agent's answers as Markdown, tool calls as rows that open to their
 input and output, and Allow and Decline on a tool that asks. The agent stays its
 CLI: the daemon runs it in its structured mode (`claude -p --input-format
 stream-json`, `codex app-server`, `pi --mode rpc`) and keeps the same
 conversation id, so moving back to the terminal resumes it there (`claude
 --resume <id>`, `codex resume <id>`, `pi --session-id <id>`). codex picks its
-thread id itself: a session that has none gets the one codex names on the first
-message. codex keeps the session's `--ask-for-approval` and `--sandbox` flags.
+thread id itself: a session or chat that has none gets the one codex names on
+the first message, and a chat resumes that thread when it starts again. codex keeps the session's `--ask-for-approval` and `--sandbox` flags.
 pi runs its tools without asking, so a pi conversation has no Allow and
 Decline, and an extension's dialogs are cancelled. Only one of the two runs at
 a time. The switch moves the session's own agent (its terminal carries
@@ -3202,8 +3202,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   repository and deletes the oldest above it. Both refuse with a `conflict` (the risk is in the error's
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
-- A session's agent in the conversation view (experimental, claude and pi
-  sessions and codex coding sessions; see "The conversation view"): `ktrl conversation
+- A session's agent in the conversation view (experimental, claude, codex and
+  pi sessions and chats; see "The conversation view"): `ktrl conversation
   switch <session> conversation|terminal [--force]` moves the agent between its
   terminal and a structured process on the same conversation (a working agent
   is refused without `--force`). `ktrl conversation show <session>` answers
