@@ -259,6 +259,71 @@ pub fn branch(path: &Path) -> Option<String> {
     head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
 }
 
+/// The branches of a checkout, for switching it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branches {
+    /// None for a detached HEAD.
+    pub current: Option<String>,
+    /// HEAD's short commit id; empty in a repository with no commits.
+    pub head: String,
+    /// Tracked files are modified or staged. Untracked files do not count: a switch keeps them.
+    pub changed: bool,
+    /// Short names, most recently committed first.
+    pub local: Vec<String>,
+    /// `<remote>/<name>`, most recently committed first, leaving out each one a local branch of the same name stands for.
+    pub remote: Vec<String>,
+}
+
+const MAX_LISTED_BRANCHES: usize = 1000;
+
+/// The branches of the checkout at `path`. Never takes `index.lock`, as `status` does not.
+pub fn branches(path: &Path) -> Result<Branches, SessionError> {
+    let read = |args: &[&str]| -> Result<String, SessionError> {
+        let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").run(args).map_err(|e| SessionError::Git(e.to_string()))?;
+        if !out.success {
+            return Err(git_failure(args, &String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let count = format!("--count={MAX_LISTED_BRANCHES}");
+    let refs = read(&["for-each-ref", "--sort=-committerdate", &count, "--format=%(refname)%00%(symref)", "refs/heads", "refs/remotes"])?;
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for line in refs.lines() {
+        let Some((reference, symref)) = line.split_once('\0') else { continue };
+        if !symref.is_empty() {
+            continue;
+        }
+        if let Some(name) = reference.strip_prefix("refs/heads/") {
+            local.push(name.to_owned());
+        } else if let Some(name) = reference.strip_prefix("refs/remotes/") {
+            remote.push(name.to_owned());
+        }
+    }
+    remote.retain(|r| r.split_once('/').is_none_or(|(_, name)| !local.iter().any(|l| l == name)));
+    let head = read(&["rev-parse", "--short", "HEAD"]).map(|h| h.trim().to_owned()).unwrap_or_default();
+    let changed = !read(&["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"])?.trim().is_empty();
+    Ok(Branches { current: branch(path), head, changed, local, remote })
+}
+
+/// Switches the checkout at `path` to `branch` and answers the branch it is on after. A remote branch (`origin/x`) with no
+/// local branch of its name gets one that tracks it. With `create`, `branch` is a new branch at HEAD.
+pub fn switch(runner: &dyn GitRunner, path: &Path, branch: &str, create: bool) -> Result<String, SessionError> {
+    let remote_only = !create && is_ref(path, &format!("refs/remotes/{branch}")) && branch.split_once('/').is_some_and(|(_, name)| !is_ref(path, &format!("refs/heads/{name}")));
+    if create {
+        git(runner, Some(path), &["switch", "--create", branch])?;
+    } else if remote_only {
+        git(runner, Some(path), &["switch", "--track", branch])?;
+    } else {
+        git(runner, Some(path), &["switch", "--no-guess", branch])?;
+    }
+    self::branch(path).ok_or_else(|| SessionError::Git(format!("the checkout is not on a branch after switching to {branch}")))
+}
+
+fn is_ref(path: &Path, reference: &str) -> bool {
+    Git::new().dir(path).run(&["show-ref", "--verify", "--quiet", reference]).is_ok_and(|out| out.success)
+}
+
 /// Work in a checkout that deleting or resetting it would lose.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Risk {
@@ -348,6 +413,36 @@ mod tests {
         assert_eq!(origin(&SYSTEM, &checkout).as_deref(), Some(bare.to_string_lossy().as_ref()));
         is_valid_repo(&checkout).unwrap();
         assert!(is_valid_repo(&checkout.join("nope")).is_err());
+    }
+
+    #[test]
+    fn branches_list_local_and_remote_ones_and_switch_creates_tracks_and_leaves_detached_head() {
+        let (_root, bare, checkout) = origin_and_clone();
+        let seed = bare.parent().unwrap().join("seed");
+        run(&seed, &["checkout", "-q", "-b", "remote-only"]);
+        run(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "two"]);
+        run(&seed, &["push", "-q", &bare.to_string_lossy(), "remote-only"]);
+        run(&checkout, &["fetch", "-q", "origin"]);
+
+        let listed = branches(&checkout).unwrap();
+        assert_eq!((listed.current.as_deref(), listed.changed), (Some("main"), false));
+        assert_eq!(listed.local, ["main"]);
+        assert_eq!(listed.remote, ["origin/remote-only"], "origin/main is the local main's, and origin/HEAD only repeats it");
+        assert!(!listed.head.is_empty());
+
+        assert_eq!(switch(&SYSTEM, &checkout, "origin/remote-only", false).unwrap(), "remote-only", "a remote branch gets a local one that tracks it");
+        assert_eq!(branches(&checkout).unwrap().remote, Vec::<String>::new());
+        assert_eq!(switch(&SYSTEM, &checkout, "fix/new", true).unwrap(), "fix/new");
+        assert!(switch(&SYSTEM, &checkout, "fix/new", true).is_err(), "a branch that exists is not created again");
+        assert_eq!(switch(&SYSTEM, &checkout, "main", false).unwrap(), "main");
+        assert!(switch(&SYSTEM, &checkout, "nope", false).is_err(), "a name that is no branch is refused, not guessed");
+
+        std::fs::write(checkout.join("untracked.txt"), "x").unwrap();
+        assert!(!branches(&checkout).unwrap().changed, "an untracked file goes along with a switch");
+        run(&checkout, &["checkout", "-q", "--detach"]);
+        let detached = branches(&checkout).unwrap();
+        assert_eq!(detached.current, None);
+        assert_eq!(detached.head, listed.head);
     }
 
     #[test]

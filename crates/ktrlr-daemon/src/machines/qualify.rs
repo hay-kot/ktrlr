@@ -609,6 +609,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "review.state",
     "review.uncomment",
     "review.viewed",
+    "branch.list",
+    "branch.switch",
     "diff.branches",
     "diff.changes",
     "diff.context",
@@ -743,7 +745,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
     } else if method == "action.run" {
         run_detail(machine, reply);
-    } else if method.starts_with("diff.") {
+    } else if method.starts_with("diff.") || method.starts_with("branch.") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

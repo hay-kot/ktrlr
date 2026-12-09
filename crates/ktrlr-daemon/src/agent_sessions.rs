@@ -258,7 +258,7 @@ fn watch_git_status(inner: &Arc<Inner>) {
     }
 }
 
-fn refresh_git_status(inner: &Arc<Inner>) {
+pub(crate) fn refresh_git_status(inner: &Arc<Inner>) {
     let listed = inner.state().sessions.list().unwrap_or_default();
     let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
@@ -734,6 +734,10 @@ fn start_terminals(inner: &Arc<Inner>, session: &Session, prompt: Option<&str>) 
     Ok(view)
 }
 
+/// The session prop that names the branch its worktree was made on, kept by the first `branch.switch`: after a switch the
+/// checked-out branch is no longer the one a delete may remove.
+pub(crate) const WORKTREE_BRANCH_PROP: &str = "ktrlr.worktree_branch";
+
 /// The branch a worktree session starts on.
 pub(crate) fn worktree_branch(slug: &str, id: &str) -> String {
     format!("ktrlr/{slug}-{id}")
@@ -753,7 +757,8 @@ pub(crate) fn added_worktree(inner: &Inner, session: &Session) -> Option<(PathBu
     if !worktree::is_worktree(path) && !(named_like_one && !path.join(".git").is_dir()) {
         return None;
     }
-    let branch = git::branch(path).or_else(|| id.map(|id| worktree_branch(&session.slug, &id)))?;
+    let kept = session.props.get(WORKTREE_BRANCH_PROP).and_then(|b| b.as_str()).map(str::to_owned);
+    let branch = kept.or_else(|| git::branch(path)).or_else(|| id.map(|id| worktree_branch(&session.slug, &id)))?;
     Some((worktree::base_dir(&inner.repos_dir, &session.remote), branch))
 }
 

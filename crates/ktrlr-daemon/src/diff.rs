@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gitdiff::{GitError, Repo};
-use ktrlr_ops::agent::diff::{DiffBranches, DiffBranchesOut, DiffChanges, DiffChangesOut, DiffContext, DiffContextOut, DiffFiles, DiffFilesOut, DiffLocate, DiffLocateOut, MAX_BRANCHES};
+use ktrlr_ops::agent::diff::{
+    BranchList, BranchListOut, BranchSwitch, BranchSwitchOut, DiffBranches, DiffBranchesOut, DiffChanges, DiffChangesOut, DiffContext, DiffContextOut, DiffFiles, DiffFilesOut, DiffLocate,
+    DiffLocateOut, MAX_BRANCHES,
+};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::Kind;
 
-use crate::agent_sessions::resolve;
+use crate::agent_sessions::{WORKTREE_BRANCH_PROP, added_worktree, publish, refresh_git_status, resolve};
 use crate::{Inner, Router};
 
 pub fn diff_handlers(router: &mut Router) {
@@ -46,6 +49,13 @@ pub fn diff_handlers(router: &mut Router) {
         let refs = Repo::new(&dir).branches(MAX_BRANCHES).map_err(git_error)?;
         Ok(DiffBranchesOut { machine: LOCAL.to_owned(), session, refs })
     });
+    router.bind_free::<BranchList>(|inner, _, input| {
+        let (session, dir) = readable(inner, &input.session)?;
+        let found = sessions::git::branches(&dir).map_err(|e| RpcError::new(ErrorKind::Conflict, e.to_string()))?;
+        let prefix = branch_prefix(inner, &session);
+        Ok(BranchListOut { machine: LOCAL.to_owned(), session, current: found.current, head: found.head, dirty: found.changed, local: found.local, remote: found.remote, prefix })
+    });
+    router.bind_free::<BranchSwitch>(|inner, _, input| switch_branch(inner, &input.session, input.branch.trim(), input.create));
     router.bind_free::<DiffLocate>(|inner, _, input| {
         let (session, dir) = readable(inner, &input.session)?;
         let file = locate(&dir, &input.path)?;
@@ -85,6 +95,47 @@ fn checkout(inner: &Arc<Inner>, reference: &str) -> Result<(String, Result<PathB
         Ok(PathBuf::from(&session.path))
     };
     Ok((session.id, folder))
+}
+
+fn branch_prefix(inner: &Arc<Inner>, id: &str) -> Option<String> {
+    let remote = inner.state().sessions.get(id).ok()?.remote;
+    let config = crate::lock(&inner.config).clone();
+    let resolved = crate::rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, &remote);
+    let (owner, repo) = resolved.repo.split_once('/').unwrap_or_default();
+    crate::rules::branch_prefix(resolved.branch_template.as_deref()?, owner, repo)
+}
+
+/// Refuses to switch a checkout with changed tracked files to another branch rather than carry them there or stash them
+/// (Hayden's call on t-bqnmu7rf is pending; refusing loses nothing). A new branch takes them along: it starts at HEAD,
+/// so nothing moves.
+fn switch_branch(inner: &Arc<Inner>, reference: &str, branch: &str, create: bool) -> Result<BranchSwitchOut, RpcError> {
+    let (id, dir) = readable(inner, reference)?;
+    if create {
+        crate::rules::valid_branch(branch).map_err(|why| RpcError::new(ErrorKind::Invalid, why))?;
+    }
+    let conflict = |e: sessions::SessionError| RpcError::new(ErrorKind::Conflict, e.to_string());
+    if !create && sessions::git::branches(&dir).map_err(conflict)?.changed {
+        return Err(RpcError::new(ErrorKind::Conflict, "the checkout has uncommitted changes").hint("commit or stash them, then switch, or create a new branch, which takes them along"));
+    }
+    keep_worktree_branch(inner, &id)?;
+    let now_on = sessions::git::switch(&sessions::git::SYSTEM, &dir, branch, create).map_err(conflict)?;
+    refresh_git_status(inner);
+    Ok(BranchSwitchOut { machine: LOCAL.to_owned(), session: id, branch: now_on })
+}
+
+/// Saves the branch a daemon-made worktree was made on before its first switch, so a later delete removes that branch and
+/// not the one the checkout is on then.
+fn keep_worktree_branch(inner: &Arc<Inner>, id: &str) -> Result<(), RpcError> {
+    let mut state = inner.state();
+    let session = state.sessions.get(id).map_err(crate::errors::session_error)?;
+    if session.props.contains_key(WORKTREE_BRANCH_PROP) {
+        return Ok(());
+    }
+    let Some((_, branch)) = added_worktree(inner, &session) else { return Ok(()) };
+    let props = [(WORKTREE_BRANCH_PROP.to_owned(), serde_json::Value::String(branch))].into_iter().collect();
+    let updated = state.sessions.update(id, None, &props, &sessions::TagChanges::default(), ktrlr_kernel::Timestamp::now()).map_err(crate::errors::session_error)?;
+    publish(&mut state, &updated, "session.updated");
+    Ok(())
 }
 
 fn readable(inner: &Arc<Inner>, reference: &str) -> Result<(String, PathBuf), RpcError> {

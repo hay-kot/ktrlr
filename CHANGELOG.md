@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- The branch in a session's status bar now opens a branch picker. Search the session's local and remote branches, switch to one, or create a new branch from HEAD, named with your rules' branch prefix. It works for sessions on other machines too. A checkout with uncommitted changes can still create a branch, which takes the changes along, but cannot switch to another one. `ktrl branch list` and `ktrl branch switch` do the same from the command line.
+
+#### Fixes
+
+- Deleting a worktree session after switching its branch now removes only the branch the session was made on, not the one it is on.
+
 ## [0.1.192] - 2026-12-09
 
 ### Drive

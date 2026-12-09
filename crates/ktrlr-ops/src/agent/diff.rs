@@ -278,6 +278,105 @@ impl Op for DiffBranches {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct BranchListIn {
+    /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for BranchListIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BranchListOut {
+    pub machine: String,
+    pub session: String,
+    /// The checked-out branch. None on a detached HEAD.
+    pub current: Option<String>,
+    /// HEAD's short commit id.
+    pub head: String,
+    /// Whether the checkout has uncommitted changes, which branch.switch refuses.
+    pub dirty: bool,
+    /// Local branches by short name, most recently committed first.
+    pub local: Vec<String>,
+    /// Remote branches as `<remote>/<name>`, most recently committed first, without the ones a local branch of the same name
+    /// already stands for.
+    pub remote: Vec<String>,
+    /// What the session's rules start a new branch with (`hay-kot/` for a `hay-kot/{slug}` branch_template), for a client to
+    /// offer. None when no rule sets one.
+    pub prefix: Option<String>,
+}
+
+pub struct BranchList;
+
+impl Op for BranchList {
+    const SPEC: Spec = Spec {
+        name: "branch.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the branches a session's checkout can switch to",
+        guidance: "Answers the session's checkout, on its machine: the current branch or the detached commit, whether it has \
+                   uncommitted changes, and its local and remote branches for branch.switch.",
+    };
+    type In = BranchListIn;
+    type Out = BranchListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct BranchSwitchIn {
+    /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// A local branch, a remote one as branch.list gives it (`origin/x` switches to a local `x` that tracks it), or with
+    /// `create` the new branch's name.
+    #[arg(index = 2)]
+    pub branch: String,
+    /// Create `branch` from HEAD and switch to it.
+    #[arg(long)]
+    #[serde(default)]
+    pub create: bool,
+}
+
+impl Validate for BranchSwitchIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.branch.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "give the branch"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BranchSwitchOut {
+    pub machine: String,
+    pub session: String,
+    /// The branch the checkout is on now.
+    pub branch: String,
+}
+
+pub struct BranchSwitch;
+
+impl Op for BranchSwitch {
+    const SPEC: Spec = Spec {
+        name: "branch.switch",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Switch a session's checkout to a branch, or create one",
+        guidance: "Runs git switch in the session's checkout, on its machine. It refuses to leave a checkout with uncommitted \
+                   changes for another branch (commit or stash them first) and a branch that another worktree has checked \
+                   out. With create, the new branch starts at HEAD and takes uncommitted changes along.",
+    };
+    type In = BranchSwitchIn;
+    type Out = BranchSwitchOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DiffLocateIn {
     /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
     #[arg(index = 1)]

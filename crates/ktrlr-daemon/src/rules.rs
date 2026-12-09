@@ -135,6 +135,23 @@ pub fn render_branch(template: &str, parts: &BranchParts) -> Result<String, Stri
     valid_branch(&branch).map(|()| branch)
 }
 
+/// What a branch the template makes starts with, whatever the session is called: the template up to its first `{slug}` or
+/// `{name}`, with `{owner}` and `{repo}` filled in. None when that is nothing, or the template names neither.
+pub(crate) fn branch_prefix(template: &str, owner: &str, repo: &str) -> Option<String> {
+    const MARK: &str = "\u{0}";
+    let marked = expand(template, |key| {
+        Some(match key {
+            "slug" | "name" => MARK.to_owned(),
+            "owner" => owner.to_owned(),
+            "repo" => repo.to_owned(),
+            _ => return None,
+        })
+    })
+    .ok()?;
+    let (prefix, _) = marked.split_once(MARK)?;
+    (!prefix.is_empty()).then(|| prefix.to_owned())
+}
+
 fn sanitize(name: &str) -> String {
     let mut out = String::new();
     for c in name.trim().chars() {
@@ -148,7 +165,7 @@ fn sanitize(name: &str) -> String {
 }
 
 /// The rules of `git check-ref-format --branch`, enough to refuse a name before git does.
-fn valid_branch(branch: &str) -> Result<(), String> {
+pub(crate) fn valid_branch(branch: &str) -> Result<(), String> {
     let bad = |why: &str| Err(format!("branch {branch:?} {why}"));
     if branch.is_empty() {
         return bad("is empty");
@@ -245,6 +262,14 @@ mod tests {
     use ktrlr_ops::agent::sessions::CloneStrategy;
 
     use super::*;
+
+    #[test]
+    fn a_branch_prefix_is_the_template_before_the_session_s_own_part() {
+        assert_eq!(branch_prefix("hay-kot/{slug}", "grafana", "app").as_deref(), Some("hay-kot/"));
+        assert_eq!(branch_prefix("{owner}/{repo}-{name}", "grafana", "app").as_deref(), Some("grafana/app-"));
+        assert_eq!(branch_prefix("{slug}", "grafana", "app"), None, "nothing before the session's part");
+        assert_eq!(branch_prefix("fixed-name", "grafana", "app"), None, "a template with no session part has no prefix");
+    }
 
     fn rule(pattern: &str) -> Rule {
         Rule { pattern: pattern.into(), ..Rule::default() }

@@ -353,6 +353,29 @@ fn two_machines_diff_changes() {
     assert!(there["unavailable"].as_str().is_some_and(|why| why.contains("no git repository")), "the seeded folder is no repository: {there}");
 }
 
+/// Makes the seeded folder a repository on `main` with one commit.
+fn init_repository(dir: &std::path::Path) {
+    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]] {
+        assert!(Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success());
+    }
+}
+
+#[test]
+fn two_machines_branch_list() {
+    let f = Fixture::new(State::Active, State::Active);
+    init_repository(f.folder.path());
+    let there = f.machines.local.json(&["branch", "list", &Fixture::qualified()]);
+    assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["current"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("main")), "{there}");
+}
+
+#[test]
+fn two_machines_branch_switch() {
+    let f = Fixture::new(State::Active, State::Active);
+    init_repository(f.folder.path());
+    let there = f.machines.local.json(&["branch", "switch", &Fixture::qualified(), "fix/there", "--create"]);
+    assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["branch"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("fix/there")), "{there}");
+}
+
 #[test]
 fn two_machines_diff_locate() {
     let f = Fixture::new(State::Active, State::Active);

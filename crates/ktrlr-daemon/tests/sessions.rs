@@ -1276,6 +1276,40 @@ fn deleting_a_worktree_session_removes_the_worktree_and_its_branch_only() {
 }
 
 #[test]
+fn a_session_switches_branches_refusing_changed_files_and_its_delete_still_removes_only_the_branch_it_made() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let made = create(&mut conn, json!({"name": "picker", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let path = PathBuf::from(made["path"].as_str().unwrap());
+    let base = PathBuf::from(git_out(&path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    let own = made["branch"].as_str().unwrap().to_owned();
+
+    let listed = conn.call("branch.list", json!({"session": "picker"})).unwrap();
+    assert_eq!((listed["machine"].as_str(), listed["current"].as_str(), listed["dirty"].as_bool()), (Some("local"), Some(own.as_str()), Some(false)), "{listed}");
+    assert!(listed["local"].as_array().unwrap().iter().any(|b| b == own.as_str()), "{listed}");
+    assert_eq!(listed["prefix"], Value::Null, "no rule sets a branch template here");
+
+    let bad = conn.call("branch.switch", json!({"session": "picker", "branch": "two words", "create": true})).unwrap_err();
+    assert_eq!(kind(&bad), "invalid", "{bad}");
+    std::fs::write(path.join("README.md"), "changed\n").unwrap();
+    git(&path, &["add", "README.md"]);
+    let switched = conn.call("branch.switch", json!({"session": "picker", "branch": "fix/picked", "create": true})).unwrap();
+    assert_eq!(switched["branch"], "fix/picked", "a new branch takes the changes along: {switched}");
+    assert_eq!(conn.call("session.show", json!({"session": "picker"})).unwrap()["branch"], "fix/picked");
+
+    let refused = conn.call("branch.switch", json!({"session": "picker", "branch": own})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(git_out(&path, &["branch", "--show-current"]), "fix/picked", "a refused switch leaves the checkout where it was");
+    git(&path, &["reset", "-q", "--hard"]);
+    assert_eq!(conn.call("branch.switch", json!({"session": "picker", "branch": own})).unwrap()["branch"], own.as_str());
+
+    assert_eq!(conn.call("session.delete", json!({"session": "picker"})).unwrap()["removed"], true);
+    assert_eq!(git_out(&base, &["branch", "--list", &own]), "", "the branch the session was made on goes");
+    assert_ne!(git_out(&base, &["branch", "--list", "fix/picked"]), "", "a branch the person switched to stays");
+}
+
+#[test]
 fn deleting_an_adopted_folder_only_forgets_it() {
     let h = Harness::start();
     let mut conn = h.conn();

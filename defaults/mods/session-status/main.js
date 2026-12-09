@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { daemonCall, spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell } from "ktrlr";
+import { daemonCall, spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell, openOverlay } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -10,7 +10,8 @@ const RADIUS = shell().radius;
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
 // on another machine, the branch, the +/- line diff, uncommitted and unpushed
 // marks, the pull request with its checks, and the session's tags. A click on
-// the branch and its marks opens the session's diff. At the right, the
+// the branch opens the branch picker (branch-picker), one on the diff and its
+// marks opens the session's diff. At the right, the
 // statusbar actions of actions.yml on the session's machine.
 
 const icon = (name) => `mods/session-status/${name}.svg`;
@@ -37,9 +38,13 @@ function hostBadge(t, machine) {
     .child(machine);
 }
 
-function branchChip(t, branch) {
+function branchChip(t, space) {
   // The only item that shrinks, so a narrow pane cuts the branch and keeps the rest whole.
-  return h_flex().min_w(0).h(24).px(6).gap(4).items_center().text_color(t.muted)
+  const branch = space.branch ?? "detached";
+  return h_flex().id("status-branch").min_w(0).h(24).px(6).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer().text_color(t.muted)
+    .hover((s) => s.bg(t.hover))
+    .tooltip("Switch or create a branch")
+    .on_click(() => openOverlay({ mod: "branch-picker", kind: "popup", props: { session: space.id } }))
     .child(svg(icon("git-branch")).size(12).flex_none().text_color(t.dim))
     .child(div().truncate().font_family(mono()).child(branch));
 }
@@ -169,22 +174,22 @@ export default class SessionStatus extends View {
     const git = space.git;
     const pr = space.pr;
     const showDiff = Boolean(git && (git.additions || git.deletions));
-    const gitGroup = Boolean(space.branch || showDiff || git?.dirty || git?.ahead);
+    const gitGroup = Boolean(showDiff || git?.dirty || git?.ahead);
     const tags = space.tags ?? [];
     const actions = this.actions[machineOf(space)] ?? [];
     return h_flex().id("session-status").size_full().min_w(0).px(6).pb(2).gap(4).items_center().overflow_hidden()
       .bg(t.background).border_t(1).border_color(t.border).text_size(TEXT.body)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
         .when(Boolean(space.machine), (el) => el.child(hostBadge(t, space.machine)))
-        .when(gitGroup, (el) => el.child(h_flex().id("status-git").min_w(0).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
+        .when(Boolean(git) || Boolean(space.branch), (el) => el.child(branchChip(t, space)))
+        .when(gitGroup, (el) => el.child(h_flex().id("status-git").flex_none().gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("diff.open", { session: space.id }))
-          .when(Boolean(space.branch), (el) => el.child(branchChip(t, space.branch)))
           .when(showDiff, (el) => el.child(diffChip(t, git)))
           .when(Boolean(git?.dirty), (el) => el.child(mark(t, "status-dirty", "file-diff", t.blocked, "Uncommitted changes in this checkout")))
           .when(Boolean(git?.ahead), (el) => el.child(mark(t, "status-unpushed", "upload", t.muted, "Commits on this branch that the remote does not have")))))
         .when(Boolean(pr), (el) => el.child(h_flex().flex_none().items_center()
-          .when(gitGroup, (el) => el.child(rule(t)))
+          .when(gitGroup || Boolean(git) || Boolean(space.branch), (el) => el.child(rule(t)))
           .child(h_flex().flex_none().gap(4).items_center()
             .child(this.prChip(t, pr))
             .when(Boolean(space.repo), (el) => el.child(this.copyButton(t, pr, space.repo.split("/").pop()))))))

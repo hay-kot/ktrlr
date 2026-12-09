@@ -245,6 +245,8 @@ impl Catalog {
                 info::<agent::diff::DiffContext>(),
                 info::<agent::diff::DiffBranches>(),
                 info::<agent::diff::DiffLocate>(),
+                info::<agent::diff::BranchList>(),
+                info::<agent::diff::BranchSwitch>(),
                 info::<agent::reviews::ReviewPut>(),
                 info::<agent::reviews::ReviewList>(),
                 info::<agent::reviews::ReviewStateOp>(),

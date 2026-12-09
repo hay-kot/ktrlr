@@ -234,7 +234,8 @@ you when agents are grouped by session). Under a code session's panes,
 `session-status` draws Hive's status bar: the machine for a session on another
 machine, the branch, lines added and removed since the branch left the default
 branch (`git_added`, `git_removed`), marks for uncommitted changes and unpushed
-commits (a click on the branch and these marks opens the diff), the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
+commits (a click on the branch opens the `branch-picker` popup, which finds,
+switches to or creates a branch; a click on the line counts and the marks opens the diff), the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
 `ci_fail`, `ci_pending`; a click opens it, the button beside it copies a
 Markdown link) and the session's tags (a click edits them). It reads
 `spaces()[i].git`, `.pr` and `.tags`. A chat or a plain space gets no bar, and
@@ -3350,6 +3351,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   files <session> <path>...` gives each file's `state` and `hunks` of rows with old and new
   line numbers; `ktrl diff context <session> <path> --from n --to m` adds the lines between
   hunks; `ktrl diff branches <session>` lists refs for `--against`.
+- `ktrl branch list <session>` gives a session's current branch (or detached commit), whether it
+  has uncommitted changes, its local and remote branches, and the `prefix` its rules' branch
+  template starts new branches with. `ktrl branch switch <session> <branch> [--create]` switches
+  the checkout on the session's machine (`origin/x` makes a local `x` that tracks it); it refuses
+  to leave uncommitted changes for another branch, and `--create` starts a branch at HEAD that
+  takes them along. A worktree session's delete still removes only the branch it was made on.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review: a later one never replaces an earlier
   one, so put the whole review once. It reviews the calling session (an agent in its own
