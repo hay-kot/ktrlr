@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Features
+
+- The app now writes its log to `app.log` beside `daemon.log` in the data folder (`ktrl daemon paths` names it), as well as to stderr, so an app started from the Dock or a desktop menu keeps a log. The file is private to you (0600) and starts over at an app start once it passed 10 MiB.
+
 ### CLI
 
 #### Fixes

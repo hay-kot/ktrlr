@@ -6,6 +6,7 @@ mod actions;
 mod active_app;
 mod address;
 mod agent_toast;
+mod app_log;
 mod badge;
 mod bench;
 mod build_info;
@@ -238,16 +239,7 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     core_bin::fill_path();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("KTRLR_APP_LOG")
-                // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
-                .unwrap_or_else(|_| "warn,ktrlr=info,ktrlr_shell=info,gpui_shell=info".into()),
-        )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_writer(|| ktrlr_proto::log::OneLine(std::io::stderr()))
-        .init();
-    log_panics();
+    init_logging();
 
     update::leave_install_folder();
     if update::apply_on_startup() {
@@ -376,6 +368,29 @@ pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channe
 
 /// Logs a panic through tracing, with its thread and place, before the default hook prints it, so it reaches the log
 /// with a timestamp beside the lines that led to it.
+/// Logs to stderr and to `app.log` in the data home. Without the file, the app still logs to stderr.
+fn init_logging() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_env("KTRLR_APP_LOG")
+        // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
+        .unwrap_or_else(|_| "warn,ktrlr=info,ktrlr_shell=info,gpui_shell=info".into());
+    let stderr = tracing_subscriber::fmt::layer().with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr())).with_writer(|| ktrlr_proto::log::OneLine(std::io::stderr()));
+    let data_home = mods::daemon_paths().data_home;
+    let (file, file_error) = match app_log::open(&data_home) {
+        Ok(file) => {
+            let file = std::sync::Arc::new(file);
+            (Some(tracing_subscriber::fmt::layer().with_ansi(false).with_writer(move || ktrlr_proto::log::OneLine(file.clone()))), None)
+        }
+        Err(e) => (None, Some(e)),
+    };
+    tracing_subscriber::registry().with(filter).with(stderr).with(file).init();
+    if let Some(e) = file_error {
+        tracing::warn!(error = %e, "app.log not opened; logging to stderr only");
+    }
+    log_panics();
+}
+
 fn log_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

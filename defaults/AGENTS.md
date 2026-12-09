@@ -3707,7 +3707,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   refused and slow ops, session and run starts and ends, plugin changes,
   machine links, refused config reloads and panics, one line per event. It
   never quotes a request's values: a refused op logs only its error kind, and
-  other error text has every quoted value replaced by `"…"`. The data folder
+  other error text has every quoted value replaced by `"…"`. The app writes
+  its own log, under the same rules, to `app.log` in the same folder as well
+  as to stderr, so an app started from the Dock keeps one (`KTRLR_APP_LOG`, a
+  tracing filter, sets what it logs). Each log starts over when it passed
+  10 MiB at the start of its daemon or app. The data folder
   is 0700 and its files 0600. The daemon's settings are
   `daemon.json` in this folder: `log` (a tracing filter, default `info`),
   `user` (who writes are recorded as; `ktrl user set` writes it),
