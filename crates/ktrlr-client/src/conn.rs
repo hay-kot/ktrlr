@@ -231,6 +231,9 @@ fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), Rp
             Err(_) => {}
         }
         match child.as_mut().map(Child::try_wait) {
+            // It lost daemon.lock to another daemon. That one may have let go before this poll saw the exit, so the lock being
+            // free now does not make this a failure: spawn again below.
+            Some(Ok(Some(status))) if status.code() == Some(i32::from(ErrorKind::Conflict.exit_code())) => child = None,
             // A daemon that exits at once with the lock free (a bad socket path, a bad config) will never answer; report it now
             // instead of after the full timeout.
             Some(Ok(Some(status))) if !sys::lock_held(&daemon_lock) => {

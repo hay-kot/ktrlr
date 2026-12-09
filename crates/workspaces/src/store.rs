@@ -937,7 +937,8 @@ mod tests {
         assert_eq!(outcome.problems.len(), 2 + left_out, "{:?}", outcome.problems);
         assert!(outcome.problems[0].contains("not available here: plugin gone does not load"), "{:?}", outcome.problems);
         assert!(outcome.problems[1].contains("plugin homelab has no MCP server \"nope\""), "{:?}", outcome.problems);
-        assert_eq!(store.mcp_problems("printing:3d-printing"), outcome.problems);
+        // mcp_problems leaves out what only an agent's own file cannot carry, so on Windows it lacks the left-out servers.
+        assert_eq!(store.mcp_problems("printing:3d-printing"), outcome.problems[..2]);
 
         let dir = printing.join("workspaces/3d-printing");
         let read = |file: &str| fs::read_to_string(dir.join(file)).unwrap();

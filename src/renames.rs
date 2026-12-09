@@ -76,7 +76,7 @@ fn migrate_home_with(home: &Path, layout_rules: &[Rule], state_rules: &[Rule], k
             let relative = path.strip_prefix(home).unwrap_or(&path);
             match rewrite(&path, &backups.join(relative), rules) {
                 Ok(notes) if notes.is_empty() => {}
-                Ok(notes) => changed.push(format!("{}: {}", relative.display(), notes.join("; "))),
+                Ok(notes) => changed.push(format!("{}: {}", slashed(relative), notes.join("; "))),
                 Err(error) => tracing::warn!("cannot rewrite {}: {error}", path.display()),
             }
         }
@@ -274,6 +274,11 @@ fn utc_stamp(secs: u64) -> String {
     let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
     let (year, month, day) = crate::ui::time::civil_from_days(days);
     format!("{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+/// A home-relative path with `/` between its parts on every platform, so the note reads the same everywhere.
+fn slashed(relative: &Path) -> String {
+    relative.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
 #[cfg(test)]

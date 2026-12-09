@@ -116,7 +116,8 @@ fn check_socket_path(socket: &Path) -> Result<(), RpcError> {
 fn take_lock(path: &Path) -> Result<File, RpcError> {
     let file = OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot open {}: {e}", path.display())))?;
     if file.try_lock().is_err() {
-        return Err(RpcError::new(ErrorKind::Unavailable, format!("another ktrl daemon holds {}", path.display())));
+        // Conflict, so its exit code tells a starter that this daemon lost the race, not that it failed (ktrlr-client start_daemon).
+        return Err(RpcError::new(ErrorKind::Conflict, format!("another ktrl daemon holds {}", path.display())));
     }
     Ok(file)
 }
@@ -191,7 +192,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("daemon.lock");
         let first = take_lock(&path).unwrap();
-        assert_eq!(take_lock(&path).unwrap_err().kind(), ErrorKind::Unavailable);
+        // Conflict: a starter reads the exit code it gives to tell a lost race from a failed start.
+        assert_eq!(take_lock(&path).unwrap_err().kind(), ErrorKind::Conflict);
         drop(first);
         // A child that another test module forked can share the descriptor until it execs, outside FORKS:
         // the lock must come free soon, not at once.

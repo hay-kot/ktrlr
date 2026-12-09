@@ -434,7 +434,7 @@ fn an_index_title_edit_under_a_running_daemon_changes_the_row_title_live_and_kee
 fn without_plugins_collections_the_daemon_makes_a_collection_with_a_personal_plugin_and_remembers_it() {
     let h = Harness::start(None);
     let mut conn = h.conn();
-    let personal = h.paths.config_home.join("plugins/personal");
+    let personal = h.paths.config_home.join("plugins").join("personal");
     assert!(personal.join("personal").is_dir());
     assert_eq!(
         std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(),
