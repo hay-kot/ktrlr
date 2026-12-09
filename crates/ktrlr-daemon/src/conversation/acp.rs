@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
-use super::{ModelNews, Settings, Signal, Slot, Transcript};
+use super::{ModelNews, Refused, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolKind, ToolStatus};
 
 /// The protocol version the fold speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -73,6 +73,7 @@ impl AgentAdapter for Program {
             "edit" | "delete" | "move" => ToolKind::Edit,
             "search" => ToolKind::Grep,
             "fetch" => ToolKind::Web,
+            PLAN_TOOL => ToolKind::Todo,
             _ => return None,
         })
     }
@@ -123,6 +124,11 @@ impl AgentAdapter for Program {
         }
     }
 
+    /// `session/set_mode` switches a running agent.
+    fn sets_mode_live(&self) -> bool {
+        true
+    }
+
     /// The agent picks the session id in its `session/new` answer.
     fn names_own_thread(&self) -> bool {
         true
@@ -141,9 +147,15 @@ impl AgentAdapter for Program {
         let (session, command) = (&slot.session, slot.command.as_str());
         let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
         let command = self.without_resume_flags(&command);
-        Ok((self.acp_line(&command), Box::new(Fold::new(self.name, session.agent_session_id.clone(), &session.path))))
+        let mut fold = Fold::new(self.name, session.agent_session_id.clone(), &session.path);
+        fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
+        fold.mcp_servers = mcp_servers(inner, self.name, &slot.session.id);
+        Ok((self.acp_line(&command), Box::new(fold)))
     }
 }
+
+/// The tool name of the plan item: ACP's plan is no tool call, but the app draws a Todo tool as a checklist.
+const PLAN_TOOL: &str = "plan";
 
 /// What a reply of ours answers.
 enum Pending {
@@ -151,6 +163,36 @@ enum Pending {
     New,
     Load,
     Prompt,
+    /// `session/set_mode` to this mode.
+    Mode(String),
+    /// `session/set_config_option` for the model or the effort.
+    Option(Refused),
+}
+
+/// What the session asks of the agent once its session is open: the mode, model and effort it had.
+#[derive(Default)]
+struct Wanted {
+    mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// The agent's config options that ktrlr shows: the model and the effort (ACP's `thought_level`), by option id.
+#[derive(Default)]
+struct Options {
+    model: Option<String>,
+    effort: Option<String>,
+    current_model: Option<String>,
+    current_effort: Option<String>,
+}
+
+/// ktrl's MCP server for the session, when this machine's `agent_wiring` turns MCP on for the program: ACP takes MCP
+/// servers in `session/new`, not on the command line.
+fn mcp_servers(inner: &Arc<Inner>, program: &str, session: &str) -> Value {
+    let on = crate::lock(&inner.config).agent_wiring.get(program).is_some_and(|w| w.mcp);
+    let Some(ktrl) = std::env::current_exe().ok().filter(|_| on) else { return json!([]) };
+    let id = format!("{}/{session}", inner.machines.machine_id);
+    json!([{ "name": "ktrl", "command": ktrl, "args": ["mcp"], "env": [{ "name": "KTRLR_SESSION", "value": id }] }])
 }
 
 /// One ACP agent process: the requests it owes answers to, its session and the text item its chunks grow.
@@ -171,6 +213,10 @@ pub(crate) struct Fold {
     open: Option<(ItemKind, String)>,
     /// The permission requests the agent waits on, by tool: an interrupt answers them `cancelled`.
     asking: HashMap<String, Value>,
+    wanted: Wanted,
+    options: Options,
+    current_mode: Option<String>,
+    mcp_servers: Value,
     news: ModelNews,
 }
 
@@ -189,6 +235,10 @@ impl Fold {
             pieces: 0,
             open: None,
             asking: HashMap::new(),
+            wanted: Wanted::default(),
+            options: Options::default(),
+            current_mode: None,
+            mcp_servers: json!([]),
             news: ModelNews::default(),
         }
     }
@@ -201,7 +251,7 @@ impl Fold {
     }
 
     fn new_session(&mut self) -> Value {
-        self.request("session/new", json!({ "cwd": self.cwd, "mcpServers": [] }), Pending::New)
+        self.request("session/new", json!({ "cwd": self.cwd, "mcpServers": self.mcp_servers }), Pending::New)
     }
 
     fn prompt(&mut self, session: &str, text: &str, attachments: &Attachments) -> Value {
@@ -215,17 +265,84 @@ impl Fold {
         self.request("session/prompt", json!({ "sessionId": session, "prompt": prompt }), Pending::Prompt)
     }
 
-    /// The session is open and its history in: the messages that waited for it go out.
-    fn opened(&mut self, items: &mut Transcript, session: String) -> (Signal, Vec<Value>) {
+    /// The session is open and its history in: the session's mode, model and effort go to the agent, then the
+    /// messages that waited for it. `result` is the answer to `session/new` or `session/load`.
+    fn opened(&mut self, items: &mut Transcript, session: String, result: &Value) -> (Signal, Vec<Value>) {
         self.loading = false;
         self.open = None;
         for item in &mut items.items {
             settle(item);
         }
         self.session = Some(session.clone());
+        self.read_modes(&result["modes"]);
+        self.read_options(&result["configOptions"]);
+        let mut out = Vec::new();
+        let wanted = std::mem::take(&mut self.wanted);
+        let offered = |mode: &str| self.news.modes.as_ref().is_some_and(|m| m.iter().any(|m| m.value == mode));
+        if let Some(mode) = wanted.mode.filter(|m| offered(m) && self.current_mode.as_deref() != Some(m)) {
+            out.extend(self.set_mode(&mode));
+        }
+        let model = wanted.model.filter(|m| self.options.current_model.as_deref() != Some(m));
+        let effort = wanted.effort.filter(|e| self.options.current_effort.as_deref() != Some(e));
+        out.extend(self.choose(model.as_deref(), effort.as_deref()));
         let queued = std::mem::take(&mut self.queued);
-        let sends = queued.iter().map(|(text, attachments)| self.prompt(&session, text, attachments)).collect();
-        (Signal::SessionId(session), sends)
+        out.extend(queued.iter().map(|(text, attachments)| self.prompt(&session, text, attachments)).collect::<Vec<_>>());
+        (Signal::SessionId(session), out)
+    }
+
+    /// ACP's `modes` (`currentModeId`, `availableModes`), as `session/new` answers them.
+    fn read_modes(&mut self, modes: &Value) {
+        if let Some(available) = modes["availableModes"].as_array() {
+            let modes = available
+                .iter()
+                .filter_map(|m| {
+                    let value = m["id"].as_str()?.to_owned();
+                    let label = m["name"].as_str().unwrap_or(&value).to_owned();
+                    Some(ModeInfo { value, label, hint: m["description"].as_str().unwrap_or_default().to_owned(), cycles: true, risky: false })
+                })
+                .collect();
+            self.news.modes = Some(modes);
+        }
+        if let Some(current) = modes["currentModeId"].as_str() {
+            self.mode_is(current);
+        }
+    }
+
+    fn mode_is(&mut self, mode: &str) {
+        self.current_mode = Some(mode.to_owned());
+        self.news.mode = Some(mode.to_owned());
+    }
+
+    /// The model and effort among the agent's config options: each a select with its choices, flat or in groups.
+    fn read_options(&mut self, options: &Value) {
+        let Some(options) = options.as_array() else { return };
+        let choices = |option: &Value| -> Vec<(String, String)> {
+            let flat = option["options"].as_array().into_iter().flatten();
+            let entries = flat.flat_map(|o| match o["options"].as_array() {
+                Some(group) => group.clone(),
+                None => vec![o.clone()],
+            });
+            entries.filter_map(|o| Some((o["value"].as_str()?.to_owned(), o["name"].as_str().or(o["value"].as_str())?.to_owned()))).collect()
+        };
+        let model = options.iter().find(|o| o["category"] == "model");
+        let effort = options.iter().find(|o| o["category"] == "thought_level");
+        let efforts: Vec<String> = effort.map(|e| choices(e).into_iter().map(|(value, _)| value).collect()).unwrap_or_default();
+        if let Some(effort) = effort {
+            self.options.effort = effort["id"].as_str().map(str::to_owned);
+            self.options.current_effort = effort["currentValue"].as_str().map(str::to_owned);
+            self.news.effort = self.options.current_effort.clone();
+        }
+        if let Some(model) = model {
+            self.options.model = model["id"].as_str().map(str::to_owned);
+            self.options.current_model = model["currentValue"].as_str().map(str::to_owned);
+            self.news.model = self.options.current_model.clone();
+            self.news.models = Some(choices(model).into_iter().map(|(value, label)| ModelChoice { value, label, resolved: None, efforts: efforts.clone() }).collect());
+        }
+    }
+
+    fn set_option(&mut self, option: Option<String>, value: &str, refused: Refused) -> Option<Value> {
+        let (session, option) = (self.session.clone()?, option?);
+        Some(self.request("session/set_config_option", json!({ "sessionId": session, "configId": option, "value": value }), Pending::Option(refused)))
     }
 
     fn reply(&mut self, items: &mut Transcript, id: &Value, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
@@ -240,7 +357,7 @@ impl Fold {
                     Some(session) if can_load => {
                         self.loading = true;
                         self.turn += 1;
-                        let load = self.request("session/load", json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": [] }), Pending::Load);
+                        let load = self.request("session/load", json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": self.mcp_servers }), Pending::Load);
                         (Vec::new(), Signal::None, vec![load])
                     }
                     Some(_) => {
@@ -255,14 +372,30 @@ impl Fold {
                 let Some(session) = result["sessionId"].as_str().map(str::to_owned) else {
                     return (Vec::new(), Signal::TurnDone { error: Some("the agent answered session/new without a session id".into()) }, Vec::new());
                 };
-                let (signal, sends) = self.opened(items, session);
+                let (signal, sends) = self.opened(items, session, result);
                 (Vec::new(), signal, sends)
             }
             (Pending::Load, None) => {
                 let session = self.resume.take().unwrap_or_default();
                 let changed = items.items.iter().map(|i| i.id.clone()).collect();
-                let (signal, sends) = self.opened(items, session);
+                let (signal, sends) = self.opened(items, session, result);
                 (changed, signal, sends)
+            }
+            (Pending::Mode(mode), None) => {
+                self.mode_is(&mode);
+                (Vec::new(), Signal::None, Vec::new())
+            }
+            (Pending::Mode(_), Some(error)) => {
+                self.news.refused = Some((Refused::Mode, error));
+                (Vec::new(), Signal::None, Vec::new())
+            }
+            (Pending::Option(_), None) => {
+                self.read_options(&result["configOptions"]);
+                (Vec::new(), Signal::None, Vec::new())
+            }
+            (Pending::Option(refused), Some(error)) => {
+                self.news.refused = Some((refused, error));
+                (Vec::new(), Signal::None, Vec::new())
             }
             // A session the agent no longer has: start a new one rather than leave the person with none.
             (Pending::Load, Some(_)) => {
@@ -320,6 +453,34 @@ impl Fold {
             Some("agent_message_chunk") => self.grow(items, ItemKind::Assistant, &update["content"]),
             Some("agent_thought_chunk") => self.grow(items, ItemKind::Thinking, &update["content"]),
             Some("user_message_chunk") => self.grow(items, ItemKind::User, &update["content"]),
+            Some("current_mode_update") => {
+                if let Some(mode) = update["currentModeId"].as_str() {
+                    self.mode_is(mode);
+                }
+                Vec::new()
+            }
+            Some("config_option_update") => {
+                self.read_options(&update["configOptions"]);
+                Vec::new()
+            }
+            Some("available_commands_update") => {
+                let commands = update["availableCommands"].as_array().into_iter().flatten().filter_map(|c| {
+                    let name = c["name"].as_str()?.to_owned();
+                    Some(CommandChoice {
+                        description: c["description"].as_str().unwrap_or_default().to_owned(),
+                        hint: c["input"]["hint"].as_str().map(str::to_owned),
+                        kind: "command".into(),
+                        insert: format!("/{name}"),
+                        name,
+                    })
+                });
+                self.news.commands = Some(commands.collect());
+                Vec::new()
+            }
+            Some("plan") => {
+                self.open = None;
+                vec![self.plan(items, &update["entries"])]
+            }
             Some("tool_call" | "tool_call_update") => {
                 self.open = None;
                 // The tool moved on, so its permission request has its answer.
@@ -332,6 +493,19 @@ impl Fold {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The turn's plan as one Todo item in claude's TodoWrite shape, which the app draws as a checklist. Each update
+    /// sends the whole plan, so it replaces the item's list.
+    fn plan(&mut self, items: &mut Transcript, entries: &Value) -> String {
+        let id = format!("acp-plan-{}", self.turn);
+        let todos: Vec<Value> = entries.as_array().into_iter().flatten().map(|e| json!({ "content": e["content"], "status": e["status"] })).collect();
+        let item = items.entry(&id, || Item { tool: Some(ToolCall { name: PLAN_TOOL.into(), input: json!({}), ..ToolCall::default() }), ..adapter::item(id.clone(), ItemKind::Tool) });
+        if let Some(tool) = item.tool.as_mut() {
+            tool.input = json!({ "todos": todos });
+            tool.status = if todos.iter().all(|t| t["status"] == "completed") { ToolStatus::Done } else { ToolStatus::Running };
+        }
+        id
     }
 
     /// A chunk joins the open item of its kind, or starts the next one.
@@ -455,8 +629,16 @@ impl FoldApi for Fold {
         std::mem::take(&mut self.news)
     }
 
-    fn choose(&mut self, _model: Option<&str>, _effort: Option<&str>) -> Vec<Value> {
-        Vec::new()
+    /// The model and effort as the agent's config options. One it does not offer is left alone.
+    fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
+        let model = model.and_then(|m| self.set_option(self.options.model.clone(), m, Refused::Model));
+        let effort = effort.and_then(|e| self.set_option(self.options.effort.clone(), e, Refused::Model));
+        model.into_iter().chain(effort).collect()
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Vec<Value> {
+        let Some(session) = self.session.clone() else { return Vec::new() };
+        vec![self.request("session/set_mode", json!({ "sessionId": session, "modeId": mode }), Pending::Mode(mode.to_owned()))]
     }
 
     fn held_for(&self, request: &str, tool_input: Value) -> Value {
@@ -581,6 +763,45 @@ mod tests {
         assert_eq!(fold.interrupt().len(), 1, "once");
         let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 3, "error": { "code": -32603, "message": "quota exceeded" } }));
         assert_eq!(signal, Signal::TurnDone { error: Some("quota exceeded".into()) });
+    }
+
+    #[test]
+    fn the_plan_is_one_checklist_per_turn_that_each_update_replaces() {
+        let (mut fold, mut items) = opened();
+        fold.send("go", &Attachments::default());
+        let entries = |second: &str| {
+            update(json!({ "sessionUpdate": "plan", "entries": [{ "content": "Read", "priority": "high", "status": "completed" }, { "content": "Fix", "priority": "high", "status": second }] }))
+        };
+        run(&mut fold, &mut items, entries("in_progress"));
+        let (changed, _, _) = run(&mut fold, &mut items, entries("completed"));
+        assert_eq!(items.items.len(), 1);
+        let tool = items.get(&changed[0]).unwrap().tool.as_ref().unwrap();
+        assert_eq!((named("gemini").unwrap().tool_kind(&tool.name), tool.status), (Some(ToolKind::Todo), ToolStatus::Done));
+        assert_eq!(tool.input["todos"][1], json!({ "content": "Fix", "status": "completed" }));
+    }
+
+    #[test]
+    fn the_sessions_mode_model_and_effort_go_to_the_agent_once_its_session_opens() {
+        let mut fold = Fold::new("gemini", None, "/w");
+        fold.wanted = Wanted { mode: Some("yolo".into()), model: Some("smart".into()), effort: Some("high".into()) };
+        let mut items = Transcript::default();
+        fold.start();
+        run(&mut fold, &mut items, json!({ "id": 1, "result": { "agentCapabilities": {} } }));
+        let options = json!([
+            { "id": "m", "category": "model", "currentValue": "fast", "options": [{ "group": "g", "name": "G", "options": [{ "value": "fast", "name": "Fast" }, { "value": "smart", "name": "Smart" }] }] },
+            { "id": "t", "category": "thought_level", "currentValue": "low", "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] },
+        ]);
+        let modes = json!({ "currentModeId": "default", "availableModes": [{ "id": "default", "name": "Default" }, { "id": "yolo", "name": "YOLO" }] });
+        let (_, _, out) = run(&mut fold, &mut items, json!({ "id": 2, "result": { "sessionId": "s-1", "modes": modes, "configOptions": options } }));
+        let sent: Vec<(String, Value)> = out.iter().map(|r| (r["method"].as_str().unwrap().to_owned(), r["params"].clone())).collect();
+        assert_eq!(sent[0], ("session/set_mode".to_owned(), json!({ "sessionId": "s-1", "modeId": "yolo" })));
+        assert_eq!(sent[1].1, json!({ "sessionId": "s-1", "configId": "m", "value": "smart" }));
+        assert_eq!(sent[2].1, json!({ "sessionId": "s-1", "configId": "t", "value": "high" }));
+        let news = fold.take_news();
+        let models = news.models.unwrap();
+        assert_eq!((models.len(), models[1].efforts.clone(), news.effort.as_deref()), (2, vec!["low".to_owned(), "high".to_owned()], Some("low")), "grouped choices are flattened");
+        let (_, _, _) = run(&mut fold, &mut items, json!({ "id": 3, "error": { "message": "no such mode" } }));
+        assert_eq!(fold.take_news().refused, Some((Refused::Mode, "no such mode".into())));
     }
 
     #[test]

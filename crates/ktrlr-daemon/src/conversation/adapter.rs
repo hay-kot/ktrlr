@@ -30,12 +30,8 @@ pub(crate) trait AgentAdapter: Sync {
         &[]
     }
 
-    /// The permission modes `conversation.mode` offers.
-    fn modes(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    /// How a client shows each of `modes`, in the same order.
+    /// The permission modes `conversation.mode` offers, as a client shows them. Empty for an agent with none, or one
+    /// that names its own at run time (ACP).
     fn mode_info(&self) -> Vec<ModeInfo> {
         Vec::new()
     }
@@ -269,9 +265,10 @@ mod tests {
 
     #[test]
     fn each_adapter_names_its_modes() {
-        assert_eq!(Agent::Claude.adapter().modes(), ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]);
-        assert_eq!(Agent::Codex.adapter().modes(), ["read-only", "auto", "full-access"]);
-        assert!(Agent::Pi.adapter().modes().is_empty());
+        let modes = |agent: Agent| agent.adapter().mode_info().into_iter().map(|m| m.value).collect::<Vec<_>>();
+        assert_eq!(modes(Agent::Claude), ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]);
+        assert_eq!(modes(Agent::Codex), ["read-only", "auto", "full-access"]);
+        assert!(modes(Agent::Pi).is_empty());
     }
 
     #[test]

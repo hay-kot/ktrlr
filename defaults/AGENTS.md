@@ -1895,9 +1895,12 @@ pi runs its tools without asking, so a pi conversation has no Allow and
 Decline, and an extension's dialogs are cancelled. gemini, copilot and
 opencode run through ACP, the Agent Client Protocol (`gemini --acp`,
 `copilot --acp`, `opencode acp`): the agent names the conversation id, a tool
-that asks shows the agent's own allow and reject, and an agent that cannot
-reload a conversation starts a new one with a note that the earlier turns are
-in its terminal. Only one of the two runs at
+that asks shows the agent's own allow and reject, the modes, models, effort
+levels and `/` commands are the ones the agent names, its plan shows as a
+checklist, and an agent that cannot reload a conversation starts a new one
+with a note that the earlier turns are in its terminal. `agent_wiring.<agent>.mcp`
+in `daemon.json` gives an ACP agent ktrl's MCP server in the conversation view
+only: their CLIs take no server from flags. Only one of the two runs at
 a time. The switch moves the session's own agent (its terminal carries
 `ktrlr.agent_slot=main`); another agent opened beside it (`ktrl session open
 <session> agent`) keeps running in its terminal and does not hold the switch.

@@ -844,10 +844,6 @@ impl AgentAdapter for Adapter {
         Some(Box::new(Store(dir)))
     }
 
-    fn modes(&self) -> &'static [&'static str] {
-        MODES
-    }
-
     fn mode_info(&self) -> Vec<ModeInfo> {
         MODES.iter().map(|mode| describe_mode(MODE_ROWS, mode)).collect()
     }

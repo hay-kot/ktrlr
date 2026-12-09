@@ -10305,7 +10305,15 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.lines"
   case "$line" in
     *'"method":"initialize"'*) send '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}' ;;
-    *'"method":"session/new"'*) send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-s1"}}' ;;
+    *'"method":"session/new"'*)
+      send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO","description":"Runs every tool"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]}]}}'
+      update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compress","description":"Compress the context"}]}' ;;
+    *'"method":"session/set_mode"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+    *'"method":"session/set_config_option"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"smart\",\"options\":[{\"value\":\"fast\",\"name\":\"Fast\"},{\"value\":\"smart\",\"name\":\"Smart\"}]}]}}" ;;
     *'"method":"session/prompt"'*)
       prompt=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
       update '{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning"}}'
@@ -10363,4 +10371,51 @@ fn an_acp_agent_runs_in_the_conversation_view_and_asks_through_conversation_answ
     let lines = std::fs::read_to_string(bin.join("gemini.lines")).unwrap();
     assert!(lines.lines().all(|l| l.contains(r#""jsonrpc":"2.0""#)), "{lines}");
     assert!(lines.contains(r#""method":"session/prompt""#) && lines.contains(r#""optionId":"ok""#), "{lines}");
+}
+
+#[test]
+fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_server() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agent_wiring": {"gemini": {"mcp": true}}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    let folder = h.folder("acpmodes");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gemini = bin.join("gemini");
+    std::fs::write(&gemini, STUB_ACP).unwrap();
+    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "acpm", "path": folder, "agent": gemini.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let ready = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["commands"].as_array().is_some_and(|c| c.iter().any(|c| c["insert"] == "/compress")));
+    assert_eq!((ready["modes"].clone(), ready["mode"].as_str(), ready["model"].as_str()), (json!(["default", "yolo"]), Some("default"), Some("fast")), "{ready}");
+    assert_eq!(ready["mode_info"][1]["hint"], "Runs every tool");
+    let models: Vec<&str> = ready["models"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap()).collect();
+    assert_eq!(models, ["Fast", "Smart"]);
+    let lines = std::fs::read_to_string(bin.join("gemini.lines")).unwrap();
+    let new = lines.lines().find(|l| l.contains(r#""method":"session/new""#)).unwrap();
+    let new: Value = serde_json::from_str(new).unwrap();
+    assert_eq!((new["params"]["mcpServers"][0]["name"].as_str(), new["params"]["mcpServers"][0]["args"].clone()), (Some("ktrl"), json!(["mcp"])), "agent_wiring turns on ktrl's MCP server: {new}");
+
+    let refused = conn.call("conversation.mode", json!({"session": id, "mode": "plan"})).unwrap_err();
+    assert!(refused.to_string().contains("one of: default, yolo"), "{refused}");
+    conn.call("conversation.mode", json!({"session": id, "mode": "yolo"})).unwrap();
+    conn.call("conversation.model", json!({"session": id, "model": "smart"})).unwrap();
+    let chosen = conversation_until(&mut conn, &id, |v| v["mode"] == "yolo" && v["model"] == "smart");
+    assert_eq!(chosen["error"], Value::Null, "{chosen}");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let lines = std::fs::read_to_string(bin.join("gemini.lines")).unwrap();
+        if lines.contains(r#""modeId":"yolo""#) && lines.contains(r#""configId":"model""#) && lines.contains(r#""value":"smart""#) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the agent never got the mode and model: {lines}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

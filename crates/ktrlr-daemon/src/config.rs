@@ -102,13 +102,21 @@ pub struct AgentWiring {
 }
 
 /// What each agent program can be given per session: claude takes both through one plugin, codex only the MCP server
-/// (its skills come from files in the checkout), pi only skills (its MCP servers come from its own config).
-pub const WIRABLE: [(&str, AgentWiring); 3] =
-    [("claude", AgentWiring { mcp: true, skills: true }), ("codex", AgentWiring { mcp: true, skills: false }), ("pi", AgentWiring { mcp: false, skills: true })];
+/// (its skills come from files in the checkout), pi only skills (its MCP servers come from its own config). The ACP
+/// agents take the MCP server in `session/new`, so only in the conversation view: their CLIs add none from flags.
+pub const WIRABLE: [(&str, AgentWiring); 6] = [
+    ("claude", AgentWiring { mcp: true, skills: true }),
+    ("codex", AgentWiring { mcp: true, skills: false }),
+    ("pi", AgentWiring { mcp: false, skills: true }),
+    ("gemini", AgentWiring { mcp: true, skills: false }),
+    ("copilot", AgentWiring { mcp: true, skills: false }),
+    ("opencode", AgentWiring { mcp: true, skills: false }),
+];
 
 pub fn check_wiring(agent: &str, wiring: AgentWiring) -> Result<(), String> {
     let Some((_, can)) = WIRABLE.iter().find(|(name, _)| *name == agent) else {
-        return Err(format!("agent_wiring.{agent}: ktrlr can wire claude, codex and pi"));
+        let names: Vec<&str> = WIRABLE.iter().map(|(name, _)| *name).collect();
+        return Err(format!("agent_wiring.{agent}: ktrlr can wire {}", names.join(", ")));
     };
     if wiring.mcp && !can.mcp {
         return Err(format!("agent_wiring.{agent}.mcp: {agent} takes MCP servers only from its own config"));

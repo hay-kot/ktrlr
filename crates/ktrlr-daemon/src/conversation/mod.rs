@@ -38,7 +38,7 @@ use ktrlr_ops::agent::conversation::{
     AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn,
     ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn,
     ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item,
-    ItemKind, MODE_PROP, MODEL_PROP, ModelChoice, ToolStatus, VIEW_PROP,
+    ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -114,6 +114,8 @@ pub(crate) struct ModelNews {
     pub(crate) models: Option<Vec<ModelChoice>>,
     /// The slash commands and skills the agent offers.
     pub(crate) commands: Option<Vec<CommandChoice>>,
+    /// The permission modes the agent offers, for an agent that names its own (ACP).
+    pub(crate) modes: Option<Vec<ModeInfo>>,
     /// The model and effort the agent runs with.
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
@@ -430,6 +432,8 @@ struct Conversation {
     models: Vec<ModelChoice>,
     /// The commands and skills the agent listed, kept across a restart like the models.
     commands: Vec<CommandChoice>,
+    /// The permission modes the running agent offers, for an agent whose adapter has no fixed list (ACP).
+    modes: Vec<ModeInfo>,
     /// The model and effort the running agent reported, for a session that never chose any.
     seen_model: Option<String>,
     seen_effort: Option<String>,
@@ -750,8 +754,8 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         turn_started_at: conversation.and_then(|c| c.turn_started_at),
         activity: conversation.and_then(|c| c.activity.clone()),
         mode: mode_of(session).map(str::to_owned),
-        modes: conversation.and_then(|c| c.agent).map(|a| a.adapter().modes().iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default(),
-        mode_info: conversation.and_then(|c| c.agent).map(|a| a.adapter().mode_info()).unwrap_or_default(),
+        modes: conversation.and_then(|c| c.agent.map(|a| mode_list(c, a))).unwrap_or_default().into_iter().map(|m| m.value).collect(),
+        mode_info: conversation.and_then(|c| c.agent.map(|a| mode_list(c, a))).unwrap_or_default(),
         model: settings.model.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_model.clone())),
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
@@ -1402,9 +1406,7 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         if !agent.adapter().sets_mode_live() {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{} takes no mode with an answer", agent.as_str())).hint("set it with conversation.mode after the answer"));
         }
-        if !agent.adapter().modes().contains(&mode.as_str()) {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {mode}", agent.as_str())).hint(format!("one of: {}", agent.adapter().modes().join(", "))));
-        }
+        check_mode(entry(&mut inner.state(), &slot.key, agent), agent, mode)?;
         if !(input.allow || input.answers.is_some()) {
             return Err(RpcError::new(ErrorKind::Invalid, "mode goes with allow"));
         }
@@ -1478,6 +1480,25 @@ fn keep_prop(inner: &Arc<Inner>, key: &ConvKey, prop: &'static str, value: Optio
     publish_changed(&mut inner.state(), key);
 }
 
+/// The permission modes of `agent` in `conversation`: its adapter's fixed list, else the ones the running agent named.
+fn mode_list(conversation: &Conversation, agent: Agent) -> Vec<ModeInfo> {
+    let fixed = agent.adapter().mode_info();
+    if fixed.is_empty() { conversation.modes.clone() } else { fixed }
+}
+
+/// Refuses `mode` when it is not one of the conversation's modes.
+fn check_mode(conversation: &Conversation, agent: Agent, mode: &str) -> Result<(), RpcError> {
+    let modes = mode_list(conversation, agent);
+    if modes.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no permission modes", agent.as_str())));
+    }
+    if !modes.iter().any(|m| m.value == mode) {
+        let names: Vec<&str> = modes.iter().map(|m| m.value.as_str()).collect();
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {mode}", agent.as_str())).hint(format!("one of: {}", names.join(", "))));
+    }
+    Ok(())
+}
+
 /// Takes what the agent said about its models into the conversation; whether the view changed.
 fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
     let mut moved = false;
@@ -1487,6 +1508,10 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
     }
     if let Some(commands) = news.commands {
         conversation.commands = commands;
+        moved = true;
+    }
+    if let Some(modes) = news.modes {
+        conversation.modes = modes;
         moved = true;
     }
     for (seen, new) in [(&mut conversation.seen_model, news.model), (&mut conversation.seen_effort, news.effort)] {
@@ -1501,15 +1526,10 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
 fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<ConversationView, RpcError> {
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
-    if agent.adapter().modes().is_empty() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no permission modes", agent.as_str())));
-    }
-    if !agent.adapter().modes().contains(&input.mode.as_str()) {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {}", agent.as_str(), input.mode)).hint(format!("one of: {}", agent.adapter().modes().join(", "))));
-    }
     let (live, stopped) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
+        check_mode(conversation, agent, &input.mode)?;
         conversation.error = None;
         conversation.mode_before = mode_of(session).map(str::to_owned);
         if agent.adapter().sets_mode_live() {
