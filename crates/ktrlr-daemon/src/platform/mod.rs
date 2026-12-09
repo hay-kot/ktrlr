@@ -71,7 +71,7 @@ fn stop_when_gone(daemon: &Daemon, socket: std::path::PathBuf) {
         let exiting = daemon.clone();
         let stop = move || daemon.stop();
         let exit = move || {
-            exiting.kill_forwards();
+            exiting.kill_children();
             let _ = std::fs::remove_file(&socket);
             std::process::exit(0);
         };

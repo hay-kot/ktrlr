@@ -795,7 +795,7 @@ pub(crate) fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Resul
 fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Result<SessionView, RpcError> {
     in_step(run, "Stop terminals", |step| {
         kill_terminals(inner, session)?;
-        crate::conversation::forget(inner, &session.id);
+        crate::conversation::stop_session(inner, &session.id);
         step.log("ended the session's terminals");
         Ok::<_, RpcError>(())
     })?;

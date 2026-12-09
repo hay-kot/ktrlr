@@ -287,6 +287,8 @@ struct Inner {
     machines: machines::Hub,
     /// Ports of other machines forwarded here (`port.*`).
     forwards: forwards::Forwards,
+    /// The process groups of running conversation agents, which the daemon's stop ends.
+    conversation_groups: conversation::group::Groups,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
     plugins: plugins::Runtime,
@@ -398,6 +400,7 @@ impl Daemon {
             connections: Mutex::default(),
             config_watcher: Mutex::new(None),
             forwards: Default::default(),
+            conversation_groups: Default::default(),
         };
         let inner = Arc::new(inner);
         let reach = Arc::downgrade(&inner);

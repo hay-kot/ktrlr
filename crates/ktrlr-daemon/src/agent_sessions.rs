@@ -864,7 +864,7 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return Err(wrong_state(&session));
     }
     kill_terminals(inner, &session)?;
-    crate::conversation::forget(inner, &session.id);
+    crate::conversation::stop_session(inner, &session.id);
     // A stopped session starts again in its terminal: the conversation view's process ended with the stop. Extra
     // agents are not launch terminals, so their conversations end with it.
     let mut session = session;

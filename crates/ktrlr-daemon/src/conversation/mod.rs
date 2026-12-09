@@ -15,6 +15,7 @@ pub(crate) mod attachments;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod files;
+pub(crate) mod group;
 pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;
@@ -381,6 +382,8 @@ pub(crate) fn resume_flags_in(line: &str, program: &str) -> Vec<String> {
 struct Process {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Arc<Mutex<Child>>,
+    /// The agent's pid, which leads its process group (`group`).
+    pid: u32,
     generation: u64,
 }
 
@@ -635,13 +638,34 @@ impl Conversations {
         self.by_key.get(&ConvKey::main(session)).and_then(|c| c.status.session_status())
     }
 
-    pub(crate) fn forget(&mut self, session: &str) {
-        let keys: Vec<ConvKey> = self.by_key.keys().filter(|k| k.session == session).cloned().collect();
-        for key in keys {
+    fn keys_of(&self, session: &str) -> Vec<ConvKey> {
+        self.by_key.keys().filter(|k| k.session == session).cloned().collect()
+    }
+
+    fn forget(&mut self, session: &str) {
+        for key in self.keys_of(session) {
             if let Some(conversation) = self.by_key.remove(&key) {
                 stop_process(conversation.process);
             }
         }
+    }
+
+    /// Ends each of the session's conversation processes and marks it stopped, keeping its items. The next view of a
+    /// started session loads it again, which starts its process. Answers the conversations that were running.
+    fn stop(&mut self, session: &str) -> Vec<ConvKey> {
+        let mut stopped = Vec::new();
+        for key in self.keys_of(session) {
+            let Some(conversation) = self.by_key.get_mut(&key) else { continue };
+            conversation.loaded = false;
+            let Some(process) = conversation.process.take() else { continue };
+            stop_process(Some(process));
+            conversation.driver = None;
+            conversation.asking.clear();
+            conversation.status = ConversationStatus::Stopped;
+            conversation.end_turn();
+            stopped.push(key);
+        }
+        stopped
     }
 }
 
@@ -1507,7 +1531,10 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Arc<M
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
     cmd.envs(crate::plugin_bindings::session_env(inner, session));
+    group::own_group(&mut cmd);
     let mut child = spawn::spawn(&mut cmd).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command))))?;
+    let pid = child.id();
+    inner.conversation_groups.add(pid);
     let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin is piped")));
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -1516,7 +1543,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Arc<M
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, key, agent);
-        conversation.process = Some(Process { stdin: Arc::clone(&stdin), child: Arc::clone(&child), generation });
+        conversation.process = Some(Process { stdin: Arc::clone(&stdin), child: Arc::clone(&child), pid, generation });
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
         conversation.asking.clear();
@@ -1559,6 +1586,10 @@ fn read_stdout(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stdout: impl 
         apply(inner, key, generation, &record);
     }
     let status = lock(child).wait();
+    let pid = lock(child).id();
+    // The agent ended, but a process it started may still run in its group: end that too.
+    group::kill(pid);
+    inner.conversation_groups.remove(pid);
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     conversation.process = None;
@@ -1723,11 +1754,12 @@ fn flush_unsent(inner: &Arc<Inner>, key: &ConvKey) {
 
 fn stop_process(process: Option<Process>) {
     let Some(process) = process else { return };
-    // Closing stdin asks claude to finish; the kill covers a process that does not.
+    // Closing stdin asks claude to finish; the kill covers a process that does not, and what it started.
     drop(process.stdin);
-    let child = process.child;
+    let (child, pid) = (process.child, process.pid);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
+        group::kill(pid);
         let mut child = lock(&child);
         if matches!(child.try_wait(), Ok(None)) {
             let _ = child.kill();
@@ -1745,9 +1777,17 @@ fn image(inner: &Arc<Inner>, input: ConversationImageIn) -> Result<ConversationI
     Ok(ConversationImage { session: session.id, machine: session.machine, image: input.image, media_type, data })
 }
 
-/// Stops a session's conversation processes and forgets their items, when the session stops or goes.
+/// Stops a session's conversation processes and forgets their items, when the session goes.
 pub(crate) fn forget(inner: &Inner, session: &str) {
     inner.state().conversations.forget(session);
+}
+
+/// Stops a session's conversation processes, when the session stops: each running one shows as stopped, with its items.
+pub(crate) fn stop_session(inner: &Inner, session: &str) {
+    let mut state = inner.state();
+    for key in state.conversations.stop(session) {
+        publish_changed(&mut state, &key);
+    }
 }
 
 /// Ends an extra agent's conversation: its process, its terminal when one runs, and its `props.conversations` entry.

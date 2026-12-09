@@ -10018,6 +10018,59 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     assert!(agent.argv.iter().any(|a| a.contains("pi --session-id conv1")), "{:?}", agent.argv);
 }
 
+/// An agent for `stub` that records its pid and starts a long tool command, as a turn's Bash call would, before it
+/// becomes the stub.
+fn agent_with_a_tool(bin: &Path, name: &str, stub: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let real = bin.join(format!("{name}-real"));
+    std::fs::write(&real, stub).unwrap();
+    let agent = bin.join(name);
+    std::fs::write(&agent, "#!/bin/sh\necho $$ > \"$0.pid\"\nsleep 300 &\necho $! > \"$0.tool\"\nexec \"$0-real\" \"$@\"\n").unwrap();
+    for file in [&real, &agent] {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    agent
+}
+
+/// Whether `pid` runs: a zombie waiting for its reaper has ended.
+fn runs(pid: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+#[test]
+fn stopping_a_session_ends_each_agents_conversation_process_and_what_it_started() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, stub) in [("claude", STUB_CLAUDE), ("codex", STUB_CODEX), ("pi", STUB_PI)] {
+        let agent = agent_with_a_tool(&bin, name, stub);
+        let folder = h.folder(&format!("stop-{name}"));
+        let id = create(&mut conn, json!({"name": format!("stop-{name}"), "path": folder, "agent": agent.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+        let running = conversation_until(&mut conn, &id, |v| matches!(v["status"].as_str(), Some("blocked" | "idle" | "working")));
+        let read = |file: &str| std::fs::read_to_string(bin.join(format!("{name}.{file}"))).unwrap_or_default().trim().to_owned();
+        wait_until(&format!("{name} to start its tool"), || !read("tool").is_empty());
+        let (pid, tool) = (read("pid"), read("tool"));
+        assert!(runs(&pid) && runs(&tool), "{name} runs before the stop: {running}");
+
+        let mut sub = h.conn();
+        sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        let bare = id.rsplit('/').next().unwrap().to_owned();
+        sub.event_until(|kind, data| kind == "conversation.changed" && data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) && data["status"] == "stopped");
+        let stopped = conn.call("conversation.show", json!({"session": id})).unwrap();
+        assert_eq!(stopped["status"], "stopped", "{name}: the conversation shows the stop: {stopped}");
+        assert!(stopped["turn_started_at"].is_null() && stopped["activity"].is_null(), "{name}: a stopped conversation has no live turn: {stopped}");
+        wait_until(&format!("{name}'s process to end"), || !runs(&pid));
+        wait_until(&format!("the tool {name} started to end"), || !runs(&tool));
+        std::fs::remove_file(bin.join(format!("{name}.tool"))).unwrap();
+    }
+}
+
 #[test]
 fn file_list_names_a_folders_entries_and_leaves_out_git() {
     let h = Harness::start();

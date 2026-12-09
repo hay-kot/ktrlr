@@ -8,6 +8,12 @@
 
 - A `ktrlr-chart` block in a Markdown document now draws a line chart from data written into the block: several series, gaps, an optional area fill, nice axis ticks, a legend, an "As of" time and buttons that open the source. Agent feed cards show a shorter chart.
 
+### Sessions
+
+#### Fixes
+
+- Stopping a session now stops its Conversation View agents too. The view shows them stopped instead of still working, and a command an agent was running ends with it instead of carrying on in the background.
+
 ## [0.1.188] - 2026-12-09
 
 ### Sessions
