@@ -1959,6 +1959,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -2130,6 +2163,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -2561,6 +2601,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -2732,6 +2805,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -3249,6 +3329,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -3420,6 +3533,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -3792,6 +3912,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -3963,6 +4116,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -4344,6 +4504,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -4515,6 +4708,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -4894,6 +5094,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -5065,6 +5298,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -5432,6 +5672,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -5603,6 +5876,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
@@ -5989,6 +6269,39 @@
               }
             ]
           },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
           "ModelChoice": {
             "description": "A model the agent offers, as `conversation.model` takes it.",
             "properties": {
@@ -6160,6 +6473,13 @@
               "string",
               "null"
             ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
           },
           "model": {
             "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",

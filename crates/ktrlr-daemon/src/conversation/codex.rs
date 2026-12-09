@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
+use super::adapter::{self, AgentAdapter, ModeRow, describe_mode, Fold as FoldApi, MAX_OUTPUT, clip, settle};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore, find_by_suffix};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
@@ -100,6 +100,12 @@ pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime, exclude: 
 const PRESETS: &[(&str, &str, &str)] = &[("read-only", "on-request", "read-only"), ("auto", "on-request", "workspace-write"), ("full-access", "never", "danger-full-access")];
 
 pub(crate) const MODES: &[&str] = &["read-only", "auto", "full-access"];
+
+const MODE_ROWS: &[ModeRow] = &[
+    ("read-only", "Read only", "asks before any change", true, false),
+    ("auto", "Auto", "edits the workspace, asks for more", true, false),
+    ("full-access", "Full access", "no sandbox, never asks", false, true),
+];
 
 fn preset_of(approval: &str, sandbox: &str) -> Option<String> {
     PRESETS.iter().find(|(_, a, s)| *a == approval && *s == sandbox).map(|(mode, ..)| (*mode).to_owned())
@@ -532,6 +538,10 @@ impl AgentAdapter for Adapter {
         MODES
     }
 
+    fn mode_info(&self) -> Vec<ModeInfo> {
+        MODES.iter().map(|mode| describe_mode(MODE_ROWS, mode)).collect()
+    }
+
     fn with_mode(&self, line: &str, mode: Option<&str>, _structured: bool) -> String {
         with_mode(line, mode)
     }
@@ -790,6 +800,14 @@ pub(crate) fn page(items: &mut Transcript, result: &Value) -> (Vec<String>, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_info_describes_each_mode_in_order() {
+        let info = Adapter.mode_info();
+        assert_eq!(info.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), MODES);
+        let auto = info.iter().find(|m| m.value == "auto").unwrap();
+        assert_eq!((auto.label.as_str(), auto.hint.as_str(), auto.cycles, auto.risky), ("Auto", "edits the workspace, asks for more", true, false));
+    }
 
     #[test]
     fn a_profiles_resume_subcommand_never_reaches_ktrlrs() {

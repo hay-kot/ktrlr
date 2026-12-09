@@ -714,6 +714,7 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         activity: conversation.and_then(|c| c.activity.clone()),
         mode: mode_of(session).map(str::to_owned),
         modes: conversation.and_then(|c| c.agent).map(|a| a.adapter().modes().iter().map(|m| (*m).to_owned()).collect()).unwrap_or_default(),
+        mode_info: conversation.and_then(|c| c.agent).map(|a| a.adapter().mode_info()).unwrap_or_default(),
         model: settings.model.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_model.clone())),
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
@@ -1822,6 +1823,23 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_carries_mode_info_for_each_of_its_modes() {
+        let root = tempfile::tempdir().unwrap();
+        let daemon = crate::Daemon::open_for_test(root.path());
+        let mut state = daemon.inner.state();
+        let key = ConvKey::main("s-1");
+        entry(&mut state, &key, Agent::Claude);
+        let session = Session {
+            id: "s-1".into(), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: String::new(), owned: false,
+            state: SessionState::Active, launch: sessions::Launch::default(), props: Default::default(), tags: Vec::new(),
+            created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: None, source_item: None, token_hash: None,
+        };
+        let view = view_of(&state, &key, &session, "claude", false);
+        assert!(!view.modes.is_empty());
+        assert_eq!(view.mode_info.iter().map(|m| &m.value).collect::<Vec<_>>(), view.modes.iter().collect::<Vec<_>>());
+    }
     use ktrlr_ops::agent::conversation::ToolCall;
 
     fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {

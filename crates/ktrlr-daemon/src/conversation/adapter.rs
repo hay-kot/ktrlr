@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Settings, Signal, Slot, Transcript};
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{Item, ModeInfo, ItemKind, ToolKind, ToolStatus};
 use crate::Inner;
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
@@ -27,6 +27,11 @@ pub(crate) trait AgentAdapter: Sync {
     /// The permission modes `conversation.mode` offers.
     fn modes(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// How a client shows each of `modes`, in the same order.
+    fn mode_info(&self) -> Vec<ModeInfo> {
+        Vec::new()
     }
 
     /// `line` (the agent's command, or a chat's agent line) set to start in `mode`.
@@ -198,6 +203,18 @@ pub(super) fn structured_line(
             (line, false) => build(&adapter.with_settings(&line, settings, true), id, resume),
         },
     })
+}
+
+/// One row of an agent's mode table: word, label, hint, whether Shift+Tab cycles to it, whether it is risky.
+pub(crate) type ModeRow = (&'static str, &'static str, &'static str, bool, bool);
+
+/// `mode` as `table` describes it. A word the table lacks shows as itself with no hint, so a mode a newer agent
+/// adds still appears in a client.
+pub(crate) fn describe_mode(table: &[ModeRow], mode: &str) -> ModeInfo {
+    match table.iter().find(|row| row.0 == mode) {
+        Some(&(_, label, hint, cycles, risky)) => ModeInfo { value: mode.into(), label: label.into(), hint: hint.into(), cycles, risky },
+        None => ModeInfo { value: mode.into(), label: mode.into(), hint: String::new(), cycles: false, risky: false },
+    }
 }
 
 #[cfg(test)]

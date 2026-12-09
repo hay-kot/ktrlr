@@ -266,6 +266,21 @@ pub struct Item {
     pub parent: Option<String>,
 }
 
+/// How a client shows one permission mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModeInfo {
+    /// The mode word `conversation.mode` takes.
+    pub value: String,
+    /// The mode's name in a chip or menu.
+    pub label: String,
+    /// One line on what the mode lets the agent do; empty when there is none.
+    pub hint: String,
+    /// Whether Shift+Tab cycles through this mode.
+    pub cycles: bool,
+    /// Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.
+    pub risky: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ConversationView {
     pub session: String,
@@ -300,6 +315,10 @@ pub struct ConversationView {
     /// The modes `conversation.mode` takes for this agent; empty when the agent has none (pi).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<String>,
+    /// How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older
+    /// than the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mode_info: Vec<ModeInfo>,
     /// The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

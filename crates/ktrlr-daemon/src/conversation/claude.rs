@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item};
+use super::adapter::{self, AgentAdapter, ModeRow, describe_mode, Fold as FoldApi, MAX_OUTPUT, clip, item};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore};
 use super::{Agent, Inner, ModelNews, Refused, REQUESTS, Settings, Signal, Slot, Transcript, skills};
@@ -36,6 +36,15 @@ pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
 
 /// claude's permission modes (`claude --help`; `manual` is its other name for `default`).
 pub(crate) const MODES: &[&str] = &["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
+
+const MODE_ROWS: &[ModeRow] = &[
+    ("default", "Default", "asks before edits and commands", true, false),
+    ("acceptEdits", "Accept edits", "edits files without asking", true, false),
+    ("plan", "Plan", "reads and plans, changes nothing", true, false),
+    ("auto", "Auto", "decides when to ask", false, false),
+    ("dontAsk", "Don't ask", "denies what it would ask about", false, false),
+    ("bypassPermissions", "Bypass permissions", "never asks", false, true),
+];
 
 const SKIP: &str = "--dangerously-skip-permissions";
 const ALLOW_SKIP: &str = "--allow-dangerously-skip-permissions";
@@ -791,6 +800,10 @@ impl AgentAdapter for Adapter {
         MODES
     }
 
+    fn mode_info(&self) -> Vec<ModeInfo> {
+        MODES.iter().map(|mode| describe_mode(MODE_ROWS, mode)).collect()
+    }
+
     fn with_mode(&self, line: &str, mode: Option<&str>, structured: bool) -> String {
         with_mode(line, mode, structured)
     }
@@ -890,6 +903,14 @@ impl FoldApi for Fold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_info_describes_each_mode_in_order() {
+        let info = Adapter.mode_info();
+        assert_eq!(info.iter().map(|m| m.value.as_str()).collect::<Vec<_>>(), MODES);
+        let bypass = info.iter().find(|m| m.value == "bypassPermissions").unwrap();
+        assert_eq!((bypass.label.as_str(), bypass.hint.as_str(), bypass.cycles, bypass.risky), ("Bypass permissions", "never asks", false, true));
+    }
 
     #[test]
     fn the_fold_reports_the_mode_claude_names_and_the_changes_it_refuses_as_news() {

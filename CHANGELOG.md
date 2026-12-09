@@ -6,6 +6,7 @@
 
 #### Improvements
 
+- [Backend only] A conversation now describes each permission mode it offers (`mode_info`: label, a short hint, whether Shift+Tab steps through it, and whether it lets the agent act without asking), from the agent's own adapter, in the same order as `modes`. Try it: `ktrl conversation show <session>`
 - [Backend only] Tool calls in a conversation now say what kind of tool they are (`kind`: shell, read, write, edit, grep, glob, web, todo, agent or skill), decided by the daemon from each agent's own tool names, so a client no longer needs a table per agent. MCP and unknown tools have no kind. Try it: `ktrl conversation show <session>`
 
 ## [0.1.186] - 2026-12-09
