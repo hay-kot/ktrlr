@@ -14,8 +14,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use super::glossary;
 use super::{DriveError, EntryKind, MAX_READ_BYTES, PERSONAL, Root, SHARED, WORKSPACES, file_stem, html_title, kind_of, split_front_matter, title_of, visible_dirs, walk};
 
-/// Bumped when a table changes. `Index::open` refuses a file with another version, and the caller deletes it.
-const SCHEMA: &str = "2";
+/// Bumped when a table or what its rows hold changes. `Index::open` refuses a file with another version, and the caller deletes it.
+const SCHEMA: &str = "3";
 
 /// Marks around a match in a snippet. Control characters cannot occur in a document's text by accident.
 const MATCH_OPEN: char = '\u{1}';
@@ -353,9 +353,9 @@ fn sync_candidates(tx: &Transaction, project: &str, found: Vec<Candidate>) -> Re
                 tx.last_insert_rowid()
             }
         };
-        if let Some((title, body)) = document {
+        if let Some((title, body, body_offset)) = document {
             if candidate.kind == EntryKind::Markdown {
-                index_terms(tx, id, project, &candidate.path, &body)?;
+                index_terms(tx, id, project, &candidate.path, &body, body_offset)?;
             }
             tx.execute("INSERT INTO docs (rowid, project, path, title, body) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, project, candidate.path, title, body])?;
         }
@@ -380,32 +380,35 @@ fn drop_file(tx: &Transaction, id: i64) -> Result<(), DriveError> {
 
 /// The glossary fences of a Markdown body. A glossary file's terms are its project's; any other
 /// document's are its own, and only a call that names it sees them.
-fn index_terms(tx: &Transaction, id: i64, project: &str, path: &str, body: &str) -> Result<(), DriveError> {
+/// `body_offset` is the count of front matter lines above `body`, so a term's line counts from the top of the file, as `Document`'s does.
+fn index_terms(tx: &Transaction, id: i64, project: &str, path: &str, body: &str, body_offset: usize) -> Result<(), DriveError> {
     let source = glossary::is_source(path);
     for fence in ktrlr_proto::glossary::fences(body) {
+        let line = fence.line + body_offset;
         let parsed = match ktrlr_proto::glossary::parse(&fence.body) {
             Ok(parsed) => parsed,
             Err(error) => ktrlr_proto::glossary::Glossary { entries: Vec::new(), errors: vec![error] },
         };
         for entry in parsed.entries {
             let entry = serde_json::to_string(&entry).map_err(|e| DriveError::Invalid(e.to_string()))?;
-            tx.execute("INSERT INTO terms (file, project, path, line, source, entry) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![id, project, path, fence.line as i64, source, entry])?;
+            tx.execute("INSERT INTO terms (file, project, path, line, source, entry) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![id, project, path, line as i64, source, entry])?;
         }
         for error in parsed.errors {
-            tx.execute("INSERT INTO term_errors (file, project, path, source, error) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, project, path, source, format!("line {}: {error}", fence.line)])?;
+            tx.execute("INSERT INTO term_errors (file, project, path, source, error) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, project, path, source, format!("line {line}: {error}")])?;
         }
     }
     Ok(())
 }
 
-/// The title and the searchable body of a document, as `Root::read` titles it.
-fn document(candidate: &Candidate, text: &str) -> (String, String) {
+/// The title, the searchable body and the count of lines above the body of a document, as `Root::read` gives them.
+fn document(candidate: &Candidate, text: &str) -> (String, String, usize) {
     match candidate.kind {
         EntryKind::Markdown => {
             let (front_matter, body) = split_front_matter(text);
-            (title_of(front_matter.as_ref(), body, &candidate.full).unwrap_or_default(), body.to_owned())
+            let body_offset = text[..text.len() - body.len()].matches('\n').count();
+            (title_of(front_matter.as_ref(), body, &candidate.full).unwrap_or_default(), body.to_owned(), body_offset)
         }
-        _ => (html_title(text).unwrap_or_else(|| file_stem(&candidate.full)), strip_html(text)),
+        _ => (html_title(text).unwrap_or_else(|| file_stem(&candidate.full)), strip_html(text), 0),
     }
 }
 

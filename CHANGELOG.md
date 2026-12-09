@@ -8,6 +8,7 @@
 #### Fixes
 
 - `ktrl drive read --offset` with a small `--length` no longer fails with "not UTF-8 text" when the offset falls inside a wide character such as an emoji.
+- `ktrl glossary list` and the errors it shows now give the right line for a term in a glossary file or document that starts with front matter. Before, the line left out the front matter.
 
 ### Plugins
 

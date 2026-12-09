@@ -215,3 +215,14 @@ fn glossary_files_index_their_terms_and_errors_and_a_docs_own_fence_stays_with_i
     assert_eq!(term_names(&index, &["hay-kot/ktrlr"], None), ["hay-kot/ktrlr:glossary.md:gate"], "an edit replaces the file's terms and a delete drops them");
     assert!(index.term_errors(&["hay-kot/ktrlr"], None).unwrap().is_empty());
 }
+
+#[test]
+fn a_glossary_term_and_error_count_lines_from_the_top_of_the_file_past_its_front_matter() {
+    let (dir, root, mut index) = vault();
+    write(dir.path(), "shared/glossary.md", "---\ntitle: Terms\n---\n```glossary\n- term: slice\n  def: One pushed step.\n- term: bad\n```\n");
+    index.sync_all(&root).unwrap();
+    let lines: Vec<u32> = index.terms(&["shared"], None).unwrap().into_iter().map(|t| t.line).collect();
+    assert_eq!(lines, [4], "the fence opens on the file's line 4");
+    let errors = index.term_errors(&["shared"], None).unwrap();
+    assert!(errors.len() == 1 && errors[0].error.starts_with("line 4: "), "{errors:?}");
+}
