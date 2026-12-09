@@ -24,6 +24,7 @@
 #### Fixes
 
 - A document written or changed under the Drive root now shows up within about a second on a busy computer, also when the file watch is slow to start or its events come late. The `shared` and `personal` projects appear at start without waiting for the watch, and a new `drive.root` no longer waits behind the old root's watch. `ktrl daemon paths` shows whether the Drive watch is live yet.
+- A file opened from a `ktrlr://file` link now shows a change within about a second on a busy computer, and opening it no longer waits for the file watch to start.
 
 ### Cloud
 

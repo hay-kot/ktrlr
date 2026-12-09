@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ktrlr_ops::core::drive::{FileWatch as FileWatchOp, FileWatchOut};
 use ktrlr_ops::core::machines::LOCAL;
@@ -21,8 +22,11 @@ use crate::{Inner, Router, lock};
 pub(crate) const LEASE: Duration = Duration::from_secs(10 * 60);
 /// More open file views than anyone keeps; it bounds what a caller in a loop can make the daemon watch.
 const MAX_FILES: usize = 256;
-/// Editors write a file in several steps; one event covers them.
+/// Editors write a file in several steps; one look covers them.
 const DEBOUNCE: Duration = Duration::from_millis(200);
+/// How often the watched files are looked at. On a loaded macOS FSEvents can take many seconds to start a watch or deliver an
+/// event (t-8gb3ncx8), so this look is what makes a change seen; the folder watches only make it sooner.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(crate) struct FileWatch {
@@ -31,18 +35,27 @@ pub(crate) struct FileWatch {
 
 #[derive(Default)]
 struct State {
-    watcher: Option<RecommendedWatcher>,
+    /// Wakes the thread that looks at the files. None until the first watch starts it.
+    look: Option<mpsc::Sender<()>>,
     /// By the path as the caller gave it, which `file.changed` sends back.
     files: HashMap<PathBuf, Watched>,
     /// How many watched files each watched folder holds.
     dirs: HashMap<PathBuf, usize>,
+    /// Each folder's file watch, once it is live.
+    watchers: HashMap<PathBuf, RecommendedWatcher>,
 }
 
 struct Watched {
     until: Instant,
     dir: PathBuf,
-    /// The spellings an event can use for the file: as given, and through resolved folders (/tmp is /private/tmp on macOS).
-    names: Vec<PathBuf>,
+    /// The file's modified time and size at the last look, or None while it is missing.
+    stamp: Stamp,
+}
+
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    std::fs::metadata(path).ok().map(|meta| (meta.modified().ok(), meta.len()))
 }
 
 pub(crate) fn handlers(router: &mut Router) {
@@ -58,7 +71,7 @@ fn watch(inner: &Arc<Inner>, path: &Path) -> Result<(), RpcError> {
     if !path.is_absolute() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not an absolute path", path.display())));
     }
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+    let Some(parent) = path.parent().filter(|_| path.file_name().is_some()) else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} names no file", path.display())));
     };
     if path.is_dir() {
@@ -75,16 +88,19 @@ fn watch(inner: &Arc<Inner>, path: &Path) -> Result<(), RpcError> {
     if state.files.len() >= MAX_FILES {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this machine already watches {MAX_FILES} files")));
     }
-    if state.watcher.is_none() {
-        state.watcher = Some(start(Arc::downgrade(inner))?);
-    }
+    let look = match &state.look {
+        Some(look) => look.clone(),
+        None => {
+            let look = start_looking(Arc::downgrade(inner))?;
+            state.look = Some(look.clone());
+            look
+        }
+    };
     if !state.dirs.contains_key(&dir) {
-        let watcher = state.watcher.as_mut().expect("made above");
-        watcher.watch(&dir, RecursiveMode::NonRecursive).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("cannot watch {}: {e}", dir.display())))?;
+        watch_folder_soon(inner, dir.clone(), look);
     }
     *state.dirs.entry(dir.clone()).or_default() += 1;
-    let names = vec![path.to_owned(), parent.join(name), dir.join(name)];
-    state.files.insert(path.to_owned(), Watched { until, dir, names });
+    state.files.insert(path.to_owned(), Watched { until, dir, stamp: stamp(path) });
     Ok(())
 }
 
@@ -99,49 +115,81 @@ fn prune(state: &mut State, now: Instant) {
         });
         if left == Some(0) {
             state.dirs.remove(&watched.dir);
-            if let Some(watcher) = state.watcher.as_mut() {
-                let _ = watcher.unwatch(&watched.dir);
-            }
+            state.watchers.remove(&watched.dir);
         }
     }
 }
 
-fn start(inner: Weak<Inner>) -> Result<RecommendedWatcher, RpcError> {
-    let (tx, rx) = mpsc::channel::<PathBuf>();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let Ok(event) = event else { return };
-        if matches!(event.kind, EventKind::Access(_)) {
-            return;
+/// Sets up the folder's file watch on a thread of its own: on macOS a new watch can take many seconds, and `file.watch` must
+/// answer at once. The watch is kept only if a file still needs the folder once it is live.
+fn watch_folder_soon(inner: &Arc<Inner>, dir: PathBuf, look: mpsc::Sender<()>) {
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("file-watch-setup".into()).spawn(move || {
+        let events = look.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_))) {
+                let _ = events.send(());
+            }
+        });
+        let mut watcher = match watcher {
+            Ok(watcher) => watcher,
+            Err(e) => return tracing::warn!(error = %e, "cannot watch files; changes are seen by the once-a-second look only"),
+        };
+        if let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
+            return tracing::debug!(dir = %dir.display(), error = %e, "cannot watch a folder; changes are seen by the once-a-second look only");
         }
-        for path in event.paths {
-            let _ = tx.send(path);
+        let Some(inner) = reach.upgrade() else { return };
+        let mut state = lock(&inner.file_watch.state);
+        if state.dirs.contains_key(&dir) {
+            state.watchers.insert(dir, watcher);
         }
-    })
-    .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot watch files: {e}")))?;
-    // The thread ends when the watcher, and with it the sender, is dropped with the daemon.
+        drop(state);
+        // An edit made while the watch started produced no event.
+        let _ = look.send(());
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start a file watch");
+    }
+}
+
+/// The thread that looks at the watched files: when a folder watch reports something, and every `CHECK_EVERY` besides. Only a
+/// file whose modified time or size differs from the last look sends `file.changed`, so an event and a look never send two.
+fn start_looking(inner: Weak<Inner>) -> Result<mpsc::Sender<()>, RpcError> {
+    let (look, wakes) = mpsc::channel::<()>();
     std::thread::Builder::new()
         .name("file-watch".into())
         .spawn(move || {
-            while let Ok(first) = rx.recv() {
-                let mut paths = vec![first];
-                while let Ok(path) = rx.recv_timeout(DEBOUNCE) {
-                    paths.push(path);
+            loop {
+                match wakes.recv_timeout(CHECK_EVERY) {
+                    Ok(()) => while wakes.recv_timeout(DEBOUNCE).is_ok() {},
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
                 let Some(inner) = inner.upgrade() else { return };
-                for path in changed(&inner, &paths) {
+                if inner.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                for path in changed(&inner) {
                     inner.state().hub.publish(Topic::Drive, "file.changed", json!({ "machine": LOCAL, "path": path }));
                 }
             }
         })
         .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot start the file watcher: {e}")))?;
-    Ok(watcher)
+    Ok(look)
 }
 
-/// The watched files, as their callers gave them, that `paths` from the watcher name.
-fn changed(inner: &Inner, paths: &[PathBuf]) -> Vec<String> {
+/// The watched files, as their callers gave them, that changed since the last look.
+fn changed(inner: &Inner) -> Vec<String> {
     let mut state = lock(&inner.file_watch.state);
     prune(&mut state, Instant::now());
-    let mut hits: Vec<String> = state.files.iter().filter(|(_, w)| w.names.iter().any(|name| paths.contains(name))).map(|(path, _)| path.display().to_string()).collect();
+    let mut hits = Vec::new();
+    for (path, watched) in &mut state.files {
+        let now = stamp(path);
+        if now != watched.stamp {
+            watched.stamp = now;
+            hits.push(path.display().to_string());
+        }
+    }
     hits.sort();
     hits
 }
@@ -152,7 +200,7 @@ mod tests {
 
     fn watched(state: &mut State, path: &str, dir: &str, until: Instant) {
         *state.dirs.entry(PathBuf::from(dir)).or_default() += 1;
-        state.files.insert(PathBuf::from(path), Watched { until, dir: PathBuf::from(dir), names: vec![PathBuf::from(path)] });
+        state.files.insert(PathBuf::from(path), Watched { until, dir: PathBuf::from(dir), stamp: None });
     }
 
     #[test]

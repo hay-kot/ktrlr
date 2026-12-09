@@ -3968,7 +3968,11 @@ fn two_machines_plugin_pieces() {
         listed["pieces"].as_array().unwrap().iter().map(|p| (p["kind"].as_str().unwrap().to_owned(), p["id"].as_str().unwrap().to_owned(), p["open"].clone())).collect()
     };
     let ask = || local.json(&["plugin", "pieces", "lab", "--machine", REMOTE]);
-    wait_for("box to load the lab workspace", || pieces(&ask()).iter().any(|(kind, _, open)| kind == "workspace" && !open.is_null()));
+    // The workspace and plugin.yaml load in separate reloads, in either order.
+    wait_for("box to load the lab workspace and plugin.yaml", || {
+        let listed = pieces(&ask());
+        listed.iter().any(|(kind, _, open)| kind == "workspace" && !open.is_null()) && listed.iter().any(|(kind, _, _)| kind == "mcp")
+    });
     let there = ask();
     assert_eq!(there["machine"], REMOTE, "{there}");
     let kinds: Vec<(String, String)> = pieces(&there).into_iter().map(|(kind, id, _)| (kind, id)).collect();
