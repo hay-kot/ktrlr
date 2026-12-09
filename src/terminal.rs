@@ -6481,12 +6481,6 @@ mod tests {
         assert!(out[1].wide, "the head keeps its wide flag");
     }
 
-    #[test]
-    fn bidi_row_returns_none_for_ascii_rows() {
-        let row: Vec<_> = "abc 123".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        assert!(super::bidi_row(&row).is_none());
-    }
-
     fn bidi_cells(text: &str) -> Vec<crate::vt::Cell> {
         text.chars().map(|c| bidi_cell(&c.to_string())).collect()
     }
@@ -6600,7 +6594,7 @@ mod tests {
 
     #[test]
     fn bidi_row_leaves_rows_without_rtl_text_untouched() {
-        for input in ["abc 123 xyz", "中文 テスト", "┌──┐ │ab│ └──┘", "café ñ"] {
+        for input in ["abc 123", "abc 123 xyz", "中文 テスト", "┌──┐ │ab│ └──┘", "café ñ"] {
             assert!(super::bidi_row(&bidi_cells(input)).is_none(), "{input}");
         }
     }
