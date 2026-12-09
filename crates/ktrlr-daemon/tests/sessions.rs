@@ -9468,6 +9468,8 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_pi_and_back_a
     let claude_file = claude_project(&h, &folder).join(format!("{claude_id}.jsonl"));
     std::fs::write(&claude_file, claude_conversation(&claude_id, &folder)).unwrap();
     let before = std::fs::read(&claude_file).unwrap();
+    // Under load the stub's shell can still be starting when the switch stops it, and then it never logs its args.
+    args_until(&bin.join("claude.args"), |a| a.contains(&format!("--session-id {claude_id}")));
 
     let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
     let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
