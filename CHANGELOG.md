@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.186] - 2026-12-09
+
 ### Platforms
 
 #### Fixes
