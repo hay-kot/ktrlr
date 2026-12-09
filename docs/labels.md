@@ -53,7 +53,15 @@ client.
 
 ## `ktrlr.agent_slot`: the session's main agent
 
-The daemon puts `ktrlr.agent_slot=main` on the agent terminal a session starts with, and `ktrlr.agent_slot=extra` on another agent opened beside it (`session.open` with an agent). The conversation view switches the main agent only, and leaves an extra running in its terminal. A client reads the label and never writes it. An agent terminal with no label started before the daemon set it, and the first one in the session counts as the main agent.
+The daemon puts `ktrlr.agent_slot=main` on the agent terminal a session starts with, and `ktrlr.agent_slot=extra` on another agent opened beside it (`session.open` with an agent, or the terminal an extra's conversation goes back to). Each agent terminal has its own conversation view: `conversation.*` ops name an extra by its terminal name and the main agent by none. A client reads the label and never writes it. An agent terminal with no label started before the daemon set it, and the first one in the session counts as the main agent.
+
+## `ktrlr.agent_session`: an extra agent's conversation id
+
+On an extra claude or pi agent terminal, the conversation id the daemon started it with, so its conversation view resumes that conversation and never another agent's in the same folder. A client reads it and never writes it.
+
+## `ktrlr.role`: agent or shell
+
+The daemon puts `ktrlr.role=agent` or `ktrlr.role=shell` on each terminal it starts for a session. A terminal with no role counts as a shell.
 
 ## Pins are not a label
 

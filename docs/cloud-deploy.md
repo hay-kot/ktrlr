@@ -85,7 +85,7 @@ docker compose exec cloud ktrlr-cloud accounts enable someone@example.com
 docker compose exec cloud ktrlr-cloud accounts delete someone@example.com --yes
 ```
 
-Tokens expire after 90 days unless you pass `--expires` (`1d`, `7d`, `30d`, `365d` or `never`); the account page picks 90 days too.
+Tokens expire after 90 days unless you pass `--expires` (`1d`, `7d`, `30d`, `90d`, `365d` or `never`); the account page picks 90 days too.
 
 ## Connect ktrlr
 
