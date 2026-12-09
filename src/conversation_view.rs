@@ -15,12 +15,15 @@ use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
+mod rail;
 mod session_info;
+mod tier;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
 use crate::settings::{color as c, z};
 use crate::status::AgentStatus;
+use crate::ui::side_width::SideWidth;
 use crate::ui::{self, Button, ButtonKind, Icon, mono, sidebar_icons, tokens};
 
 pub const VIEW: &str = "conversation";
@@ -156,6 +159,11 @@ pub struct ConversationView {
     images: std::collections::HashMap<String, crate::conversation_image::Loaded>,
     /// The pane's width from the last frame, for the column's side padding.
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The width of the column beside the rail from the last frame.
+    room_width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The rail is drawn: the lane centres in the room beside it, not in the pane.
+    railed: bool,
+    rail: SideWidth,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
     /// The files of the message being written, and the pictures of the images among them, by path.
@@ -764,6 +772,9 @@ impl ConversationView {
             error: None,
             images: std::collections::HashMap::new(),
             pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
+            room_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
+            railed: false,
+            rail: rail::width(),
             seen_padding: px(0.0),
             files: Chips::default(),
             file_thumbs: std::collections::HashMap::new(),
@@ -912,7 +923,8 @@ impl ConversationView {
 
     /// The space either side of the conversation's centred column (settings.json `conversation.width`).
     fn lane_padding(&self) -> Pixels {
-        crate::markdown::reader::side_padding(self.pane_width.get(), z(crate::markdown::reader::conversation_settings().width), z(LANE_MARGIN))
+        let room = if self.railed && self.room_width.get() > px(0.0) { self.room_width.get() } else { self.pane_width.get() };
+        crate::markdown::reader::side_padding(room, z(crate::markdown::reader::conversation_settings().width), z(LANE_MARGIN))
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -1952,7 +1964,7 @@ impl ConversationView {
         })
     }
 
-    fn header(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, view: &Value, tier: tier::Tier, cx: &mut Context<Self>) -> impl IntoElement {
         let name = daemon::with_sessions(|d| d.items.get(&self.session).and_then(|s| s["name"].as_str().map(str::to_owned))).unwrap_or_else(|| self.session.clone());
         let status = view["status"].as_str().unwrap_or("stopped");
         let can_interrupt = interruptible(view);
@@ -1984,6 +1996,7 @@ impl ConversationView {
                     .flex_none()
                     .items_center()
                     .gap(z(space::HAIR))
+                    .child(self.rail_button(tier, cx))
                     .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
@@ -1997,6 +2010,20 @@ impl ConversationView {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal(None)))),
                     ),
             )
+    }
+
+    /// Always drawn so the header never shifts; below the wide point it is faded and says what it needs.
+    fn rail_button(&self, tier: tier::Tier, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = sidebar_icons::header_button("conversation-rail-button", Icon::Sidebar).debug_selector(|| "conversation-rail-button".into());
+        if tier != tier::Tier::Wide {
+            let needed = tier::wide_point(crate::markdown::reader::conversation_settings().width).round();
+            return button.opacity(tokens::fade::DISABLED).cursor_default().tooltip(ui::tip(format!("Needs a pane at least {needed} pt wide")));
+        }
+        let tip = if self.rail.hidden() { "Show the plan, changes and subagents" } else { "Hide the plan, changes and subagents" };
+        button.tooltip(ui::tip(tip)).on_click(cx.listener(|this, _, _, cx| {
+            this.rail.toggle();
+            cx.notify();
+        }))
     }
 
     fn interrupt(&mut self, cx: &mut Context<Self>) {
@@ -2882,6 +2909,10 @@ impl Render for ConversationView {
         }
         self.composer.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         self.sync_list();
+        // Another conversation pane may have dragged or hidden the one shared rail since this one last drew.
+        self.rail.reload();
+        let tier = tier::Tier::of(f32::from(self.pane_width.get()) / crate::settings::zoom(), crate::markdown::reader::conversation_settings().width);
+        self.railed = tier == tier::Tier::Wide && !self.rail.hidden();
         let padding = self.lane_padding();
         if padding != self.seen_padding {
             self.seen_padding = padding;
@@ -2925,32 +2956,38 @@ impl Render for ConversationView {
         };
         let error = self.error.clone().or_else(|| view["error"].as_str().map(str::to_owned));
         let can_write = writable(&view);
-        div()
-            .id("conversation-view")
-            .group(DROP_GROUP)
-            .relative()
-            .size_full()
+        let error = error.map(|error| div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error));
+        let composer_area = div()
+            .id("conversation-composer-area")
+            .debug_selector(|| "conversation-composer-area".into())
+            .flex_none()
+            .px(padding)
+            .pb(z(space::TOP))
             .flex()
             .flex_col()
-            .bg(c("surface"))
-            .child(measure)
-            .child(self.header(&view, cx))
-            .child(body)
-            .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
-            .child(
-                div()
-                    .id("conversation-composer-area")
-                    .debug_selector(|| "conversation-composer-area".into())
-                    .flex_none()
-                    .px(padding)
-                    .pb(z(space::TOP))
-                    .flex()
-                    .flex_col()
-                    .gap(z(space::STACK))
-                    .child(self.composer_box(&view, can_write, cx))
-                    .child(self.context_line(cx)),
+            .gap(z(space::STACK))
+            .child(self.composer_box(&view, can_write, cx))
+            .child(self.context_line(cx));
+        let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure).child(self.header(&view, tier, cx));
+        let root = if self.railed {
+            let room_width = std::rc::Rc::clone(&self.room_width);
+            let measure_room = canvas(
+                move |bounds, window, _| {
+                    if room_width.replace(bounds.size.width) != bounds.size.width {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
             )
-            .children(self.chip_menu(&view, cx))
+            .absolute()
+            .size_full();
+            let column = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(measure_room).child(body).children(error).child(composer_area);
+            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, cx)))
+                .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
+        } else {
+            root.child(body).children(error).child(composer_area)
+        };
+        root.children(self.chip_menu(&view, cx))
             .children(self.completion_popup(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
             .into_any_element()
@@ -3495,5 +3532,41 @@ mod tests {
         let items = cx.debug_bounds("conversation-items").expect("the transcript drawn");
         let composer = cx.debug_bounds("conversation-composer-area").expect("the composer drawn");
         assert_eq!(items.bottom(), composer.top(), "between turns the transcript still runs to the composer's edge");
+    }
+
+    struct SizedPane(gpui::Entity<super::ConversationView>, f32);
+
+    impl gpui::Render for SizedPane {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().w(gpui::px(self.1)).h(gpui::px(600.0)).child(self.0.clone())
+        }
+    }
+
+    /// The rail is drawn from the wide point up, and the button that hides it keeps its place at every width.
+    #[gpui::test]
+    fn the_rail_draws_only_at_a_wide_pane_and_its_button_never_moves(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "local/s-rail-test";
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Hi"}]}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            SizedPane(view, 1400.0)
+        });
+        redraw(cx);
+        redraw(cx);
+        let wide_button = cx.debug_bounds("conversation-rail-button").expect("the button drawn at a wide pane");
+        let rail = cx.debug_bounds("conversation-rail").expect("the rail drawn at a wide pane");
+        let column = cx.debug_bounds("conversation-composer-area").expect("the composer drawn");
+        assert!(column.right() <= rail.left(), "the column keeps the room left of the rail");
+        pane.update(cx, |p, _| p.1 = 900.0);
+        redraw(cx);
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-rail").is_none(), "a regular pane has no rail");
+        let regular_button = cx.debug_bounds("conversation-rail-button").expect("the button drawn at a regular pane");
+        assert_eq!(regular_button.size, wide_button.size);
+        assert_eq!(regular_button.origin.y, wide_button.origin.y);
     }
 }
