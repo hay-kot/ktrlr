@@ -19,10 +19,28 @@ const ALLOWED_HOSTS: &[(&str, &str, &str)] = &[
     ("docs/security.md", "releases.herdr.dev", "says which herdr server ktrlr reaches"),
     ("site/overrides/home.html", "https://herdr.dev", "the site credits herdr with a link to its home page"),
     ("site/overrides/home.html", ">herdr.dev<", "the site credits herdr with a link to its home page"),
+    ("scripts/test_distribution.py", "assertNotIn(\"herdr.dev\"", "the installer test checks that no herdr server is named"),
+    (GTM_AGENTS, "herdr-app and herdr.dev", "the marketing workspace reads herdr's site to compare honestly"),
+    (GTM_MESSAGING, "a link to herdr.dev", "the marketing copy credits herdr with a link"),
+    (GTM_MESSAGING, "checked on herdr.dev", "the marketing copy says where its herdr facts come from"),
+    (GTM_SITE_DESIGN, "linking to herdr.dev", "the site design credits herdr with a link"),
+    (GTM_WHY_FORK, "Checked on herdr.dev", "the fork story says where its herdr facts come from"),
+    (GTM_WHY_FORK, "`herdr.dev` URLs for core releases", "the fork story names the one herdr contact kept"),
 ];
 
+const GTM_AGENTS: &str = "plugins/ktrlr-gtm/workspaces/gtm/AGENTS.md";
+const GTM_MESSAGING: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/messaging.md";
+const GTM_SITE_DESIGN: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/site-design.md";
+const GTM_WHY_FORK: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/why-fork.md";
+
 /// `(file, text on the line, why)`: a line that names analytics to say ktrlr has none.
-const ALLOWED_WORDS: &[(&str, &str, &str)] = &[("docs/security.md", "has no analytics or telemetry", "says ktrlr collects nothing")];
+const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
+    ("docs/security.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
+    (GTM_MESSAGING, "- No telemetry.", "the marketing copy says ktrlr collects nothing, and contrasts herdr-app"),
+    (GTM_MESSAGING, "Telemetry stance: there is none", "the marketing copy says ktrlr collects nothing"),
+    (GTM_WHY_FORK, "Usage telemetry is on by default in its releases", "the fork story describes herdr-app"),
+    (GTM_WHY_FORK, "Removed herdr's feedback and telemetry features", "the fork story says what the fork removed"),
+];
 
 fn analytics() -> Regex {
     Regex::new(r"(?i)\b(telemetry|analytics|posthog|mixpanel|segment\.io|do_not_track|usage[ _-]?ping)\b").unwrap()
@@ -56,9 +74,9 @@ fn tracked(root: &Path) -> HashSet<PathBuf> {
     out.stdout.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| root.join(String::from_utf8_lossy(name).as_ref())).collect()
 }
 
-#[test]
-fn no_analytics_and_no_herdr_host_but_the_core_download() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+/// Every tracked file the guard reads: the code, defaults, scripts and docs by extension, and, whatever their extension,
+/// everything under `.github/` and `plugins/`, Python files and extensionless scripts (a `#!` first line).
+fn scanned(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for (dir, exts) in [
         ("src", &["rs"][..]),
@@ -78,6 +96,20 @@ fn no_analytics_and_no_herdr_host_but_the_core_download() {
     let tracked = tracked(root);
     paths.retain(|path| tracked.contains(path));
     paths.extend(["README.md", "SECURITY.md", "justfile", "build.rs"].map(|file| root.join(file)));
+    paths.extend(tracked.into_iter().filter(|path| {
+        let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        let script = || path.extension().is_none() && std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"#!"));
+        !file.starts_with("vendor/") && (file.starts_with(".github/") || file.starts_with("plugins/") || path.extension().is_some_and(|e| e == "py") || script())
+    }));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+#[test]
+fn no_analytics_and_no_herdr_host_but_the_core_download() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let paths = scanned(root);
     assert!(paths.len() > 300, "the scan found the sources: {}", paths.len());
     let found: Vec<String> = paths
         .iter()
@@ -104,4 +136,14 @@ fn a_planted_report_or_herdr_host_fails_the_guard() {
     assert!(strays("src/core_bin.rs", "const RELEASES: &str = \"https://releases.herdr.dev\";").is_empty());
     assert!(strays("src/x.rs", "#[cfg(test)]\nmod tests {\n    const R: &str = \"https://herdr.dev\";\n}").is_empty(), "test code is not scanned");
     assert!(strays("src/x.rs", "// herdr-core runs every terminal").is_empty());
+}
+
+#[test]
+fn the_guard_reads_workflows_plugins_python_and_extensionless_scripts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scanned: Vec<String> = scanned(root).iter().map(|path| path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+    for file in [".github/workflows/release-platforms.yml", ".githooks/pre-push", "scripts/release", "scripts/test_distribution.py", GTM_AGENTS] {
+        assert!(scanned.iter().any(|f| f == file), "{file} is not scanned");
+    }
+    assert!(!scanned.iter().any(|f| f.starts_with("vendor/")), "vendored code is herdr's own");
 }
