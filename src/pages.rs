@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tab {
+pub struct PageTab {
     pub id: String,
     /// The page kind: its layout name.
     pub kind: String,
@@ -46,7 +46,7 @@ pub struct Tab {
     pub space: Option<String>,
 }
 
-impl Tab {
+impl PageTab {
     /// How a Tasks tab shows its list.
     pub fn display(&self) -> crate::tasks_view::group::Display {
         crate::tasks_view::group::Display { group: self.group.as_deref().map(crate::tasks_view::group::Group::parse).unwrap_or_default(), show_empty: self.show_empty, folds: self.folds.clone() }
@@ -55,7 +55,7 @@ impl Tab {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tabs {
-    pub open: Vec<Tab>,
+    pub open: Vec<PageTab>,
     pub active: Option<String>,
     /// Tabs whose kind is not offered right now, each with its place in the bar. A kind comes and
     /// goes with things the person did not ask to close (a feature switch, a layout file set
@@ -69,7 +69,7 @@ pub struct Tabs {
 pub struct Parked {
     /// Its index in the bar when it left.
     pub at: usize,
-    pub tab: Tab,
+    pub tab: PageTab,
 }
 
 /// A kind as tabs need it, from a `features::pages` entry.
@@ -115,13 +115,13 @@ impl Tabs {
             }
             let mut has_new = self.open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.kind == *new);
             let was_active = self.active_tab().is_some_and(|t| t.kind == *old);
-            let mut keep = |tab: &mut Tab| {
+            let mut keep = |tab: &mut PageTab| {
                 if tab.kind != *old {
                     return true;
                 }
                 let first = !has_new;
                 if first {
-                    *tab = Tab { id: (*new).to_owned(), kind: (*new).to_owned(), ..Tab::default() };
+                    *tab = PageTab { id: (*new).to_owned(), kind: (*new).to_owned(), ..PageTab::default() };
                     has_new = true;
                 }
                 first
@@ -139,7 +139,7 @@ impl Tabs {
     /// does. With none shown, the first kind (Code) opens. A single kind's tab id is its kind, so
     /// its view state survives closing and opening it again.
     pub fn sync(&mut self, kinds: &[Kind]) {
-        let offered = |t: &Tab| kinds.iter().any(|k| k.layout == t.kind);
+        let offered = |t: &PageTab| kinds.iter().any(|k| k.layout == t.kind);
         let mut open = self.open.clone();
         let mut parked = std::mem::take(&mut self.parked);
         parked.sort_by_key(|p| p.at);
@@ -160,7 +160,7 @@ impl Tabs {
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab { id: self.new_id_among(&open, first), kind: first.layout.clone(), ..Tab::default() });
+            open.push(PageTab { id: self.new_id_among(&open, first), kind: first.layout.clone(), ..PageTab::default() });
         }
         if open != self.open {
             self.open = open;
@@ -175,7 +175,7 @@ impl Tabs {
     }
 
     /// An id no open or parked tab has, so a parked tab never comes back beside a namesake.
-    fn new_id_among(&self, open: &[Tab], kind: &Kind) -> String {
+    fn new_id_among(&self, open: &[PageTab], kind: &Kind) -> String {
         if kind.single {
             return kind.layout.clone();
         }
@@ -230,7 +230,7 @@ impl Tabs {
         if k.single {
             return Err(format!("{} has one tab only", k.title));
         }
-        let copy = Tab { id: self.new_id(k), space: None, ..self.open[at].clone() };
+        let copy = PageTab { id: self.new_id(k), space: None, ..self.open[at].clone() };
         let new = copy.id.clone();
         self.open.insert(at + 1, copy);
         self.active = Some(new.clone());
@@ -245,11 +245,11 @@ impl Tabs {
         Ok(())
     }
 
-    pub fn active_tab(&self) -> Option<&Tab> {
+    pub fn active_tab(&self) -> Option<&PageTab> {
         self.active.as_ref().and_then(|a| self.open.iter().find(|t| &t.id == a))
     }
 
-    pub fn get(&self, id: &str) -> Option<&Tab> {
+    pub fn get(&self, id: &str) -> Option<&PageTab> {
         self.open.iter().find(|t| t.id == id)
     }
 
@@ -259,7 +259,7 @@ impl Tabs {
         let k = kinds.iter().find(|k| k.layout == kind)?;
         let id = self.new_id(k);
         if self.get(&id).is_none() {
-            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), ..Tab::default() });
+            self.open.push(PageTab { id: id.clone(), kind: kind.to_owned(), ..PageTab::default() });
         }
         self.active = Some(id.clone());
         Some(id)
@@ -305,7 +305,16 @@ impl Tabs {
         let query = (!view.query.is_empty()).then(|| view.query.clone());
         self.open.insert(
             at,
-            Tab { id: id.clone(), kind: kind.to_owned(), view: Some(view.id.clone()), query, mode: view.mode.clone(), group: view.group.clone(), show_empty: view.show_empty, ..Tab::default() },
+            PageTab {
+                id: id.clone(),
+                kind: kind.to_owned(),
+                view: Some(view.id.clone()),
+                query,
+                mode: view.mode.clone(),
+                group: view.group.clone(),
+                show_empty: view.show_empty,
+                ..PageTab::default()
+            },
         );
         self.active = Some(id.clone());
         Ok(id)
@@ -382,7 +391,7 @@ impl Tabs {
 }
 
 /// Whether a tab's query, board or list display differs from the view it came from. Folds are not part of a view.
-pub fn edited(tab: &Tab, view: &crate::views::View) -> bool {
+pub fn edited(tab: &PageTab, view: &crate::views::View) -> bool {
     tab.query.as_deref().unwrap_or_default() != view.query || tab.mode != view.mode || tab.group != view.group || tab.show_empty != view.show_empty
 }
 
@@ -480,7 +489,7 @@ mod tests {
         assert_eq!(t.get("tasks-1").unwrap().display(), display);
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!(back.get("tasks-1").unwrap().display(), display, "group, show_empty and the folds survive a save");
-        let plain = serde_json::to_value(Tab { id: "x".into(), kind: "tasks".into(), ..Tab::default() }).unwrap();
+        let plain = serde_json::to_value(PageTab { id: "x".into(), kind: "tasks".into(), ..PageTab::default() }).unwrap();
         assert!(plain.get("group").is_none() && plain.get("show_empty").is_none() && plain.get("folds").is_none(), "defaults are not written: {plain}");
 
         let view = crate::views::View { id: "v".into(), name: "V".into(), group: Some("status".into()), ..Default::default() };

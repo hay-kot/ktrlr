@@ -368,7 +368,7 @@ fn state_key(layout: &str, tabs: &crate::pages::Tabs) -> String {
     tabs.active_tab().filter(|t| t.kind == layout).map_or_else(|| layout.to_owned(), tab_state_key)
 }
 
-fn tab_state_key(tab: &crate::pages::Tab) -> String {
+fn tab_state_key(tab: &crate::pages::PageTab) -> String {
     if tab.id == tab.kind { tab.kind.clone() } else { format!("{}@{}", tab.kind, tab.id) }
 }
 
@@ -3582,7 +3582,7 @@ impl AppWindow {
     }
 
     /// Whether a page tab may show a space. Sessions the daemon has not listed yet fit, so a restart keeps what the window restored.
-    fn page_shows(&self, tab: &crate::pages::Tab, space: &str) -> bool {
+    fn page_shows(&self, tab: &crate::pages::PageTab, space: &str) -> bool {
         let loaded = crate::daemon::with_sessions(|d| d.loaded);
         !loaded && !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space, layout_has_pane_area(&tab.kind))
     }
@@ -16162,7 +16162,7 @@ mod tests {
         let pinned_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
             view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows.into_iter().map(|r| r.id).collect::<Vec<_>>()))
         };
-        let code_page = crate::pages::Tab { id: "code".into(), kind: "code".into(), ..Default::default() };
+        let code_page = crate::pages::PageTab { id: "code".into(), kind: "code".into(), ..Default::default() };
         let on_code_page = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.page_shows(&code_page, id));
 
         crate::daemon::set_pins_for_test(vec![]);
