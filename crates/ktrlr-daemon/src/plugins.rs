@@ -391,6 +391,22 @@ fn wake(inner: &Inner) {
     }
 }
 
+/// The workspaces read each plugin's MCP servers from the registry, and their watcher sees a plugin.yaml edit too. When it reads first,
+/// it gets the old manifest, and a new manifest changes no plugin row: without this read the workspaces keep the old servers and
+/// problems until some other edit (t-n5qx7ikz). It runs on its own thread: a workspace op holds the workspaces' reload guard while
+/// its job switches reload the plugins on its thread, so reading the workspaces here would wait on itself.
+fn reread_workspaces(inner: &Arc<Inner>) {
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("workspaces-reread".into()).spawn(move || {
+        if let Some(inner) = reach.upgrade() {
+            crate::agent_workspaces::reload(&inner);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot read the workspaces again after a plugin change");
+    }
+}
+
 /// Something a binding points at changed (an inbox was deleted): run a binding pass soon.
 pub(crate) fn rebind_soon(inner: &Inner) {
     wake(inner);
@@ -752,6 +768,8 @@ fn read_again(inner: &Arc<Inner>) {
     crate::plugin_mods::check(inner);
     if changed {
         publish_changed(inner);
+    } else if inputs_changed {
+        reread_workspaces(inner);
     }
     if inputs_changed {
         // An input value or a plugin.yaml can change what a workflow reads (a `$inputs.<key>` schedule), and the poller reads the files

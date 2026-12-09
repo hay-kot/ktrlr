@@ -14,6 +14,12 @@
 
 - Stopping a session now stops its Conversation View agents too. The view shows them stopped instead of still working, and a command an agent was running ends with it instead of carrying on in the background.
 
+### Plugins
+
+#### Fixes
+
+- Fixing a plugin's MCP server in its plugin.yaml now always clears the problem on the workspaces that use it. Before, the old problem could stay until some other edit.
+
 ## [0.1.188] - 2026-12-09
 
 ### Sessions
