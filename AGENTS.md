@@ -22,7 +22,7 @@ ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions runs rele
 
 1. Work on `main` and commit.
 2. Run `git pull --rebase origin main`.
-3. Run `just cargo check -p <crate>` and `just cargo test -p <crate>` for each crate you touched. Run the `ktrlr` app crate's tests only when `src/` changed.
+3. Run `just fmt`, then `just cargo check -p <crate>` and `just cargo test -p <crate>` for each crate you touched. Run the `ktrlr` app crate's tests only when `src/` changed.
 4. Push fast-forward only: no merge commits, no force pushes.
 
 The full `just build` and `just test` run on `main` after the push, in a dedicated gate session, only when `main` moved since its last green run. Whoever broke `main` fixes it forward.
@@ -56,6 +56,7 @@ Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Ad
 `mise install` sets up Zig 0.16.0 (the only version `ghostty-sys` builds with) and `just`. Rust is 1.95.0 or newer. Init the submodule once: `git submodule update --init vendor/ghostty`.
 
 - `just build`: debug build.
+- `just fmt`: formats the workspace with the pinned rustfmt (`rustfmt_toolchain` in the justfile; `rustup toolchain install <it> --profile minimal --component rustfmt` once). `just fmt-check` checks it, and the pre-push hook runs it. Never run `cargo fmt --all`: it formats `vendor/`.
 - `just test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork.
 - `just install`: release build, installed with the platform installer.
 - `just cloud-image`: the Ktrlr Cloud container image (`deploy/cloud/Dockerfile`), built locally as `ktrlr-cloud:dev`. Docker builds load the machine too: build one at a time.
@@ -152,6 +153,7 @@ Statuses and sizes have one owner. `src/status.rs` gives each status (agent, not
 
 ## Code
 
+- Run `just fmt` before you commit. `rustfmt.toml` sets the style; do not hand-format against it.
 - Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.
 - Delete obsolete code instead of keeping shims. ktrlr has no installed users to stay compatible with yet.
 - Tests run while other sessions build, so a test waits on a condition it can see, never on a sleep or a short deadline (345fead6, c1d8ad7c: four races failed the gate under load). A fake program reads all its inputs before it logs a call. Unenforced: the races have no shape in common that a lint can match.

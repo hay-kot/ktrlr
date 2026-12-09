@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Refuses a push whose CHANGELOG.md changed a released version's entry
-# (scripts/changelog.ts). The `just` recipes point core.hooksPath here.
+# (scripts/changelog.ts), or a push from a checkout that rustfmt would change
+# (just fmt-check). The `just` recipes point core.hooksPath here.
 set -euo pipefail
+
+# It checks the working tree, not the pushed commits: format before you commit.
+if command -v just >/dev/null && ! just fmt-check >/dev/null 2>&1; then
+  echo "pre-push: rustfmt would change files; run \`just fmt\`, commit, and push again" >&2
+  exit 1
+fi
 
 if ! command -v bun >/dev/null; then
   echo "pre-push: bun not found, CHANGELOG.md check skipped" >&2
