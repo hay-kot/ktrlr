@@ -291,7 +291,15 @@ export interface SpaceInfo {
    *  ahead of and behind its upstream (null without one), and lines added and removed in
    *  tracked files since the branch left the default branch. Null for a chat, a folder outside
    *  git or a plain space. Its session's daemon reads it every few seconds. */
-  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number } | null;
+  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number;
+    /** The default branch the base counts compare with, null without an origin copy. */
+    base: string | null;
+    /** Commits on origin's `base` that HEAD lacks, as of the last fetch. */
+    behind_base: number;
+    /** Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push. */
+    ahead_base: number;
+    /** The one git step due: "commit", "push", "catch_up" or "up_to_date". Absent from an older daemon: unknown. */
+    next?: "commit" | "push" | "catch_up" | "up_to_date" } | null;
   /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
    *  `checks` null when it has none. Null when the branch has no pull request or the forge
    *  can't be read. `additions` and `deletions` are the pull request's own line counts. */

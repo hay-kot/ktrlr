@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { daemonCall, closeOverlay, props, spaces, theme, shell, settings } from "ktrlr";
+import { daemonCall, closeOverlay, openOverlay, notify, props, spaces, theme, shell, settings } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -8,12 +8,21 @@ const RADIUS = shell().radius;
 const MENU_ROW = shell().row.menu;
 const FADE = shell().fade;
 
-// The status bar's branch popup (props: { session }): the session's local and
-// remote branches from branch.list, a search over them, and a row that creates
-// the typed name from HEAD with the session rules' prefix. A pick runs
-// branch.switch on the session's machine. A checkout with uncommitted changes
-// fades the existing branches (the daemon refuses to leave them behind) and
-// keeps the create row, which takes them along. ↑/↓ move, Enter picks.
+// The session's one place for git: the status bar's branch popup (props: { session }). Its header names the branch and counts
+// what is uncommitted, unpushed and behind the base (the session's `git` record, as the status bar reads it). Under it the
+// commit field with its Agent and Commit buttons, then Push and Catch up as menu rows: the one git.next calls due holds the
+// selection, so Enter runs it, and one that cannot run is faded in place with its reason. Below are the session's local and
+// remote branches from branch.list, a search over them, and a row that creates the typed name from HEAD with the session
+// rules' prefix. A pick runs branch.switch on the session's machine. A checkout with uncommitted changes fades the existing
+// branches (the daemon refuses to leave them behind) and keeps the create row, which takes them along. Up and down move
+// over the action rows and the branch rows together, Enter picks.
+
+// The widest a branch name gets in the popup: a longer one is cut with an ellipsis and shows whole in its tooltip.
+const BRANCH_MAX = 340;
+const COMMIT_PLACEHOLDER = "Commit message", SUBJECT_COLUMNS = 60;
+const AGENT_COMMIT_REQUEST = "Commit the current changes in this checkout. Write the message in the style of the recent commits (git log).";
+const ACTIONS = 2;
+const PUSH = 0, CATCH_UP = 1;
 
 const icon = (name) => `icons/ui/${name}.svg`;
 // The status bar names its session; opened from a key (mod.open) it is the shown session's.
@@ -39,6 +48,63 @@ function rows(list, query) {
   ];
 }
 
+// The empty field hints at the style of the branch: its last commit's subject.
+function placeholderFor(subject) {
+  const text = (subject ?? "").trim();
+  if (!text) return COMMIT_PLACEHOLDER;
+  return `Last: ${text.length > SUBJECT_COLUMNS ? text.slice(0, SUBJECT_COLUMNS - 1).trimEnd() + "…" : text}`;
+}
+
+// The Agent button is always drawn; `why` is its tooltip while it is faded.
+function agentButtonState({ session, dirty, sending }) {
+  if (sending) return { enabled: false, label: "Asking…", why: null };
+  if (!session) return { enabled: false, label: "Agent", why: "No agent session here" };
+  if (!dirty) return { enabled: false, label: "Agent", why: "No changes to commit" };
+  return { enabled: true, label: "Agent", why: null };
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// The facts line under the branch: "3 uncommitted · 2 to push · 0 behind main".
+function factsLine(git) {
+  const base = git.base || "main";
+  return `${git.dirty ?? 0} uncommitted · ${git.ahead ?? git.ahead_base ?? 0} to push · ${git.behind_base ?? 0} behind ${base}`;
+}
+
+// The Push and Catch up rows for the session's git record. A row that cannot run keeps its place, faded, with `hint` saying why.
+// `busy` is the step in flight, or null. Without git.next (an older daemon) the state is unknown, so both stay faded.
+function actionRows(git, busy) {
+  const base = git?.base || "main";
+  const dirty = (git?.dirty ?? 0) > 0;
+  const known = Boolean(git?.next);
+  const push = { kind: "action", step: "push", icon: "arrow-up", label: "Push", hint: "Nothing to push", enabled: false };
+  const catchUp = { kind: "action", step: "catch_up", icon: "arrow-down", label: `Catch up with ${base}`, hint: "Up to date", enabled: false };
+  if (!known) return [{ ...push, hint: "Unknown" }, { ...catchUp, hint: "Unknown" }];
+  if (busy === "push") return [{ ...push, label: "Pushing…", hint: "" }, { ...catchUp, hint: "Pushing" }];
+  if (busy === "catch_up") return [{ ...push, hint: "Catching up" }, { ...catchUp, label: "Catching up…", hint: "" }];
+  if (dirty) return [{ ...push, hint: "Commit first" }, { ...catchUp, hint: "Commit first" }];
+  const rows = [push, catchUp];
+  if (git.next === "push") {
+    const count = git.ahead ?? git.ahead_base;
+    rows[PUSH] = { ...push, label: count > 0 ? `Push ${plural(count, "commit")}` : "Push", hint: git.ahead === null ? "" : "origin", enabled: true };
+  } else if (git.next === "catch_up") {
+    rows[PUSH] = { ...push, hint: "Catch up first" };
+  }
+  if (git.next === "catch_up") {
+    const count = git.behind || git.behind_base;
+    rows[CATCH_UP] = { ...catchUp, label: count > 0 ? `${catchUp.label}, ${plural(count, "commit")}` : catchUp.label, hint: git.ahead === null ? "rebase" : "merge", enabled: true };
+  }
+  return rows;
+}
+
+// What Send to agent types into the session when catching up clashed: the daemon aborted, so the agent starts clean.
+function conflictMessage(base, files) {
+  return `Catch this branch up with origin/${base} and resolve the conflicts in ${files.join(", ")}. Commit the result, and do not force-push.`;
+}
+
+// The files a refused branch.sync names, or null when the refusal is not a clash.
+const conflictsOf = (error) => (error.kind === "conflict" && Array.isArray(error.detail?.conflicts) && error.detail.conflicts.length ? error.detail.conflicts : null);
+
 const pickable = (row, list) => row.kind === "create" || (row.kind === "branch" && !row.current && !list.dirty);
 
 export default class BranchPicker extends View {
@@ -47,31 +113,81 @@ export default class BranchPicker extends View {
     this.failed = null;
     this.error = null;
     this.busy = false;
+    this.step = null;
     this.query = "";
-    this.at = 0;
+    this.message = "";
+    this.root = null;
+    this.committing = false;
+    this.asking = false;
+    this.typing = false;
     this.input = InputState.new({ placeholder: "Find or create a branch" });
     this.input.on("change", (_e, cx) => {
       this.query = this.input.value();
-      this.at = 0;
+      this.at = ACTIONS;
       this.error = null;
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.pick(this.items()[this.at], cx));
-    this.input.focus();
+    this.commitInput = InputState.new({ placeholder: COMMIT_PLACEHOLDER });
+    this.commitInput.on("change", (_e, cx) => {
+      const had = Boolean(this.message.trim());
+      this.message = this.commitInput.value();
+      if (had !== Boolean(this.message.trim())) cx.notify();
+    });
+    this.commitInput.on("submit", (_e, cx) => this.commit(cx));
+    this.commitInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.commitInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.at = this.dueAt();
+    // Uncommitted work makes Commit the due step: its field takes the keys. Otherwise the search does.
+    if ((this.git()?.dirty ?? 0) > 0) this.commitInput.focus();
+    else this.input.focus();
+    this.load(cx);
+    // The git record is read by the daemon every few seconds; the popup shows what it says.
+    this.seen = JSON.stringify(this.git());
+    cx.timer.every(1000, (cx) => {
+      const now = JSON.stringify(this.git());
+      if (now === this.seen) return;
+      this.seen = now;
+      cx.notify();
+    });
+  }
+
+  space() { return spaces().find((s) => s.id === session()); }
+  git() { return this.space()?.git ?? null; }
+
+  // The row git.next calls due holds the selection; with nothing due it is the first branch row.
+  dueAt() {
+    const due = actionRows(this.git(), this.step).findIndex((row) => row.enabled);
+    return due >= 0 ? due : ACTIONS;
+  }
+
+  load(cx) {
     cx.spawn(async (cx) => {
       const reply = await daemonCall("branch.list", { session: session() });
       if (reply.ok) this.list = reply.result;
       else this.failed = reply.error.message;
       cx.notify();
     });
+    const space = this.space();
+    if (!space?.folder) return;
+    cx.spawn(async (cx) => {
+      const reply = await daemonCall("repo.status", { path: space.folder, machine: space.machine ?? "local" });
+      if (reply.ok && reply.result.state === "repo") {
+        this.root = reply.result.root;
+        this.commitInput.set_placeholder(placeholderFor(reply.result.last_subject));
+      }
+      cx.notify();
+    });
   }
 
   items() {
-    return this.list ? rows(this.list, this.query).filter((row) => row.kind !== "section") : [];
+    const branches = this.list ? rows(this.list, this.query).filter((row) => row.kind !== "section") : [];
+    return [...actionRows(this.git(), this.step), ...branches];
   }
 
   pick(row, cx) {
     if (!row || this.busy) return;
+    if (row.kind === "action") return this.takeStep(row, cx);
     if (row.current) return closeOverlay(props().overlay);
     if (!pickable(row, this.list)) return;
     this.busy = true;
@@ -86,6 +202,97 @@ export default class BranchPicker extends View {
     });
   }
 
+  takeStep(row, cx) {
+    if (!row.enabled || this.step || this.busy) return;
+    const step = row.step, id = session(), base = this.git()?.base || "main";
+    this.step = step;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const reply = await daemonCall(step === "push" ? "branch.push" : "branch.sync", { session: id });
+      this.step = null;
+      if (reply.ok) return closeOverlay(props().overlay);
+      const files = step === "catch_up" ? conflictsOf(reply.error) : null;
+      if (files) {
+        closeOverlay(props().overlay);
+        openOverlay({ mod: "catch-up-conflicts", kind: "dialog", props: { session: id, base, files, message: conflictMessage(base, files) } });
+        return;
+      }
+      notify({ title: step === "push" ? "Couldn't push" : "Couldn't catch up", body: reply.error.message, level: "needs" });
+      cx.notify();
+    });
+  }
+
+  askAgent(cx) {
+    const id = session();
+    if (!agentButtonState({ session: id, dirty: this.git()?.dirty, sending: this.asking }).enabled) return;
+    this.asking = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let failure = null;
+      try {
+        const reply = await daemonCall("session.send", { session: id, text: AGENT_COMMIT_REQUEST });
+        if (!reply.ok) failure = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;
+      } catch (e) { failure = String(e?.message ?? e); }
+      this.asking = false;
+      if (failure) {
+        notify({ title: "Couldn't ask the agent", body: failure, level: "needs" });
+        cx.notify();
+        return;
+      }
+      closeOverlay(props().overlay);
+    });
+  }
+
+  commit(cx) {
+    const space = this.space(), message = this.message.trim();
+    if (!message || !this.root || this.committing) return;
+    this.committing = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const reply = await daemonCall("repo.commit", { path: this.root, machine: space?.machine ?? "local", message });
+      this.committing = false;
+      if (reply.ok) {
+        this.message = "";
+        this.commitInput.set_value("");
+        this.load(cx);
+      } else this.error = `Commit failed: ${reply.error.message.trim()}`;
+      cx.notify();
+    });
+  }
+
+  actionRow(t, row, index, cx) {
+    return h_flex().id(`branch-${row.step === "push" ? "push" : "catch-up"}`).h(MENU_ROW).px(9).gap(8).rounded(RADIUS.control).items_center().flex_none()
+      .text_color(t.foreground)
+      .when(index === this.at, (el) => el.bg(t.selected))
+      .when(index !== this.at && row.enabled, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(!row.enabled && !this.step, (el) => el.opacity(FADE.disabled))
+      .on_click((_e, cx) => this.pick(row, cx))
+      .child(svg(icon(row.icon)).size(12).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(row.label))
+      .when(Boolean(row.hint), (el) => el.child(div().flex_none().max_w(140).truncate().text_size(TEXT.caption).text_color(t.dim).child(row.hint)));
+  }
+
+  commitBlock(t) {
+    const git = this.git();
+    const agent = agentButtonState({ session: session(), dirty: git?.dirty, sending: this.asking });
+    const ready = Boolean(this.message.trim() && this.root && !this.committing);
+    return v_flex().id("branch-commit").px(4).pb(6).gap(6).flex_none()
+      .child(div().id("commit-message").h(30).px(9).flex().items_center().rounded(RADIUS.control).border_1().border_color(this.typing ? t.accent : t.input).bg(t.background).cursor_text()
+        .child(Input.new(this.commitInput).h_full().w_full().text_size(TEXT.body).text_color(t.foreground)))
+      .child(h_flex().gap(6).justify_end()
+        .child(h_flex().id("commit-agent").h(26).px(12).items_center().justify_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.raised).text_color(t.foreground).text_size(TEXT.body)
+          .when(agent.enabled, (e) => e.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click((_e, cx) => this.askAgent(cx)))
+          .when(!agent.enabled, (e) => e.opacity(FADE.disabled))
+          .when(Boolean(agent.why), (e) => e.tooltip(agent.why))
+          .child(agent.label))
+        .child(div().id("commit").h(26).px(12).flex().items_center().rounded(RADIUS.control).bg(t.solid).text_color(t.solid_foreground).text_size(TEXT.body)
+          .when(ready, (e) => e.cursor_pointer())
+          .when(!ready, (e) => e.opacity(FADE.disabled))
+          .on_click((_e, cx) => this.commit(cx))
+          .child(this.committing ? "Committing…" : "Commit")));
+  }
+
   row(t, row, index, cx) {
     if (row.kind === "section") {
       return div().id("branch-section-remote").px(9).pt(8).pb(4).text_size(TEXT.caption).text_color(t.dim).child(row.name);
@@ -98,11 +305,23 @@ export default class BranchPicker extends View {
       .when(index === this.at, (el) => el.bg(t.selected))
       .when(index !== this.at && able, (el) => el.hover((s) => s.bg(t.hover)))
       .when(!able, (el) => el.opacity(FADE.disabled))
-      .when(Boolean(why), (el) => el.tooltip(why))
+      .tooltip(why ? `${label}: ${why}` : label)
       .on_click((_e, cx) => this.pick(row, cx))
       .child(svg(icon(row.kind === "create" ? "plus" : "git-branch")).size(12).flex_none().text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(label))
+      .child(div().flex_1().min_w(0).max_w(BRANCH_MAX).truncate().font_family(mono()).child(label))
       .when(Boolean(row.current), (el) => el.child(svg(icon("check")).size(12).flex_none().text_color(t.dim)));
+  }
+
+  header(t) {
+    const git = this.git();
+    const branch = this.list ? this.list.current : this.space()?.branch;
+    return v_flex().id("branch-head").px(9).pt(6).pb(4).gap(3).flex_none()
+      .when(Boolean(this.list) && !this.list.current, (el) => el.child(div().id("branch-detached").text_size(TEXT.caption).text_color(t.dim).child(`Detached at ${this.list.head || "no commit"}`)))
+      .when(Boolean(branch), (el) => el.child(h_flex().id("branch-current").gap(7).items_center()
+        .tooltip(branch)
+        .child(svg(icon("git-branch")).size(12).flex_none().text_color(t.dim))
+        .child(div().min_w(0).max_w(BRANCH_MAX).truncate().font_family(mono()).font_semibold().child(branch))))
+      .when(Boolean(git), (el) => el.child(div().id("branch-facts").text_size(TEXT.caption).text_color(t.dim).child(factsLine(git))));
   }
 
   render(cx) {
@@ -110,20 +329,26 @@ export default class BranchPicker extends View {
     const shown = this.list ? rows(this.list, this.query) : [];
     const items = this.items();
     this.at = Math.max(0, Math.min(this.at, items.length - 1));
-    let index = -1;
-    const head = !this.list ? null
-      : this.list.current ? null
-      : `Detached at ${this.list.head || "no commit"}`;
+    let index = ACTIONS - 1;
     const note = this.failed ?? this.error ?? (this.list?.dirty ? "Uncommitted changes: commit or stash them to switch, or create a branch that takes them along" : null);
-    return v_flex().id("branch-picker").w_full().max_h(420).min_h(0).bg(t.popover).p(5).gap(4).text_size(TEXT.field)
+    return v_flex().id("branch-picker").w_full().max_h(560).min_h(0).bg(t.popover).p(5).gap(4).text_size(TEXT.field)
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
+        if (e.key === "tab") {
+          (this.typing ? this.input : this.commitInput).focus();
+          cx.stop_propagation();
+          return;
+        }
         if ((e.key !== "down" && e.key !== "up") || items.length === 0) return;
         this.at = (this.at + (e.key === "down" ? 1 : items.length - 1)) % items.length;
         cx.notify();
       })
+      .child(this.header(t))
+      .child(div().h(1).mx(4).flex_none().bg(t.border))
+      .child(this.commitBlock(t))
+      .children(actionRows(this.git(), this.step).map((row, i) => this.actionRow(t, row, i, cx)))
+      .child(div().h(1).mx(4).my(2).flex_none().bg(t.border))
       .child(Input.new(this.input).h(28).px(9).items_center().rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).text_color(t.foreground))
-      .when(Boolean(head), (el) => el.child(div().id("branch-detached").px(9).py(4).text_size(TEXT.caption).text_color(t.dim).child(head)))
       .when(Boolean(note), (el) => el.child(div().id("branch-note").px(9).py(4).text_size(TEXT.caption)
         .text_color(this.failed || this.error ? t.danger : t.dim).child(note)))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()

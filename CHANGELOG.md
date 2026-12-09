@@ -7,6 +7,7 @@
 #### Improvements
 
 - Sidebar session rows no longer show a git state mark; the sidebar stays clean, and git state lives in the branch selector and the status bar.
+- The branch selector is now the one place for git. It shows the branch with its uncommitted, to-push and behind counts, holds the commit field with the Agent and Commit buttons, and has Push and Catch up rows that stay in place, faded, with their reason when they cannot run. The status bar shows the branch with the step that is due in one item, which opens the selector, and the Changes panel only lists changes. A long branch name is cut with an ellipsis and shows whole on hover.
 
 ### Tasks
 

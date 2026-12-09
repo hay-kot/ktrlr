@@ -1,20 +1,22 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { daemonCall, spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell, openOverlay, notify } from "ktrlr";
+import { daemonCall, spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell, openOverlay } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
-const FADE = shell().fade;
 
 // The shown session's status bar under its panes, ported from Hive's
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
 // on another machine, the branch, the +/- line diff, uncommitted and unpushed
 // marks, the pull request with its checks, and the session's tags. A click on
 // the branch opens the branch picker (branch-picker), one on the diff and its
-// marks opens the session's diff. At the right, the session's next git step
-// (the daemon's git.next) and the statusbar actions of actions.yml on the
-// session's machine.
+// marks opens the session's diff. At the right, the statusbar actions of
+// actions.yml on the session's machine. The branch chip also says the session's
+// next git step (the daemon's git.next); the steps themselves live in the picker.
+
+// The widest a branch name gets in the bar: a longer one is cut with an ellipsis and shows whole in its tooltip.
+const BRANCH_MAX = 180;
 
 const icon = (name) => `mods/session-status/${name}.svg`;
 // Hive sets the chips in its mono face: here, the terminal's.
@@ -40,15 +42,34 @@ function hostBadge(t, machine) {
     .child(machine);
 }
 
+// The words after the branch for the step git.next says is due.
+// Null when nothing is due, and for a daemon that sends no next: that is unknown, not up to date.
+function gitPhrase(git) {
+  const count = (key) => (git?.[key] > 0 ? git[key] : null);
+  const counted = (n, phrase) => (n ? `${n} ${phrase}` : phrase);
+  switch (git?.next) {
+    case "commit":
+      return "uncommitted";
+    case "push":
+      return counted(count("ahead") ?? count("ahead_base"), "to push");
+    case "catch_up":
+      return count("behind") ? counted(count("behind"), "behind origin") : counted(count("behind_base"), `behind ${git.base || "main"}`);
+    default:
+      return null;
+  }
+}
+
 function branchChip(t, space) {
   // The only item that shrinks, so a narrow pane cuts the branch and keeps the rest whole.
   const branch = space.branch ?? "detached";
+  const phrase = gitPhrase(space.git);
   return h_flex().id("status-branch").min_w(0).h(24).px(6).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer().text_color(t.muted)
     .hover((s) => s.bg(t.hover))
-    .tooltip("Switch or create a branch")
+    .tooltip(phrase ? `${branch}: ${phrase}. Open to switch branch or take the step.` : `${branch}: switch or create a branch`)
     .on_click(() => openOverlay({ mod: "branch-picker", kind: "popup", props: { session: space.id } }))
     .child(svg(icon("git-branch")).size(12).flex_none().text_color(t.dim))
-    .child(div().truncate().font_family(mono()).child(branch));
+    .child(div().id("status-branch-name").min_w(0).max_w(BRANCH_MAX).truncate().font_family(mono()).child(branch))
+    .when(Boolean(phrase), (el) => el.child(div().id("status-branch-step").flex_none().text_color(t.accent).child(phrase)));
 }
 
 function diffChip(t, git) {
@@ -77,40 +98,6 @@ function prState(pr) {
   return "Open";
 }
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
-// The button for the daemon's git.next. It keeps its place when there is nothing to do: faded, never gone.
-// Null for a daemon that sends no next: that is unknown, not up to date.
-// `busy` is the step in flight for the session, or null.
-function nextStep(git, busy) {
-  if (!git?.next) return null;
-  const base = git.base ?? "main";
-  if (busy === "push") return { step: "push", label: "Pushing", icon: "icons/ui/spinner.svg", enabled: false, busy: true, tip: "Pushing this branch" };
-  if (busy === "catch_up") return { step: "catch_up", label: "Catching up", icon: "icons/ui/spinner.svg", enabled: false, busy: true, tip: `Catching up with ${base}` };
-  switch (git.next) {
-    case "commit":
-      return { step: "commit", label: "Commit", icon: icon("file-diff"), enabled: true, tip: `${plural(git.dirty, "uncommitted change")}: open Changes to commit` };
-    case "push": {
-      const count = git.ahead ?? git.ahead_base;
-      return { step: "push", label: "Push", icon: icon("upload"), enabled: true, tip: `Push ${plural(count, "commit")} the remote does not have` };
-    }
-    case "catch_up": {
-      const behind = git.behind ? `${plural(git.behind, "commit")} behind its remote branch` : `${plural(git.behind_base, "commit")} behind ${base}`;
-      return { step: "catch_up", label: "Catch up", icon: "icons/ui/arrow-down.svg", enabled: true, tip: `This branch is ${behind}. Bring ${base} in.` };
-    }
-    default:
-      return { step: "none", label: "Up to date", icon: icon("check"), enabled: false, tip: `Nothing to commit or push, and not behind ${base} as of the last fetch` };
-  }
-}
-
-// What Send to agent types into the session when catching up clashed: the daemon aborted, so the agent starts clean.
-function conflictMessage(base, files) {
-  return `Catch this branch up with origin/${base} and resolve the conflicts in ${files.join(", ")}. Commit the result, and do not force-push.`;
-}
-
-// The files a refused branch.sync names, or null when the refusal is not a clash.
-const conflictsOf = (error) => (error.kind === "conflict" && Array.isArray(error.detail?.conflicts) && error.detail.conflicts.length ? error.detail.conflicts : null);
-
 const CHECKS = {
   passing: { label: "Checks pass", icon: "check", tone: "ci_pass" },
   failing: { label: "Checks fail", icon: "x", tone: "ci_fail" },
@@ -129,8 +116,6 @@ const actionIcon = (action) => action.icon || (action.type === "launch-session" 
 export default class SessionStatus extends View {
   init(_props, cx) {
     this.copied = null;
-    // Session id -> the step in flight ("push" or "catch_up"), so the button says so and a second click does nothing.
-    this.busy = new Map();
     // By machine: each machine's actions.yml lists its own.
     this.actions = {};
     this.loadActions(cx);
@@ -166,46 +151,6 @@ export default class SessionStatus extends View {
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .child(glyph.size(12).text_color(t.dim))
       .child(div().child(action.label));
-  }
-
-  nextButton(t, space) {
-    const next = nextStep(space.git, this.busy.get(space.id) ?? null);
-    if (!next) return null;
-    return h_flex().id("status-next").flex_none().h(20).px(8).gap(4).items_center().rounded(RADIUS.controlSm)
-      .border(1).border_color(t.border).text_color(next.enabled ? t.foreground : t.muted)
-      .when(next.enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.takeStep(next.step, space, cx)))
-      .when(!next.enabled && !next.busy, (el) => el.opacity(FADE.disabled))
-      .tooltip(next.tip)
-      .child(next.busy ? svg(next.icon).size(12).flex_none().spin(shell().motion.spin) : svg(next.icon).size(12).flex_none().text_color(t.dim))
-      .child(div().child(next.label));
-  }
-
-  takeStep(step, space, cx) {
-    if (step === "commit") {
-      run("layout.select", { stack: "panel-body", child: "changes" });
-      run("layout.show", { id: "panel" });
-      return;
-    }
-    if ((step !== "push" && step !== "catch_up") || this.busy.has(space.id)) return;
-    const session = space.id;
-    const base = space.git?.base ?? "main";
-    this.busy.set(session, step);
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const reply = await daemonCall(step === "push" ? "branch.push" : "branch.sync", { session });
-      this.busy.delete(session);
-      if (!reply.ok) this.failed(step, session, base, reply.error);
-      cx.notify();
-    });
-  }
-
-  failed(step, session, base, error) {
-    const files = step === "catch_up" ? conflictsOf(error) : null;
-    if (files) {
-      openOverlay({ mod: "catch-up-conflicts", kind: "dialog", props: { session, base, files, message: conflictMessage(base, files) } });
-      return;
-    }
-    notify({ title: step === "push" ? "Couldn't push" : "Couldn't catch up", body: error.message, level: "needs" });
   }
 
   prChip(t, pr) {
@@ -265,7 +210,6 @@ export default class SessionStatus extends View {
     const gitGroup = Boolean(showDiff || git?.dirty || git?.ahead);
     const tags = space.tags ?? [];
     const actions = this.actions[machineOf(space)] ?? [];
-    const next = this.nextButton(t, space);
     return h_flex().id("session-status").size_full().min_w(0).px(6).pb(2).gap(4).items_center().overflow_hidden()
       .bg(t.background).border_t(1).border_color(t.border).text_size(TEXT.body)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
@@ -285,7 +229,6 @@ export default class SessionStatus extends View {
         .when(tags.length > 0, (el) => el.child(h_flex().min_w(0).items_center()
           .child(rule(t))
           .child(this.tagsChip(t, space)))))
-      .when(Boolean(next), (el) => el.child(next))
       .when(actions.length > 0, (el) => el.child(h_flex().id("status-actions").flex_none().gap(2).items_center()
         .children(actions.map((action) => this.actionButton(t, space, action)))));
   }

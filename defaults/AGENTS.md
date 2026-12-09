@@ -228,22 +228,17 @@ the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. Shared `"workspace.panels"` (a list of `files`,
-`changes`) limits which panels it offers; unset offers both. The Changes panel's commit field
-stays empty and shows `Last: <subject>` of the branch's last commit as its placeholder; its Agent
-button asks the space's session to commit in the repo's style (`session.send`), and is faded
-with a tooltip when the space has no session or no changes. `sheet-pane` draws pane headers. There is no
+`changes`) limits which panels it offers; unset offers both. The Changes panel only lists the
+changes and their diffs: committing is in the branch picker. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by session). Under a code session's panes,
 `session-status` draws Hive's status bar: the machine for a session on another
 machine, the branch, lines added and removed since the branch left the default
 branch (`git_added`, `git_removed`), marks for uncommitted changes and unpushed
-commits (a click on the branch opens the `branch-picker` popup, which finds,
-switches to or creates a branch, and `ktrlr do mod.open {"name":"branch-picker"}` opens it for the shown session; a click on the line counts and the marks opens the diff), the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
+commits (a click on the branch opens the `branch-picker` popup, the one place for git actions, and `ktrlr do mod.open {"name":"branch-picker"}` opens it for the shown session; a click on the line counts and the marks opens the diff). The branch item says the due step (`uncommitted`, `3 to push`, `2 behind main`) and nothing when up to date; a long branch name is cut at 180 px and shows whole in a tooltip. The popup has the branch and its counts, a commit field (placeholder `Last: <subject>`, Enter commits through `repo.commit`) with Agent (asks the session to commit in the repo's style, `session.send`; faded with a tooltip without a session or changes) and Commit buttons, Push (`branch.push`) and Catch up (`branch.sync`) rows, then the search and branch list that finds, switches to or creates a branch. The row of the step `git.next` calls due holds the selection, so Enter runs it; a row that cannot run stays in place, faded, with its reason on the right. With uncommitted changes the commit field takes the focus on open, otherwise the search does, the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
 `ci_fail`, `ci_pending`; a click opens it, the button beside it copies a
 Markdown link), the session's tags (a click edits them), and at the right the
-next git step from the daemon's `git.next`: Commit opens the Changes panel,
-Push runs `branch.push`, and Catch up and Up to date stay in place, faded,
-with a tooltip that says why. It reads
+actions of `actions.yml`. It reads
 `spaces()[i].git`, `.pr` and `.tags`. A chat or a plain space gets no bar, and
 the Code layout's `status_bar` option (Settings > Look) turns it off.
 

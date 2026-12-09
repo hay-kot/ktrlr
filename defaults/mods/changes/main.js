@@ -1,11 +1,10 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, daemonCall, watchFolder, theme, settings, window, props, shell, notify } from "ktrlr";
+import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { spaces, panes, focused, daemonCall, watchFolder, theme, settings, window, props, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
-const FADE = shell().fade;
 // A file's change letter in the app's colours (src/status.rs); U is a merge conflict here.
 const changeInk = (t, letter) => letter === "U" ? t.danger : t[shell().status.file[letter]?.token ?? "git_modified"];
 
@@ -95,36 +94,9 @@ function diffRows(lines) {
   });
 }
 
-const COMMIT_PLACEHOLDER = "Commit message", SUBJECT_COLUMNS = 60;
-const AGENT_COMMIT_REQUEST = "Commit the current changes in this checkout. Write the message in the style of the recent commits (git log).";
-
-// The empty field hints at the style of the branch: its last commit's subject.
-function placeholderFor(subject) {
-  const text = (subject ?? "").trim();
-  if (!text) return COMMIT_PLACEHOLDER;
-  return `Last: ${text.length > SUBJECT_COLUMNS ? text.slice(0, SUBJECT_COLUMNS - 1).trimEnd() + "…" : text}`;
-}
-
-// The Agent button is always drawn; `why` is its tooltip while it is faded.
-function agentButtonState({ session, files, sending }) {
-  if (sending) return { enabled: false, label: "Asking…", why: null };
-  if (!session) return { enabled: false, label: "Agent", why: "No agent session here" };
-  if (!files.length) return { enabled: false, label: "Agent", why: "No changes to commit" };
-  return { enabled: true, label: "Agent", why: null };
-}
-
 export default class Changes extends View {
   init(_props, cx) {
-    this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
-    this.input = InputState.new({ placeholder: "Commit message" });
-    this.input.on("change", (_e, cx) => {
-      const hadMessage = Boolean(this.message.trim());
-      this.message = this.input.value();
-      if (hadMessage !== Boolean(this.message.trim())) cx.notify();
-    });
-    this.input.on("submit", (_e, cx) => this.commit(cx));
-    this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
-    this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4;
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
@@ -135,7 +107,7 @@ export default class Changes extends View {
     this.windowActive = active;
     if (!context) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading || this.busy) return;
+    if (!active || this.loading) return;
     const now = Date.now();
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
   }
@@ -172,7 +144,7 @@ export default class Changes extends View {
     if (visiting) {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.open = null;
-      this.setLines([]); this.message = ""; this.input.set_value(""); this.showSubject(null); this.error = null; this.note = null; this.closed = false; this.limited = false;
+      this.setLines([]); this.error = null; this.note = null; this.closed = false; this.limited = false;
       this.loading = false;
     }
     // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
@@ -184,7 +156,7 @@ export default class Changes extends View {
       context.pollAt = now + 10000;
       return;
     }
-    if (this.loading || this.busy) return;
+    if (this.loading) return;
     if (force || (context.catchUp && !context.dirtyAt)) context.dirtyAt = now + 1;
     const request = {
       after: visiting ? now + 1 : context.dirtyAt || (context.lastStatus ?? -1) + 1,
@@ -221,7 +193,7 @@ export default class Changes extends View {
           return { path, status: s, fresh, add: add ?? 0, del: del ?? 0, binary };
         });
         if (!this.current(context)) return;
-        this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.showSubject(status.last_subject); this.limited = status.limited || entries.length > 1000; this.error = null;
+        this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = status.limited || entries.length > 1000; this.error = null;
         if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
         // The first file's diff shows until you pick another.
         if (!this.open && !this.closed && files.length) this.open = files[0].path;
@@ -270,45 +242,6 @@ export default class Changes extends View {
     cx.notify();
   }
 
-  showSubject(subject) {
-    const text = placeholderFor(subject);
-    if (text === this.placeholder) return;
-    this.placeholder = text;
-    this.input.set_placeholder(text);
-  }
-
-  askAgent(cx) {
-    const space = spaces().find((s) => s.active), session = space?.session ? space.id : null;
-    if (!agentButtonState({ session, files: this.files, sending: this.asking }).enabled) return;
-    this.asking = true;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      let failure = null;
-      try {
-        const reply = await daemonCall("session.send", { session, text: AGENT_COMMIT_REQUEST });
-        if (!reply.ok) failure = reply.error.hint ? `${reply.error.message}: ${reply.error.hint}` : reply.error.message;
-      } catch (e) { failure = String(e?.message ?? e); }
-      this.asking = false;
-      if (failure) notify({ title: "Couldn't ask the agent", body: failure, level: "needs" });
-      cx.notify();
-    });
-  }
-
-  commit(cx) {
-    if (!this.message.trim() || !this.root || this.busy || this.loading || this.context?.key !== key()) return;
-    const root = this.root, on = this.on, context = this.context, message = this.message.trim();
-    this.busy = true; this.note = null;
-    cx.spawn(async (cx) => {
-      try {
-        const reply = await daemonCall("repo.commit", { path: root, machine: on ?? "local", message });
-        if (!reply.ok) throw new Error(reply.error.message.trim());
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); }
-      } catch (e) { if (this.current(context)) this.note = `Commit failed: ${e}`; }
-      finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
-    });
-    cx.notify();
-  }
-
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
   diffRow({ kind, number, text }, t, size) {
@@ -323,16 +256,9 @@ export default class Changes extends View {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const bare = props()?.bare === true;
-    const space = spaces().find((s) => s.active);
-    const agent = agentButtonState({ session: space?.session ? space.id : null, files: this.files, sending: this.asking });
     return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(TEXT.field)
       .when(!bare, el => el.rounded(RADIUS.xl).bg(t.background).border_1().border_color(t.border))
-      .track_focus(this.handle)
-      .on_key_down((e, cx) => {
-        if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
-      })
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(TEXT.body))
         .when(!bare, el => el.border_b(1).border_color(t.border))
@@ -356,14 +282,6 @@ export default class Changes extends View {
             (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size))).size_full())))
         .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
         .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(TEXT.caption).text_color(t.dim).child("Select a file to view its changes"))))
-      .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(TEXT.caption).text_color(t.danger).child(this.note)))
-      .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
-        .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(RADIUS.lg).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground)))
-        .child(h_flex().id("commit-agent").h(32).w(84).flex_none().items_center().justify_center().rounded(RADIUS.lg).border_1().border_color(t.input).bg(t.raised).text_color(t.foreground).text_size(TEXT.body)
-          .when(agent.enabled, (e) => e.cursor_pointer().hover((s) => s.opacity(FADE.held)).on_click((_e, cx) => this.askAgent(cx)))
-          .when(!agent.enabled, (e) => e.opacity(FADE.disabled))
-          .when(Boolean(agent.why), (e) => e.tooltip(agent.why))
-          .child(agent.label))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(RADIUS.lg).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(TEXT.body).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
+      .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(TEXT.caption).text_color(t.danger).child(this.note)));
   }
 }
