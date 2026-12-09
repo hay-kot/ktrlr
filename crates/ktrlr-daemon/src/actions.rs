@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Open, Shell, Target};
+use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Open, Program, Shell, Target};
 use ::inbox::context::{Context, MachineContext, PrContext, RepoContext, SessionContext};
 use ::inbox::template;
 use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn, ActionRunOut};
@@ -329,9 +329,12 @@ fn shell_argv(command: &str) -> Vec<String> {
 }
 
 fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell, subject: &Subject, inputs: &std::collections::BTreeMap<String, String>) -> Result<runs::Run, RpcError> {
+    let argv = match &shell.program {
+        Program::Command(command) => shell_argv(command),
+        Program::Args(args) => file::render_args(args, &template_context(subject, inputs)).map_err(|error| invalid_params(format!("the action's {error}")))?,
+    };
     let handle = run_service::start(inner, spec)?;
     let run = handle.run().clone();
-    let argv = shell_argv(&shell.command);
     // A session action runs in the session's folder, as in Hive; the action's own cwd wins.
     let folder = match subject {
         Subject::Session(session) if !session.path.is_empty() => session.path.as_str(),

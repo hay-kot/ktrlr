@@ -175,6 +175,7 @@ impl Op for ActionRun {
         guidance: "Starts a run of kind `action` titled with the action's label and answers it at once: follow it with `run.logs`. \
                    A shell action runs `sh -c <shell>` on the machine that takes the call, in its own process group, with the item and the inputs in environment variables and never in the command text: \
                    KTRLR_ITEM (the item's message as JSON), KTRLR_ITEM_ID_QUALIFIED, KTRLR_ITEM_<FIELD> for each top-level string, number or boolean of the message (KTRLR_ITEM_URL, KTRLR_ITEM_NUM), and KTRLR_INPUT_<NAME> for each input. \
+                   A shell action with args instead runs its program with no shell, each argument after the program a template rendered on its own and passed as one argument. \
                    With session (a `session` or `statusbar` action) it runs on the session's machine with that machine's actions.yml, in the session's folder unless the action sets cwd, \
                    with KTRLR_SESSION_ID, _NAME, _PATH, _BRANCH, _REPO, _WEB_URL (the branch's pull request, else the repository's page) and _MACHINE instead of the item's variables. \
                    The run fails when the command exits with a code that is not 0, and when it does not finish within its timeout, which stops the whole process group. \

@@ -18,6 +18,7 @@
 
 #### Features
 
+- A shell action can give `args` instead of `command`: a program and its arguments, run with no shell, each argument a template such as `"{{ item.url }}"`. A value is always exactly one argument, so a title with `;` or `$(...)` runs nothing.
 - A new `open` action type opens a page from a menu or the status bar, with no shell: `url: "{{ session.pr.url or session.repo.web_url }}"` opens the branch's pull request, or else the repository. The page opens on the computer that clicked, and only an http, https or mailto address opens.
 
 ### Settings

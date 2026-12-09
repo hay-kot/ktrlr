@@ -8394,6 +8394,34 @@ fn an_open_action_answers_its_rendered_page_and_refuses_one_that_is_not_web_or_m
 }
 
 #[test]
+fn an_args_action_passes_each_rendered_value_as_one_argument_with_no_shell() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let item = build_item(&h, &mut conn, "Fix $(touch pwned) now; echo hi");
+    write_actions_json(
+        &h,
+        json!([
+            {"id": "echo", "label": "Echo", "type": "shell", "args": ["printf", "[%s]\\n", "{{ item.title }}", "{{ inputs.why or 'none' }}", "#{{ item.num }}"],
+             "inputs": [{"name": "why", "label": "Why", "type": "text"}]},
+            {"id": "typo", "label": "Typo", "type": "shell", "args": ["printf", "{{ item.ttle }}"]},
+        ]),
+    );
+    wait_until("the actions to load", || action_ids(&mut conn, json!({})).len() == 2);
+    let started = conn.call("action.run", json!({"action": "echo", "item": item})).unwrap();
+    let ended = wait_for_run(&mut conn, started["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "succeeded", "{ended}");
+    let logs = run_logs(&mut conn, started["run"]["id"].as_str().unwrap());
+    for line in ["[Fix $(touch pwned) now; echo hi]", "[none]", "[#7]"] {
+        assert!(logs.contains(line), "{line} in {logs}");
+    }
+    assert!(!logs.contains("[hi]"), "the title stayed one argument: {logs}");
+
+    let refused = conn.call("action.run", json!({"action": "typo", "item": item})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid_params", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("args[1]") && refused["message"].as_str().unwrap().contains("item.ttle"), "{refused}");
+}
+
+#[test]
 fn a_failing_shell_action_fails_its_run_with_the_exit_code() {
     let h = Harness::start();
     let mut conn = h.conn();

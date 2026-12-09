@@ -19,6 +19,8 @@
 //! ```
 //!
 //! A shell command is never templated: values reach it as environment variables, so a title like `$(rm -rf ~)` stays data.
+//! `args` runs a program with no shell instead, each argument a template rendered on its own, so a value is always exactly one
+//! argument: `args: [gh, pr, merge, "{{ item.url }}", --squash]`.
 //! A launch-session `remote`, `workspace` and `prompt` are text templates (`template.rs`), like the text fields of workflow nodes.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,9 +85,18 @@ pub struct Input {
     pub default: Option<String>,
 }
 
+/// What a shell action runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Program {
+    /// Run by `sh -c` (`cmd /C` on Windows). Never templated.
+    Command(String),
+    /// A program and its arguments, run with no shell. The program is literal; each argument after it is a template.
+    Args(Vec<String>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shell {
-    pub command: String,
+    pub program: Program,
     /// Absolute or `~/...`, on the machine that runs the action.
     pub cwd: Option<String>,
     pub timeout: Duration,
@@ -230,8 +241,11 @@ pub(crate) struct RawAction {
     pub(crate) statusbar: Option<RawStatusbar>,
     /// Values the person fills in before the action runs. A shell action gets them as `KTRLR_INPUT_<NAME>`, and a launch-session action as `{{inputs.<name>}}` in remote and prompt.
     pub(crate) inputs: Option<Vec<RawInput>>,
-    /// Shell only, required. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.
+    /// Shell only; give command or args. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.
     pub(crate) command: Option<String>,
+    /// Shell only; give command or args. A program and its arguments, run with no shell, such as `[gh, pr, merge, "{{ item.url }}", --squash]`. The program is literal; each argument after it is a template rendered on its own and passed as exactly one argument.
+    #[schemars(extend("minItems" = 1))]
+    pub(crate) args: Option<Vec<String>>,
     /// Shell only. The directory to run in, on the machine that runs the action: an absolute path, or one that starts with `~/`.
     pub(crate) cwd: Option<String>,
     /// Shell only. An integer and a unit, ms, s or m, more than 0 and at most 30m. Default 60s.
@@ -372,10 +386,11 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
             given("agent", &raw.agent, "shell")?;
             given("tags", &raw.tags, "shell")?;
             given("url", &raw.url, "shell")?;
-            Kind::Shell(check_shell(raw.command, raw.cwd, raw.timeout, raw.env)?)
+            Kind::Shell(check_shell(raw.command, raw.args, raw.cwd, raw.timeout, raw.env)?)
         }
         RawType::LaunchSession => {
             given("command", &raw.command, "launch-session")?;
+            given("args", &raw.args, "launch-session")?;
             given("cwd", &raw.cwd, "launch-session")?;
             given("timeout", &raw.timeout, "launch-session")?;
             given("env", &raw.env, "launch-session")?;
@@ -400,6 +415,7 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
                 given(field, value, "open")?;
             }
             given("env", &raw.env, "open")?;
+            given("args", &raw.args, "open")?;
             given("tags", &raw.tags, "open")?;
             let url = raw.url.map(|url| url.trim().to_owned()).filter(|url| !url.is_empty()).ok_or("an open action needs url: the page to open, a template")?;
             crate::template::check(&url).map_err(|error| format!("url is not a valid template: {error}"))?;
@@ -409,11 +425,14 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
     Ok(Action { id: raw.id, label: raw.label.trim().to_owned(), kind, targets, applies_to, icon, statusbar_label, inputs })
 }
 
-fn check_shell(command: Option<String>, cwd: Option<String>, timeout: Option<String>, env: Option<BTreeMap<String, String>>) -> Result<Shell, String> {
-    let command = command.ok_or("a shell action needs command: the command to run")?;
-    if command.trim().is_empty() {
-        return Err("command is empty".into());
-    }
+fn check_shell(command: Option<String>, args: Option<Vec<String>>, cwd: Option<String>, timeout: Option<String>, env: Option<BTreeMap<String, String>>) -> Result<Shell, String> {
+    let program = match (command, args) {
+        (Some(_), Some(_)) => return Err("give command (run by the shell) or args (a program and its arguments), not both".into()),
+        (None, None) => return Err("a shell action needs command: the command to run, or args: a program and its arguments".into()),
+        (Some(command), None) if command.trim().is_empty() => return Err("command is empty".into()),
+        (Some(command), None) => Program::Command(command),
+        (None, Some(args)) => Program::Args(check_args(args)?),
+    };
     let timeout = match timeout {
         None => DEFAULT_TIMEOUT,
         Some(text) => parse_timeout(&text)?,
@@ -437,7 +456,42 @@ fn check_shell(command: Option<String>, cwd: Option<String>, timeout: Option<Str
     if env.values().any(|value| value.contains('\0')) {
         return Err("env holds a NUL character, which a process environment cannot carry".into());
     }
-    Ok(Shell { command, cwd, timeout, env })
+    Ok(Shell { program, cwd, timeout, env })
+}
+
+fn check_args(args: Vec<String>) -> Result<Vec<String>, String> {
+    let Some(program) = args.first() else { return Err("args is empty: give the program first".into()) };
+    if program.trim().is_empty() || program.trim() != program {
+        return Err(format!("args starts with {program:?}: the program's name, with no spaces around it"));
+    }
+    // A value that picked the program could run anything; only the arguments take values.
+    if program.contains("{{") || program.contains("{%") {
+        return Err("the program, the first of args, is not a template: put values in the arguments after it".into());
+    }
+    if let Some(arg) = args.iter().find(|arg| arg.contains('\0')) {
+        return Err(format!("args holds {arg:?}, with a NUL character, which a program argument cannot carry"));
+    }
+    for (index, arg) in args.iter().enumerate().skip(1) {
+        crate::template::check(arg).map_err(|error| format!("args[{index}] is not a valid template: {error}"))?;
+    }
+    Ok(args)
+}
+
+/// Each argument after the program rendered over `context`, the program as it is. An error names the argument that failed.
+pub fn render_args(args: &[String], context: &Value) -> Result<Vec<String>, String> {
+    let mut rendered = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        if index == 0 {
+            rendered.push(arg.clone());
+            continue;
+        }
+        let value = crate::template::render(arg, context).map_err(|error| format!("args[{index}]: {error}"))?;
+        if value.contains('\0') {
+            return Err(format!("args[{index}] rendered a NUL character, which a program argument cannot carry"));
+        }
+        rendered.push(value);
+    }
+    Ok(rendered)
 }
 
 fn check_input(raw: RawInput) -> Result<Input, String> {
@@ -675,7 +729,24 @@ actions:
         refused("actions:\n  - {id: a, label: A, type: open, url: u, command: x}\n", "command belongs to a different type of action, not open");
         refused("actions:\n  - {id: a, label: A, type: open, url: u, remote: r}\n", "remote belongs");
         refused(&shell(", url: u"), "url belongs");
+        refused(&shell(", args: [x]"), "not both");
+        refused("actions:\n  - {id: a, label: A, type: shell, args: []}\n", "args is empty");
+        refused("actions:\n  - {id: a, label: A, type: shell, args: [\" gh\"]}\n", "program's name");
+        refused("actions:\n  - {id: a, label: A, type: shell, args: [\"{{ item.cmd }}\", x]}\n", "is not a template");
+        refused("actions:\n  - {id: a, label: A, type: shell, args: [gh, \"{{ x\"]}\n", "args[1] is not a valid template");
+        refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, args: [x]}\n", "args belongs");
         refused("actions:\n  - {id: a, label: A, type: launch-session, workspace: w, prompt: \"{% if x %}\"}\n", "prompt is not a valid template");
+    }
+
+    #[test]
+    fn args_run_a_literal_program_and_render_each_argument_on_its_own() {
+        let file = parse("actions:\n  - {id: m, label: M, type: shell, args: [gh, pr, merge, \"{{ item.url }}\", \"--{{ inputs.method or 'squash' }}\"]}\n").unwrap();
+        let Kind::Shell(shell) = &file.actions[0].kind else { panic!("shell") };
+        let Program::Args(args) = &shell.program else { panic!("args") };
+        let context = serde_json::json!({"item": {"url": "https://x/1; rm -rf ~"}, "inputs": {"method": ""}});
+        assert_eq!(render_args(args, &context).unwrap(), ["gh", "pr", "merge", "https://x/1; rm -rf ~", "--squash"]);
+        let error = render_args(&["echo".into(), "{{ item.ulr }}".into()], &context).unwrap_err();
+        assert!(error.starts_with("args[1]:") && error.contains("item.ulr"), "{error}");
     }
 
     #[test]

@@ -23,8 +23,17 @@
             ]
           },
           "then": {
-            "required": [
-              "command"
+            "oneOf": [
+              {
+                "required": [
+                  "command"
+                ]
+              },
+              {
+                "required": [
+                  "args"
+                ]
+              }
             ]
           }
         },
@@ -91,8 +100,19 @@
             "null"
           ]
         },
+        "args": {
+          "description": "Shell only; give command or args. A program and its arguments, run with no shell, such as `[gh, pr, merge, \"{{ item.url }}\", --squash]`. The program is literal; each argument after it is a template rendered on its own and passed as exactly one argument.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "command": {
-          "description": "Shell only, required. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.",
+          "description": "Shell only; give command or args. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.",
           "type": [
             "string",
             "null"

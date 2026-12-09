@@ -4589,6 +4589,13 @@ actions:
     cwd: ~/code          # optional, absolute or ~/..., default the home folder
     timeout: 1m          # 500ms, 5s or 1m; more than 0, at most 30m, default 1m
     env: {GH_HOST: github.com}   # literal strings, at most 32
+  - id: merge-as
+    label: Merge as...
+    type: shell
+    applies_to: [pr]
+    args: [gh, pr, merge, "{{ item.url }}", "--{{ inputs.method or 'squash' }}"]   # instead of command: no shell
+    inputs:
+      - {name: method, label: Method, type: select, options: [squash, merge, rebase]}
   - id: work-on
     label: Work on it
     type: launch-session
@@ -4611,6 +4618,7 @@ actions:
 - `inputs` are `text`, `select` (needs `options`; `default` must be one of them) and `multiline`, each with a `label`, and optionally `placeholder`, `required` (default false) and `default`. Input names are lowercase letters, digits and `_`, unique in the action.
 - An unknown key or type, a repeated id, a `launchers:` key, or a field of another type (`command` on a launch-session or open action, `url` on a shell action, ...) is an error. A launch-session action takes `remote` or `workspace`, not both.
 - An `open` action opens a page on the person's computer, the one that clicked, even when the action runs on another machine. Its `url` is a template over the same values as a launch-session action (the table below), and must render to an http, https or mailto address: an empty one, or a `file:`, `ssh:` or app link, fails the click with an error and opens nothing. Put a value inside a query through `urlencode`: `https://example.com/search?q={{ item.title | urlencode }}`. `action.run` answers it as `url` beside a run that has already ended, with one step, "open page"; `ktrl action run` prints it and opens nothing. Without `icon` it draws `globe`.
+- `args` runs a program with no shell, instead of `command` (give one of them). The first element is the program, found on `PATH` and never a template; each element after it is a template over the same values as a launch-session action (the table below), rendered on its own and passed as exactly one argument, so a title with spaces, quotes, `;` or `$(...)` stays one argument and runs nothing. A value can still start with `-` and read as an option: put it after `--` or as a flag's value (`--title={{ item.title }}`) when the program would take it as one. A template that prints a value that is not there fails the click with an error that names the argument. `cwd`, `timeout`, `env` and the `KTRLR_*` variables work as for `command`.
 - A shell command is never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data. Write `gh pr merge "$KTRLR_ITEM_URL" --squash`, never `{{item.url}}` inside `command`. The variables are `KTRLR_ITEM` (the item's message as JSON), `KTRLR_ITEM_ID_QUALIFIED` (`box/i-1a2b3c4d`), `KTRLR_ITEM_<FIELD>` for each top-level string, number or boolean of the message (`KTRLR_ITEM_URL`, `KTRLR_ITEM_NUM`, `KTRLR_ITEM_HTML_URL`; a character that is not a letter or digit becomes `_`), and `KTRLR_INPUT_<NAME>` for each input (an input left empty is an empty variable). A value over 100 KB is left out. The command runs with `sh -c` (`cmd /C` on Windows) in its own process group, and the timeout stops the whole group.
 - A launch-session action renders `remote`, `workspace` and `prompt` as templates (an open action its `url`), with the Jinja syntax of a workflow `notify` node: `{{ item.title }}`, `{{ session.pr.url or session.repo.web_url }}`, `{% if inputs.notes %}Notes: {{ inputs.notes }}{% endif %}`. Nothing is escaped. Printing a field that is not there fails the action with an error that names it: write `{{ item.body or '' }}` for a field that some items lack. The values, built on the machine that runs the action (`template-context.schema.json` has them all):
 
