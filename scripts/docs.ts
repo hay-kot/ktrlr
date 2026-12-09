@@ -40,10 +40,16 @@ export function withOpIndex(page: string, ops: Op[]): string {
   return `${page.slice(0, start)}${OP_INDEX_BEGIN}\n\n${table}\n\n${page.slice(end)}`;
 }
 
-/** The problems of a protocol page: a row for an op the catalog does not have, a daemon.json key its Config section never names. */
+/**
+ * The problems of a protocol page: a row for an op the catalog does not have, a catalog op with no row of its own, a
+ * daemon.json key its Config section never names.
+ */
 export function checkProtocol(page: string, ops: Op[], configKeys: string[]): string[] {
   const names = new Set(ops.map(o => o.name));
-  const errors = handRows(page).filter(n => !names.has(n)).map(n => `docs/ktrl-protocol.md: a row for ${n}, which is not in api/ktrl-ops.json`);
+  const rows = handRows(page);
+  const described = new Set(rows);
+  const errors = rows.filter(n => !names.has(n)).map(n => `docs/ktrl-protocol.md: a row for ${n}, which is not in api/ktrl-ops.json`);
+  for (const op of ops) if (!described.has(op.name)) errors.push(`docs/ktrl-protocol.md: no row for ${op.name}; add one to its section's table`);
   const config = page.slice(page.indexOf("## Config"), page.indexOf("\n## ", page.indexOf("## Config") + 1));
   for (const key of configKeys) if (!config.includes(`\`${key}\``)) errors.push(`docs/ktrl-protocol.md: the Config section does not name the daemon.json key \`${key}\``);
   return errors;

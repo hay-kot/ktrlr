@@ -71,10 +71,13 @@ describe("protocol page", () => {
     expect(handRows("| `plugin.enable`, `plugin.disable` | Write the switch |\n| `task.create` | Writes |\n")).toEqual(["plugin.enable", "plugin.disable", "task.create"]);
   });
 
-  test("a row for an op the catalog lacks and an unnamed daemon.json key are errors", () => {
-    expect(checkProtocol(page, ops, ["log", "drive"])).toEqual([]);
+  test("a row for an op the catalog lacks, an op without a row and an unnamed daemon.json key are errors", () => {
+    const described = page.replace("| `task.create` | Writes a task |", "| `task.create` | Writes a task |\n| `memory.add` | Adds a memory |");
+    expect(checkProtocol(described, ops, ["log", "drive"])).toEqual([]);
     expect(checkProtocol(page.replace("task.create", "task.gone"), ops, ["log", "cloud"])).toEqual([
       "docs/ktrl-protocol.md: a row for task.gone, which is not in api/ktrl-ops.json",
+      "docs/ktrl-protocol.md: no row for task.create; add one to its section's table",
+      "docs/ktrl-protocol.md: no row for memory.add; add one to its section's table",
       "docs/ktrl-protocol.md: the Config section does not name the daemon.json key `cloud`",
     ]);
   });
