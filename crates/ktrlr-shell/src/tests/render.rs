@@ -3363,6 +3363,38 @@ export default class Quantity extends View {
     draw(&mut context, &view);
 }
 
+/// The placeholder is not fixed at creation: a panel shows a hint that depends on what it loaded.
+#[gpui::test]
+fn an_input_placeholder_can_change_after_creation(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { View } from "gpui-kit";
+import { InputState } from "gpui-base";
+
+export default class Field extends View {
+  init() {
+    this.state = InputState.new({ placeholder: "Commit message", value: "kept" });
+    this.state.set_placeholder("Last: fix: a thing");
+  }
+  render(cx) { return "field"; }
+}
+"#;
+    let view_type = runtime.load_source("field", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+
+    let state = runtime.entities().first_input().expect("input state");
+    context.update(|_, cx| {
+        let state = state.read(cx);
+        assert_eq!(state.presentation().placeholder().as_ref(), "Last: fix: a thing");
+        assert_eq!(state.value().as_ref(), "kept");
+    });
+}
+
 /// A code of no cells accepts no keystroke and shows nothing, and a mistyped
 /// length is a window laying out a hundred thousand boxes. Base refuses
 /// neither, so the binding has to.

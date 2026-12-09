@@ -32270,6 +32270,13 @@
             "description": "The repository has a first commit.",
             "type": "boolean"
           },
+          "last_subject": {
+            "description": "The subject line of HEAD's commit. Absent until the repository has a first commit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "limited": {
             "default": false,
             "description": "entries holds fewer than total.",

@@ -3115,6 +3115,8 @@ const BASE: &str = r#"  /** A row. */
     set_max(max: number | null): void;
     /** Draws the text as a password. */
     set_masked(masked: boolean): void;
+    /** Replaces the text shown while the input is empty. Keeps the value and the focus. */
+    set_placeholder(text: string): void;
     /** Marks the state as working; the presentation is the application's. */
     set_loading(loading: boolean): void;
     /** Moves the keyboard onto the input. */

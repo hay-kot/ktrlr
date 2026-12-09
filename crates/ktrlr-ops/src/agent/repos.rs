@@ -184,6 +184,9 @@ pub struct RepoStatusOut {
     /// The repository has a first commit.
     #[serde(default)]
     pub has_head: bool,
+    /// The subject line of HEAD's commit. Absent until the repository has a first commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_subject: Option<String>,
     /// At most 5000 entries.
     #[serde(default)]
     pub entries: Vec<StatusEntry>,

@@ -48,6 +48,7 @@ pub(crate) fn status(input: RepoStatusIn) -> Result<RepoStatusOut, RpcError> {
         state,
         root,
         has_head,
+        last_subject: None,
         limited: total > entries.len(),
         total: u32::try_from(total).unwrap_or(u32::MAX),
         entries,
@@ -67,7 +68,8 @@ pub(crate) fn status(input: RepoStatusIn) -> Result<RepoStatusOut, RpcError> {
     if input.counts {
         attach_counts(&root, has_head, &mut entries)?;
     }
-    Ok(answer(FolderStatus::Repo, Some(root), has_head, entries, all.len()))
+    let last_subject = if has_head { read_git(&root, &["log", "-1", "--format=%s"]).ok().map(|out| one_line(&out)).filter(|subject| !subject.is_empty()) } else { None };
+    Ok(RepoStatusOut { last_subject, ..answer(FolderStatus::Repo, Some(root), has_head, entries, all.len()) })
 }
 
 struct Counts {
@@ -212,6 +214,7 @@ mod tests {
         // git writes `C:/...` on Windows: compared as paths, it matches the backslashed one.
         assert_eq!((out.state, out.root.as_deref().map(Path::new), out.has_head, out.machine.as_str()), (FolderStatus::Repo, Some(root.as_path()), true, LOCAL));
         assert_eq!((out.total, out.limited, out.entries.len()), (4, false, 4));
+        assert_eq!(out.last_subject.as_deref(), Some("base"));
         assert_eq!(row(&out, "edited").xy, " M");
         assert_eq!((row(&out, "edited").add, row(&out, "edited").del), (Some(2), Some(1)));
         assert_eq!(row(&out, "gone").xy, " D");
@@ -235,6 +238,7 @@ mod tests {
         std::fs::write(root.join("a"), "1\n2\n3\n").unwrap();
         let out = ask_status(&root, true);
         assert!(!out.has_head);
+        assert_eq!(out.last_subject, None, "no commit, no subject");
         assert_eq!(row(&out, "a").xy, "AM");
         assert_eq!((row(&out, "a").add, row(&out, "a").del), (Some(3), Some(0)), "2 added in the index, then 1 more in the work tree");
     }

@@ -228,7 +228,10 @@ the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. Shared `"workspace.panels"` (a list of `files`,
-`changes`) limits which panels it offers; unset offers both. `sheet-pane` draws pane headers. There is no
+`changes`) limits which panels it offers; unset offers both. The Changes panel's commit field
+stays empty and shows `Last: <subject>` of the branch's last commit as its placeholder; its Agent
+button asks the space's session to commit in the repo's style (`session.send`), and is faded
+with a tooltip when the space has no session or no changes. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by session). Under a code session's panes,
 `session-status` draws Hive's status bar: the machine for a session on another
@@ -2845,7 +2848,8 @@ that reports no left button.
 `.when(cond, (el) => …)`, `.children([...])`. Controls from `gpui-base`
 (`Button`, `Checkbox`, `Switch`, `InputState` + `Input`) are unstyled: style
 them. Text states (`InputState`, `TextareaState`, `EditorState`) take the
-keyboard with `focus()` and give it back with `blur()`. Ktrlr then hands the
+keyboard with `focus()` and give it back with `blur()`. `InputState.set_placeholder(text)`
+changes the text shown while the input is empty. Ktrlr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
 the state. Text: `TextView.markdown(id, text)` renders Markdown as task
 comments do: highlighted code blocks with a copy button, `[[wikilinks]]`,
@@ -3522,7 +3526,8 @@ unavailable (exit 5) with the reason and both paths.
 - `ktrl repo info <path> [--machine box]` says which repo and branch a folder on that
   machine is in (`status`: `repo`, `folder` or `unknown`: ask again later).
 - `ktrl repo status <path> [--machine box] [--counts]` lists the changed files of the
-  repo a folder is in (`state`, `root`, `has_head`, `entries` of `path` and `xy`; `--counts`
+  repo a folder is in (`state`, `root`, `has_head`, `last_subject` (HEAD's commit subject,
+  absent before the first commit), `entries` of `path` and `xy`; `--counts`
   adds `add`, `del` and `binary`). `ktrl repo diff <root> <file> [--whole] [--has-head]`
   shows one file's diff (`kind`, `lines`). `ktrl repo commit <root> --message <m>` stages
   everything and commits; git's message comes back as the error.

@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Features
+
+- The Changes panel's commit field shows the branch's last commit subject as its placeholder ("Last: ...") as a hint of the repo's style, and an Agent button beside Commit asks the session's agent to commit the changes. The button fades with a reason when the space has no session or no changes. `repo.status` now returns `last_subject`. Mods can change an input's placeholder with `InputState.set_placeholder`.
+
 #### Improvements
 
 - Breaking: a layout's pane area is `{"panes": "active"}` (was `{"tab": "active"}`, and `{"context": "active"}` in 0.1.0 layouts). A layout in the app home that used an old word is rewritten on start, with the layouts' saved clicks (backup in backups/). A plugin's layout is not written: it still loads and says which word to change in its layout notes.

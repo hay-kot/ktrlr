@@ -4702,6 +4702,7 @@ globalThis.__gpui = (() => {
     set_min: (min) => __input_set_min(handle, min === null || min === undefined ? null : Number(min)),
     set_max: (max) => __input_set_max(handle, max === null || max === undefined ? null : Number(max)),
     set_masked: (masked) => __input_set_masked(handle, Boolean(masked)),
+    set_placeholder: (text) => __input_set_placeholder(handle, String(text ?? "")),
     set_loading: (loading) => __input_set_loading(handle, Boolean(loading)),
     focus: () => __input_focus(handle),
     blur: () => __input_blur(handle),

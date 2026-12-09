@@ -5,7 +5,26 @@ import { readFile } from "node:fs/promises";
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
 const filesSource = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
 const rowsSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));
-const diffRows = new Function(`${rowsSource}; return diffRows;`)();
+const { diffRows, placeholderFor, agentButtonState } = new Function(`${rowsSource}; return { diffRows, placeholderFor, agentButtonState };`)();
+
+test("the commit placeholder shows the last subject, cut at 60 columns, else the plain hint", () => {
+  expect(placeholderFor(undefined)).toBe("Commit message");
+  expect(placeholderFor("  ")).toBe("Commit message");
+  expect(placeholderFor("fix: keep one stream")).toBe("Last: fix: keep one stream");
+  const long = "feat: " + "x".repeat(80);
+  const shown = placeholderFor(long).slice("Last: ".length);
+  expect(shown.length).toBe(60);
+  expect(shown.endsWith("…")).toBe(true);
+  expect(placeholderFor("x".repeat(60))).toBe(`Last: ${"x".repeat(60)}`);
+});
+
+test("the Agent button is faded with a reason without a session or without changes", () => {
+  const files = [{ path: "a" }];
+  expect(agentButtonState({ session: null, files, sending: false })).toEqual({ enabled: false, label: "Agent", why: "No agent session here" });
+  expect(agentButtonState({ session: "s1", files: [], sending: false })).toEqual({ enabled: false, label: "Agent", why: "No changes to commit" });
+  expect(agentButtonState({ session: "s1", files, sending: false })).toEqual({ enabled: true, label: "Agent", why: null });
+  expect(agentButtonState({ session: "s1", files, sending: true })).toEqual({ enabled: false, label: "Asking…", why: null });
+});
 
 test("Changes keeps tab indentation, to the next 4-column stop", () => {
   const rows = diffRows(["@@ -1,2 +1,2 @@", "-\tif x {", "+\t\tif x {", " a\tb", "+    spaces"]);
@@ -21,19 +40,21 @@ type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
 // The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
 // Each repo.status in a repo, and each repo.diff of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
-async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
-  const at = { cwd: "/repo-a", active: true };
+async function panel(statuses: Record<string, Answer<{ files: string[], last_subject?: string }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
+  const at = { cwd: "/repo-a", active: true, session: null as string | null };
+  const placeholders: string[] = [], toasts: any[] = [];
+  let sendReply: unknown = { ok: true, result: {} };
   const directoryEntries = new Set(["a.txt"]);
   const asked: string[] = [], calls: [string, any][] = [], vm = {};
   let commitReply: unknown = { ok: true, result: {} };
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "daemonCall", "watchFolder", "window", "globalThis", "Date", "shell",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "daemonCall", "watchFolder", "window", "globalThis", "Date", "shell", "notify",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
-    { new: () => ({ on() {}, value: () => "", set_value() {} }) },
-    () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
+    { new: () => ({ on() {}, value: () => "", set_value() {}, set_placeholder: (text: string) => placeholders.push(text) }) },
+    () => [{ active: true, folder: at.cwd, machine: null, session: at.session !== null, id: at.session }], () => [], () => null,
     async () => { throw new Error("the folder listing goes through the daemon"); },
     async (path: string) => {
       const answer = reads[path]?.shift() ?? { text: "text\n" };
@@ -50,8 +71,12 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
         const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
         await answer.wait;
         if (answer.fail) return { ok: false, error: { kind: "internal", message: "fatal: bad object HEAD" } };
-        return { ok: true, result: { state: "repo", root: repo, has_head: false, total: answer.files.length, limited: false,
+        return { ok: true, result: { state: "repo", root: repo, has_head: false, ...(answer.last_subject ? { last_subject: answer.last_subject } : {}), total: answer.files.length, limited: false,
           entries: answer.files.map(path => ({ path, xy: "??", ...(params.counts ? { add: 0, del: 0 } : {}), binary: false })) } };
+      }
+      if (method === "session.send") {
+        calls.push([method, params]);
+        return sendReply;
       }
       if (method === "repo.commit") {
         calls.push([method, params]);
@@ -70,7 +95,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
-    () => ({ active: at.active }), vm, { now: () => now }, () => shellStub(),
+    () => ({ active: at.active }), vm, { now: () => now }, () => shellStub(), (toast: unknown) => toasts.push(toast),
   );
   const Changes = define(source), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];
@@ -113,7 +138,8 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     await settled();
   };
   return {
-    view, files, cx, show, asked, calls, edit, at,
+    view, files, cx, show, asked, calls, edit, at, placeholders, toasts,
+    failSend: (message: string) => { sendReply = { ok: false, error: { kind: "busy", message, hint: "try later" } }; },
     failCommit: (message: string) => { commitReply = { ok: false, error: { kind: "conflict", message } }; },
     wait,
     poll: async () => { for (const tick of ticks) tick(cx); await settled(); await wait(50); },
@@ -282,4 +308,32 @@ test("Changes commits through repo.commit and shows git's message when it fails"
   await settled();
   await h.wait(50);
   expect(h.view.note).toBe("Commit failed: Error: nothing to commit, working tree clean");
+});
+
+test("the commit placeholder follows the status's last subject", async () => {
+  const p = await panel({ "/repo-a": [{ files: ["a.txt"], last_subject: "fix: one" }] });
+  expect(p.placeholders.at(-1)).toBe("Last: fix: one");
+  await p.show("/not-a-repo");
+  expect(p.placeholders.at(-1)).toBe("Commit message");
+});
+
+test("the Agent button asks the space's session to commit, and one toast reports a failure", async () => {
+  const p = await panel();
+  p.at.session = "s1";
+  p.view.askAgent(p.cx);
+  await settled();
+  expect(p.calls.filter(([m]) => m === "session.send")).toEqual([["session.send", { session: "s1", text: expect.stringContaining("Commit the current changes") }]]);
+  expect(p.toasts).toEqual([]);
+  p.failSend("busy");
+  p.view.askAgent(p.cx);
+  await settled();
+  expect(p.toasts).toEqual([{ title: "Couldn't ask the agent", body: "busy: try later", level: "needs" }]);
+  expect(p.view.asking).toBe(false);
+});
+
+test("the Agent button asks nothing without a session", async () => {
+  const p = await panel();
+  p.view.askAgent(p.cx);
+  await settled();
+  expect(p.calls.filter(([m]) => m === "session.send")).toEqual([]);
 });
