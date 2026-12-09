@@ -215,6 +215,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// depend on; this bounds the cost of a case they miss.
 const FULL_READ_EVERY: Duration = Duration::from_secs(300);
 
+/// The shortest time between two full reads of one checkout. While an agent edits, every pass sees a change, and a full
+/// read is 8 git runs: the line counts and base counts may lag this much, while `git status` (dirty entries, upstream
+/// counts, the next step) and the diff fingerprint stay live on every pass.
+const FULL_READ_GAP: Duration = Duration::from_secs(30);
+
 /// The index copy `read_status` counts lines against, in the checkout's git folder beside its index. Two reads of one
 /// checkout must not run at once: they share it.
 pub const STATUS_INDEX: &str = "ktrlr-status-index";
@@ -231,6 +236,11 @@ pub struct StatusRead {
     stamps: u64,
     places: Option<Places>,
     default_branch: String,
+    /// The commit the line counts start from, which the fingerprint covers.
+    merge_base: String,
+    /// The line and base counts are from a full read older than the last change: the next read after `FULL_READ_GAP`
+    /// runs a full one even when nothing moved since.
+    counts_stale: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -244,20 +254,25 @@ struct Places {
 /// git runs and a copy of the index, and run again only when the status output, a listed file, the index or a ref
 /// they read changed (Hayden's daemon ran about 23 git processes a second for 22 checkouts before, t-p0m4rzgi).
 pub fn read_status(path: &Path, previous: Option<&StatusRead>) -> Option<StatusRead> {
-    read_status_within(path, previous, STATUS_TIMEOUT)
+    read_status_within(path, previous, STATUS_TIMEOUT, FULL_READ_GAP)
 }
 
-/// `read_status` with each git command it runs given up after `timeout`.
-fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Duration) -> Option<StatusRead> {
+/// `read_status` with each git command it runs given up after `timeout`, and full reads at least `full_gap` apart.
+fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Duration, full_gap: Duration) -> Option<StatusRead> {
     let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").timeout(timeout).run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
     let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let now = Instant::now();
     if let Some(previous) = previous
         && let Some(places) = &previous.places
         && now.duration_since(previous.full_at) < FULL_READ_EVERY
-        && stamps(path, &porcelain, places, &previous.default_branch) == previous.stamps
     {
-        return Some(StatusRead { checked_at: now, ..previous.clone() });
+        let stamped = stamps(path, &porcelain, places, &previous.default_branch);
+        if stamped == previous.stamps && !previous.counts_stale {
+            return Some(StatusRead { checked_at: now, ..previous.clone() });
+        }
+        if now.duration_since(previous.full_at) < full_gap {
+            return Some(status_only(path, &porcelain, previous, stamped, now));
+        }
     }
     let places = places(path, timeout);
     let repo = gitdiff::Repo::new(path);
@@ -276,7 +291,17 @@ fn read_status_within(path: &Path, previous: Option<&StatusRead>, timeout: Durat
     status.next = Some(next_step(&status, !detached));
     let base = counted.map(|(_, base)| base).unwrap_or_default();
     let fingerprint = fingerprint(path, &porcelain, &base, places.as_ref().map(|p| p.index.as_path()));
-    Some(StatusRead { status, fingerprint, checked_at: now, full_at: now, stamps: stamped, places, default_branch: default })
+    Some(StatusRead { status, fingerprint, checked_at: now, full_at: now, stamps: stamped, places, default_branch: default, merge_base: base, counts_stale: false })
+}
+
+/// A read from `git status` alone: the entries and upstream counts are new, the line and base counts are `previous`'s.
+fn status_only(path: &Path, porcelain: &str, previous: &StatusRead, stamped: u64, now: Instant) -> StatusRead {
+    let kept = &previous.status;
+    let mut status = GitStatus { additions: kept.additions, deletions: kept.deletions, base: kept.base.clone(), behind_base: kept.behind_base, ahead_base: kept.ahead_base, ..parse_status(porcelain) };
+    let detached = porcelain.lines().any(|line| line == "# branch.head (detached)");
+    status.next = Some(next_step(&status, !detached));
+    let fingerprint = fingerprint(path, porcelain, &previous.merge_base, previous.places.as_ref().map(|p| p.index.as_path()));
+    StatusRead { status, fingerprint, checked_at: now, stamps: stamped, counts_stale: true, ..previous.clone() }
 }
 
 /// Where the checkout's index and its repository's shared refs live. A linked worktree keeps its index apart from the
@@ -891,7 +916,7 @@ mod tests {
         let commit = |dir: &Path, message: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
         let mut last = read_status(&checkout, None).unwrap();
         let mut step = |what: &str| {
-            last = read_status(&checkout, Some(&last)).unwrap();
+            last = read_status_within(&checkout, Some(&last), STATUS_TIMEOUT, Duration::ZERO).unwrap();
             let fresh = read_status(&checkout, None).unwrap();
             assert_eq!((&last.status, &last.fingerprint), (&fresh.status, &fresh.fingerprint), "after {what}");
         };
@@ -930,7 +955,7 @@ mod tests {
         let first = read_status(&checkout, None).unwrap();
         assert!(checkout.join(".git").join(STATUS_INDEX).is_file(), "the copy stays for the next read");
         std::fs::write(&tracked, "one\ntwo\nthree\n").unwrap();
-        let second = read_status(&checkout, Some(&first)).unwrap();
+        let second = read_status_within(&checkout, Some(&first), STATUS_TIMEOUT, Duration::ZERO).unwrap();
         assert_eq!((first.status.additions, second.status.additions), (2, 3), "the copy is fresh for each read: the commit and the edits count against origin's main");
     }
 
@@ -944,8 +969,35 @@ mod tests {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         run(&checkout, &["config", "core.fsmonitor", &hook.to_string_lossy()]);
         let started = Instant::now();
-        assert!(read_status_within(&checkout, None, Duration::from_secs(1)).is_none());
+        assert!(read_status_within(&checkout, None, Duration::from_secs(1), FULL_READ_GAP).is_none());
         assert!(started.elapsed() < Duration::from_secs(10), "gave up after {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_change_within_the_gap_updates_the_entries_and_leaves_the_counts_for_the_next_full_read() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        let tracked = checkout.join("tracked.txt");
+        std::fs::write(&tracked, "one\n").unwrap();
+        run(&checkout, &["add", "tracked.txt"]);
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "tracked"]);
+        let first = read_status(&checkout, None).unwrap();
+        let hour = Duration::from_secs(3600);
+
+        std::fs::write(&tracked, "one\ntwo\n").unwrap();
+        std::fs::write(checkout.join("new.txt"), "x").unwrap();
+        let within = read_status_within(&checkout, Some(&first), STATUS_TIMEOUT, hour).unwrap();
+        assert_eq!(within.full_at, first.full_at, "no full read inside the gap");
+        assert_eq!((within.status.dirty, within.status.additions), (2, 1), "entries are new, line counts are the last full read's");
+        assert_ne!(within.fingerprint, first.fingerprint, "clients still hear that the diff changed");
+        assert_eq!(within.status.next, Some(NextStep::Commit));
+
+        let still = read_status_within(&checkout, Some(&within), STATUS_TIMEOUT, hour).unwrap();
+        assert_eq!(still.full_at, first.full_at);
+        let after = read_status_within(&checkout, Some(&still), STATUS_TIMEOUT, Duration::ZERO).unwrap();
+        assert!(after.full_at > first.full_at, "once the gap is over, a full read catches up although nothing moved since");
+        assert_eq!(after.status, read_status(&checkout, None).unwrap().status);
+        let settled = read_status_within(&checkout, Some(&after), STATUS_TIMEOUT, Duration::ZERO).unwrap();
+        assert_eq!(settled.full_at, after.full_at, "and then reads are reused again");
     }
 
     #[test]
@@ -957,7 +1009,7 @@ mod tests {
         assert_eq!(again.full_at, first.full_at, "the rest of the read is reused");
         assert!(again.checked_at > first.checked_at);
         std::fs::write(checkout.join("b.txt"), "two\n").unwrap();
-        let moved = read_status(&checkout, Some(&again)).unwrap();
+        let moved = read_status_within(&checkout, Some(&again), STATUS_TIMEOUT, Duration::ZERO).unwrap();
         assert!(moved.full_at > first.full_at, "a new file is a new status line");
     }
 

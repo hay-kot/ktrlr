@@ -262,7 +262,7 @@ const STOPPED_GIT_STATUS_INTERVAL: Duration = Duration::from_secs(60);
 
 fn watch_git_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
-        read_git_status(inner, STOPPED_GIT_STATUS_INTERVAL);
+        read_git_status(inner, STOPPED_GIT_STATUS_INTERVAL, true);
         inner.nap(GIT_STATUS_INTERVAL);
     }
 }
@@ -278,13 +278,15 @@ fn sessions_for_pass(inner: &Inner, pass: &str) -> Option<Vec<Session>> {
     }
 }
 
-/// Reads every session's checkout status now: a caller that just changed a checkout wants it shown at once.
+/// Reads every session's checkout status now, in full: a caller that just changed a checkout (a switch, push or sync)
+/// wants its counts shown at once, not after the poll's gap between full reads.
 pub(crate) fn refresh_git_status(inner: &Arc<Inner>) {
-    read_git_status(inner, Duration::ZERO);
+    read_git_status(inner, Duration::ZERO, false);
 }
 
 /// Reads the status of every active session's checkout, and of each stopped one last checked `stopped_every` ago or more.
-fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
+/// `reuse` lets a read build on the last one; without it every read is a full one.
+fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration, reuse: bool) {
     // A checkout's status read reuses one index copy (`git::STATUS_INDEX`): the poll and a branch op's refresh must not
     // read the same checkout at once.
     static ONE_PASS: Mutex<()> = Mutex::new(());
@@ -301,7 +303,8 @@ fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration) {
     let read: Vec<(Session, Option<git::StatusRead>)> = tracked
         .into_iter()
         .map(|s| {
-            let read = if due(&s) { git::read_status(Path::new(&s.path), previous.get(&s.id)) } else { previous.get(&s.id).cloned() };
+            let last = previous.get(&s.id).filter(|_| reuse);
+            let read = if due(&s) { git::read_status(Path::new(&s.path), last) } else { previous.get(&s.id).cloned() };
             (s, read)
         })
         .collect();
