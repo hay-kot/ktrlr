@@ -354,6 +354,10 @@ pub struct ConversationView {
     /// `skills/list`, pi `get_commands`); empty until it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandChoice>,
+    /// The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of
+    /// waiting for one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_plan: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

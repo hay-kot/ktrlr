@@ -34,7 +34,19 @@ pub(super) fn latest_plan(items: &[Value]) -> Vec<PlanStep> {
     todos.into_iter().flatten().map(|step| PlanStep { text: step["text"].as_str().unwrap_or_default().to_owned(), status: step["status"].as_str().unwrap_or("pending").to_owned() }).collect()
 }
 
+/// What an empty Plan section says: the agent may still send a plan, or it never does (the daemon's `no_plan`).
+pub(super) fn plan_empty_hint(view: &Value) -> String {
+    match view["agent"].as_str().filter(|agent| !agent.is_empty()) {
+        Some(agent) if view["no_plan"] == true => format!("{agent} doesn't publish a plan"),
+        _ => "No plan yet".into(),
+    }
+}
+
 impl ConversationView {
+    pub(super) fn plan_empty(&self) -> String {
+        daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| plan_empty_hint(&c.view))).unwrap_or_else(|| plan_empty_hint(&Value::Null))
+    }
+
     pub(super) fn plan_steps(&self) -> Vec<PlanStep> {
         daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| latest_plan(&c.items))).unwrap_or_default()
     }
@@ -127,19 +139,27 @@ pub(super) fn width() -> SideWidth {
     SideWidth::load(SPEC)
 }
 
-pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, files: &Load<ChangeList>, agents: Vec<Subagent>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
+pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, plan_empty: String, files: &Load<ChangeList>, agents: Vec<Subagent>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
     side.panel("conversation-rail-edge", |v: &mut ConversationView| &mut v.rail, cx).id("conversation-rail").debug_selector(|| "conversation-rail".into()).overflow_y_scroll().child(
-        div().flex().flex_col().gap(z(space::BLOCK)).px(z(space::BLOCK)).py(z(space::BLOCK)).child(plan(steps.iter().map(plan_row).collect())).child(changes(files, cx)).child(subagents(agents, cx)),
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(space::BLOCK))
+            .px(z(space::BLOCK))
+            .py(z(space::BLOCK))
+            .child(plan(steps.iter().map(plan_row).collect(), plan_empty))
+            .child(changes(files, cx))
+            .child(subagents(agents, cx)),
     )
 }
 
-fn section(title: &'static str, rows: Vec<AnyElement>, empty: &'static str) -> Div {
+fn section(title: &'static str, rows: Vec<AnyElement>, empty: impl Into<SharedString>) -> Div {
     let body = if rows.is_empty() { ui::empty_hint(empty).into_any_element() } else { div().flex().flex_col().children(rows).into_any_element() };
     div().flex().flex_col().child(ui::section_label(title)).child(body)
 }
 
-fn plan(rows: Vec<AnyElement>) -> Div {
-    section("Plan", rows, "No plan yet")
+fn plan(rows: Vec<AnyElement>, empty: String) -> Div {
+    section("Plan", rows, empty)
 }
 
 fn changes(files: &Load<ChangeList>, cx: &mut Context<ConversationView>) -> Div {
@@ -223,11 +243,11 @@ fn plan_row(step: &PlanStep) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeList, latest_plan, needs_read, settle};
+    use super::{ChangeList, latest_plan, needs_read, plan_empty_hint, settle};
     use crate::diff_view::data::{ChangedFile, Changes};
     use crate::status::FileChange;
     use crate::ui::Load;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn file(path: &str, status: &str, additions: u32, deletions: u32, binary: bool) -> ChangedFile {
         ChangedFile { path: path.into(), old_path: None, status: status.into(), additions, deletions, binary }
@@ -286,5 +306,12 @@ mod tests {
         assert_eq!(plan.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Read", "Write", "Test"]);
         assert_eq!(plan.iter().position(|s| s.in_progress()), Some(1));
         assert!(latest_plan(&[json!({"id": "c", "kind": "tool", "tool": {"name": "Bash"}})]).is_empty());
+    }
+
+    #[test]
+    fn an_agent_without_plans_says_so_and_the_others_wait_for_one() {
+        assert_eq!(plan_empty_hint(&json!({"agent": "pi", "no_plan": true})), "pi doesn't publish a plan");
+        assert_eq!(plan_empty_hint(&json!({"agent": "codex"})), "No plan yet");
+        assert_eq!(plan_empty_hint(&Value::Null), "No plan yet", "before the conversation is read");
     }
 }

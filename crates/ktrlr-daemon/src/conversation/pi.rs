@@ -515,6 +515,11 @@ impl AgentAdapter for Adapter {
         "pi"
     }
 
+    /// pi 1.7.0 has no todo tool; its docs show one only as an example extension, with a shape of that extension's own.
+    fn publishes_plan(&self) -> bool {
+        false
+    }
+
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
         let session = &slot.session;
         if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))

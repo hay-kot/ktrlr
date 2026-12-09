@@ -17,7 +17,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Refused, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus};
 
 /// The protocol version the fold speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -79,6 +79,13 @@ impl AgentAdapter for Program {
             PLAN_TOOL => ToolKind::Todo,
             _ => return None,
         })
+    }
+
+    fn todos(&self, name: &str, input: &Value) -> Vec<TodoStep> {
+        if name != PLAN_TOOL {
+            return Vec::new();
+        }
+        adapter::todo_steps(input)
     }
 
     /// Models and effort go over the protocol, not the command line.
@@ -872,6 +879,8 @@ mod tests {
         let tool = items.get(&changed[0]).unwrap().tool.as_ref().unwrap();
         assert_eq!((named("gemini").unwrap().tool_kind(&tool.name), tool.status), (Some(ToolKind::Todo), ToolStatus::Done));
         assert_eq!(tool.input["todos"][1], json!({ "content": "Fix", "status": "completed" }));
+        let steps = named("gemini").unwrap().todos(&tool.name, &tool.input);
+        assert_eq!(steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(), ["Read", "Fix"], "the rail reads the plan from `todos`");
     }
 
     #[test]

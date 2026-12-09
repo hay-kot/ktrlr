@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -444,6 +444,7 @@ impl Fold {
                 }
                 (vec![id.to_owned()], Signal::None)
             }
+            "turn/plan/updated" => (plan(items, params).into_iter().collect(), Signal::None),
             "turn/started" => {
                 self.turn = params["turn"]["id"].as_str().map(str::to_owned);
                 (Vec::new(), Signal::None)
@@ -561,8 +562,16 @@ impl AgentAdapter for Adapter {
             "read_file" => ToolKind::Read,
             "edit" => ToolKind::Edit,
             "websearch" | "webfetch" => ToolKind::Web,
+            PLAN_TOOL => ToolKind::Todo,
             _ => return None,
         })
+    }
+
+    fn todos(&self, name: &str, input: &Value) -> Vec<TodoStep> {
+        if name != PLAN_TOOL {
+            return Vec::new();
+        }
+        adapter::todo_steps(input)
     }
 
     fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {
@@ -640,6 +649,37 @@ impl AgentAdapter for Adapter {
 }
 
 /// A streamed piece of an answer or a reasoning summary.
+/// The tool name a codex plan item carries: codex's own plan tool, whose calls reach a client only as `turn/plan/updated`.
+const PLAN_TOOL: &str = "update_plan";
+
+/// The turn's plan as one Todo item in claude's TodoWrite shape, which the app draws as a checklist. Each update sends
+/// the whole plan, so it replaces the item's list. codex sends no plan in a thread's history, so a reopened
+/// conversation shows one only once codex updates it again.
+fn plan(items: &mut Transcript, params: &Value) -> Option<String> {
+    let id = format!("plan-{}", params["turnId"].as_str()?);
+    let todos: Vec<Value> = params["plan"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let status = match step["status"].as_str() {
+                Some("inProgress") => "in_progress",
+                Some("completed") => "completed",
+                _ => "pending",
+            };
+            json!({ "content": step["step"], "status": status })
+        })
+        .collect();
+    let done = todos.iter().all(|todo| todo["status"] == "completed");
+    let mut input = json!({ "todos": todos });
+    if let Some(explanation) = params["explanation"].as_str().filter(|text| !text.is_empty()) {
+        input["explanation"] = json!(explanation);
+    }
+    let item = items.entry(&id, || adapter::item(id.clone(), ItemKind::Tool));
+    item.tool = Some(ToolCall { name: PLAN_TOOL.into(), input, status: if done { ToolStatus::Done } else { ToolStatus::Running }, ..ToolCall::default() });
+    Some(id)
+}
+
 fn grow(items: &mut Transcript, params: &Value, kind: ItemKind) -> Vec<String> {
     let Some(id) = params["itemId"].as_str() else { return Vec::new() };
     let item = items.entry(id, || Item { streaming: true, ..adapter::item(id.to_owned(), kind) });
@@ -1109,6 +1149,35 @@ mod tests {
         let (changed, _, out) = run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th-0", "turns": [turn("t1", "first")]}}}));
         assert_eq!((changed, out.len()), (vec!["m-t1".to_owned()], 0), "a codex that ignores excludeTurns answers the whole thread: no paging");
         assert_eq!(fold.send("next", &Attachments::default())[0]["method"], "turn/start");
+    }
+
+    /// `turn/plan/updated` as codex-cli 0.174.0's `generate-json-schema` defines it (TurnPlanUpdatedNotification). A live
+    /// recording had none: that codex offers the model no `update_plan` tool, so these records follow the schema.
+    fn plan_update(turn: &str, statuses: [&str; 3]) -> Value {
+        let plan: Vec<Value> = ["Read the code", "Fix the bug", "Run the tests"].iter().zip(statuses).map(|(step, status)| json!({"step": step, "status": status})).collect();
+        json!({"method": "turn/plan/updated", "params": {"threadId": "th", "turnId": turn, "explanation": "Small fix first.", "plan": plan}})
+    }
+
+    #[test]
+    fn a_plan_update_is_one_checklist_per_turn_that_the_next_update_replaces() {
+        use ktrlr_ops::agent::conversation::TodoStatus::{Completed, InProgress, Pending};
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        let (changed, _, _) = run(&mut fold, &mut items, plan_update("tu", ["inProgress", "pending", "pending"]));
+        assert_eq!(changed, ["plan-tu"]);
+        run(&mut fold, &mut items, plan_update("tu", ["completed", "inProgress", "pending"]));
+        assert_eq!(items.items.len(), 1, "one item per turn");
+        let item = &mut items.items[0];
+        adapter::set_tool_kind(&Adapter, item);
+        let tool = item.tool.as_ref().unwrap();
+        assert_eq!((tool.kind, tool.status, tool.input["explanation"].as_str()), (Some(ToolKind::Todo), ToolStatus::Running, Some("Small fix first.")));
+        let steps: Vec<_> = tool.todos.iter().map(|step| (step.text.as_str(), step.status)).collect();
+        assert_eq!(steps, [("Read the code", Completed), ("Fix the bug", InProgress), ("Run the tests", Pending)]);
+
+        run(&mut fold, &mut items, plan_update("tu", ["completed", "completed", "completed"]));
+        assert_eq!(items.items[0].tool.as_ref().unwrap().status, ToolStatus::Done);
+        run(&mut fold, &mut items, plan_update("tu2", ["inProgress", "pending", "pending"]));
+        assert_eq!(items.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["plan-tu", "plan-tu2"], "a new turn's plan is a new item");
     }
 
     #[test]

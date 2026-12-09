@@ -12,7 +12,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, TodoStep, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, TodoStatus, TodoStep, ToolKind, ToolStatus};
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
@@ -24,10 +24,15 @@ pub(crate) trait AgentAdapter: Sync {
     /// not group.
     fn tool_kind(&self, name: &str) -> Option<ToolKind>;
 
-    /// The todo list a call of the tool `name` with `input` carries. An agent whose todo list is not a tool call
-    /// (codex reports plans as notices) has none.
+    /// The todo list a call of the tool `name` with `input` carries.
     fn todos(&self, _name: &str, _input: &Value) -> Vec<TodoStep> {
         Vec::new()
+    }
+
+    /// Whether the agent can send a todo list at all. False for one with no such tool or event (pi), so a view says
+    /// that instead of waiting for a plan.
+    fn publishes_plan(&self) -> bool {
+        true
     }
 
     /// Commands only the agent's own terminal runs, by name and description: `/` lists them with kind `terminal`, and
@@ -181,6 +186,23 @@ pub(super) fn clip(text: &str, max: usize) -> String {
         end -= 1;
     }
     format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
+}
+
+/// The steps of a todo list in claude's TodoWrite shape (`{"todos": [{"content", "status"}]}`), which the folds of
+/// other agents write their plans in too.
+pub(super) fn todo_steps(input: &Value) -> Vec<TodoStep> {
+    let steps = input["todos"].as_array().map(Vec::as_slice).unwrap_or_default();
+    steps
+        .iter()
+        .map(|step| TodoStep {
+            text: step["content"].as_str().unwrap_or_default().to_owned(),
+            status: match step["status"].as_str() {
+                Some("completed") => TodoStatus::Completed,
+                Some("in_progress") => TodoStatus::InProgress,
+                _ => TodoStatus::Pending,
+            },
+        })
+        .collect()
 }
 
 /// An empty item of `kind`: the starting point every fold fills in with struct update syntax.
@@ -369,6 +391,7 @@ mod tests {
         assert!(Agent::Claude.adapter().todos("Bash", &input).is_empty());
         assert!(Agent::Codex.adapter().todos("TodoWrite", &input).is_empty());
         assert!(Agent::Pi.adapter().todos("TodoWrite", &input).is_empty());
+        assert!(!Agent::Pi.adapter().publishes_plan() && Agent::Codex.adapter().publishes_plan() && Agent::Claude.adapter().publishes_plan());
 
         let mut transcript = Transcript::default();
         crate::conversation::claude::Fold::default()

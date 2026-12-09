@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- The conversation rail's Plan section now shows codex's plan when codex sends one, and the plan of a gemini, copilot or opencode conversation. For pi, which has no plan tool, it says "pi doesn't publish a plan" instead of "No plan yet".
+
 ## [0.1.201] - 2026-12-09
 
 ### Sessions

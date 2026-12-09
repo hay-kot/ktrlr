@@ -823,6 +823,7 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
+        no_plan: conversation.and_then(|c| c.agent).is_some_and(|agent| !agent.adapter().publishes_plan()),
     }
 }
 
