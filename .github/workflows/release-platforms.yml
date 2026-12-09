@@ -461,3 +461,17 @@ jobs:
             and .ktrl["linux-x86_64"].sha256 and .ktrl["linux-aarch64"].sha256' latest.json >/dev/null
           cat latest.json
           gh release upload "$REF" latest.json --clobber -R "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # main's script, so a rerun of an older release still has it.
+          ref: ${{ github.event.repository.default_branch }}
+          path: src
+          sparse-checkout: scripts/channel-publish
+          sparse-checkout-cone-mode: false
+      # Dev moves only now, with every platform's asset in latest.json. A rerun of an
+      # older release leaves it where it is (scripts/channel-publish).
+      - name: Point the dev channel at this release
+        if: ${{ !contains(env.REF, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: src/scripts/channel-publish dev latest.json

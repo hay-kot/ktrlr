@@ -218,7 +218,7 @@ else
   cp distribution/install.sh "$out/install.sh"
   cp distribution/install.ps1 "$out/install.ps1"
   cat > "$out/latest.json" <<JSON
-{"version":"$version","targets":{"$target":{"url":"$base/download/$tag/$tarball","sha256":"$(sha256 "$out/$tarball")"}}}
+{"version":"$version","targets":{"$target":{"url":"$base/download/$tag/$tarball","sha256":"$(sha256 "$out/$tarball")"}},"released":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 JSON
   # The tag goes on only after a good build, so a failed build leaves no tag.
   git tag "$tag" HEAD

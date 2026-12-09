@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Points a release channel at a release: writes <channel>.json to the rolling
+# `channels` release, from that release's finished latest.json plus the channel
+# name. The updater and install.sh read a channel from
+# <releases>/download/channels/<channel>.json (design:
+# .hive/design-docs/2026-12-09-release-channels.html, t-nularfv5).
+#
+#   scripts/channel-publish <channel> <latest.json>
+#
+# A channel never moves back: when <channel>.json already names a newer version,
+# this keeps it and exits 0, so a rerun of an old release's workflow is
+# harmless. The same version is written again, so a rerun that added assets
+# reaches the channel. Manifests are unsigned for now (Hayden, approval #199).
+#
+# Environment: REPO (owner/name, default GITHUB_REPOSITORY, then hay-kot/ktrlr).
+set -euo pipefail
+
+fail() { echo "channel-publish: $*" >&2; exit 1; }
+
+[[ $# -eq 2 ]] || fail "usage: scripts/channel-publish <channel> <latest.json>"
+channel=$1
+manifest=$2
+repo=${REPO:-${GITHUB_REPOSITORY:-hay-kot/ktrlr}}
+tag=channels
+
+case $channel in dev | stable) ;; *) fail "unknown channel '$channel' (dev or stable)" ;; esac
+[[ -f $manifest ]] || fail "no manifest at $manifest"
+version=$(jq -er '.version | select(type == "string" and length > 0)' "$manifest") || fail "$manifest has no version"
+jq -e '.targets | type == "object" and length > 0' "$manifest" >/dev/null || fail "$manifest has no targets"
+# sort -V below orders 1.2.3-rc.1 after 1.2.3, and a channel carries releases only.
+[[ $version != *-* ]] || fail "$version is a prerelease; channels carry releases only"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# `version` stays the first key: install.sh reads it with sed.
+jq -c --arg channel "$channel" '. + {channel: $channel}' "$manifest" > "$work/$channel.json"
+
+if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+  # A prerelease that is never "latest", so /releases/latest stays the newest version.
+  gh release create "$tag" -R "$repo" --prerelease --latest=false --title "ktrlr release channels" \
+    --notes "Where each release channel points: dev.json, stable.json. Written by scripts/channel-publish; do not edit by hand."
+fi
+
+mkdir "$work/current"
+if gh release download "$tag" -R "$repo" -p "$channel.json" -D "$work/current" 2>/dev/null; then
+  current=$(jq -r '.version // ""' "$work/current/$channel.json")
+  if [[ -n $current && $current != "$version" ]]; then
+    newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)
+    if [[ $newest == "$current" ]]; then
+      echo "channel-publish: $channel stays on $current; $version is older"
+      exit 0
+    fi
+  fi
+fi
+
+gh release upload "$tag" "$work/$channel.json" --clobber -R "$repo"
+echo "channel-publish: $channel -> $version"
