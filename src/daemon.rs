@@ -836,6 +836,10 @@ pub struct Conversation {
     pub item_revisions: Vec<u64>,
     /// Rises with every change to the view or an item, so a view that saw this number has nothing to draw again.
     pub revision: u64,
+    /// Events for it were lost: the daemon dropped a lagging stream's queue and sent a `missed` snapshot, or the stream
+    /// reconnected. A snapshot carries no conversations, so the items and the turn's end in between only come back
+    /// with a `conversation.show`, which an open view reads again.
+    pub stale: bool,
 }
 
 impl Conversation {
@@ -847,7 +851,7 @@ impl Conversation {
         });
         let items = items.unwrap_or_default();
         let revision = next_conversation_revision();
-        Conversation { view: reply, item_revisions: vec![revision; items.len()], items, revision }
+        Conversation { view: reply, item_revisions: vec![revision; items.len()], items, revision, stale: false }
     }
 
     fn put(&mut self, item: Value) {
@@ -943,6 +947,14 @@ impl Shared {
         if let Some(mut rows) = snapshot.reviews {
             rows.iter_mut().for_each(own_ids);
             self.reviews.replace(&machine, seq, &rows);
+        }
+        let mut lost = false;
+        for (_, conversation) in self.conversations.iter_mut().filter(|((session, _), _)| machine_of_id(session) == machine) {
+            conversation.stale = true;
+            lost = true;
+        }
+        if lost {
+            self.conversation_heads += 1;
         }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
@@ -1475,6 +1487,16 @@ pub fn set_conversation(session: &str, terminal: Option<&str>, reply: Value) {
         s.conversations.insert(conversation_key(session, terminal), Conversation::from_reply(reply));
         s.conversation_heads += 1;
     });
+}
+
+/// The machine an id the app holds names: another machine's ids start with its name (`box/s-1`), this machine's are bare.
+fn machine_of_id(id: &str) -> &str {
+    id.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
+}
+
+/// Whether a held conversation lost events and must be read again (`Conversation::stale`).
+pub fn conversation_stale(session: &str, terminal: Option<&str>) -> bool {
+    shared().conversations.get(&conversation_key(session, terminal)).is_some_and(|conversation| conversation.stale)
 }
 
 /// `Shared::conversation_heads`.
@@ -2287,6 +2309,27 @@ mod tests {
         assert_eq!(shared.conversation_heads, 0, "the same status");
         shared.apply_event(changed(3, "working"));
         assert_eq!(shared.conversation_heads, 1);
+    }
+
+    /// A lagging stream gets a `missed` snapshot in place of the events it lost, and a snapshot carries no
+    /// conversations. The held ones of that machine must be read again, or a lost turn end shows as working for good.
+    #[test]
+    fn a_missed_snapshot_marks_only_its_machines_conversations_stale_until_read_again() {
+        let mut shared = Shared::new();
+        let working = || Conversation::from_reply(json!({ "agent": "claude", "status": "working", "items": [] }));
+        for key in [("s-1".to_owned(), None), ("s-1".to_owned(), Some("claude-2".to_owned())), ("box/s-2".to_owned(), None)] {
+            shared.conversations.insert(key, working());
+        }
+        shared.apply_snapshot(9, snapshot("local", vec![], vec![]));
+        let stale = |shared: &Shared, session: &str, terminal: Option<&str>| shared.conversations[&conversation_key(session, terminal)].stale;
+        assert!(stale(&shared, "s-1", None) && stale(&shared, "s-1", Some("claude-2")), "this machine's conversations lost events");
+        assert!(!stale(&shared, "box/s-2", None), "another machine's stream lost nothing");
+        assert_eq!(shared.conversation_heads, 1, "open views hear of it");
+
+        shared.conversations.insert(("s-1".into(), None), working());
+        assert!(!stale(&shared, "s-1", None), "a read clears it");
+        shared.apply_snapshot(10, snapshot("box", vec![], vec![]));
+        assert!(stale(&shared, "box/s-2", None) && !stale(&shared, "s-1", None));
     }
 
     #[test]

@@ -952,9 +952,14 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// A failed first read tries again on the next news.
+    /// A failed first read tries again on the next news, and so does a conversation that lost events (`Conversation::stale`):
+    /// without the read, a turn whose end was lost would show as working for good.
     fn read_again(&self) -> bool {
-        matches!(self.load, ui::Load::Failed(_))
+        match self.load {
+            ui::Load::Failed(_) => true,
+            ui::Load::Loading => false,
+            _ => daemon::conversation_stale(&self.session, self.terminal.as_deref()),
+        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -3515,6 +3520,41 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
+    }
+
+    /// When the app's event stream lags, the daemon sends a snapshot in place of the lost events, and a snapshot has no
+    /// conversations. The view reads the conversation again, which brings back the lost items and the turn's end, so
+    /// the working row clears.
+    #[gpui::test]
+    fn a_conversation_that_lost_events_is_read_again_and_shows_the_turn_end(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-lost-events-test";
+        let bash = json!({"id": "b1", "kind": "tool", "tool": {"name": "Bash", "status": "running", "input": {"command": "ktrl task list"}}, "started_at": 1000});
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "working", "items": [bash]}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        view.update(cx, |view, _| view.load = crate::ui::Load::Ready(()));
+        assert!(!view.read_with(cx, |view, _| view.read_again()), "nothing lost yet");
+
+        daemon::apply_snapshot_for_test(7, json!({"machine": "local", "sessions": [], "runs": []}));
+        assert!(view.read_with(cx, |view, _| view.read_again()), "the lost events send the view to read again");
+
+        let done = json!({"id": "b1", "kind": "tool", "tool": {"name": "Bash", "status": "done", "input": {"command": "ktrl task list"}}, "started_at": 1000, "ended_at": 2000});
+        let items = json!([{"id": "u1", "kind": "user", "text": "Hello world"}, done, {"id": "a1", "kind": "assistant", "text": "The chat holds the lane."}]);
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": items}));
+        assert!(!view.read_with(cx, |view, _| view.read_again()), "the read is current");
+        let (status, texts, run) = daemon::with_conversation(session, None, |c| {
+            let c = c.expect("held");
+            (c.view["status"].clone(), c.items.iter().filter_map(|i| i["text"].as_str()).map(str::to_owned).collect::<Vec<_>>(), super::summarize_run(&c.items[1..2]))
+        });
+        assert_eq!(status, "idle");
+        assert_eq!(texts, ["Hello world", "The chat holds the lane."], "the earlier message and the reply show");
+        assert!(!run.live, "the run is over: {run:?}");
     }
 
     /// t-ab80b7bk: the activity line is the transcript's last row, under the latest message, and no band between the

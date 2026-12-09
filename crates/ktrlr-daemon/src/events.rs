@@ -53,7 +53,10 @@ impl EventHub {
             match sub.tx.try_send(line.clone()) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_)) => {
-                    sub.behind.store(true, Ordering::SeqCst);
+                    // Once per fall behind: the subscriber gets a `missed` snapshot in place of what it lost.
+                    if !sub.behind.swap(true, Ordering::SeqCst) {
+                        tracing::warn!(topics = ?sub.topics, "an event subscriber fell behind: its queued events are dropped for a snapshot");
+                    }
                     true
                 }
                 Err(TrySendError::Disconnected(_)) => false,
