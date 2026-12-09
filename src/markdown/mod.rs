@@ -1,11 +1,12 @@
 //! Markdown, rendered one way everywhere: gpui-base's `TextView` (markdown-rs underneath) with
-//! ktrlr's extensions. Hive's fences (`hive-tree`, `hive-calls`, `hive-forge`) and `mermaid` cards
+//! ktrlr's extensions. Hive's fences (`hive-tree`, `hive-calls`, `hive-forge`), `ktrlr-chart` and `mermaid` cards
 //! (`fences`), highlighted code blocks (`highlight`) under a header with the language, Wrap and Copy (`code_header`), wikilinks and relative
 //! document links (`doc_links`), and the reader's typography (`typography`). The Drive reader is
 //! `reader`. A view that shows Markdown builds it here, never with a bare `TextView::markdown`.
 
 pub mod alerts;
 pub mod body;
+pub mod chart;
 pub mod code_header;
 pub mod doc_links;
 pub mod fences;

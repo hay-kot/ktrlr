@@ -537,7 +537,7 @@ fn add_component_tokens(t: &mut Theme) {
     // well, and full `dim` competes with the labels. A focused pane's border (`pane_focus`) is the accent at 55%: full accent
     // read too loud around a split (Hayden, t-ysgrrmqp).
     let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5), ("inline_code", "foreground", 0.12), ("pane_focus", "accent", 0.55)]
+    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5), ("inline_code", "foreground", 0.12), ("pane_focus", "accent", 0.55), ("chart_grid", "dim", 0.22), ("chart_crosshair", "dim", 0.7), ("chart_selection", "foreground", 0.14)]
         .into_iter()
         .filter(|(token, ..)| !t.contains_key(*token))
         .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))
@@ -570,6 +570,14 @@ fn add_component_tokens(t: &mut Theme) {
             t.insert((*token).to_owned(), (if light { on_light } else { on_dark }).to_string());
         }
     }
+    // A chart's series colours, by position in its fence (`markdown::chart`). Fixed per scheme like the swatches, so a
+    // series keeps its colour in every theme. The order is the dataviz reference palette's, validated for colour-vision
+    // differences between neighbours; reorder it only after running that validator again.
+    for (token, on_dark, on_light) in CHART_SERIES {
+        if !t.contains_key(*token) {
+            t.insert((*token).to_owned(), (if light { on_light } else { on_dark }).to_string());
+        }
+    }
     // What dims the page under a dialog or a slide-over, and a popover's drop shadow: black at a strength the
     // background needs. A light page shows a shadow at a fraction of the strength a dark one needs.
     for (token, on_light, on_dark) in [("scrim", "#00000026", "#00000073"), ("shadow", "#0000002e", "#00000080")] {
@@ -595,6 +603,18 @@ pub const SWATCHES: &[(&str, &str, &str)] = &[
     ("swatch_magenta", "#e879f9", "#c026d3"),
     ("swatch_pink", "#f472b6", "#db2777"),
     ("swatch_slate", "#94a3b8", "#64748b"),
+];
+
+/// `(token, on a dark theme, on a light theme)`, in the order a chart's series wear them.
+pub const CHART_SERIES: &[(&str, &str, &str)] = &[
+    ("chart_1", "#338ced", "#257de0"),
+    ("chart_2", "#e76624", "#f47230"),
+    ("chart_3", "#00a888", "#00b894"),
+    ("chart_4", "#d28e05", "#f2a600"),
+    ("chart_5", "#e24d8b", "#ee7fac"),
+    ("chart_6", "#0aac23", "#008a17"),
+    ("chart_7", "#9887ef", "#6a4ce2"),
+    ("chart_8", "#eb6263", "#ec4647"),
 ];
 
 /// `(token, the base color it starts from)`.
@@ -1232,6 +1252,24 @@ fn every_theme_has_fourteen_distinct_swatches() {
             let value = t.get(*token).unwrap_or_else(|| panic!("{name} has no {token}"));
             assert_eq!(value, if light { on_light } else { on_dark }, "{name}: {token}");
             assert!(seen.insert(value.clone()), "{name}: {token} repeats a colour");
+        }
+    }
+}
+
+/// A chart's eight series colours, its grid, crosshair and selection exist in every theme, and no two series share a colour.
+#[test]
+fn every_theme_has_the_chart_tokens() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let mut seen = std::collections::HashSet::new();
+        for (token, ..) in CHART_SERIES {
+            let value = t.get(*token).unwrap_or_else(|| panic!("{name} has no {token}"));
+            assert!(seen.insert(value.clone()), "{name}: {token} repeats a colour");
+        }
+        for token in ["chart_grid", "chart_crosshair", "chart_selection"] {
+            assert!(t.get(token).and_then(|v| parse_hex(v)).is_some(), "{name} has no {token}");
         }
     }
 }

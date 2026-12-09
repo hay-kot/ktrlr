@@ -1,5 +1,6 @@
 //! Drive's fenced components, drawn natively in the reader: `ktrlr-tree` (changed files),
-//! `ktrlr-calls` (a call tree) and `ktrlr-forge` (PR and issue cards). The `hive-` names render
+//! `ktrlr-calls` (a call tree), `ktrlr-forge` (PR and issue cards) and `ktrlr-chart` (a chart of
+//! data the document carries). The `hive-` names render
 //! the same, so Hive's vault reads unchanged. The format is Hive's (`hive-drive` skill,
 //! `references/fences.md`): a YAML body, unknown keys ignored. `mermaid` is the exception: its
 //! body is Mermaid text, drawn as a diagram card. Only a top-level fence is a
@@ -28,6 +29,7 @@ pub enum Kind {
     Tree,
     Calls,
     Forge,
+    Chart,
     Mermaid,
 }
 
@@ -37,6 +39,7 @@ impl Kind {
             "ktrlr-tree" | "hive-tree" => Some(Kind::Tree),
             "ktrlr-calls" | "hive-calls" => Some(Kind::Calls),
             "ktrlr-forge" | "hive-forge" => Some(Kind::Forge),
+            "ktrlr-chart" => Some(Kind::Chart),
             "mermaid" => Some(Kind::Mermaid),
             _ => None,
         }
@@ -152,6 +155,7 @@ pub enum Fence {
     Tree(Tree),
     Calls(Call),
     Forge(Forge),
+    Chart(super::chart::Chart),
     /// Mermaid text. `index` is the fence's order among the document's Mermaid fences.
     Mermaid {
         source: String,
@@ -169,6 +173,9 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
         Kind::Tree => serde_yaml::from_str::<Tree>(body).map(Fence::Tree),
         Kind::Calls => serde_yaml::from_str::<Call>(body).map(Fence::Calls),
         Kind::Forge => serde_yaml::from_str::<Forge>(body).map(Fence::Forge),
+        Kind::Chart => {
+            return Some(super::chart::parse(body).map(Fence::Chart).unwrap_or_else(|error| Fence::Invalid { lang: lang.to_owned(), error, source: body.to_owned() }));
+        }
         // Mermaid's own parse runs in the renderer, so no body is invalid here.
         Kind::Mermaid => {
             return Some(Fence::Mermaid {
@@ -297,6 +304,7 @@ pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, dens
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
                 Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
+                Some(Fence::Chart(chart)) => super::chart::render(chart, key, density),
                 Some(Fence::Mermaid { source, index }) => {
                     let full_screen = match &full_screen {
                         Some(open) => {
@@ -628,7 +636,7 @@ fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
 // ---- invalid ----
 
 fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
-    card::code_block(&format!("{lang}: {error}"), source, None).into_any_element()
+    card::code_block(&format!("{lang}: {error}"), source, None).debug_selector(|| "fence-invalid".into()).into_any_element()
 }
 
 #[cfg(test)]
@@ -657,7 +665,7 @@ mod tests {
 
     #[test]
     fn both_names_of_each_fence_parse_and_others_do_not() {
-        for (lang, kind) in [("ktrlr-tree", Kind::Tree), ("hive-tree", Kind::Tree), ("hive-calls", Kind::Calls), ("ktrlr-forge", Kind::Forge)] {
+        for (lang, kind) in [("ktrlr-tree", Kind::Tree), ("hive-tree", Kind::Tree), ("hive-calls", Kind::Calls), ("ktrlr-forge", Kind::Forge), ("ktrlr-chart", Kind::Chart)] {
             assert_eq!(Kind::of(lang), Some(kind));
         }
         assert_eq!(Kind::of("hive-graph"), None, "an unknown name stays a code block");

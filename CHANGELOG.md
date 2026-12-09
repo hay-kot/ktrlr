@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Features
+
+- A `ktrlr-chart` block in a Markdown document now draws a line chart from data written into the block: several series, gaps, an optional area fill, nice axis ticks, a legend, an "As of" time and buttons that open the source. Agent feed cards show a shorter chart.
+
 ## [0.1.188] - 2026-12-09
 
 ### Sessions

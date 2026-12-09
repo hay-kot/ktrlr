@@ -1141,6 +1141,43 @@ The main ones:
   (`{diagrams: [{index, line, state, width?, height?, error?, error_line?}]}`,
   `state` ready, pending or failed) and with `out` (an absolute folder) writes
   `diagram-<index>.svg` for each ready one.
+  A top-level `ktrlr-chart` fence draws a line chart of data you write into the
+  document (a card in the reader, the same chart a step shorter in a feed card).
+  ktrlr never runs a query: the fence is everything the chart shows. A body that
+  does not fit shows its error above the source. Keys (unknown ones are ignored):
+  `title` (required), `kind` (`timeseries`, the default and the only one),
+  `unit` (text such as `req/s`, or `reqps`, `ms`, `s`, `bytes`, `percent`),
+  `as_of` (shown as "As of 21:40"), `fill: area`, `start` and `step` (unix
+  seconds of the first value, seconds between values) or `times` (one unix
+  second per value, ascending; not both), `series` (each `name` and `values`,
+  `null` is a gap; all the same length) and `links` (`label` and an `http` or
+  `https` `url`, shown as buttons that open the source). Limits: 1,500 values a
+  series (widen the step), 256 KiB a body, 8 series drawn (the rest show as "N
+  more series"). A series keeps its colour by its position. Axis times show on
+  the reader's clock. Example:
+
+  ````
+  ```ktrlr-chart
+  title: Request rate by service
+  unit: req/s
+  as_of: 2026-12-08T21:40Z
+  start: 1796744400
+  step: 60
+  series:
+    - name: checkout
+      values: [42.1, 43.0, null, 44.2]
+    - name: search
+      values: [28.3, 27.9, 29.1, 28.8]
+  links:
+    - label: Grafana
+      url: https://example.grafana.net/d/abc123
+  ```
+  ````
+
+  From `gcx metrics query ... -o json`: each `data.result[]` is a series. Its
+  `metric` labels make the `name`, the first `values` pair's timestamp is
+  `start`, the query's step is `step`, and the second item of each pair, turned
+  from a string into a number, is a value (`null` where a step has no sample).
   A right click on a row of the Files tree or the Recent list, or on the Files
   heading (the project folder), opens that item's menu, and so does the "..."
   at the row's end; the reader's top bar has the same menu as More actions
@@ -2645,7 +2682,7 @@ keyboard with `focus()` and give it back with `blur()`. Ktrlr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
 the state. Text: `TextView.markdown(id, text)` renders Markdown as task
 comments do: highlighted code blocks with a copy button, `[[wikilinks]]`,
-`mermaid` diagrams and the `ktrlr-tree`, `ktrlr-forge` and `ktrlr-calls` fences (`hive-*` also works).
+`mermaid` diagrams and the `ktrlr-tree`, `ktrlr-forge`, `ktrlr-calls` and `ktrlr-chart` fences (`hive-*` also works for the first three).
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled
