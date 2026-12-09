@@ -8,6 +8,10 @@ use crate::settings::z;
 pub const GAP: f32 = 4.0;
 /// Least distance between a popover and the window edge.
 pub const MARGIN: f32 = 8.0;
+/// A menu's least width; it grows with its longest row (label and key hint) up to `MENU_MAX_WIDTH`, and only past
+/// that cuts a label short.
+pub const MENU_WIDTH: f32 = 220.0;
+pub const MENU_MAX_WIDTH: f32 = 380.0;
 
 /// Where a popover menu opens. A menu from a button hangs from the button
 /// (below it, left edges aligned, above it when there is no room below);

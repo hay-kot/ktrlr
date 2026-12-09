@@ -82,8 +82,9 @@ export default class PageMenu extends View {
     const kinds = pageKinds();
     const saved = views();
     const viewsOf = k => saved[k.layout] ?? [];
-    return this.keys(v_flex().w_full().bg(t.popover).p(5).text_size(TEXT.field)
-      .id("page-menu").track_focus(this.handle), cx)
+    // Saved views can make it longer than the window: it scrolls past the popup's room (t-3yezmrda).
+    return this.keys(v_flex().w_full().min_h(0).bg(t.popover).p(5).text_size(TEXT.field)
+      .id("page-menu").overflow_y_scroll().track_focus(this.handle), cx)
       .children(kinds.flatMap((k, i) => [
         ...(i === 0 || kinds[i - 1].group !== k.group ? [this.groupLabel(k.group)] : []),
         this.row(`page-menu-${k.layout}`, icon(k.icon), k.title, () => run("page.open", { kind: k.layout, new: true })),

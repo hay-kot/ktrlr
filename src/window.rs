@@ -8444,6 +8444,18 @@ impl AppWindow {
                 self.close_terminals(addr.into_iter().collect(), cx);
                 self.end_conversations(extras, window, cx);
             }
+            "pane.menu" => {
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane") };
+                if self.model.tab_of(&pane).is_none() {
+                    return self.fail(format!("no pane {pane:?}"));
+                }
+                let at = self.bounds.borrow().get(&pane).map(|b| b.origin + point(px(24.0), px(24.0)));
+                let mut target = json!({ "pane": pane });
+                if let Some(terminal) = self.model.address_of(&pane) {
+                    target["terminal"] = json!(terminal);
+                }
+                self.open_menu("pane", target, at, window, cx);
+            }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
@@ -9759,7 +9771,8 @@ impl AppWindow {
             at,
             size,
             min: gpui::size(num("minWidth", 0.0), num("minHeight", 0.0)),
-            max: gpui::size(num("maxWidth", 0.0), num("maxHeight", 0.0)),
+            // A popup that fits its content grows with its longest row up to the menu width (t-3yezmrda), unless it names its own.
+            max: gpui::size(num("maxWidth", if kind == OverlayKind::Popup && fit { size.width.max(crate::ui::popover::MENU_MAX_WIDTH) } else { 0.0 }), num("maxHeight", 0.0)),
             // A sticky toast (a failed create) stays until it is dismissed.
             expires: (kind == OverlayKind::Toast && !sticky).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             lasts: (kind == OverlayKind::Toast && !sticky).then(|| Duration::from_millis(timeout as u64)),
@@ -11599,10 +11612,17 @@ impl AppWindow {
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
             let body = div()
                 .id(SharedString::from(format!("ov-{}", o.id)))
+                .debug_selector({
+                    let id = o.id.clone();
+                    move || format!("overlay-{id}")
+                })
                 .track_focus(&o.focus)
                 // Esc stays with terminals (agents use it to interrupt) and windows.
                 .when(o.kind.modal_keys() && !o.holds_terminal(), |d| d.key_context("Overlay"))
-                .when(sized(o.size.width), |d| d.w(w))
+                .when(sized(o.size.width), |d| match grown_width(o, w) {
+                    Some(most) => d.min_w(w).max_w(most.min(viewport.width - inset * 2.0)),
+                    None => d.w(w),
+                })
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
                 .when(o.kind == OverlayKind::Window && o.fit && !sized(o.size.height) && bound(o.max.height).is_some(), |d| d.max_h(bound(o.max.height).unwrap_or_default()))
                 .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("panel_border")).rounded(settings::z(tokens::radius::LG)).shadow_lg())
@@ -12055,6 +12075,13 @@ fn whats_new_spec(viewport: Size<Pixels>, notes: &[crate::update_notes::Note]) -
     json!({ "mod": "frame-whatsnew", "kind": "window", "width": 880.0_f32.min(room(viewport.width)), "maxHeight": room(viewport.height), "props": { "notes": notes } })
 }
 
+/// The most a popup that fits its content may grow to from its `width`: its `maxWidth`, when that is wider. A menu is
+/// as wide as its longest row up to there, and only then cuts a label short.
+fn grown_width(o: &Overlay, width: Pixels) -> Option<Pixels> {
+    let most = settings::z(o.max.width);
+    (o.kind == OverlayKind::Popup && o.fit && most > width).then_some(most)
+}
+
 fn held(side: Pixels, min: Option<Pixels>, max: Option<Pixels>, room: Pixels) -> Pixels {
     let side = max.map_or(side, |m| side.min(m));
     match min {
@@ -12398,15 +12425,17 @@ fn mod_overlay(dir: &std::path::Path) -> Value {
     meta.get("overlay").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
+/// A context menu's popup. It names no height: like every popup it is as tall as its rows up to the room the window
+/// has, and the menu scrolls past that (t-3yezmrda: a 260 px cap cut off Close pane). A menu mod's `mod.json` may set
+/// its own `height` cap, `width` and `maxWidth`.
 fn terminal_menu_spec(name: &str, defaults: &Value, tab: &str, target: Value) -> Value {
-    let cap = defaults.get("height").and_then(Value::as_f64).unwrap_or(260.0);
-    // The icon picker lists every view icon plus Default, more rows than the usual cap holds. The height
-    // is a cap: the popup still sizes to its rows.
-    let icon_rows = target.get("icons").and_then(Value::as_array).map(|icons| (icons.len() + 1) as f64 * f64::from(crate::ui::tokens::size::MENU_ROW) + 12.0);
-    json!({ "mod": name, "kind": "popup",
-        "width": defaults.get("width").and_then(Value::as_f64).unwrap_or(220.0),
-        "height": icon_rows.map_or(cap, |rows| rows.max(cap)),
-        "props": { "tab": tab, "target": target } })
+    let mut spec = json!({ "mod": name, "kind": "popup", "width": crate::ui::popover::MENU_WIDTH, "props": { "tab": tab, "target": target } });
+    for key in ["width", "height", "maxWidth"] {
+        if let Some(v) = defaults.get(key) {
+            spec[key] = v.clone();
+        }
+    }
+    spec
 }
 
 fn num_in(v: &Value, k: &str) -> f32 {
@@ -22906,12 +22935,61 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
+    fn a_long_menu_fits_the_window_and_widens_for_a_long_row() {
+        in_own_process("long_menu_fits");
+    }
+
+    /// t-3yezmrda: the pane menu lost its last row to a 260 px cap and cut "Split right with Agent..." to a fixed
+    /// width. A menu is as tall as the window's room (it scrolls past that) and as wide as its longest row, up to
+    /// `MENU_MAX_WIDTH`; a short one keeps `MENU_WIDTH` and its own height.
+    #[gpui::test]
+    fn long_menu_fits(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("long_menu_fits") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let (w, h) = (1000.0, 420.0);
+        cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        let open = |cx: &mut gpui::VisualTestContext, icons: serde_json::Value| -> gpui::Bounds<gpui::Pixels> {
+            view.update_in(cx, |this, window, cx| {
+                this.overlays.clear();
+                this.open_menu("icon", json!({ "id": "code-2", "icons": icons }), Some(gpui::point(gpui::px(40.0), gpui::px(10.0))), window, cx);
+            });
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+            let id = view.read_with(cx, |this, _| this.overlays.last().map(|o| o.id.clone())).expect("the menu opened");
+            cx.debug_bounds(Box::leak(format!("overlay-{id}").into_boxed_str())).expect("the menu drew")
+        };
+        let zoom = |v: f32| crate::settings::z(v);
+        let margin = zoom(crate::ui::popover::MARGIN);
+
+        let short = open(cx, json!([["a", "A"], ["b", "B"]]));
+        assert_eq!(short.size.width, zoom(crate::ui::popover::MENU_WIDTH), "a short menu keeps the least width");
+        assert!(short.size.height < zoom(4.0 * crate::ui::tokens::size::MENU_ROW), "and is as tall as its rows: {short:?}");
+
+        let mut many: Vec<serde_json::Value> = (0..40).map(|i| json!([format!("i{i}"), format!("Row {i}")])).collect();
+        many.push(json!(["long", "Split right with a view whose title is long enough to need more room"]));
+        let long = open(cx, json!(many));
+        assert!(long.size.height > gpui::px(260.0), "no fixed cap: {long:?}");
+        assert!(long.bottom() <= gpui::px(h) - margin + gpui::px(0.5) && long.top() >= margin - gpui::px(0.5), "inside the window: {long:?}");
+        assert!(long.size.width > zoom(crate::ui::popover::MENU_WIDTH), "the long row widens it: {long:?}");
+        assert!(long.size.width <= zoom(crate::ui::popover::MENU_MAX_WIDTH), "up to the most: {long:?}");
+    }
+
+    #[test]
     fn terminal_menu_preserves_clicked_target_and_uses_mod_dimensions() {
         use serde_json::json;
         let target = json!({ "pane": "p2", "terminal": "t8" });
         let stock = super::terminal_menu_spec("menu", &json!({}), "pane", target.clone());
         assert_eq!(stock["width"], 220.0);
-        assert_eq!(stock["height"], 260.0);
+        assert!(stock.get("height").is_none(), "no cap of its own: as tall as its rows, up to the window's room");
         let custom = super::terminal_menu_spec("personal-menu", &json!({"kind": "dialog", "width": 310, "height": 120}), "pane", target.clone());
         assert_eq!(custom["mod"], "personal-menu");
         assert_eq!(custom["kind"], "popup");
@@ -22920,16 +22998,7 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(custom["props"], json!({"tab": "pane", "target": target}));
         let partial = super::terminal_menu_spec("personal-menu", &json!({"width": 0.4}), "pane", json!({}));
         assert_eq!(partial["width"], 0.4);
-        assert_eq!(partial["height"], 260.0);
-    }
-
-    #[test]
-    fn the_icon_picker_has_room_for_every_icon_and_default() {
-        use serde_json::json;
-        let icons: Vec<_> = crate::views::ICONS.iter().map(|(icon, label)| json!([icon, label])).collect();
-        let spec = super::terminal_menu_spec("menu", &json!({}), "icon", json!({ "id": "code-2", "icons": icons }));
-        let rows = (crate::views::ICONS.len() + 1) as f64 * f64::from(crate::ui::tokens::size::MENU_ROW);
-        assert!(spec["height"].as_f64().unwrap() >= rows, "{spec}");
+        assert!(partial.get("height").is_none());
     }
 
     #[test]

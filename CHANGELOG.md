@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- `pane.menu {pane?}` opens a pane's right-click menu from a key, the palette or a script.
+
+#### Fixes
+
+- Long right-click menus are no longer cut off. A menu is as tall as its rows up to the window and scrolls past that, so the pane menu keeps its Close pane row, and it widens for a long row such as "Split right with Agent..." before it cuts the label short. The sidebar's session and Sections menus and the + page menu do the same.
+- "Split right with Diff" and the other Split right with rows no longer show Split right's Cmd+D: a key hint shows only on the row that does what the key does.
+
 ### Drive
 
 #### Fixes

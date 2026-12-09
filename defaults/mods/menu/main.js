@@ -4,7 +4,7 @@
 // in place, faded, with its reason as the tooltip.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, shared, pages, views, shell, features } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
@@ -147,17 +147,23 @@ function menuIcon(command, args) {
   return `icons/ui/${name}.svg`;
 }
 
-// The key bound to a command, for the hint on the right.
+// Arguments that only say what an item acts on: a key bound to the command acts on what is focused, which is the same.
+const TARGET_ARGS = ["id", "pane", "terminal", "space"];
+
+// The key bound to exactly what an item does, for the hint on the right: `pane.split:right` binds pane.split with
+// { direction: "right" }, so it is Split right's hint, and not Split right with Diff's, which also names a view.
 function shortcut(name, args) {
-  // `pane.split:right` binds pane.split with { direction: "right" }.
-  const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
+  const rest = Object.entries(args ?? {}).filter(([k]) => !TARGET_ARGS.includes(k));
+  const action = rest.length === 0 ? name : rest.length === 1 ? `${name}:${rest[0][1]}` : null;
+  const k = action && keys().find((b) => b.section === "global" && b.action === action);
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
+    // The popup is as tall as the window lets it be; a longer menu scrolls, and the keys keep their row in view.
+    this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
@@ -182,6 +188,8 @@ export default class Menu extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
+      .overflow_y_scroll()
+      .track_scroll(this.scroll)
       .p(5)
       .bg(t.popover)
       .text_size(TEXT.field)
@@ -191,6 +199,7 @@ export default class Menu extends View {
         else if (e.key === "enter") this.choose(this.at, cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
+        this.scroll.scroll_to_item(this.at);
         cx.notify();
       })
       .children(
@@ -212,7 +221,7 @@ export default class Menu extends View {
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .when(it[3] === true, (el) => el.child(svg("icons/ui/check.svg").size(13).flex_none().text_color(t.accent)))
-            .child(div().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );
   }

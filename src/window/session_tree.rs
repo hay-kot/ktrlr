@@ -951,10 +951,8 @@ impl AppWindow {
     /// The sidebar's section picker, the same popup the sheet-side headers open.
     /// `section`: the header it opened from, which the menu can also move.
     fn open_sections_menu(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let sections = self.shown_chrome().find(SECTIONS).map_or(0, |n| n.children().iter().filter(|c| c.title.is_some()).count());
-        // Room for Auto height, Move up and Move down; a popup is as tall as its content, so a spare row costs nothing.
-        let height = 10.0 + 31.0 * (sections.max(1) + if section.is_some() { 3 } else { 0 }) as f32 + 9.0;
-        let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "height": height, "props": { "menu": "sections", "section": section } });
+        // No height: a popup is as tall as its rows, up to the window's room.
+        let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "props": { "menu": "sections", "section": section } });
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 

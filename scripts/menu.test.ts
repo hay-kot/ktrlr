@@ -47,3 +47,25 @@ test("a terminal that is not a session's agent offers neither view", async () =>
   const items = await paneItems("p1", [{ pane: "p1", tab: "tab1", terminal: "t1", conversation: null }], true);
   expect(items.some((i) => i[1] === "conversation.switch")).toBe(false);
 });
+
+// t-3yezmrda: Split right with Diff showed Split right's Cmd+D, because the hint matched the first argument alone.
+test("a key hint shows only on the item that does what the key does", async () => {
+  const source = (await readFile(new URL("../defaults/mods/menu/main.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace("export default class Menu extends View", "class Menu extends View");
+  const keys = [
+    { section: "global", action: "pane.split:right", keys: "cmd-d" },
+    { section: "global", action: "tab.close", keys: "cmd-w" },
+  ];
+  const bindings: Record<string, unknown> = {
+    View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}), ScrollHandle: { new: () => ({}) },
+    run() {}, props: () => ({}), closeOverlay() {}, theme: () => ({}), keys: () => keys, window: () => ({ platform: "macos" }),
+    terminals: () => [], spaces: () => [], panes: () => [], viewKinds: () => [], setShared() {}, shared: () => null, pages: () => [], views: () => ({}),
+    features: () => [], formatShortcut: (await loadUi()).formatShortcut,
+  };
+  const { shortcut } = new Function(...Object.keys(bindings), `${source}\nreturn { shortcut };`)(...Object.values(bindings));
+  const cmdD = shortcut("pane.split", { direction: "right", pane: "p1" });
+  expect(cmdD).not.toBe("");
+  expect(shortcut("pane.split", { direction: "right", pane: "p1", view: "diff" })).toBe("");
+  expect(shortcut("pane.split", { direction: "down", pane: "p1" })).toBe("");
+  expect(shortcut("tab.close", { id: "tab1" })).not.toBe("");
+});

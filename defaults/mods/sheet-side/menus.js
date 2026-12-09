@@ -211,7 +211,8 @@ export class SidebarMenu {
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(TEXT.field)
-      .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
+      // As tall as its rows up to the room the window has; past that it scrolls (t-3yezmrda).
+      .when(Boolean(this.scroll), el => el.overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           if (this.colors || this.notifyOpen) { this.colors = false; this.notifyOpen = false; this.colorAt = -1; }
