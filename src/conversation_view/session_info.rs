@@ -1,20 +1,16 @@
 //! What the conversation pane says about its session, in the quiet line under the composer (Hayden's composer
-//! reference, t-8v2ss51p, which took over the side card's place, t-vxhjrryp): the repo or workspace, the machine, the
-//! branch and its changes, the conversation's subagents and the working folder. Everything comes from the session
-//! record, `diff.changes` and the conversation's own items.
+//! reference, t-8v2ss51p, which took over the side card's place, t-vxhjrryp): the repo or workspace, the machine and
+//! the conversation's subagents. The branch, its changes and the checkout folder are the status bar's (t-ab80b7bk).
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::Value;
 
-use super::{ChipMenu, ConversationView, ConversationViewEvent, ToolKind, first_line, is_live, plural, tool_kind};
+use super::{ChipMenu, ConversationView, ToolKind, first_line, is_live, plural, tool_kind};
 use crate::daemon;
 use crate::settings::{color as c, z};
-use crate::status::FileChange;
 use crate::ui::{self, Icon, tokens};
 
 const ICON: f32 = 13.0;
-const BADGE: f32 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Run {
@@ -57,17 +53,6 @@ pub(super) fn lineage(items: &[Value]) -> (Vec<Subagent>, usize) {
     (shown, running)
 }
 
-/// The changed lines and files of a `diff.changes` answer; None when it has no files to count (a chat, a folder that
-/// is no repository).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Changes {
-    pub added: u64,
-    pub removed: u64,
-    pub files: usize,
-    /// The checked-out branch as git reads it now; None for a detached HEAD.
-    pub branch: Option<String>,
-}
-
 /// The subagents menu: one row per subagent with how it went; picking one shows its call in the feed.
 pub(super) fn subagent_entries(items: &[Value]) -> Vec<ui::MenuEntry> {
     lineage(items)
@@ -89,39 +74,7 @@ pub(super) fn subagent_entries(items: &[Value]) -> Vec<ui::MenuEntry> {
         .collect()
 }
 
-pub(super) fn change_totals(answer: &Value) -> Option<Changes> {
-    let files = answer["files"].as_array()?;
-    if answer["unavailable"].is_string() {
-        return None;
-    }
-    let branch = answer["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned);
-    let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f["additions"].as_u64().unwrap_or(0), r + f["deletions"].as_u64().unwrap_or(0)));
-    Some(Changes { added, removed, files: files.len(), branch })
-}
-
 impl ConversationView {
-    /// Reads the session's changes when the daemon says its diff moved, and again after a read that failed (the first
-    /// one can run before the app has reached its daemon). One read at a time.
-    pub(super) fn read_changes(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) || self.session.is_empty() || self.changes_reading || !daemon::read_again(&mut self.changes_seen, daemon::diff_changes(&self.session), self.changes.is_none()) {
-            return;
-        }
-        self.changes_reading = true;
-        let params = serde_json::json!({ "session": self.session });
-        cx.spawn(async move |this, cx| {
-            let reply = cx.background_executor().spawn(async move { daemon::call("diff.changes", params) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.changes_reading = false;
-                let totals = reply.ok().map(|answer| change_totals(&answer));
-                if this.changes != totals {
-                    this.changes = totals;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// Scrolls the feed to a subagent's call and opens its run, so its records show.
     pub(super) fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let found = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
@@ -135,120 +88,72 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The line under the composer: where the conversation runs on the left (its repo or workspace, its machine, the
-    /// branch, the changes and the subagents, each only when there is one), its folder on the right, cut from the left
-    /// so the folder's own name stays. The branch and the changes open the diff view, and the folder opens in the
-    /// person's editor.
+    /// The line under the composer: where the conversation runs (its repo or workspace, its machine) and its subagents.
+    /// The branch, the changes and the checkout folder are the status bar's (Hayden, t-ab80b7bk).
     pub(super) fn context_line(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let session = daemon::with_sessions(|d| d.items.get(&self.session).cloned()).unwrap_or_default();
-        let machine = session["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(daemon::LOCAL_MACHINE).to_owned();
-        let folder = session["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned);
-        let shown_folder = folder.as_deref().map(|f| if machine == daemon::LOCAL_MACHINE { home_short(f, std::env::var_os("HOME").as_deref().and_then(|h| h.to_str())) } else { f.to_owned() });
-        let changes = self.changes.clone().flatten().filter(|t| t.files > 0);
-        let branch = self.changes.clone().flatten().and_then(|t| t.branch).or_else(|| session["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned));
+        let facts = context_facts(&session);
         let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
         let (subagents, running) = lineage(&items);
-        let opens_diff = |d: Stateful<Div>, tip: String| {
-            d.cursor_pointer()
-                .rounded(z(tokens::radius::SM))
-                .hover(|s| s.text_color(c("foreground")))
-                .tooltip(ui::tip(tip))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)))
-        };
-        let left = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(z(12.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(z(6.0))
-                    .children(place(&session).map(|(name, full)| {
-                        div()
-                            .id("conversation-context-place")
-                            .flex()
-                            .flex_none()
-                            .max_w(z(180.0))
-                            .items_center()
-                            .gap(z(6.0))
-                            .tooltip(ui::tip(full))
-                            .child(badge(&name))
-                            .child(div().min_w_0().truncate().child(name))
-                    }))
-                    .child(div().flex_none().child("/"))
-                    .child(div().flex().flex_none().items_center().gap(z(5.0)).child(ui::icon(Icon::Monitor, ICON, c("dim"))).child(if machine == daemon::LOCAL_MACHINE {
-                        "Local".to_owned()
-                    } else {
-                        machine.clone()
-                    })),
-            )
-            .when_some(branch, |d, b| {
-                d.child(opens_diff(
-                    div()
-                        .id("conversation-context-branch")
-                        .flex()
-                        .flex_shrink_1()
-                        .min_w(z(48.0))
-                        .items_center()
-                        .gap(z(5.0))
-                        .child(ui::icon(Icon::GitBranch, ICON, c("dim")))
-                        .child(div().min_w_0().truncate().child(b)),
-                    "Open the diff view".to_owned(),
-                ))
-            })
-            .when_some(changes, |d, t| {
-                let counts = div()
-                    .id("conversation-context-changes")
-                    .flex()
-                    .flex_none()
-                    .gap(z(6.0))
-                    .font_family(SharedString::from(crate::settings::get().font_family.clone()))
-                    .child(div().text_color(c(FileChange::Added.token())).child(format!("+{}", t.added)))
-                    .child(div().text_color(c(FileChange::Deleted.token())).child(format!("-{}", t.removed)));
-                d.child(opens_diff(counts, format!("{} changed, against the branch's base: open the diff view", plural(t.files, "file", "files"))))
-            })
-            .when(!subagents.is_empty(), |d| {
-                let label = if running > 0 { format!("{} \u{b7} {running} running", plural(subagents.len(), "subagent", "subagents")) } else { plural(subagents.len(), "subagent", "subagents") };
-                d.child(self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), false, true, cx))
-            });
-        div().id("conversation-context").flex().items_center().gap(z(12.0)).px(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(left).when_some(
-            folder.zip(shown_folder),
-            |d, (folder, shown)| {
-                d.child(
-                    div()
-                        .id("conversation-context-folder")
-                        .group("conversation-context-folder")
-                        .flex()
-                        .flex_shrink_1()
-                        .min_w(z(60.0))
-                        .max_w(relative(0.3))
-                        .items_center()
-                        .gap(z(5.0))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c("foreground")))
-                        .tooltip(ui::tip(format!("{folder}\nOpen in your editor (settings.json editor)")))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::EditCheckout)))
-                        .child(ui::hover_only(div().flex_none().child(ui::icon(Icon::ExternalLink, ICON, c("dim"))), "conversation-context-folder"))
-                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(shown)),
-                )
-            },
-        )
+        let chip = (!subagents.is_empty()).then(|| {
+            let label = if running > 0 { format!("{} \u{b7} {running} running", plural(subagents.len(), "subagent", "subagents")) } else { plural(subagents.len(), "subagent", "subagents") };
+            self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), false, true, cx).into_any_element()
+        });
+        context_row(facts, chip)
     }
 }
 
-/// A folder under `home` as `~/...`. Only for this machine's sessions: another machine's home is not this one's.
-fn home_short(folder: &str, home: Option<&str>) -> String {
-    let canonical = |p: &str| p.strip_prefix("/private").filter(|_| cfg!(target_os = "macos")).unwrap_or(p).trim_end_matches('/').to_owned();
-    let Some(home) = home.map(canonical).filter(|h| !h.is_empty()) else { return folder.to_owned() };
-    match canonical(folder).strip_prefix(&home) {
-        Some("") => "~".to_owned(),
-        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-        _ => folder.to_owned(),
-    }
+/// The context line's layout. Its parts wrap onto a second row in a narrow pane instead of running into each other,
+/// and a long repo name is cut, never the machine.
+pub(super) fn context_row(facts: ContextFacts, subagents: Option<AnyElement>) -> Stateful<Div> {
+    div()
+        .id("conversation-context")
+        .debug_selector(|| "conversation-context".into())
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .items_center()
+        .gap_x(z(12.0))
+        .gap_y(z(4.0))
+        .px(z(6.0))
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("dim"))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .max_w_full()
+                .items_center()
+                .gap(z(6.0))
+                .children(facts.place.map(|(name, full)| {
+                    div().id("conversation-context-place").debug_selector(|| "conversation-context-place".into()).min_w_0().max_w(z(180.0)).truncate().tooltip(ui::tip(full)).child(name)
+                }))
+                .child(div().flex_none().child("/"))
+                .child(
+                    div()
+                        .id("conversation-context-machine")
+                        .debug_selector(|| "conversation-context-machine".into())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(z(5.0))
+                        .child(ui::icon(Icon::Monitor, ICON, c("dim")))
+                        .child(facts.machine),
+                ),
+        )
+        .children(subagents.map(|chip| div().id("conversation-context-subagents").debug_selector(|| "conversation-context-subagents".into()).flex_none().child(chip)))
+}
+
+/// What the line under the composer says about the session: its repo or workspace (name and full name) and its machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContextFacts {
+    pub place: Option<(String, String)>,
+    pub machine: String,
+}
+
+pub(super) fn context_facts(session: &Value) -> ContextFacts {
+    let machine = session["machine"].as_str().filter(|m| !m.is_empty() && *m != daemon::LOCAL_MACHINE).map_or_else(|| "Local".to_owned(), str::to_owned);
+    ContextFacts { place: place(session), machine }
 }
 
 /// The conversation's repo or workspace: its name and the full name for the tooltip. A session in a plain folder shows
@@ -265,27 +170,10 @@ fn place(session: &Value) -> Option<(String, String)> {
     Some((path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned(), path.to_owned()))
 }
 
-/// A small neutral square with the name's first letter. Groups take no colour (Hayden, t-qerkojzh).
-fn badge(name: &str) -> Div {
-    let letter = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-    div()
-        .flex_none()
-        .size(z(BADGE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(z(tokens::radius::SM))
-        .bg(c("group_tile"))
-        .text_color(c("group_tile_foreground"))
-        .text_size(z(tokens::text::CAPTION))
-        .font_weight(FontWeight::BOLD)
-        .child(letter)
-}
-
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Changes, Run, change_totals, lineage, subagent_entries};
+    use super::{ContextFacts, Run, context_facts, lineage, subagent_entries};
     use crate::ui::MenuEntry;
     use serde_json::{Value, json};
 
@@ -326,20 +214,47 @@ mod tests {
         assert!(subagent_entries(&[]).is_empty(), "no subagents, no rows: the chip does not show");
     }
 
+    /// t-ab80b7bk: the branch, the changes and the checkout folder are the status bar's; the line keeps the place and
+    /// the machine, with no letter badge.
     #[test]
-    fn a_folder_under_home_shows_from_the_tilde() {
-        assert_eq!(super::home_short("/Users/demo/code/api", Some("/Users/demo")), "~/code/api");
-        assert_eq!(super::home_short("/Users/demo", Some("/Users/demo/")), "~");
-        assert_eq!(super::home_short("/Users/demonstration/x", Some("/Users/demo")), "/Users/demonstration/x", "a longer name is not under home");
-        assert_eq!(super::home_short("/srv/x", None), "/srv/x");
+    fn the_context_line_names_the_place_and_machine_only() {
+        let session = json!({"repo": "demo/api", "machine": "box", "branch": "feat/x", "path": "/home/demo/code/api"});
+        assert_eq!(context_facts(&session), ContextFacts { place: Some(("api".to_owned(), "demo/api".to_owned())), machine: "box".to_owned() });
+        let local = json!({"path": "/Users/demo/notes/", "machine": "local"});
+        assert_eq!(context_facts(&local), ContextFacts { place: Some(("notes".to_owned(), "/Users/demo/notes/".to_owned())), machine: "Local".to_owned() });
+        assert_eq!(context_facts(&json!({})), ContextFacts { place: None, machine: "Local".to_owned() });
     }
 
-    #[test]
-    fn changes_add_up_and_an_unavailable_read_has_none() {
-        let answer = json!({"files": [{"path": "a", "additions": 3, "deletions": 1}, {"path": "b", "additions": 2, "deletions": 0}]});
-        assert_eq!(change_totals(&answer), Some(Changes { added: 5, removed: 1, files: 2, branch: None }));
-        assert_eq!(change_totals(&json!({"files": [], "branch": "feat/x"})).and_then(|c| c.branch).as_deref(), Some("feat/x"));
-        assert_eq!(change_totals(&json!({"files": [], "unavailable": "a chat has no checkout"})), None);
-        assert_eq!(change_totals(&json!({})), None);
+    struct Narrow;
+
+    impl gpui::Render for Narrow {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
+            let facts = ContextFacts { place: Some(("a-repository-with-a-very-long-name".to_owned(), "demo/a-repository-with-a-very-long-name".to_owned())), machine: "build-box-east".to_owned() };
+            let chip = div().debug_selector(|| "subagents-chip".into()).w(px(150.0)).h(px(20.0)).into_any_element();
+            div().w(px(300.0)).child(super::context_row(facts, Some(chip)))
+        }
+    }
+
+    /// t-ab80b7bk: at about 310 pt the line ran into itself. At 300 its parts wrap and none of them overlap or spill.
+    #[gpui::test]
+    fn a_narrow_context_line_wraps_without_overlapping(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let (_, cx) = cx.add_window_view(|_, _| Narrow);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("conversation-context").expect("the line drawn");
+        let parts: Vec<_> =
+            ["conversation-context-place", "conversation-context-machine", "conversation-context-subagents"].iter().map(|id| (*id, cx.debug_bounds(id).expect("each part drawn"))).collect();
+        for (id, b) in &parts {
+            assert!(b.left() >= row.left() && b.right() <= row.right() + gpui::px(0.5), "{id} stays inside the 300 pt line: {b:?} in {row:?}");
+        }
+        for (i, (a, ab)) in parts.iter().enumerate() {
+            for (b, bb) in &parts[i + 1..] {
+                assert!(!ab.intersects(bb), "{a} and {b} overlap: {ab:?} {bb:?}");
+            }
+        }
+        let (machine, chip) = (parts[1].1, parts[2].1);
+        assert!(chip.top() >= machine.bottom(), "the subagents chip wraps under the place and machine");
     }
 }

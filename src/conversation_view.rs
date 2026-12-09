@@ -31,8 +31,6 @@ pub enum ConversationViewEvent {
     OpenImage(Value),
     /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
     OpenDiff,
-    /// The context line's folder: the session's checkout in the editor, as `file.edit` with no path opens it.
-    EditCheckout,
 }
 
 impl EventEmitter<ConversationViewEvent> for ConversationView {}
@@ -62,7 +60,7 @@ const FILE_NAME_CHARS: usize = 22;
 /// Every vertical space in the conversation, in design px (Hayden on t-x3z7psac: spacing is consistent across the
 /// whole conversation). The design doc's "Spacing" table lists which gap uses which.
 mod space {
-    /// Above and below each of the person's messages, and from the feed to the status line and composer: what marks a turn.
+    /// Above and below each of the person's messages, and under the feed's last message: what marks a turn.
     pub const TURN: f32 = 32.0;
     /// Between the blocks of one turn: a reply's paragraphs and the run lines, events and cards between them.
     pub const BLOCK: f32 = 14.0;
@@ -126,11 +124,6 @@ pub struct ConversationView {
     completion_closed: Option<String>,
     /// Numbers each `conversation.files` call, so only the newest answer shows.
     files_asked: u64,
-    /// The session's changes for the line under the composer: None until read, Some(None) when it has none to count.
-    changes: Option<Option<session_info::Changes>>,
-    /// The `diff.changed` count the changes were read at.
-    changes_seen: u64,
-    changes_reading: bool,
     /// Tool rows the person opened.
     open: HashSet<String>,
     /// Picks on open question cards: request, then question id, then the picked labels.
@@ -143,6 +136,8 @@ pub struct ConversationView {
     /// The held conversation's `revision` the list matches, and each item's, so a change remeasures only what moved.
     seen_revision: u64,
     seen_items: Vec<u64>,
+    /// Whether the list's last row drew the turn's activity line when it was last measured.
+    seen_live: bool,
     /// The session's name the header drew: a rename is news for this view, other sessions' changes are not.
     seen_name: Option<String>,
     /// Items that arrived while the person read further up; the jump button shows a dot for them.
@@ -670,7 +665,6 @@ impl ConversationView {
             if this.read_again() {
                 this.load(cx);
             }
-            this.read_changes(cx);
             if this.sync_list() | this.sync_name() {
                 cx.notify();
             }
@@ -743,15 +737,13 @@ impl ConversationView {
             completion: None,
             completion_closed: None,
             files_asked: 0,
-            changes: None,
-            changes_seen: 0,
-            changes_reading: false,
             open: HashSet::new(),
             picked: std::collections::HashMap::new(),
             others: std::collections::HashMap::new(),
             list,
             seen_revision: 0,
             seen_items: Vec::new(),
+            seen_live: false,
             seen_name: None,
             unseen: 0,
             jump_shown,
@@ -771,7 +763,6 @@ impl ConversationView {
             _keys: keys,
         };
         view.load(cx);
-        view.read_changes(cx);
         view
     }
 
@@ -780,7 +771,7 @@ impl ConversationView {
     fn sync_list(&mut self) -> bool {
         // A run's first row draws the run's line, so a change anywhere in a run, or a new item joining one, remeasures
         // from the run's start. The range is worked out against the held items, so one remeasure covers it.
-        let Some((revision, items, remeasure)) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
+        let Some((revision, items, remeasure, live)) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             c.filter(|c| c.revision != self.seen_revision).map(|c| {
                 let revisions = c.item_revisions.clone();
                 let old = self.seen_items.len();
@@ -790,7 +781,7 @@ impl ConversationView {
                     let join = run_bounds(&c.items, old - 1).start..old;
                     range = Some(range.map_or(join.clone(), |r| r.start.min(join.start)..r.end.max(join.end)));
                 }
-                (c.revision, revisions, range)
+                (c.revision, revisions, range, live(&c.view))
             })
         }) else {
             return false;
@@ -809,6 +800,9 @@ impl ConversationView {
                 }
             }
         }
+        if std::mem::replace(&mut self.seen_live, live) != live {
+            self.list.remeasure_items(items.len()..items.len() + 1);
+        }
         self.seen_revision = revision;
         self.seen_items = items;
         true
@@ -825,6 +819,9 @@ impl ConversationView {
     /// A run of tool calls and thinking is one line: the run's first row draws it, and the other rows have no height
     /// until the run opens.
     fn render_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if ix == self.seen_items.len() {
+            return self.tail_row(cx);
+        }
         let Some((item, prev, run, run_items, open)) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
@@ -2222,28 +2219,30 @@ impl ConversationView {
         ))
     }
 
-    /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
-    /// height when no turn runs, so the transcript never jumps when one starts or ends.
-    fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
-        // Always one row tall, with or without a turn running, so nothing moves when a turn starts or ends.
+    /// The list's last row. While a turn runs it is the turn's activity line, so the line sits under the latest
+    /// message and scrolls with the transcript; between turns it is the space under the last message. Nothing between
+    /// the transcript and the composer keeps room for it (Hayden, t-ab80b7bk: a band there hid what scrolled under it).
+    fn tail_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.view.clone())).unwrap_or_default();
+        if !live(&view) {
+            return div().id("conversation-tail").h(z(space::TURN)).into_any_element();
+        }
+        let words = view["activity"].as_str().unwrap_or_default().to_owned();
+        let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
         let line = div()
             .id("conversation-live")
-            .flex_none()
+            .debug_selector(|| "conversation-live".into())
             .h(z(DIM_ROW))
-            .mb(z(space::ROW))
-            .px(self.lane_padding() + z(8.0))
             .flex()
             .items_center()
             .gap(z(space::ROW))
             .text_size(z(tokens::text::DETAIL))
-            .text_color(c("muted"));
-        let Some(words) = view["activity"].as_str().map(str::to_owned) else { return line };
-        let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
-        line.child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
+            .text_color(c("muted"))
+            .child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
             .child(div().min_w_0().truncate().child(words))
             .when_some(view["turn_started_at"].as_u64(), |d, start| d.child(turn_clock("conversation-live-clock", start)))
             .child(div().flex_1())
-            .when(interruptible(view), |d| {
+            .when(interruptible(&view), |d| {
                 d.child(
                     div()
                         .id("conversation-live-stop")
@@ -2257,7 +2256,8 @@ impl ConversationView {
                         .child("Stop")
                         .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
                 )
-            })
+            });
+        div().id("conversation-tail").px(self.lane_padding() + z(8.0)).pt(z(space::BLOCK)).pb(z(space::BLOCK)).child(line).into_any_element()
     }
 
     /// The round button that scrolls back to the latest message, over the transcript's bottom edge while the person
@@ -2456,6 +2456,11 @@ fn turn_clock(id: impl Into<ElementId>, started_at: u64) -> impl IntoElement {
 }
 
 /// Whether the agent in `view` (a `conversation.show` answer) has a turn to interrupt.
+/// Whether a turn runs: the agent says what it is doing.
+fn live(view: &Value) -> bool {
+    view["activity"].is_string()
+}
+
 fn interruptible(view: &Value) -> bool {
     view["view"] == "conversation" && matches!(view["status"].as_str(), Some("working" | "starting" | "blocked"))
 }
@@ -2771,6 +2776,7 @@ impl Render for ConversationView {
             }
             div()
                 .id("conversation-items")
+                .debug_selector(|| "conversation-items".into())
                 .relative()
                 .flex_1()
                 .min_h_0()
@@ -2792,9 +2798,20 @@ impl Render for ConversationView {
             .child(measure)
             .child(self.header(&view, cx))
             .child(body)
-            .child(self.live_line(&view, cx))
             .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
-            .child(div().flex_none().px(padding).pb(z(space::TOP)).flex().flex_col().gap(z(space::STACK)).child(self.composer_box(&view, can_write, cx)).child(self.context_line(cx)))
+            .child(
+                div()
+                    .id("conversation-composer-area")
+                    .debug_selector(|| "conversation-composer-area".into())
+                    .flex_none()
+                    .px(padding)
+                    .pb(z(space::TOP))
+                    .flex()
+                    .flex_col()
+                    .gap(z(space::STACK))
+                    .child(self.composer_box(&view, can_write, cx))
+                    .child(self.context_line(cx)),
+            )
             .children(self.chip_menu(&view, cx))
             .children(self.completion_popup(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
@@ -3276,5 +3293,58 @@ mod tests {
         let (feed, cx) = feed(cx);
         drag_down_the_right_edge(&feed, cx, gpui::px(5.0));
         assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb at the feed's right edge takes the drag");
+    }
+
+    struct Pane(gpui::Entity<super::ConversationView>);
+
+    impl gpui::Render for Pane {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().w(gpui::px(720.0)).h(gpui::px(600.0)).child(self.0.clone())
+        }
+    }
+
+    fn redraw(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    /// t-ab80b7bk: the activity line is the transcript's last row, under the latest message, and no band between the
+    /// transcript and the composer keeps room for it, with or without a turn running.
+    #[gpui::test]
+    fn the_activity_line_is_the_transcripts_last_row_and_keeps_no_band_above_the_composer(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "local/s-tail-row-test";
+        let reply = |activity: Option<&str>| {
+            json!({"view": "conversation", "agent": "claude", "status": if activity.is_some() { "working" } else { "idle" }, "activity": activity,
+                   "items": [{"id": "u1", "kind": "user", "text": "Run the tests"}, {"id": "a1", "kind": "assistant", "text": "Running them now."}]})
+        };
+        daemon::set_conversation(session, None, reply(Some("Running the tests")));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let items = cx.debug_bounds("conversation-items").expect("the transcript drawn");
+        let composer = cx.debug_bounds("conversation-composer-area").expect("the composer drawn");
+        let live = cx.debug_bounds("conversation-live").expect("a running turn shows its activity");
+        assert!(items.contains(&live.origin) && live.bottom() <= items.bottom(), "the activity line is inside the transcript: {live:?} in {items:?}");
+        assert_eq!(items.bottom(), composer.top(), "nothing sits between the transcript and the composer while a turn runs");
+
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        daemon::set_conversation(session, None, reply(None));
+        view.update(cx, |view, cx| {
+            view.sync_list();
+            cx.notify();
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("conversation-live").is_none(), "an idle conversation has no activity line");
+        let items = cx.debug_bounds("conversation-items").expect("the transcript drawn");
+        let composer = cx.debug_bounds("conversation-composer-area").expect("the composer drawn");
+        assert_eq!(items.bottom(), composer.top(), "between turns the transcript still runs to the composer's edge");
     }
 }

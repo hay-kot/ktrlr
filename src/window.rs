@@ -2011,11 +2011,6 @@ impl AppWindow {
                         let session = this.model.space_of(&at).map(|space| space.id.clone());
                         this.run("diff.open", json!({ "session": session }), window, cx)
                     }
-                    crate::conversation_view::ConversationViewEvent::EditCheckout => {
-                        if let Some(session) = this.model.space_of(&at).map(|space| space.id.clone()) {
-                            this.run("file.edit", json!({ "session": session }), window, cx);
-                        }
-                    }
                 });
                 self.conversation_views.insert(pane, (view, subscription));
             }

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The line under the Conversation View's message box now shows only the repo or workspace, the machine and the subagents. The letter badge, the branch, the changes and the checkout folder are gone: the status bar already shows the branch and changes. The line wraps onto a second row in a narrow pane instead of running into itself.
+- While a turn runs, the agent's activity line (what it does, the turn's time and Stop) is now the transcript's last row, under the latest message. The band above the message box is gone, so the transcript scrolls right down to the box.
+
 ## [0.1.190] - 2026-12-09
 
 ### Sessions
