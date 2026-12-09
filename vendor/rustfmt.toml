@@ -1,0 +1,4 @@
+# Vendored crates keep their upstream layout so HERDR: patches stay small
+# diffs against upstream (vendor/PATCHES.md). `ignore` in the root config
+# would do this, but it is nightly-only.
+disable_all_formatting = true

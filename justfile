@@ -106,6 +106,16 @@ pre-release: test docs-check
     fi
     echo "review: the mod guide (defaults/AGENTS.md), README.md and docs/ describe the changes above."
 
+# rustfmt output shifts between Rust releases, so formatting runs on one pinned toolchain whatever builds the code.
+# `cargo +toolchain` also wins over RUSTUP_TOOLCHAIN. Never `fmt --all`: that reaches the excluded vendor crates.
+rustfmt_toolchain := "1.100.1"
+
+fmt: git-setup
+    {{cargo}} +{{rustfmt_toolchain}} fmt
+
+fmt-check: git-setup
+    {{cargo}} +{{rustfmt_toolchain}} fmt --check
+
 build: git-setup
     {{cargo}} build --locked --workspace
 

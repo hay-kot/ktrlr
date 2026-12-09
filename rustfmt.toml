@@ -1,0 +1,5 @@
+# Wide lines and "Max" heuristics: the smallest rewrite of code that grew
+# without a formatter. vendor/ has its own rustfmt.toml that turns rustfmt off.
+edition = "2024"
+max_width = 200
+use_small_heuristics = "Max"

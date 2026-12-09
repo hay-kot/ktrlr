@@ -2,6 +2,8 @@
 
 // Run focused renderer tests with the app's normal test suite.
 #[path = "../vendor/gpui-pre-wgpu/src/colr.rs"]
+// rustfmt reads a #[path] module with this crate's config, not vendor/rustfmt.toml.
+#[rustfmt::skip]
 mod colr;
 
 use gpui::{
