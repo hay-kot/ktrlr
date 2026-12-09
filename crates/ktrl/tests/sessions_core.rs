@@ -74,6 +74,14 @@ struct Run<'a> {
     core: &'a CoreSession,
 }
 
+/// Stops the daemon before `CoreSession` stops core: a daemon still running then reconnects, and its `hc connect`
+/// starts the session's server again, which then outlives the test (dozens of `tku` and `tkd` cores piled up).
+impl Drop for Run<'_> {
+    fn drop(&mut self) {
+        let _ = self.scratch.command(&["daemon", "stop"]).output();
+    }
+}
+
 impl Run<'_> {
     fn json(&self, args: &[&str]) -> Value {
         let mut command = self.scratch.command(args);
