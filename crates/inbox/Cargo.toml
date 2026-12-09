@@ -11,7 +11,6 @@ name = "inbox"
 
 [dependencies]
 ktrlr-flows = { path = "../flows" }
-getrandom = "0.3"
 jiff = "1.0"
 ktrlr-kernel = { path = "../kernel" }
 schemars = "1"

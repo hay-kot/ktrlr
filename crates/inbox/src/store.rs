@@ -5,9 +5,6 @@ use serde_json::Value;
 
 use crate::classify::{self, Classification, Transition};
 
-const ID_LENGTH: usize = 8;
-const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-
 /// The machine every record of this store names. The home daemon only keeps its own data, so the value is fixed here and
 /// the socket edge replaces it with the machine's name.
 pub const LOCAL: &str = "local";
@@ -1077,38 +1074,24 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
-/// A new id: `prefix` and eight random base-36 characters, the shape task ids have (`t-txymzjpa`).
-fn random_id(prefix: &str) -> String {
-    let mut out = String::from(prefix);
-    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    while out.len() < prefix.len() + ID_LENGTH {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < 252).take(prefix.len() + ID_LENGTH - out.len()) {
-            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-        }
-    }
-    out
-}
-
 /// A new item id: `i-` and eight base-36 characters.
 pub fn new_id() -> String {
-    random_id("i-")
+    ktrlr_kernel::random_id("i-")
 }
 
 /// A new inbox id: `in-` and eight base-36 characters. It never changes, and no other daemon is likely to make the same one.
 pub fn new_inbox_id() -> String {
-    random_id("in-")
+    ktrlr_kernel::random_id("in-")
 }
 
 /// A new folder id: `fo-` and eight base-36 characters.
 pub fn new_folder_id() -> String {
-    random_id("fo-")
+    ktrlr_kernel::random_id("fo-")
 }
 
 /// A new workflow id: `wf-` and eight base-36 characters.
 pub fn new_workflow_id() -> String {
-    random_id("wf-")
+    ktrlr_kernel::random_id("wf-")
 }
 
 #[cfg(test)]
