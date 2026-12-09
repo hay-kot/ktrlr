@@ -195,10 +195,12 @@ pub(crate) fn start(inner: &Arc<Inner>, spec: RunSpec) -> Result<RunHandle, RpcE
         state.runs.insert_run(&run).map_err(store_error)?;
         publish_detail(&mut state, "run.created", &run.id);
     }
+    // The title stays out of the log: a command run's title is its command line.
+    tracing::info!(run = %run.id, kind = %run.kind, session = run.links.session_id.as_deref(), retry_of = run.links.retry_of.as_deref(), batch = run.links.batch_id.as_deref(), "run started");
     let control = Arc::new(Control { cancelled: AtomicBool::new(false), headline: Mutex::new(None) });
     lock(&inner.runs.active).insert(run.id.clone(), Arc::clone(&control));
     let sink = Arc::new(Sink { inner: Arc::clone(inner), run_id: run.id.clone(), pending: Mutex::default(), last_flush: Mutex::new(Instant::now()) });
-    Ok(RunHandle { sink, control, run, next_step: AtomicU32::new(0), last_step: Mutex::new(None), ended: AtomicBool::new(false) })
+    Ok(RunHandle { sink, control, run, started: Instant::now(), next_step: AtomicU32::new(0), last_step: Mutex::new(None), ended: AtomicBool::new(false) })
 }
 
 /// The producer's side of one run. Ending it is `finish`; a handle dropped
@@ -207,6 +209,7 @@ pub(crate) struct RunHandle {
     sink: Arc<Sink>,
     control: Arc<Control>,
     run: Run,
+    started: Instant,
     next_step: AtomicU32,
     last_step: Mutex<Option<u32>>,
     ended: AtomicBool,
@@ -276,6 +279,7 @@ impl RunHandle {
             }
         }
         self.sink.flush();
+        log_end(&self.run, &status, self.started.elapsed());
         let ended_at = Timestamp::now();
         {
             let mut state = self.sink.inner.state();
@@ -311,6 +315,16 @@ impl RunHandle {
             }
         }
         lock(&self.sink.inner.runs.active).remove(&self.run.id);
+    }
+}
+
+/// A run's end, by id, kind and outcome. The error stays out of the log: it can quote what a command printed, and
+/// `ktrl run show <id>` has it.
+fn log_end(run: &Run, status: &Status, took: Duration) {
+    let took_ms = took.as_millis() as u64;
+    match status {
+        Status::Failed => tracing::warn!(run = %run.id, kind = %run.kind, took_ms, "run failed"),
+        _ => tracing::info!(run = %run.id, kind = %run.kind, status = status.as_str(), took_ms, "run ended"),
     }
 }
 
