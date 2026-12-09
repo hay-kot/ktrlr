@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::session_token::sha256_hex;
 use base64::Engine;
 use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, ProjectKind, Thread};
 use ktrlr_kernel::Timestamp;
@@ -22,7 +23,6 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use reviews::{CloudAnchor, CloudCommentIn, CloudNews, CloudThreadIn, CloudThreads};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::cloud_client::{CallError, Client, Writer};
 use crate::cloud_uploads::Upload;
@@ -191,7 +191,7 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
     let file: DriveFileOut = decode("drive.file", crate::call(inner, caller, "drive.file", target)?)?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&file.data).map_err(|e| RpcError::new(ErrorKind::Internal, format!("drive.file answered bad base64: {e}")))?;
     let content = String::from_utf8(bytes).map_err(|_| invalid(format!("{} is not UTF-8 text", read.path)))?;
-    let sha256: String = Sha256::digest(content.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let sha256 = sha256_hex(content.as_bytes());
     let path = read.path;
     let client = Client::new(&base, &token);
     let recorded = inner.cloud_uploads.get(&base, &machine, &project, &path).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cloud.db: {e}")))?;

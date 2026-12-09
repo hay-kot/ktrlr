@@ -18,7 +18,12 @@ pub(crate) fn mint() -> String {
 
 /// What the store keeps: the daemon never holds a token after it hands it to the terminal.
 pub(crate) fn hash(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
+    sha256_hex(token.as_bytes())
+}
+
+/// The full SHA-256 digest of `bytes` as lowercase hex.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// Compares the hashes, not the tokens, in time that does not depend on where they differ.

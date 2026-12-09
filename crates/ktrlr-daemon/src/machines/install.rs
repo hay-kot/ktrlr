@@ -12,9 +12,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde::Deserialize;
-use sha2::Digest;
 
 use super::catalog::{MachineCatalog, capture_command, hc_error, remote_ktrl};
+use crate::session_token::sha256_hex;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Core takes at most 8 MB of stdin per exec; a smaller piece keeps each call short on a slow link.
@@ -126,7 +126,7 @@ impl CoreInstaller {
         let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|e| install_failed(format!("{manifest_url} is not a release manifest: {e}")))?;
         let asset = manifest.ktrl.get(platform).ok_or_else(|| install_failed(format!("ktrl {VERSION} has no release for {platform}; {}", by_hand())))?;
         let bytes = self.releases.fetch(&asset.url).map_err(|e| install_failed(format!("cannot download ktrl for {platform}: {e}")))?;
-        if sha256(&bytes) != asset.sha256.to_ascii_lowercase() {
+        if sha256_hex(&bytes) != asset.sha256.to_ascii_lowercase() {
             return Err(install_failed(format!("{} does not match its sha256 in {manifest_url}", asset.url)));
         }
         Ok(bytes)
@@ -257,10 +257,6 @@ impl CoreInstaller {
 
 fn install_failed(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Unavailable, message).detail(serde_json::json!({ "reason": "install_failed" }))
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A platform name as the app updater writes it (`<os>-<arch>`), for this build.
@@ -441,7 +437,7 @@ mod tests {
 
     fn release_with(platform: &str, build: &[u8], sha: Option<&str>) -> FakeReleases {
         let url = format!("fake://releases/download/v{VERSION}/ktrl-{platform}");
-        let manifest = serde_json::json!({"version": VERSION, "targets": {}, "ktrl": {platform: {"url": url, "sha256": sha.map_or_else(|| sha256(build), str::to_owned)}}});
+        let manifest = serde_json::json!({"version": VERSION, "targets": {}, "ktrl": {platform: {"url": url, "sha256": sha.map_or_else(|| sha256_hex(build), str::to_owned)}}});
         let mut files = BTreeMap::new();
         files.insert(format!("fake://releases/download/v{VERSION}/latest.json"), manifest.to_string().into_bytes());
         files.insert(url, build.to_vec());
@@ -499,7 +495,7 @@ mod tests {
     fn a_download_that_does_not_match_its_sha256_is_not_installed() {
         let (uname, platform) = other_platform();
         let machine = FakeMachine::new(uname);
-        let error = install(&machine, release_with(platform, b"tampered", Some(&sha256(b"original")))).0.unwrap_err();
+        let error = install(&machine, release_with(platform, b"tampered", Some(&sha256_hex(b"original")))).0.unwrap_err();
         assert!(error.message.contains("does not match its sha256"), "{}", error.message);
         assert!(machine.calls.lock().unwrap().iter().all(|c| !c.contains("cat >")));
     }
