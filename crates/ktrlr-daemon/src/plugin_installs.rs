@@ -1,9 +1,10 @@
 //! Installed plugins: `plugin.install`, `update`, `pin` and `remove`, the sources this machine trusts, and what a source offers.
 //!
-//! An install fetches one plugin folder of a source's collection (`plugins::fetch`) into `plugins.installed/<collection>/<id>`, a copy
-//! nobody writes: its workspaces run in `plugin-state/<id>/workspaces/<name>`. Trust is per machine and per source (its normalized URL
-//! or canonical folder), so a source is trusted once for all its plugins. An install from a source this machine does not trust fetches
-//! the folder only to say what it adds, keeps nothing, and waits as a pending row until the person trusts the source here.
+//! An install fetches one plugin folder of a source's collection (`plugins::fetch`) into `plugins.installed/<collection>/<id>`
+//! (`<id>.<digest>` after an update that found the old copy in use), a copy nobody writes: its workspaces run in
+//! `plugin-state/<id>/workspaces/<name>`. Trust is per machine and per source (its normalized URL or canonical folder), so a source is
+//! trusted once for all its plugins. An install from a source this machine does not trust fetches the folder only to say what it adds,
+//! keeps nothing, and waits as a pending row until the person trusts the source here.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -416,6 +417,9 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
         return Err(e);
     }
     let folder = root.join(&fetched.collection).join(id);
+    if folder.join(RETIRED).exists() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
     let placed = if folder.exists() {
         Err(invalid(format!("{} exists already", folder.display())).hint("remove the folder, or install with --as"))
     } else {
@@ -637,24 +641,12 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     }
     let changed = fetched.digest != install.digest || !copy.is_dir();
     let stopped = if changed { handle_live_chats(inner, &id, "update", input.stop)? } else { Vec::new() };
-    if changed {
-        let old = copy.with_file_name(format!(".old-{id}-{}", unique()));
-        let had_copy = copy.is_dir();
-        if had_copy && let Err(e) = std::fs::rename(&copy, &old) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return trail.check("update", Err(unavailable(format!("cannot move the old copy aside: {e}"))));
-        }
-        if let Err(e) = std::fs::rename(&staging, &copy) {
-            let _ = std::fs::remove_dir_all(&staging);
-            if had_copy && let Err(back) = std::fs::rename(&old, &copy) {
-                trail.failed("rollback", &format!("cannot put the old copy back from {} to {}: {back}", old.display(), copy.display()));
-            }
-            return trail.check("update", Err(unavailable(format!("cannot put the new copy at {}: {e}", copy.display()))));
-        }
-        let _ = std::fs::remove_dir_all(&old);
+    let placed = if changed {
+        trail.check("update", swap_in(&staging, &copy, &id, &fetched.digest, |from, to| std::fs::rename(from, to)))?
     } else {
         let _ = std::fs::remove_dir_all(&staging);
-    }
+        Swapped { path: copy.clone(), retired: None }
+    };
     let entry = install_entry(&install.plugin, &fetched).to_string();
     let updated = Install {
         want: want_text(&want),
@@ -665,14 +657,97 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
         digest: fetched.digest,
         description: fetched.description,
         entry,
+        path: placed.path.to_string_lossy().into_owned(),
         updated_at: now(),
         ..install.clone()
     };
-    trail.check("update", with_db(inner, |db| db.put_install(&updated)).map_err(db_error))?;
+    if let Err(e) = with_db(inner, |db| db.put_install(&updated)) {
+        if let Some(retired) = &placed.retired {
+            // The record still names the old copy, so it stays in use and the new one goes.
+            let _ = std::fs::remove_file(retired.join(RETIRED));
+            let _ = std::fs::remove_dir_all(&placed.path);
+        }
+        return trail.check("update", Err(db_error(e)));
+    }
     tracing::info!(plugin = %id, source = %install.source_key, from = label(&install).as_deref(), to = label(&updated).as_deref(), changed, stopped_chats = stopped.len(), "plugin updated");
     settle(inner);
+    if let Some(retired) = &placed.retired {
+        // settle moved the watches to the new folder, so the old one is often free now; else the next start sweeps it.
+        let _ = std::fs::remove_dir_all(retired);
+    }
     crate::jobs::switch_on_jobs_of(inner, &id);
     Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to: label(&updated), changed, stopped })
+}
+
+/// Written into a copy that an update left behind because something still held it. `sweep` deletes such a copy at the next start.
+const RETIRED: &str = ".ktrlr-retired";
+
+/// Where an update put the new copy, and the old copy it could not delete at once, if any.
+struct Swapped {
+    path: PathBuf,
+    retired: Option<PathBuf>,
+}
+
+/// Puts the fetched copy at `staging` in the place of the installed copy at `copy`. The usual way moves the old copy aside and the
+/// new one into its folder, so the folder name stays. Windows refuses to move a folder while any handle inside it is open (a watcher,
+/// a terminal whose cwd is in it, an editor), and nothing here can close all of those. Then the new copy goes into a sibling folder,
+/// the caller points the install record at it, and the old copy stays, marked for `sweep`. `rename` is `std::fs::rename` except in
+/// tests, which make it fail the way Windows does.
+fn swap_in(staging: &Path, copy: &Path, id: &str, digest: &str, rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<Swapped, RpcError> {
+    let had_copy = copy.is_dir();
+    let old = copy.with_file_name(format!(".old-{id}-{}", unique()));
+    if had_copy && let Err(aside) = rename(copy, &old) {
+        let short: String = digest.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
+        let mut sibling = copy.with_file_name(format!("{id}.{short}"));
+        if sibling.exists() {
+            sibling = copy.with_file_name(format!("{id}.{short}-{}", unique()));
+        }
+        if let Err(e) = rename(staging, &sibling) {
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(unavailable(format!("cannot move the old copy aside ({aside}) or put the new copy at {}: {e}", sibling.display())));
+        }
+        tracing::info!(plugin = id, old = %copy.display(), new = %sibling.display(), error = %aside, "the old plugin copy is in use, so the update put the new copy beside it");
+        let _ = std::fs::write(copy.join(RETIRED), "");
+        return Ok(Swapped { path: sibling, retired: Some(copy.to_path_buf()) });
+    }
+    if let Err(e) = rename(staging, copy) {
+        let _ = std::fs::remove_dir_all(staging);
+        if had_copy && let Err(back) = rename(&old, copy) {
+            return Err(unavailable(format!("cannot put the new copy at {}: {e}; the old copy stays at {}, which could not move back: {back}", copy.display(), old.display())));
+        }
+        return Err(unavailable(format!("cannot put the new copy at {}: {e}", copy.display())));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(Swapped { path: copy.to_path_buf(), retired: None })
+}
+
+/// Deletes what installs and updates left in `root` (`plugins.installed`): copies marked retired, copies moved aside and fetches cut
+/// short. A folder that an install record names always stays. Something can still hold a folder, so a failed delete waits for the
+/// next start.
+pub(crate) fn sweep(root: &Path, recorded: &[PathBuf]) {
+    let Ok(collections) = std::fs::read_dir(root) else { return };
+    let mut leftovers = Vec::new();
+    for entry in collections.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".staging-") || name.starts_with(".old-") {
+            leftovers.push(path);
+        } else if let Ok(copies) = std::fs::read_dir(&path) {
+            for copy in copies.flatten() {
+                let copy = copy.path();
+                let name = copy.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if name.starts_with(".staging-") || name.starts_with(".old-") || copy.join(RETIRED).exists() {
+                    leftovers.push(copy);
+                }
+            }
+        }
+    }
+    for leftover in leftovers.into_iter().filter(|path| !recorded.contains(path)) {
+        match std::fs::remove_dir_all(&leftover) {
+            Ok(()) => tracing::info!(folder = %leftover.display(), "deleted a plugin copy that an install or update left"),
+            Err(e) => tracing::info!(folder = %leftover.display(), error = %e, "cannot delete a plugin copy that an update left yet"),
+        }
+    }
 }
 
 fn pin(inner: &Arc<Inner>, input: &PinIn) -> Result<PluginRow, RpcError> {
@@ -756,5 +831,69 @@ mod tests {
             (adds.schedules, adds.mcps, adds.mods, adds.skills, adds.bin),
             (vec!["ops#daily".to_owned()], vec!["ops/grafana".to_owned(), "loki".to_owned()], vec!["board".to_owned()], vec!["sweep".to_owned()], vec!["bin/lab-ctl".to_owned()])
         );
+    }
+    fn folder_with(root: &Path, name: &str, file: &str) -> PathBuf {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.yaml"), file).unwrap();
+        folder
+    }
+
+    #[test]
+    fn an_update_keeps_the_folder_name_when_the_old_copy_can_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = folder_with(dir.path(), "graveyard", "old");
+        let staging = folder_with(dir.path(), ".staging-graveyard-1", "new");
+        let swapped = swap_in(&staging, &copy, "graveyard", "abc", |from, to| std::fs::rename(from, to)).unwrap();
+        assert_eq!((swapped.path, swapped.retired), (copy.clone(), None));
+        assert_eq!(std::fs::read_to_string(copy.join("plugin.yaml")).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_update_puts_the_new_copy_beside_a_held_one_and_the_next_start_deletes_the_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let collection = dir.path().join("lab");
+        let copy = folder_with(&collection, "graveyard", "old");
+        let staging = folder_with(&collection, ".staging-graveyard-1", "new");
+        // Windows refuses to move a folder that a watcher or a terminal holds open.
+        let held = |from: &Path, to: &Path| if from == copy { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) } else { std::fs::rename(from, to) };
+        let swapped = swap_in(&staging, &copy, "graveyard", "9f86d081884c7d65", held).unwrap();
+        assert_eq!(swapped.path, collection.join("graveyard.9f86d081884c"));
+        assert_eq!(swapped.retired.as_deref(), Some(copy.as_path()));
+        assert_eq!(std::fs::read_to_string(swapped.path.join("plugin.yaml")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(copy.join("plugin.yaml")).unwrap(), "old");
+        assert!(!staging.exists());
+        sweep(dir.path(), std::slice::from_ref(&swapped.path));
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read_to_string(swapped.path.join("plugin.yaml")).unwrap(), "new");
+    }
+
+    #[test]
+    fn an_update_with_a_file_held_open_in_the_copy_serves_the_new_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let collection = dir.path().join("lab");
+        let copy = folder_with(&collection, "graveyard", "old");
+        let staging = folder_with(&collection, ".staging-graveyard-1", "new");
+        let held = std::fs::File::open(copy.join("plugin.yaml")).unwrap();
+        let swapped = swap_in(&staging, &copy, "graveyard", "abc", |from, to| std::fs::rename(from, to)).unwrap();
+        assert_eq!(std::fs::read_to_string(swapped.path.join("plugin.yaml")).unwrap(), "new");
+        drop(held);
+        sweep(dir.path(), std::slice::from_ref(&swapped.path));
+        let left: Vec<_> = std::fs::read_dir(&collection).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(left, [swapped.path]);
+    }
+
+    #[test]
+    fn the_sweep_keeps_every_recorded_copy_and_deletes_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let recorded = folder_with(&root.join("lab"), "graveyard", "x");
+        std::fs::write(recorded.join(RETIRED), "").unwrap();
+        let kept = folder_with(&root.join("lab"), "ops", "x");
+        let leftovers = [folder_with(root, ".staging-ops-1", "x"), folder_with(&root.join("lab"), ".old-ops-1", "x"), folder_with(&root.join("lab"), ".staging-ops-2", "x")];
+        sweep(root, std::slice::from_ref(&recorded));
+        assert!(recorded.exists() && kept.exists());
+        assert!(leftovers.iter().all(|leftover| !leftover.exists()));
     }
 }

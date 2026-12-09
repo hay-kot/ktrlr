@@ -966,6 +966,11 @@ fn check_every_second(reach: &std::sync::Weak<Inner>) {
 
 /// Reads everything once and starts the watches and the thread that reloads after them.
 pub(crate) fn start(inner: &Arc<Inner>) {
+    // Without the records the sweep cannot tell which copies are in use, so it waits for a start that can read them.
+    if let Ok(installs) = lock(&inner.plugins.db).installs() {
+        let recorded: Vec<PathBuf> = installs.iter().map(|install| PathBuf::from(&install.path)).collect();
+        crate::plugin_installs::sweep(&installed_dir(inner), &recorded);
+    }
     let (wake, requests) = mpsc::channel::<()>();
     lock(&inner.plugins.watching).wake = Some(wake);
     let reach = Arc::downgrade(inner);

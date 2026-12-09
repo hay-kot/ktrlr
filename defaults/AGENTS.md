@@ -5088,6 +5088,8 @@ use as a release.
   a branch or commit, and neither follows the default branch. Only that plugin's folder
   is fetched, into `<plugins.installed>/<collection>/<id>/`, and the install switches
   the plugin and its jobs (workflows, workspace schedules) on for that machine only.
+  When something holds the old copy open during an update (on Windows), the new copy
+  goes into `<id>.<digest>/` beside it: the row's `path` names the copy in use.
   The row has `origin: installed` and `installed: { source, plugin, git_ref, commit,
   pinned }`. An id a collection already holds is refused (pass `--as`); an installed
   copy whose id a collection later takes shows a `duplicate` problem. A source entry

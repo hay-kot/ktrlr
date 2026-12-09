@@ -36,6 +36,10 @@
 - Breaking: the page bar slot is `bar` (was `status`): a layout block `{"slot": "bar"}` and a mod.json `"slot": "bar"`. A layout or mod.json in the app home that said `status` is rewritten on start (backup in backups/). A plugin's layout and mod.json are not written: they still load as `bar`, and `ktrlr status` names the file to change. A mod's JS that compares `props().slot` to `"status"` must now compare it to `"bar"`.
 - Breaking: `features()` and `features.list` report what a feature adds as `adds.sections` (was `adds.nodes`). A mod that read `adds.nodes` must read `adds.sections`. The features in the registry are built in and a plugin cannot declare one, so no file of a person or a plugin changes.
 
+#### Fixes
+
+- On Windows, `ktrl plugin update` no longer fails with "Access is denied" when something has the installed copy open. The new copy then goes into a folder beside the old one, and ktrlr deletes the old copy when it is free, at the latest at the next daemon start.
+
 ## [0.1.208] - 2026-12-09
 
 ### Sessions
