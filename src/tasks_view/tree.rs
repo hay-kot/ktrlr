@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::group::Display;
 use super::query::{Query, STATUSES};
 use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
 
@@ -80,6 +81,10 @@ pub struct Row {
     pub depth: usize,
     /// Direct children, whatever the filter.
     pub children: usize,
+    /// Children drawn under it: the fold chevron's reason. Grouped, only the ones in its section.
+    pub nested: usize,
+    /// Grouped: the parent that sits in another section (or is filtered out), when this task is a top row because of it.
+    pub outside_parent: Option<String>,
     /// Finished and all descendants, whatever the filter.
     pub done: usize,
     pub total: usize,
@@ -144,7 +149,7 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
     fn walk(parent: &str, depth: usize, index: &Index, visible: &HashSet<&str>, collapsed: &HashSet<String>, out: &mut Vec<Row>) {
         for id in index.kids(parent).iter().filter(|id| visible.contains(**id)) {
             let (done, total) = index.counts(id);
-            out.push(Row { id: (*id).to_owned(), depth, children: index.kids(id).len(), done, total });
+            out.push(Row { id: (*id).to_owned(), depth, children: index.kids(id).len(), nested: index.kids(id).len(), outside_parent: None, done, total });
             if !collapsed.contains(*id) {
                 walk(id, depth + 1, index, visible, collapsed, out);
             }
@@ -155,7 +160,103 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
     out
 }
 
-/// A visible row as the keyboard cursor sees it: a task with children folds.
+/// The sections of a status-grouped list, in the order they show.
+const SECTION_STATUSES: [&str; 4] = ["in_progress", "open", "done", "cancelled"];
+
+/// The key `Display::folds` keeps a status section under.
+pub fn section_key(status: &str) -> String {
+    format!("status:{status}")
+}
+
+/// A section's band in a grouped list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Header {
+    /// `Display::folds`' key: `status:done`.
+    pub key: String,
+    pub status: &'static str,
+    /// Every task of the section, shown or folded away.
+    pub count: usize,
+    pub folded: bool,
+}
+
+/// One line of the list: a section's band, or a task row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Header(Header),
+    Task(Row),
+}
+
+impl Line {
+    /// What the keyboard cursor holds on this line: a task's id, or `group:<key>` for a band. A task
+    /// id never starts with `group:`.
+    pub fn id(&self) -> String {
+        match self {
+            Line::Header(header) => format!("{HEADER_PREFIX}{}", header.key),
+            Line::Task(row) => row.id.clone(),
+        }
+    }
+}
+
+const HEADER_PREFIX: &str = "group:";
+
+/// The section key a cursor id stands for, when it is a band's.
+pub fn header_key(cursor: &str) -> Option<&str> {
+    cursor.strip_prefix(HEADER_PREFIX)
+}
+
+/// The list as drawn: `rows` as one tree, or, grouped by status, a band per section with the tasks of that
+/// status under it. A section holds the tasks that match the segment and the query themselves, so an
+/// epic that only shows for its children in the ungrouped tree has no place here. A task shows under
+/// its parent when the parent is in the same section; otherwise it is a top row of its own with
+/// `outside_parent` set. Sections the segment cannot match are left out, and empty ones unless
+/// `display.show_empty`. A folded section keeps its band and count only.
+pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>, display: &Display) -> Vec<Line> {
+    if !display.grouped() {
+        return rows(items, segment, query, collapsed).into_iter().map(Line::Task).collect();
+    }
+    let index = Index::new(items);
+    let mut out = Vec::new();
+    for status in SECTION_STATUSES.into_iter().filter(|s| segment.matches(s)) {
+        let members: HashSet<&str> =
+            items.iter().filter(|(_, item)| section_of(text(item, "status")) == status && segment.matches(text(item, "status")) && query.matches(item)).map(|(id, _)| id.as_str()).collect();
+        if members.is_empty() && !display.show_empty {
+            continue;
+        }
+        let key = section_key(status);
+        let folded = display.folded(&key);
+        out.push(Line::Header(Header { key, status, count: members.len(), folded }));
+        if folded {
+            continue;
+        }
+        let has_parent_here = |id: &str| members.contains(text(&items[id], "parent_id"));
+        let mut tops: Vec<&str> = members.iter().copied().filter(|id| !has_parent_here(id)).collect();
+        tops.sort_by(|a, b| text(&items[*b], "created_at").cmp(text(&items[*a], "created_at")).then(b.cmp(a)));
+        fn walk(id: &str, depth: usize, parent_elsewhere: bool, index: &Index, members: &HashSet<&str>, collapsed: &HashSet<String>, out: &mut Vec<Line>) {
+            let (done, total) = index.counts(id);
+            let kids: Vec<&str> = index.kids(id).iter().copied().filter(|k| members.contains(k)).collect();
+            let parent = text(&index.items[id], "parent_id");
+            let outside_parent = (parent_elsewhere && index.items.contains_key(parent)).then(|| parent.to_owned());
+            out.push(Line::Task(Row { id: id.to_owned(), depth, children: index.kids(id).len(), nested: kids.len(), outside_parent, done, total }));
+            if !collapsed.contains(id) {
+                for kid in kids {
+                    walk(kid, depth + 1, false, index, members, collapsed, out);
+                }
+            }
+        }
+        for top in tops {
+            walk(top, 0, true, &index, &members, collapsed, &mut out);
+        }
+    }
+    out
+}
+
+/// The section a status belongs to: an unknown one is open, as on the board.
+fn section_of(status: &str) -> &str {
+    if STATUSES.contains(&status) { status } else { "open" }
+}
+
+/// A visible line as the keyboard cursor sees it: a band or a task with children folds. In a grouped
+/// list a task sits one level under its band, so Left on a top row goes up to the band.
 struct NavRow {
     depth: usize,
     open: Option<bool>,
@@ -171,11 +272,18 @@ impl NavItem for NavRow {
     }
 }
 
-/// Where `key` takes the cursor on `from` (a task id) among the visible `rows`. A `from` that is
-/// no longer visible counts as no cursor.
-pub fn cursor_step(rows: &[Row], collapsed: &HashSet<String>, from: Option<&str>, key: NavKey) -> Nav {
-    let nav: Vec<NavRow> = rows.iter().map(|r| NavRow { depth: r.depth, open: (r.children > 0).then(|| !collapsed.contains(&r.id)) }).collect();
-    let at = from.and_then(|id| rows.iter().position(|r| r.id == id));
+/// Where `key` takes the cursor on `from` (a task id, or a band's `Line::id`) among the visible `lines`. A
+/// `from` that is no longer visible counts as no cursor.
+pub fn cursor_step(lines: &[Line], collapsed: &HashSet<String>, from: Option<&str>, key: NavKey) -> Nav {
+    let grouped = lines.iter().any(|l| matches!(l, Line::Header(_)));
+    let nav: Vec<NavRow> = lines
+        .iter()
+        .map(|line| match line {
+            Line::Header(header) => NavRow { depth: 0, open: Some(!header.folded) },
+            Line::Task(row) => NavRow { depth: row.depth + usize::from(grouped), open: (row.nested > 0).then(|| !collapsed.contains(&row.id)) },
+        })
+        .collect();
+    let at = from.and_then(|id| lines.iter().position(|l| l.id() == id));
     step(at, key, &nav, PAGE, Edge::Clamp)
 }
 
@@ -207,6 +315,7 @@ pub fn progress(items: &BTreeMap<String, Value>) -> HashMap<String, (usize, usiz
 
 #[cfg(test)]
 mod tests {
+    use super::super::group::Group;
     use super::super::query::parse;
     use super::*;
     use serde_json::json;
@@ -297,18 +406,142 @@ mod tests {
     fn the_cursor_walks_the_visible_rows_and_folds_parents() {
         let items = items(&[("t-e", "", "open"), ("t-1", "t-e", "open"), ("t-2", "t-e", "open"), ("t-z", "", "open")]);
         let mut collapsed = HashSet::new();
-        let rows_now = |collapsed: &HashSet<String>| rows(&items, Segment::All, &Query::default(), collapsed);
+        let lines_now = |collapsed: &HashSet<String>| lines(&items, Segment::All, &Query::default(), collapsed, &Display::default());
         // Roots newest first: t-z, t-e, then t-e's children.
-        let rows = rows_now(&collapsed);
-        assert_eq!(cursor_step(&rows, &collapsed, None, NavKey::Down), Nav::Move(0));
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-z"), NavKey::Down), Nav::Move(1));
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Left), Nav::Fold(1, false));
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Left), Nav::Move(1), "Left on a leaf goes to its parent");
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-2"), NavKey::Down), Nav::Stay, "clamped at the end");
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Enter), Nav::Activate(2));
+        let lines = lines_now(&collapsed);
+        assert_eq!(cursor_step(&lines, &collapsed, None, NavKey::Down), Nav::Move(0));
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-z"), NavKey::Down), Nav::Move(1));
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-e"), NavKey::Left), Nav::Fold(1, false));
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-1"), NavKey::Left), Nav::Move(1), "Left on a leaf goes to its parent");
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-2"), NavKey::Down), Nav::Stay, "clamped at the end");
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-1"), NavKey::Enter), Nav::Activate(2));
         collapsed.insert("t-e".to_owned());
-        let rows = rows_now(&collapsed);
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Right), Nav::Fold(1, true));
-        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Down), Nav::Move(0), "a cursor on a hidden row counts as none");
+        let lines = lines_now(&collapsed);
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-e"), NavKey::Right), Nav::Fold(1, true));
+        assert_eq!(cursor_step(&lines, &collapsed, Some("t-1"), NavKey::Down), Nav::Move(0), "a cursor on a hidden row counts as none");
+    }
+
+    fn by_status() -> Display {
+        Display { group: Group::Status, ..Display::default() }
+    }
+
+    /// Every line as `key` for a band and `id/depth` for a task, to read a grouped list at a glance.
+    fn shape(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| match l {
+                Line::Header(h) => format!("[{}{}]", h.key, if h.folded { " folded" } else { "" }),
+                Line::Task(r) => format!("{}/{}", r.id, r.depth),
+            })
+            .collect()
+    }
+
+    fn open_all() -> Display {
+        let mut display = by_status();
+        display.set_folded("status:done", false);
+        display.set_folded("status:cancelled", false);
+        display
+    }
+
+    #[test]
+    fn sections_follow_in_progress_open_done_cancelled_and_hide_the_empty_ones() {
+        let items = items(&[("t-d", "", "done"), ("t-o", "", "open"), ("t-c", "", "cancelled"), ("t-p", "", "in_progress")]);
+        let all = |display: &Display| lines(&items, Segment::All, &Query::default(), &HashSet::new(), display);
+        assert_eq!(shape(&all(&open_all())), ["[status:in_progress]", "t-p/0", "[status:open]", "t-o/0", "[status:done]", "t-d/0", "[status:cancelled]", "t-c/0"]);
+        let few = self::items(&[("t-o", "", "open")]);
+        let sparse = |display: &Display| shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), display));
+        assert_eq!(sparse(&by_status()), ["[status:open]", "t-o/0"], "empty sections are hidden");
+        let show_empty = Display { show_empty: true, ..by_status() };
+        assert_eq!(sparse(&show_empty), ["[status:in_progress]", "[status:open]", "t-o/0", "[status:done folded]", "[status:cancelled folded]"]);
+        assert_eq!(shape(&lines(&few, Segment::All, &Query::default(), &HashSet::new(), &Display::default())), ["t-o/0"], "no group: the plain tree");
+    }
+
+    #[test]
+    fn a_segment_filters_first_so_open_has_no_done_or_cancelled_sections() {
+        let items = items(&[("t-d", "", "done"), ("t-o", "", "open"), ("t-c", "", "cancelled"), ("t-p", "", "in_progress"), ("t-w", "", "weird")]);
+        let show_empty = Display { show_empty: true, ..open_all() };
+        let shown = |segment| shape(&lines(&items, segment, &Query::default(), &HashSet::new(), &show_empty));
+        assert_eq!(shown(Segment::Open), ["[status:in_progress]", "t-p/0", "[status:open]", "t-o/0"], "even with Show empty groups");
+        assert_eq!(shown(Segment::Active), ["[status:in_progress]", "t-p/0"]);
+        assert_eq!(shown(Segment::Done), ["[status:done]", "t-d/0", "[status:cancelled]", "t-c/0"]);
+        assert_eq!(shown(Segment::All)[2..4], ["[status:open]", "t-w/0"], "an unknown status is open, newest first");
+        let query = |text| lines(&items, Segment::All, &parse(text), &HashSet::new(), &open_all());
+        assert_eq!(shape(&query("status:done")), ["[status:done]", "t-d/0"], "the query filters too");
+    }
+
+    #[test]
+    fn a_child_nests_under_a_parent_in_its_section_and_stands_alone_under_one_in_another() {
+        let items = items(&[("t-e", "", "in_progress"), ("t-a", "t-e", "in_progress"), ("t-b", "t-e", "open"), ("t-c", "t-b", "open"), ("t-x", "t-gone", "open")]);
+        let display = open_all();
+        let lines = lines(&items, Segment::All, &Query::default(), &HashSet::new(), &display);
+        assert_eq!(shape(&lines), ["[status:in_progress]", "t-e/0", "t-a/1", "[status:open]", "t-x/0", "t-b/0", "t-c/1"]);
+        let row = |id: &str| {
+            lines.iter().find_map(|l| match l {
+                Line::Task(r) if r.id == id => Some(r.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(row("t-b").unwrap().outside_parent.as_deref(), Some("t-e"), "its parent is in progress: a chip names it");
+        assert_eq!(row("t-c").unwrap().outside_parent, None, "nested under t-b: no chip");
+        assert_eq!(row("t-x").unwrap().outside_parent, None, "a parent that is gone is no parent");
+        assert_eq!(row("t-e").unwrap().nested, 1, "t-b is in another section: one child shows under the epic");
+        assert_eq!(row("t-e").unwrap().children, 2);
+        // The parent filtered out by the segment: the child is a top row with the chip.
+        let open_only = super::lines(&items, Segment::Active, &Query::default(), &HashSet::new(), &display);
+        assert_eq!(shape(&open_only), ["[status:in_progress]", "t-e/0", "t-a/1"]);
+        let done = self::items(&[("t-e", "", "done"), ("t-1", "t-e", "open")]);
+        let under_done = lines_of(&done, Segment::Open, &display);
+        assert_eq!(shape(&under_done), ["[status:open]", "t-1/0"]);
+        assert!(matches!(&under_done[1], Line::Task(r) if r.outside_parent.as_deref() == Some("t-e")));
+    }
+
+    fn lines_of(items: &BTreeMap<String, Value>, segment: Segment, display: &Display) -> Vec<Line> {
+        lines(items, segment, &Query::default(), &HashSet::new(), display)
+    }
+
+    #[test]
+    fn done_and_cancelled_start_folded_a_fold_hides_the_tasks_and_keeps_the_count() {
+        let items = items(&[("t-d", "", "done"), ("t-e", "", "done"), ("t-o", "", "open")]);
+        let mut display = by_status();
+        let folded = lines_of(&items, Segment::All, &display);
+        assert_eq!(shape(&folded), ["[status:open]", "t-o/0", "[status:done folded]"]);
+        assert!(matches!(&folded[2], Line::Header(h) if h.count == 2), "the count shows while folded");
+        display.toggle_fold("status:done");
+        assert_eq!(shape(&lines_of(&items, Segment::All, &display)), ["[status:open]", "t-o/0", "[status:done]", "t-e/0", "t-d/0"]);
+        display.toggle_fold("status:open");
+        assert_eq!(shape(&lines_of(&items, Segment::All, &display)), ["[status:open folded]", "[status:done]", "t-e/0", "t-d/0"]);
+    }
+
+    #[test]
+    fn the_cursor_walks_bands_and_tasks_and_left_and_right_fold_a_band() {
+        let items = items(&[("t-e", "", "open"), ("t-1", "t-e", "open"), ("t-d", "", "done")]);
+        let mut display = by_status();
+        let collapsed = HashSet::new();
+        let lines = lines_of(&items, Segment::All, &display);
+        assert_eq!(shape(&lines), ["[status:open]", "t-e/0", "t-1/1", "[status:done folded]"]);
+        let step = |lines: &[Line], from: Option<&str>, key| cursor_step(lines, &collapsed, from, key);
+        assert_eq!(step(&lines, None, NavKey::Down), Nav::Move(0), "the first key lands on the first band");
+        assert_eq!(step(&lines, Some("group:status:open"), NavKey::Down), Nav::Move(1));
+        assert_eq!(step(&lines, Some("t-1"), NavKey::Down), Nav::Move(3), "Down crosses into the next band");
+        assert_eq!(step(&lines, Some("group:status:done"), NavKey::Up), Nav::Move(2));
+        assert_eq!(step(&lines, Some("group:status:open"), NavKey::Left), Nav::Fold(0, false));
+        assert_eq!(step(&lines, Some("group:status:open"), NavKey::Right), Nav::Move(1), "Right on an open band enters it");
+        assert_eq!(step(&lines, Some("t-e"), NavKey::Left), Nav::Fold(1, false), "a task with children folds first");
+        assert_eq!(step(&lines, Some("t-1"), NavKey::Left), Nav::Move(1));
+        assert_eq!(step(&lines, Some("group:status:done"), NavKey::Right), Nav::Fold(3, true), "Right opens a folded band");
+        assert_eq!(step(&lines, Some("group:status:done"), NavKey::Left), Nav::Stay);
+        assert_eq!(step(&lines, Some("group:status:done"), NavKey::Enter), Nav::Activate(3));
+        assert_eq!(header_key("group:status:done"), Some("status:done"));
+        assert_eq!(header_key("t-1"), None);
+
+        display.set_folded("status:open", true);
+        let folded = lines_of(&items, Segment::All, &display);
+        assert_eq!(step(&folded, Some("group:status:open"), NavKey::Right), Nav::Fold(0, true));
+        assert_eq!(step(&folded, Some("group:status:open"), NavKey::Down), Nav::Move(1));
+        let top = lines_of(&items, Segment::All, &open_all());
+        assert_eq!(step(&top, Some("t-e"), NavKey::Left), Nav::Fold(1, false));
+        let leaf = self::items(&[("t-o", "", "open")]);
+        let leaf = lines_of(&leaf, Segment::All, &by_status());
+        assert_eq!(step(&leaf, Some("t-o"), NavKey::Left), Nav::Move(0), "Left on a top row goes up to its band");
     }
 }

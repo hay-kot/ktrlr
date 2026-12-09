@@ -7,6 +7,7 @@
 mod board;
 mod detail;
 mod filters;
+pub mod group;
 mod list;
 pub mod query;
 pub mod tree;
@@ -27,7 +28,8 @@ use crate::status::{AgentStatus, Link};
 use crate::ui::list_nav::{ByKeyboard, Nav, nav_key};
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem};
+use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem, Switch};
+use group::{Display, Group};
 use query::Field;
 use tree::Segment;
 
@@ -77,8 +79,8 @@ impl Detail {
 pub enum TasksEvent {
     /// Asks the window to run an app command as the person (so it can confirm first).
     Run(&'static str, Value),
-    /// The search text or the list/board changed, so a page tab can keep them.
-    Scope { query: String, mode: &'static str },
+    /// The search text, the list/board or the list's grouping changed, so a page tab can keep them.
+    Scope { query: String, mode: &'static str, display: Display },
 }
 
 impl EventEmitter<TasksEvent> for TasksView {}
@@ -88,6 +90,13 @@ pub struct TasksView {
     page: Option<String>,
     mode: Mode,
     segment: Segment,
+    /// How the list is sectioned, and which sections are folded. A tab keeps it beside the query.
+    display: Display,
+    /// The Display popover is open, hanging from its toolbar button.
+    display_open: bool,
+    group_select: Entity<Select>,
+    /// The status the next task made in the composer gets: a section's + sets it.
+    new_status: Option<&'static str>,
     query: Entity<QueryField>,
     /// The daemon's sessions as of this render, for the session chips.
     sessions: BTreeMap<String, Value>,
@@ -253,6 +262,15 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
     Some(MachineSelect { items: entries, selected, locked: None })
 }
 
+/// The Group by select's rows.
+fn group_items() -> Vec<SelectItem> {
+    Group::ALL.iter().map(|(group, _)| group_item(group)).collect()
+}
+
+fn group_item(group: &Group) -> SelectItem {
+    SelectItem::new(group.key(), group.label())
+}
+
 /// What the new-task field holds: the title, with `repo:owner/name` and `tag:a,b` written anywhere in it, as in the search box.
 #[derive(Debug, Default, PartialEq)]
 struct NewTask {
@@ -365,10 +383,26 @@ impl TasksView {
         // The select's popover draws deferred, and its search box and arrows take keys as actions, so keys reach it from here.
         let weak = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
-            let handled = weak.update(cx, |this, cx| this.machine.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx))).unwrap_or(false);
+            let handled = weak
+                .update(cx, |this, cx| {
+                    let group = this.group_select.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx));
+                    group || this.machine.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx))
+                })
+                .unwrap_or(false);
             if handled {
                 cx.stop_propagation();
             }
+        }));
+        let group_select = cx.new(|cx| {
+            let mut select = Select::new("tasks-group", window, cx);
+            select.set_compact(true);
+            select.set_items(group_items(), cx);
+            select.set_selected(Some(group_item(&Group::None)), cx);
+            select
+        });
+        subscriptions.push(cx.subscribe(&group_select, |this, _, SelectEvent::Change(item), cx| {
+            this.display.group = Group::parse(&item.value);
+            this.scope_changed(cx);
         }));
         let new_comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Leave a comment").auto_grow(2, 10));
         // Enter is a newline here; Cmd+Enter (Ctrl+Enter off macOS) posts.
@@ -385,6 +419,10 @@ impl TasksView {
             page: None,
             mode: Mode::List,
             segment: Segment::Open,
+            display: Display::default(),
+            display_open: false,
+            group_select,
+            new_status: None,
             query,
             collapsed: HashSet::new(),
             selected: None,
@@ -432,6 +470,35 @@ impl TasksView {
         self.machine_shown.as_ref().map(|m| (m.items.iter().map(|i| (i.value.to_string(), !i.disabled)).collect(), m.selected.value.to_string(), m.locked.is_some()))
     }
 
+    /// Takes a tab's or a view's list display. It does not report a scope change: call it before
+    /// `show`, whose report then carries it.
+    pub fn set_display(&mut self, display: Display, cx: &mut Context<Self>) {
+        self.display = display;
+        self.sync_group_select(cx);
+    }
+
+    /// `tasks.open` with `group` or `show_empty`: changes only what it names.
+    pub fn set_grouping(&mut self, group: Option<Group>, show_empty: Option<bool>, cx: &mut Context<Self>) {
+        if let Some(group) = group {
+            self.display.group = group;
+        }
+        if let Some(show_empty) = show_empty {
+            self.display.show_empty = show_empty;
+        }
+        self.sync_group_select(cx);
+    }
+
+    /// Puts the Group by select on the grouping the view has, touching it only when it differs: a select that notifies in every render never lets the window rest.
+    fn sync_group_select(&mut self, cx: &mut Context<Self>) {
+        let wanted = group_item(&self.display.group);
+        self.group_select.update(cx, |select, cx| {
+            if select.selected().map(|s| &s.value) != Some(&wanted.value) {
+                select.set_selected(Some(wanted), cx);
+            }
+        });
+        cx.notify();
+    }
+
     pub fn set_page(&mut self, page: String) {
         self.page = Some(page);
     }
@@ -442,6 +509,7 @@ impl TasksView {
     }
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        self.new_status = None;
         self.selected = Some(id.clone());
         self.load_detail(id, cx);
         cx.notify();
@@ -472,11 +540,12 @@ impl TasksView {
 
     fn scope_changed(&mut self, cx: &mut Context<Self>) {
         let mode = if self.mode == Mode::Board { "board" } else { "list" };
-        cx.emit(TasksEvent::Scope { query: self.query_text(cx), mode });
+        cx.emit(TasksEvent::Scope { query: self.query_text(cx), mode, display: self.display.clone() });
         cx.notify();
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.new_status = None;
         if let Some(id) = self.selected.take() {
             self.last_shown = Some(id);
         }
@@ -504,8 +573,12 @@ impl TasksView {
         self.selected.is_some()
     }
 
-    /// Esc closes the open menu first, then the detail.
+    /// Esc closes the Display popover first, then the open menu, then the detail.
     fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if std::mem::take(&mut self.display_open) {
+            cx.notify();
+            return true;
+        }
         if self.menu.take().is_some() {
             cx.notify();
             return true;
@@ -597,6 +670,8 @@ impl TasksView {
         if let Some(parent) = &self.selected {
             self.collapsed.remove(parent);
         }
+        // task.create takes no status: a section's + sets it with an update, as a scoped pane assigns its session.
+        let status = self.new_status;
         self.send(
             "task.create",
             params,
@@ -604,6 +679,9 @@ impl TasksView {
                 this.new_title.update(cx, |s, cx| s.set_value("", window, cx));
                 let Some(id) = created["id"].as_str() else { return };
                 this.select(id.to_owned(), cx);
+                if let Some(status) = status {
+                    this.send("task.update", json!({ "id": id, "status": status }), |_, _, _, _| {}, window, cx);
+                }
                 // task.create assigns only to the caller, so a pane scoped to a session assigns
                 // the new task with an update; until it lands the task is outside the scope.
                 if let Some(session) = &scope_session {
@@ -649,10 +727,10 @@ impl TasksView {
         self.set_status(id, if tree::finished(status) { "open" } else { "done" }, window, cx);
     }
 
-    /// The list rows as the keys see them: the same query, segment and folds the list draws.
-    fn visible_rows(&self, cx: &App) -> Vec<tree::Row> {
+    /// The list lines as the keys see them: the same query, segment, grouping and folds the list draws.
+    fn visible_lines(&self, cx: &App) -> Vec<tree::Line> {
         let items = daemon::with_tasks(|t| t.items.clone());
-        tree::rows(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed)
+        tree::lines(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed, &self.display)
     }
 
     /// An arrow, Home, End, Page or Enter key on the list: moves the cursor, folds, or opens the
@@ -662,30 +740,52 @@ impl TasksView {
             return false;
         }
         let Some(key) = nav_key(&keystroke.key) else { return false };
-        let rows = self.visible_rows(cx);
+        let lines = self.visible_lines(cx);
         let from = self.cursor.clone().or_else(|| self.selected.clone());
         self.by_keyboard.key();
-        match tree::cursor_step(&rows, &self.collapsed, from.as_deref(), key) {
+        match tree::cursor_step(&lines, &self.collapsed, from.as_deref(), key) {
             Nav::Move(at) => {
-                self.cursor = Some(rows[at].id.clone());
+                self.cursor = Some(lines[at].id());
                 self.scroll.scroll_to_item(at);
             }
             Nav::Fold(at, open) => {
-                self.cursor = Some(rows[at].id.clone());
-                if open {
-                    self.collapsed.remove(&rows[at].id);
-                } else {
-                    self.collapsed.insert(rows[at].id.clone());
+                self.cursor = Some(lines[at].id());
+                match &lines[at] {
+                    tree::Line::Header(header) => {
+                        self.display.set_folded(&header.key, !open);
+                        self.scope_changed(cx);
+                    }
+                    tree::Line::Task(row) if open => _ = self.collapsed.remove(&row.id),
+                    tree::Line::Task(row) => _ = self.collapsed.insert(row.id.clone()),
                 }
             }
             Nav::Activate(at) => {
-                self.cursor = Some(rows[at].id.clone());
-                self.select(rows[at].id.clone(), cx);
+                self.cursor = Some(lines[at].id());
+                match &lines[at] {
+                    tree::Line::Header(header) => {
+                        self.display.toggle_fold(&header.key);
+                        self.scope_changed(cx);
+                    }
+                    tree::Line::Task(row) => self.select(row.id.clone(), cx),
+                }
             }
             Nav::Stay => {}
         }
         cx.notify();
         true
+    }
+
+    /// A click on a section's band, or Enter on it.
+    fn toggle_section(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.display.toggle_fold(key);
+        self.scope_changed(cx);
+    }
+
+    /// A section's +: the composer takes the section's status for the next task and the keyboard.
+    fn new_in_status(&mut self, status: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_status = (status != "open").then_some(status);
+        self.new_title.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
     }
 
     fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -698,6 +798,7 @@ impl TasksView {
     /// Opens a menu below the button that `anchor` tracks.
     fn open_menu(&mut self, kind: MenuFor, anchor: &str, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.anchors.below(anchor, pointer);
+        self.display_open = false;
         self.menu = Some(OpenMenu { kind, at, list: ui::MenuList::default() });
         self.focus_for_menu_keys(window, cx);
     }
@@ -869,6 +970,59 @@ impl TasksView {
         )
     }
 
+    /// Display, beside the search box's Filter: the list's grouping. It rests on the board, whose columns are not grouped by it yet.
+    fn display_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let resting = status_control_reason(self.mode);
+        ui::control("tasks-display", self.display_open)
+            .relative()
+            .child(self.anchors.track("display"))
+            .child(ui::icon(Icon::Rows, 13.0, c("muted")))
+            .child("Display")
+            .when(self.display.grouped(), |d| d.child(div().flex_none().size(z(6.0)).rounded_full().bg(c("accent"))))
+            .when_some(resting, |d, why| d.opacity(tokens::fade::DISABLED).cursor_default().tooltip(tip(why)))
+            .when(resting.is_none(), |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.display_open = !this.display_open;
+                    cx.notify();
+                }))
+            })
+    }
+
+    /// The Display popover: Group by and Show empty groups, hung from its button.
+    fn render_display(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.display_open {
+            return None;
+        }
+        let button = self.anchors.bounds("display");
+        let at = self.anchors.below("display", point(px(0.0), px(0.0)));
+        let row = |label: &'static str, control: AnyElement| {
+            div().flex().items_center().justify_between().gap(z(12.0)).h(z(36.0)).px(z(8.0)).text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(label).child(control)
+        };
+        let weak = cx.entity().downgrade();
+        let show_empty = Switch::new("tasks-show-empty", self.display.show_empty).label("Show empty groups").on_change(move |on, _, cx| {
+            weak.update(cx, |this, cx| {
+                this.display.show_empty = on;
+                this.scope_changed(cx);
+            })
+            .ok();
+        });
+        let body = ui::select::popover_chrome("tasks-display-popover")
+            .w(z(280.0))
+            .p(z(6.0))
+            // A pick in the Group by list is a click outside this box too, and the button toggles the popover itself.
+            .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if this.group_select.read(cx).is_open() || button.is_some_and(|b| b.contains(&event.position)) {
+                    return;
+                }
+                this.display_open = false;
+                cx.notify();
+            }))
+            .child(row("Group by", div().w(z(130.0)).child(self.group_select.clone()).into_any_element()))
+            .child(row("Show empty groups", show_empty.into_any_element()))
+            .child(row("Sub-group", div().text_color(c("dim")).child("None").into_any_element()).opacity(tokens::fade::DISABLED).id("tasks-subgroup").tooltip(tip("Sub-groups are not available yet")));
+        Some(deferred(ui::popover::place(at).child(body)).with_priority(ui::select::POPOVER_PRIORITY - 1).into_any_element())
+    }
+
     fn toolbar(&self, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
         let status = daemon::status();
         let link = Link::parse(status.state);
@@ -902,6 +1056,7 @@ impl TasksView {
                 // The field grows to 640 px; the Filter button sits after it.
                 div().flex_1().min_w_0().max_w(z(740.0)).child(self.query.clone()),
             )
+            .child(self.display_button(cx))
             .child(div().flex_1())
             .when(!word.is_empty() || dot != c(Link::Connected.token()), |d| {
                 d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
@@ -965,7 +1120,7 @@ impl Render for TasksView {
                 } else if opens_new_task(&event.keystroke, this.typing(window, cx)) {
                     this.new_title.update(cx, |input, cx| input.focus(window, cx));
                     cx.stop_propagation();
-                } else if this.menu.is_none() && !this.typing(window, cx) && this.list_key(&event.keystroke, cx) {
+                } else if this.menu.is_none() && !this.display_open && !this.typing(window, cx) && this.list_key(&event.keystroke, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1008,10 +1163,12 @@ impl Render for TasksView {
         let fields = filters::fields(&items, &linked_names, &query);
         self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
+        let display = self.render_display(cx);
         base.child(self.toolbar(counts, cx))
             .child(div().relative().flex().flex_1().min_h_0().child(body))
             .children(ui::connection_strip::errors("tasks-errors", self.error.clone().into_iter().collect()))
             .children(menu)
+            .children(display)
             .when(self.detail_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.detail_width, cx)))
             .into_any_element()
     }

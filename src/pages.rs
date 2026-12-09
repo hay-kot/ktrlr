@@ -32,9 +32,25 @@ pub struct Tab {
     /// A Tasks tab's "board"; None: the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// A Tasks tab's list grouping (`tasks_view::group::Group::key`); None: not grouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// A Tasks tab shows sections with no tasks too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_empty: bool,
+    /// The folds a Tasks tab's sections were set to (`tasks_view::group::Display::folds`); a section not named starts as its group says.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub folds: std::collections::BTreeMap<String, bool>,
     /// The space (session or terminals) it showed when another tab took over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+}
+
+impl Tab {
+    /// How a Tasks tab shows its list.
+    pub fn display(&self) -> crate::tasks_view::group::Display {
+        crate::tasks_view::group::Display { group: self.group.as_deref().map(crate::tasks_view::group::Group::parse).unwrap_or_default(), show_empty: self.show_empty, folds: self.folds.clone() }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +212,15 @@ impl Tabs {
         Ok(())
     }
 
+    /// Sets a Tasks tab's grouping, empty groups and section folds.
+    pub fn set_display(&mut self, id: &str, display: &crate::tasks_view::group::Display) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        tab.group = display.group.stored();
+        tab.show_empty = display.show_empty;
+        tab.folds = display.folds.clone();
+        Ok(())
+    }
+
     /// A copy of a tab (its name, view, query and mode) right after it, shown. A single
     /// kind has one tab, so it has no copy. The copy shows nothing of the source's pane area:
     /// every tab owns its own (t-f7r1jv7g).
@@ -278,7 +303,10 @@ impl Tabs {
         let id = self.new_id(k);
         let at = self.open.iter().rposition(|t| t.kind == kind).map_or(self.open.len(), |i| i + 1);
         let query = (!view.query.is_empty()).then(|| view.query.clone());
-        self.open.insert(at, Tab { id: id.clone(), kind: kind.to_owned(), view: Some(view.id.clone()), query, mode: view.mode.clone(), ..Tab::default() });
+        self.open.insert(
+            at,
+            Tab { id: id.clone(), kind: kind.to_owned(), view: Some(view.id.clone()), query, mode: view.mode.clone(), group: view.group.clone(), show_empty: view.show_empty, ..Tab::default() },
+        );
         self.active = Some(id.clone());
         Ok(id)
     }
@@ -290,6 +318,7 @@ impl Tabs {
             if t.kind == kind && t.view.as_deref() == Some(before.id.as_str()) && !edited(t, before) {
                 t.query = (!after.query.is_empty()).then(|| after.query.clone());
                 t.mode = after.mode.clone();
+                (t.group, t.show_empty) = (after.group.clone(), after.show_empty);
             }
         }
     }
@@ -303,12 +332,15 @@ impl Tabs {
         }
     }
 
-    /// Puts a view in a tab: its query and board, and its label. None: everything, no view.
+    /// Puts a view in a tab: its query, board and list display, and its label. None: everything, no view.
     pub fn apply_view(&mut self, id: &str, view: Option<&crate::views::View>) -> Result<(), String> {
         let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         tab.view = view.map(|v| v.id.clone());
         tab.query = view.map(|v| v.query.clone()).filter(|q| !q.is_empty());
         tab.mode = view.and_then(|v| v.mode.clone());
+        tab.group = view.and_then(|v| v.group.clone());
+        tab.show_empty = view.is_some_and(|v| v.show_empty);
+        tab.folds.clear();
         Ok(())
     }
 
@@ -349,9 +381,9 @@ impl Tabs {
     }
 }
 
-/// Whether a tab's query or board differs from the view it came from.
+/// Whether a tab's query, board or list display differs from the view it came from. Folds are not part of a view.
 pub fn edited(tab: &Tab, view: &crate::views::View) -> bool {
-    tab.query.as_deref().unwrap_or_default() != view.query || tab.mode != view.mode
+    tab.query.as_deref().unwrap_or_default() != view.query || tab.mode != view.mode || tab.group != view.group || tab.show_empty != view.show_empty
 }
 
 /// The page kinds offered now (features.rs `pages` over the layouts there are).
@@ -433,6 +465,44 @@ mod tests {
         assert!(t.duplicate("code", &k).is_err(), "a single kind has one tab");
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!(back, t);
+    }
+
+    #[test]
+    fn a_tab_keeps_its_list_display_and_a_view_opens_with_it_and_is_edited_by_it() {
+        use crate::tasks_view::group::{Display, Group};
+        let k = kinds();
+        let mut t = Tabs::default();
+        t.sync(&k);
+        t.open("tasks", &k);
+        let mut display = Display { group: Group::Status, show_empty: true, ..Display::default() };
+        display.toggle_fold("status:done");
+        t.set_display("tasks-1", &display).unwrap();
+        assert_eq!(t.get("tasks-1").unwrap().display(), display);
+        let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        assert_eq!(back.get("tasks-1").unwrap().display(), display, "group, show_empty and the folds survive a save");
+        let plain = serde_json::to_value(Tab { id: "x".into(), kind: "tasks".into(), ..Tab::default() }).unwrap();
+        assert!(plain.get("group").is_none() && plain.get("show_empty").is_none() && plain.get("folds").is_none(), "defaults are not written: {plain}");
+
+        let view = crate::views::View { id: "v".into(), name: "V".into(), group: Some("status".into()), ..Default::default() };
+        let opened = t.open_view("tasks", &view, &k).unwrap();
+        let tab = t.get(&opened).unwrap();
+        assert_eq!((tab.group.as_deref(), tab.show_empty), (Some("status"), false));
+        assert!(!edited(tab, &view));
+        t.set_display(&opened, &Display { group: Group::Status, show_empty: true, ..Display::default() }).unwrap();
+        assert!(edited(t.get(&opened).unwrap(), &view), "Show empty groups is a change to the view");
+        let mut folded = Display { group: Group::Status, ..Display::default() };
+        folded.toggle_fold("status:open");
+        t.set_display(&opened, &folded).unwrap();
+        assert!(!edited(t.get(&opened).unwrap(), &view), "a fold is not");
+
+        let after = crate::views::View { group: None, ..view.clone() };
+        t.follow_view("tasks", &view, &after);
+        assert_eq!(t.get(&opened).unwrap().group, None, "a tab that showed the view follows its new grouping");
+        t.apply_view(&opened, Some(&view)).unwrap();
+        let tab = t.get(&opened).unwrap();
+        assert_eq!((tab.group.as_deref(), tab.folds.is_empty()), (Some("status"), true), "applying a view takes its grouping and drops the folds");
+        t.apply_view(&opened, None).unwrap();
+        assert_eq!(t.get(&opened).unwrap().display(), Display::default());
     }
 
     /// Tabs saved before views kept a Code tab's sidebar filter as `filter`.

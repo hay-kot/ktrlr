@@ -232,6 +232,11 @@ impl Select {
         if self.compact { COMPACT_TRIGGER_HEIGHT } else { TRIGGER_HEIGHT }
     }
 
+    /// Its list is showing.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }

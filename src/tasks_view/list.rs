@@ -9,18 +9,18 @@ use gpui::*;
 use serde_json::Value;
 
 use super::query::Query;
-use super::tree::{self, Row};
+use super::tree::{self, Header, Line, Row};
 use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, text, tip};
 use crate::settings::{color as c, z};
-use crate::ui::{self, Icon, Tone};
+use crate::ui::{self, Icon, Tone, sidebar_icons};
 
 const ROW: &str = "tasks-row";
 
 impl TasksView {
     pub(super) fn list(&self, items: &BTreeMap<String, Value>, query: &Query, loaded: bool, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
-        let rows = tree::rows(items, self.segment, query, &self.collapsed);
+        let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display);
         let many = many_machines(items, &super::linked_machines());
-        let empty = loaded && rows.is_empty();
+        let empty = loaded && lines.is_empty();
         let list = div()
             .id("tasks-list")
             .flex_1()
@@ -35,8 +35,14 @@ impl TasksView {
                 })
             })
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
-            .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, many, cx))));
-        let target = super::composer_label(selected);
+            .children(lines.iter().filter_map(|line| match line {
+                Line::Header(header) => Some(self.header(header, cx)),
+                Line::Task(row) => Some(self.row(row, items.get(&row.id)?, items, many, cx)),
+            }));
+        let target = match self.new_status {
+            Some(status) => format!("{} ({})", super::composer_label(selected), super::status_label(status)),
+            None => super::composer_label(selected),
+        };
         let offline_parent = selected.and_then(offline_reason);
         let left = div().flex().flex_col().flex_1().min_w_0().h_full().child(list).child(
             div()
@@ -61,16 +67,43 @@ impl TasksView {
         div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx))))
     }
 
-    fn row(&self, row: &Row, item: &Value, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A section's band: its status, the count, a + that starts a task in it, and the fold. Click and Enter fold it.
+    fn header(&self, header: &Header, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = super::status_label(header.status);
+        let (key, status) = (header.key.clone(), header.status);
+        let plus = sidebar_icons::header_button(SharedString::from(format!("tasks-new-{status}")), Icon::Plus)
+            .tooltip(tip(format!("New task in {label}")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.new_in_status(status, window, cx);
+            }))
+            .into_any_element();
+        let band = ui::section_header(SharedString::from(format!("tasks-group-{key}")), label, vec![plus], Some(header.count), header.folded)
+            .cursor_pointer()
+            .when(header.count == 0, |d| d.opacity(tokens::fade::INACTIVE))
+            .on_click(cx.listener({
+                let key = key.clone();
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_section(&key, cx);
+                }
+            }));
+        let id = Line::Header(header.clone()).id();
+        if self.by_keyboard.shows() && self.cursor.as_deref() == Some(id.as_str()) { ui::keyboard_focus(band) } else { band }
+    }
+
+    fn row(&self, row: &Row, item: &Value, items: &BTreeMap<String, Value>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = row.id.clone();
         let offline = offline_reason(item);
         let status = text(item, "status").to_owned();
         let selected = self.selected.as_deref() == Some(id.as_str());
         let open = !self.collapsed.contains(&id);
+        let outside_parent = row.outside_parent.as_deref().and_then(|parent| Some((parent.to_owned(), items.get(parent)?)));
         let epic = text(item, "type") == "epic";
         let fold = {
             let id = id.clone();
-            div().id(SharedString::from(format!("tasks-fold-{id}"))).flex().flex_none().items_center().justify_center().w(z(ui::sidebar_icons::CHEVRON)).h_full().when(row.children > 0, |d| {
+            div().id(SharedString::from(format!("tasks-fold-{id}"))).flex().flex_none().items_center().justify_center().w(z(ui::sidebar_icons::CHEVRON)).h_full().when(row.nested > 0, |d| {
                 d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ui::sidebar_icons::CHEVRON, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_fold(&id, cx);
@@ -140,6 +173,20 @@ impl TasksView {
                     .when(finished, |d| d.text_color(c("muted")))
                     .child(text(item, "title").to_owned()),
             )
+            .when_some(outside_parent, |d, (parent, item)| {
+                // Its parent is in another section: an outline chip names it, and a click goes there.
+                let title = text(item, "title").to_owned();
+                d.child(
+                    ui::chip(title, (text(item, "type") == "epic").then_some(Icon::Layers), Tone::Outline)
+                        .id(SharedString::from(format!("tasks-parent-{id}")))
+                        .max_w(z(160.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.select(parent.clone(), cx);
+                        })),
+                )
+            })
             .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine.to_owned())))
             .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
             .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))

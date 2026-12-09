@@ -631,18 +631,18 @@ pub const COMMANDS: &[Command] = &[
         "Open a ktrlr://file/<machine>/<path> link: the file at that absolute path of the machine (local: this computer), read through its daemon, in a Drive reader tab of the active session. Markdown and HTML show as in Drive, other text read-only. A tab that shows the file already comes forward instead. The system opens ktrlr: links a browser or another app hands it the same way.",
     ),
     cmd("url.open", &[req("url")], "Open an http or https address in the system browser. Anything else is refused. A toast for a workflow notification runs it on a click."),
-    cmd("saved_view.list", &[opt("kind")], "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?}."),
+    cmd("saved_view.list", &[opt("kind")], "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?, group?, show_empty?}."),
     cmd(
         "saved_view.open",
         &[req("kind"), req("id")],
-        "Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board), and show it. The tab is titled after the view until someone renames it.",
+        "Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board and grouping), and show it. The tab is titled after the view until someone renames it.",
     ),
-    cmd("saved_view.apply", &[opt("id"), opt("view")], "Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again."),
+    cmd("saved_view.apply", &[opt("id"), opt("view")], "Put a saved view in a page tab (default: the shown one): its query, board, grouping and label. No view (or null) shows everything again."),
     cmd("saved_view.menu", &[opt("id")], "Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab."),
     cmd(
         "saved_view.save",
-        &[opt("id"), opt("name"), opt("new")],
-        "Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.",
+        &[opt("id"), opt("name"), opt("new"), opt("group"), opt("show_empty")],
+        "Save a page tab's query (default: the shown tab) as a view, with a Tasks tab's board, group (none or status) and show_empty (sections with no tasks show too); group and show_empty, when given, are set on the tab first. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.",
     ),
     cmd(
         "saved_view.icon",
@@ -653,8 +653,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
     cmd(
         "tasks.open",
-        &[opt("id"), opt("view"), opt("query")],
-        "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it.",
+        &[opt("id"), opt("view"), opt("query"), opt("group"), opt("show_empty")],
+        "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it. group (none or status) sections the list, with Done and Cancelled folded to start; show_empty true also shows sections with no tasks. Each changes only what it names.",
     ),
     cmd("tasks.delete", &[req("id"), opt("confirmed")], "Delete a task, its comments and its blocker links. A person confirms first unless confirmed is true; a task with tasks under it is refused."),
     cmd(

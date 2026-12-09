@@ -3408,9 +3408,10 @@ impl AppWindow {
             if !self.tasks_views.contains_key(&id) {
                 let view = Self::new_tasks_view("page", window, cx);
                 if tab.kind == crate::tasks_view::PAGE {
-                    let (mode, query) = (tab.mode.clone(), tab.query.clone());
+                    let (mode, query, display) = (tab.mode.clone(), tab.query.clone(), tab.display());
                     view.update(cx, |view, cx| {
                         view.set_page(id.clone());
+                        view.set_display(display, cx);
                         view.show(mode.as_deref(), query, false, window, cx);
                     });
                 }
@@ -6537,6 +6538,22 @@ impl AppWindow {
         Self::arg(args, k).map(str::to_owned)
     }
 
+    /// A Tasks list's `group` and `show_empty` from op args: each None when not given.
+    fn list_display(args: &Value) -> Result<(Option<crate::tasks_view::group::Group>, Option<bool>), String> {
+        use crate::tasks_view::group::Group;
+        let group = match args.get("group") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(key)) => Some(Group::known(key).ok_or_else(|| format!("group is one of {}, not {key:?}", Group::names()))?),
+            Some(other) => return Err(format!("group is one of {}, not {other}", Group::names())),
+        };
+        let show_empty = match args.get("show_empty") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(other) => return Err(format!("show_empty is true or false, not {other}")),
+        };
+        Ok((group, show_empty))
+    }
+
     /// Whether a new space or tab is shown: `focus`, true when omitted; None when it isn't a boolean.
     fn focus(args: &Value) -> Option<bool> {
         match args.get("focus") {
@@ -9023,6 +9040,19 @@ impl AppWindow {
                 let mut tabs = crate::pages::load(&kinds);
                 let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page to save a view from") };
                 let Some(tab) = tabs.get(&page).cloned() else { return self.fail(format!("no page {page:?}")) };
+                let tab = match Self::list_display(a) {
+                    Ok((None, None)) => tab,
+                    Ok((group, show_empty)) if tab.kind == crate::tasks_view::PAGE => {
+                        // The saved display is the one asked for; the tab shows it too, as it does what it saves.
+                        let mut display = tab.display();
+                        display.group = group.unwrap_or(display.group);
+                        display.show_empty = show_empty.unwrap_or(display.show_empty);
+                        let _ = tabs.set_display(&page, &display);
+                        tabs.get(&page).cloned().unwrap_or(tab)
+                    }
+                    Ok(_) => return self.fail("group and show_empty are for Tasks tabs"),
+                    Err(e) => return self.fail(e),
+                };
                 let new = a.get("new").and_then(Value::as_bool).unwrap_or(false) || tab.view.is_none();
                 let name = Self::arg(a, "name");
                 // Save as from a menu: ask for the name first.
@@ -9036,7 +9066,8 @@ impl AppWindow {
                 // A Code tab's shown sections are in the layout shown now, so only the shown tab has them.
                 let sections =
                     (tab.kind == "code" && tabs.active.as_deref() == Some(page.as_str())).then(|| self.sidebar_sections().into_iter().filter(|(_, shown)| *shown).map(|(id, _)| id).collect());
-                let saved = views.save(&tab.kind, tab.view.as_deref().filter(|_| !new), name, tab.query.as_deref().unwrap_or_default(), tab.mode.as_deref(), sections);
+                let saved =
+                    views.save(&tab.kind, tab.view.as_deref().filter(|_| !new), name, tab.query.as_deref().unwrap_or_default(), tab.mode.as_deref(), tab.group.as_deref(), tab.show_empty, sections);
                 let (id, before) = match saved {
                     Ok(saved) => saved,
                     Err(e) if new && name.is_none() => return self.fail(format!("{e}: pass name for a new view")),
@@ -9104,9 +9135,15 @@ impl AppWindow {
                 if !shown {
                     self.run("layout.switch", json!({ "name": "tasks" }), window, cx);
                 }
+                let group = match Self::list_display(a) {
+                    Ok(group) => group,
+                    Err(e) => return self.fail(e),
+                };
                 let query = Self::owned(a, "query");
                 let id = Self::owned(a, "id");
                 self.shown_tasks_view().update(cx, |view, cx| {
+                    // Before show, whose scope report carries the display to the tab.
+                    view.set_grouping(group.0, group.1, cx);
                     view.show(mode.as_deref(), query, true, window, cx);
                     if let Some(id) = id {
                         view.select(id, cx);
@@ -10846,8 +10883,8 @@ impl AppWindow {
             crate::tasks_view::TasksEvent::Run(name, args) => {
                 this.run_as(name, args.clone(), true, window, cx);
             }
-            crate::tasks_view::TasksEvent::Scope { query, mode } => {
-                this.keep_tasks_scope(view, query, mode);
+            crate::tasks_view::TasksEvent::Scope { query, mode, display } => {
+                this.keep_tasks_scope(view, query, mode, display);
                 this.keep_pane_tasks_search(view, query, mode, window, cx);
             }
         })
@@ -10880,8 +10917,11 @@ impl AppWindow {
         crate::pages::save(&tabs);
         for t in tabs.open.iter().filter(|t| t.kind == crate::tasks_view::PAGE) {
             if let Some(view) = self.tasks_views.get(&t.id) {
-                let (mode, query) = (t.mode.clone().unwrap_or_else(|| "list".into()), t.query.clone().unwrap_or_default());
-                view.update(cx, |view, cx| view.show(Some(&mode), Some(query), false, window, cx));
+                let (mode, query, display) = (t.mode.clone().unwrap_or_else(|| "list".into()), t.query.clone().unwrap_or_default(), t.display());
+                view.update(cx, |view, cx| {
+                    view.set_display(display, cx);
+                    view.show(Some(&mode), Some(query), false, window, cx);
+                });
             }
         }
         self.sync_code_filter(&tabs, window, cx);
@@ -10890,14 +10930,14 @@ impl AppWindow {
 
     /// A page tab's Tasks view keeps its search and list/board in its tab, so they survive a
     /// restart. A tasks pane in a session has no tab and keeps nothing.
-    fn keep_tasks_scope(&self, view: &Entity<crate::tasks_view::TasksView>, query: &str, mode: &str) {
+    fn keep_tasks_scope(&self, view: &Entity<crate::tasks_view::TasksView>, query: &str, mode: &str, display: &crate::tasks_view::group::Display) {
         let Some(id) = self.tasks_views.iter().find(|(_, v)| *v == view).map(|(id, _)| id.clone()) else { return };
         let mut tabs = crate::pages::load(&crate::pages::kinds());
         // A Code tab's tasks view (a Tasks pane in its layout) must not overwrite its sidebar filter.
         if tabs.get(&id).is_none_or(|t| t.kind != crate::tasks_view::PAGE) {
             return;
         }
-        if tabs.set_query(&id, query).and_then(|()| tabs.set_mode(&id, mode)).is_ok() {
+        if tabs.set_query(&id, query).and_then(|()| tabs.set_mode(&id, mode)).and_then(|()| tabs.set_display(&id, display)).is_ok() {
             crate::pages::save(&tabs);
         }
     }
@@ -17614,6 +17654,22 @@ mod tests {
         let id = crate::pages::load(&crate::pages::kinds()).active.expect("a Tasks tab");
         assert_eq!((tab(&id).query.as_deref(), tab(&id).mode.as_deref()), (Some("tag:orchestrator"), Some("board")), "tasks.open writes the tab");
         view.update_in(cx, |this, window, cx| {
+            let refused = this.run_as("tasks.open", json!({ "group": "tag:stage" }), false, window, cx);
+            assert!(refused["error"].as_str().is_some_and(|e| e.contains("group")), "a group that does not exist is refused: {refused}");
+            this.run_as("tasks.open", json!({ "group": "status", "show_empty": true }), false, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            (tab(&id).group.as_deref(), tab(&id).show_empty, tab(&id).query.as_deref()),
+            (Some("status"), true, Some("tag:orchestrator")),
+            "tasks.open writes the grouping to the tab and leaves the query"
+        );
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("tasks.open", json!({ "group": "none" }), false, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((tab(&id).group.as_deref(), tab(&id).show_empty), (None, true), "each field changes only what it names");
+        view.update_in(cx, |this, window, cx| {
             this.run_as("page.filter", json!({ "filter": "is:assigned" }), false, window, cx);
             assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("is:assigned".to_owned(), true), "page.filter sets a Tasks tab's search");
             assert_eq!(this.code_filter.read(cx).text(cx), "", "and leaves the Code sidebar's field alone");
@@ -17625,6 +17681,19 @@ mod tests {
         });
         let tabs = crate::pages::load(&crate::pages::kinds());
         assert!(tabs.open.iter().filter(|t| t.kind == "code").all(|t| t.query.is_none()), "a Tasks search never lands on a Code tab: {:?}", tabs.open);
+    }
+
+    #[test]
+    fn a_list_display_arg_is_a_known_group_and_a_real_bool() {
+        use crate::tasks_view::group::Group;
+        use serde_json::json;
+        let parse = |args| super::AppWindow::list_display(&args);
+        assert_eq!(parse(json!({})), Ok((None, None)));
+        assert_eq!(parse(json!({ "group": "status", "show_empty": false })), Ok((Some(Group::Status), Some(false))));
+        assert_eq!(parse(json!({ "group": "none" })), Ok((Some(Group::None), None)));
+        assert!(parse(json!({ "group": "tag:stage" })).unwrap_err().contains("none, status"));
+        assert!(parse(json!({ "group": 3 })).is_err());
+        assert!(parse(json!({ "show_empty": "yes" })).is_err());
     }
 
     #[test]
