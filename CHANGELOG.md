@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Fixes
+
+- An edit to `daemon.json` now sends one `config.changed` event. An edit that both the file watch and the once-a-second check saw sent two, and a late second one could pass for the next edit's event.
+
 ## [0.1.196] - 2026-12-09
 
 ### Plugins

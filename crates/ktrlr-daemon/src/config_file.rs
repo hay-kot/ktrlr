@@ -18,9 +18,8 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 const STAT_EVERY: Duration = Duration::from_secs(1);
 
 enum Signal {
-    Edit,
-    /// Read the file again, and let the reload skip when nothing is new: the file's modified time or size changed.
-    Check,
+    /// Read the file again: a file event came, or the file's modified time or size changed.
+    Read,
     /// The file watch is live, so read the file again: an edit before this point produced no event. The thread keeps the watcher.
     Watching(notify::RecommendedWatcher),
     Stop,
@@ -37,19 +36,19 @@ impl Drop for Watch {
     }
 }
 
-/// Starts a thread that watches `folder` and calls `reload` once per burst of edits to `file`.
-/// `reload` gets `settled`: true when the burst held only a check and no file event, so the caller may skip a read that finds
-/// nothing new. It returns false to end the thread.
+/// Starts a thread that watches `folder` and calls `reload` once per burst of edits to `file`. One edit can reach it twice, through
+/// the stat check and through a file event that comes later, so `reload` must treat a read that finds nothing new as no change.
+/// It returns false to end the thread.
 ///
 /// Returns at once, and the file watch is set up on a thread of its own: on macOS notify's `watch` rebuilds the FSEvents
 /// stream and waits for its run loop, which takes seconds when fseventsd is busy. Meanwhile, and after, the thread checks the
 /// file's modified time and size every `STAT_EVERY`, so an edit applies within about a second even when no file event comes.
 /// When the watch goes live the thread reads the file again, so an edit made before it still applies.
-pub fn watch(thread_name: &str, folder: &Path, file: &'static str, reload: impl FnMut(bool) -> bool + Send + 'static) -> io::Result<Watch> {
+pub fn watch(thread_name: &str, folder: &Path, file: &'static str, reload: impl FnMut() -> bool + Send + 'static) -> io::Result<Watch> {
     start(thread_name, folder, file, true, reload)
 }
 
-fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: bool, mut reload: impl FnMut(bool) -> bool + Send + 'static) -> io::Result<Watch> {
+fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: bool, mut reload: impl FnMut() -> bool + Send + 'static) -> io::Result<Watch> {
     let (tx, rx) = mpsc::channel::<Signal>();
     let folder = folder.to_path_buf();
     let events = tx.clone();
@@ -68,25 +67,24 @@ fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: bool
             }
         }
         let mut _watcher = None;
-        let mut signal = Signal::Check;
+        let mut signal = Signal::Read;
         loop {
-            let mut settled = true;
-            if !take(signal, &mut settled, &mut _watcher) {
+            if !take(signal, &mut _watcher) {
                 return;
             }
             while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
-                if !take(next, &mut settled, &mut _watcher) {
+                if !take(next, &mut _watcher) {
                     return;
                 }
             }
             let seen = stamp(&path);
-            if !reload(settled) {
+            if !reload() {
                 return;
             }
             signal = loop {
                 match rx.recv_timeout(STAT_EVERY) {
                     Ok(next) => break next,
-                    Err(mpsc::RecvTimeoutError::Timeout) if stamp(&path) != seen => break Signal::Check,
+                    Err(mpsc::RecvTimeoutError::Timeout) if stamp(&path) != seen => break Signal::Read,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -96,15 +94,11 @@ fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: bool
     Ok(Watch { signals: tx })
 }
 
-/// Folds one signal into the burst: false on stop. An edit unsettles the burst, and a live watcher is kept.
-fn take(signal: Signal, settled: &mut bool, watcher: &mut Option<notify::RecommendedWatcher>) -> bool {
+/// Folds one signal into the burst: false on stop. A live watcher is kept.
+fn take(signal: Signal, watcher: &mut Option<notify::RecommendedWatcher>) -> bool {
     match signal {
         Signal::Stop => false,
-        Signal::Edit => {
-            *settled = false;
-            true
-        }
-        Signal::Check => true,
+        Signal::Read => true,
         Signal::Watching(live) => {
             *watcher = Some(live);
             true
@@ -124,7 +118,7 @@ fn watch_folder(folder: &Path, file: &'static str, signals: mpsc::Sender<Signal>
         if let Ok(event) = event
             && event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == file))
         {
-            let _ = signals.send(Signal::Edit);
+            let _ = signals.send(Signal::Read);
         }
     });
     let mut watcher = match watcher {
@@ -172,14 +166,14 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         let (tx, rx) = mpsc::channel();
         let read = file.clone();
-        let _watch = start("config-file-test", dir.path(), "daemon.json", false, move |settled| tx.send((settled, std::fs::read_to_string(&read).unwrap_or_default())).is_ok()).unwrap();
+        let _watch = start("config-file-test", dir.path(), "daemon.json", false, move || tx.send(std::fs::read_to_string(&read).unwrap_or_default()).is_ok()).unwrap();
         let first = rx.recv_timeout(Duration::from_secs(60)).unwrap();
-        assert_eq!(first, (true, "{}".to_owned()), "the thread reads the file once it starts");
+        assert_eq!(first, "{}", "the thread reads the file once it starts");
 
         std::fs::write(&file, r#"{"log": "debug"}"#).unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            let (_, text) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the stat check saw the edit");
+            let text = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the stat check saw the edit");
             if text.contains("debug") {
                 break;
             }

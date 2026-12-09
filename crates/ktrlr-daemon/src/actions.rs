@@ -126,7 +126,7 @@ fn forget(inner: &Arc<Inner>) {
 
 fn start_watch(inner: &Arc<Inner>) -> Option<Watch> {
     let reach = Arc::downgrade(inner);
-    let watch = config_file::watch("actions-watch", &inner.options.paths.config_home, FILE, move |_settled| {
+    let watch = config_file::watch("actions-watch", &inner.options.paths.config_home, FILE, move || {
         let Some(inner) = reach.upgrade() else { return false };
         reload(&inner);
         true

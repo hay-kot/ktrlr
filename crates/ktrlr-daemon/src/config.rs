@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ktrlr_ops::agent::rules::{AgentsConfig, Rule};
@@ -480,6 +480,15 @@ pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
     WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The config an op wrote to `daemon.json` and applied, by config home, until the home's watcher next reads the file. The
+/// daemon runs that config, so a read that finds the file put back to what the watcher last passed on still applies it.
+/// Keyed by home, because tests run many daemons in one process.
+static OP_WRITTEN: std::sync::Mutex<BTreeMap<PathBuf, Config>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn op_written() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Config>> {
+    OP_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Sets the top-level `key` of `daemon.json` in `home` to `value` and returns the config the file now holds.
 /// The rest of the file stays byte for byte. A result the daemon would refuse is not written, so an op can never leave
 /// the file invalid. Written in place, not through a temporary file: a file the person made read-only stays unchanged.
@@ -505,6 +514,7 @@ pub fn write_keys(home: &Path, entries: &[(&str, serde_json::Value)], apply: imp
     let config = parse(&next, &path)?;
     fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     fs::write(&path, next).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    op_written().insert(home.to_path_buf(), config.clone());
     apply(&config);
     Ok(config)
 }
@@ -627,26 +637,39 @@ pub use crate::config_file::Watch;
 /// waits for its run loop, which takes seconds when fseventsd is busy, and the
 /// daemon must not wait for that before it serves. The reload thread sets the
 /// watch up, then reads the file again, so an edit made before the watch was
-/// live still applies. That read calls `on_change` only when the config or the
-/// error differs from what the caller already has.
+/// live still applies.
+///
+/// `on_change` runs once per change: a read that finds the config and error it last passed on calls nothing, so one edit
+/// seen by the stat check and again by a late file event is one `config.changed`.
 pub fn watch(home: &Path, initial: Config, initial_error: Option<String>, on_change: impl Fn(Config, Option<String>) + Send + 'static) -> io::Result<Watch> {
     fs::create_dir_all(home)?;
-    let reload_home = home.to_path_buf();
+    let mut reload = reloader(home, initial, initial_error, on_change);
+    crate::config_file::watch("daemon-config-watch", home, FILE, move || {
+        reload();
+        true
+    })
+}
+
+/// One read of `daemon.json` in `home`, which calls `on_change` when it finds a change from what it last passed on, or a config
+/// other than the one an op applied since.
+fn reloader<F: Fn(Config, Option<String>)>(home: &Path, initial: Config, initial_error: Option<String>, on_change: F) -> impl FnMut() + use<F> {
+    let home = home.to_path_buf();
     let mut current = initial;
     let mut current_error = initial_error;
-    crate::config_file::watch("daemon-config-watch", home, FILE, move |settled| {
+    move || {
         // Read and apply under the lock an op holds while it writes and applies: a read from before an op's
         // write, applied after the op applied its own, would put the old config back until the next reload.
         let _no_op_write = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (next, error) = load_with_error(&reload_home, &current);
-        if settled && next == current && error == current_error {
-            return true;
+        let op_applied = op_written().remove(&home);
+        let (next, error) = load_with_error(&home, &current);
+        let runs_another = op_applied.is_some_and(|applied| applied != next);
+        if !runs_another && next == current && error == current_error {
+            return;
         }
         current = next;
         current_error = error.clone();
         on_change(current.clone(), error);
-        true
-    })
+    }
 }
 
 #[cfg(test)]
@@ -655,6 +678,40 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn one_edit_read_twice_is_one_change_and_a_file_put_back_after_an_op_write_applies() {
+        let home = tempfile::tempdir().unwrap();
+        write_key(home.path(), "max_idle_clones", &serde_json::json!(1), |_| {}).unwrap();
+        let (initial, error) = load_with_error(home.path(), &Config::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let mut reload = reloader(home.path(), initial, error, move |config, error| record.lock().unwrap().push((config.max_idle_clones, error.is_some())));
+        let changes = || seen.lock().unwrap().clone();
+        reload();
+        assert_eq!(changes(), [], "an op wrote the config the watch started from, as a daemon's start does");
+
+        write(home.path(), r#"{"max_idle_clones": 2}"#);
+        reload();
+        reload();
+        assert_eq!(changes(), [(2, false)], "the stat check and a late file event for one edit are one change");
+
+        write(home.path(), "{");
+        reload();
+        reload();
+        assert_eq!(changes(), [(2, false), (2, true)], "a refused edit is one change, keeping the last good config");
+        write(home.path(), r#"{"max_idle_clones": 2}"#);
+        reload();
+        assert_eq!(changes().len(), 3, "the fix of a refused edit is a change, with the same config");
+
+        write_key(home.path(), "max_idle_clones", &serde_json::json!(5), |_| {}).unwrap();
+        write(home.path(), r#"{"max_idle_clones": 2}"#);
+        reload();
+        assert_eq!(changes().last(), Some(&(2, false)), "the op applied 5 itself, so the file put back to 2 applies again");
+        assert_eq!(changes().len(), 4);
+        reload();
+        assert_eq!(changes().len(), 4);
+    }
 
     #[test]
     fn with_key_replaces_one_value_and_keeps_every_other_byte() {

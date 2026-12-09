@@ -998,7 +998,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     }
     reload(inner);
     let reach = Arc::downgrade(inner);
-    let switches = config_file::watch("plugins-state-watch", &inner.options.paths.config_home, STATE_FILE, move |_settled| {
+    let switches = config_file::watch("plugins-state-watch", &inner.options.paths.config_home, STATE_FILE, move || {
         let Some(inner) = reach.upgrade() else { return false };
         reload(&inner);
         true

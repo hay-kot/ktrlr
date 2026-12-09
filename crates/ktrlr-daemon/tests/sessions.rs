@@ -909,6 +909,10 @@ fn a_recycle_deletes_the_oldest_idle_clones_above_max_idle_clones_and_the_cap_re
     assert_eq!(recycled(&mut conn), ["two"], "the older idle clone goes");
     assert!(!Path::new(&paths[0]).exists() && Path::new(&paths[1]).is_dir());
 
+    // config.changed carries no values, so a refused edit in between marks the change: the config.changed after
+    // config.invalid comes from a read of the new cap, never from a late event for the edit before.
+    std::fs::write(&file, "{").unwrap();
+    sub.event_until(|kind, _| kind == "config.invalid");
     std::fs::write(&file, json!({"max_idle_clones": 2}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
     conn.call("session.recycle", json!({"session": "three"})).unwrap();
