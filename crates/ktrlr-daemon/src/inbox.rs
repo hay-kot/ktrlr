@@ -1158,12 +1158,7 @@ fn workflow_rename(inner: &Arc<Inner>, input: &WorkflowRenameIn) -> Result<Workf
     let text = std::fs::read_to_string(&path)
         .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
     let renamed = graph::rename_text(&text, title).map_err(invalid_workflow)?;
-    // Same temporary name as `workflow.put`: the reload skips it and the watcher only reacts to `.yaml`.
-    let temporary = temporary_beside(&path);
-    std::fs::write(&temporary, &renamed).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
-    })?;
+    write_workflow_file(&path, &renamed)?;
     reload(inner);
     Ok(WorkflowCreateOut { id: id.to_owned(), machine: LOCAL.to_owned(), title: title.to_owned() })
 }
@@ -1318,14 +1313,8 @@ pub(crate) fn write_new_workflow(inner: &Arc<Inner>, id: &str, text: &str) -> Re
         if path.exists() {
             return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id:?} already exists; nothing changed")).hint("remove it first or copy into another plugin"));
         }
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
-        }
-        let temporary = temporary_beside(&path);
-        std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
-        })?;
+        make_workflow_folder(&path)?;
+        write_workflow_file(&path, text)?;
     }
     reload(inner);
     Ok(())
@@ -1353,6 +1342,22 @@ fn undo_inbox_rename(state: &mut State, from: &str, to: &str) {
 fn temporary_beside(path: &Path) -> PathBuf {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     path.with_file_name(format!(".{name}.tmp"))
+}
+
+/// Writes a workflow file through a temporary name beside it, so the watcher never reads half of it.
+fn write_workflow_file(path: &Path, text: &str) -> Result<(), RpcError> {
+    let temporary = temporary_beside(path);
+    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
+    })
+}
+
+fn make_workflow_folder(path: &Path) -> Result<(), RpcError> {
+    match path.parent() {
+        Some(folder) => std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}"))),
+        None => Ok(()),
+    }
 }
 
 fn absolute_path(path: &std::path::Path) -> String {
@@ -1405,15 +1410,9 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
     let workflow = check_workflow(id, text).map_err(invalid_workflow)?;
     refuse_bound_ids(inner, &workflow)?;
     let path = writable_file(inner, id)?.path;
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
-    }
+    make_workflow_folder(&path)?;
     let created = !path.exists();
-    let temporary = temporary_beside(&path);
-    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
-    })?;
+    write_workflow_file(&path, text)?;
     reload(inner);
     if created {
         plugins::made_here(inner, &[Piece::Workflow(id)]);
