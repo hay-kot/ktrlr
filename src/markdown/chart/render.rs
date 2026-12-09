@@ -49,6 +49,10 @@ struct ChartState {
     table: bool,
     /// The y range of the last frame with a visible series, kept while every series is hidden.
     last_range: Option<(f64, f64)>,
+    /// The time window shown, when zoomed in; `None` shows every value.
+    view: Option<(f64, f64)>,
+    /// A drag in progress across the plot: where it started and where the pointer is now.
+    drag: Option<(Pixels, Pixels)>,
     focus: FocusHandle,
     geometry: Rc<Cell<Option<Geometry>>>,
 }
@@ -60,11 +64,37 @@ pub(super) struct Snapshot {
     pub hidden: Vec<bool>,
     pub table: bool,
     pub swatches: Vec<Hsla>,
+    pub view: Option<(f64, f64)>,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(super) static SNAPSHOT: std::cell::RefCell<Option<Snapshot>> = const { std::cell::RefCell::new(None) };
+}
+
+fn set_view(state: &Entity<ChartState>, view: Option<(f64, f64)>, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        s.view = view;
+        s.drag = None;
+        cx.notify();
+    });
+}
+
+/// The time span every value covers. One value has no span, so it is centred in a minute.
+fn full_span(chart: &Chart) -> (f64, f64) {
+    let (first, last) = (chart.times[0], chart.times[chart.times.len() - 1]);
+    if last > first { (first, last) } else { (first - 30.0, first + 30.0) }
+}
+
+/// What a frame of the plot shows, read from the chart's state.
+struct Shown<'a> {
+    index: Option<usize>,
+    hidden: &'a [bool],
+    range: Option<(f64, f64)>,
+    /// The time window drawn: the zoom, or every value.
+    view: (f64, f64),
+    full: (f64, f64),
+    drag: Option<(Pixels, Pixels)>,
 }
 
 fn set_index(state: &Entity<ChartState>, index: Option<usize>, cx: &mut App) {
@@ -83,21 +113,27 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
         hidden: Vec::new(),
         table: false,
         last_range: None,
+        view: None,
+        drag: None,
         focus: cx.focus_handle().tab_stop(true),
         geometry: Rc::default(),
     });
-    let (index, hidden, table, focus, geometry) = {
+    let full = full_span(chart);
+    let (index, hidden, table, focus, geometry, view, drag) = {
         let s = state.read(cx);
-        (s.index.filter(|i| *i < chart.times.len()), s.hidden.clone(), s.table, s.focus.clone(), s.geometry.clone())
+        (s.index.filter(|i| *i < chart.times.len()), s.hidden.clone(), s.table, s.focus.clone(), s.geometry.clone(), s.view, s.drag)
     };
-    let range = chart.visible_range(&hidden).or(state.read(cx).last_range);
+    let window_span = view.unwrap_or(full);
+    let near = interact::indices_near(&chart.times, window_span.0, window_span.1);
+    let range = near.and_then(|near| chart.visible_range(&hidden, near)).or(state.read(cx).last_range);
     state.update(cx, |s, _| s.last_range = range);
     let colors: Vec<Hsla> = (1..=super::MAX_SERIES).map(|n| c(&format!("chart_{n}"))).collect();
     #[cfg(test)]
-    SNAPSHOT.with(|snapshot| *snapshot.borrow_mut() = Some(Snapshot { index, hidden: hidden.clone(), table, swatches: colors[..chart.series.len()].to_vec() }));
+    SNAPSHOT.with(|snapshot| *snapshot.borrow_mut() = Some(Snapshot { index, hidden: hidden.clone(), table, swatches: colors[..chart.series.len()].to_vec(), view }));
 
     let chart = Rc::new(chart.clone());
-    let body = if table { table_view(&chart, key, height) } else { plot_view(&chart, key, height, &state, index, &hidden, range, &colors, geometry) };
+    let shown = Shown { index, hidden: &hidden, range, view: window_span, full, drag };
+    let body = if table { table_view(&chart, key, height) } else { plot_view(&chart, key, height, &state, shown, &colors, geometry) };
     frame()
         .id(SharedString::from(format!("fence-chart-{key}")))
         .debug_selector(|| "chart-card".into())
@@ -114,7 +150,7 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
         })
         .focus_visible(|s| s.border_color(c("focus")))
         .on_key_down({
-            let (state, count) = (state.clone(), chart.times.len());
+            let (state, times) = (state.clone(), chart.times.clone());
             move |event, _, cx| {
                 if event.keystroke.modifiers.modified() || state.read(cx).table {
                     return;
@@ -129,51 +165,116 @@ pub fn render(chart: &Chart, key: usize, density: Density, window: &mut Window, 
                         cx.stop_propagation();
                         return;
                     }
+                    "escape" if state.read(cx).view.is_some() => {
+                        set_view(&state, None, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     _ => return,
                 };
-                let next = interact::step(state.read(cx).index.filter(|i| *i < count), movement, count);
+                let (t0, t1) = state.read(cx).view.unwrap_or(full);
+                let next = interact::step(state.read(cx).index, movement, interact::indices_inside(&times, t0, t1));
                 set_index(&state, next, cx);
                 cx.stop_propagation();
             }
         })
-        .child(header(&chart, key, table, &state))
+        .child(header(&chart, key, table, view.is_some(), &state))
         .child(body)
         .child(legend(&chart, key, &colors, &hidden, &state))
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn plot_view(
-    chart: &Rc<Chart>,
-    key: usize,
-    height: f32,
-    state: &Entity<ChartState>,
-    index: Option<usize>,
-    hidden: &[bool],
-    range: Option<(f64, f64)>,
-    colors: &[Hsla],
-    geometry: Rc<Cell<Option<Geometry>>>,
-) -> AnyElement {
-    let plot = Plot { chart: chart.clone(), colors: colors.to_vec(), grid: c("chart_grid"), ink: c("dim"), hidden: hidden.to_vec(), range, index, geometry: geometry.clone() };
-    let tooltip = index.zip(geometry.get()).map(|(i, g)| tooltip(chart, hidden, colors, i, g));
+fn plot_view(chart: &Rc<Chart>, key: usize, height: f32, state: &Entity<ChartState>, shown: Shown, colors: &[Hsla], geometry: Rc<Cell<Option<Geometry>>>) -> AnyElement {
+    let band = shown.drag.and_then(|(from, to)| {
+        let g = geometry.get()?;
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        let left = lo.max(g.plot.left()) - g.plot.left();
+        let right = hi.min(g.plot.right()) - g.plot.left();
+        ((right - left).as_f32() >= interact::MIN_DRAG).then_some((left.as_f32(), right.as_f32()))
+    });
+    let plot = Plot {
+        chart: chart.clone(),
+        colors: colors.to_vec(),
+        grid: c("chart_grid"),
+        ink: c("dim"),
+        hidden: shown.hidden.to_vec(),
+        range: shown.range,
+        index: shown.index,
+        view: shown.view,
+        band,
+        geometry: geometry.clone(),
+    };
+    let tooltip = shown.index.filter(|_| band.is_none()).zip(geometry.get()).map(|(i, g)| tooltip(chart, shown.hidden, colors, i, g));
+    let (full, least) = (shown.full, least_zoom(chart));
     div()
         .id(SharedString::from(format!("fence-chart-{key}-plot")))
         .debug_selector(|| "chart-plot".into())
         .relative()
         .w_full()
         .h(z(height))
+        .on_mouse_down(MouseButton::Left, {
+            let state = state.clone();
+            move |event, window, cx| {
+                let focus = state.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                // The reader would start a text selection under a drag; the plot keeps the drag for zooming.
+                cx.stop_propagation();
+                if event.click_count >= 2 {
+                    set_view(&state, None, cx);
+                    return;
+                }
+                state.update(cx, |s, cx| {
+                    s.drag = Some((event.position.x, event.position.x));
+                    cx.notify();
+                });
+            }
+        })
         .on_mouse_move({
-            let (state, geometry, times) = (state.clone(), geometry, chart.times.clone());
+            let (state, geometry, times) = (state.clone(), geometry.clone(), chart.times.clone());
             move |event, _, cx| {
                 let Some(g) = geometry.get() else { return };
+                if event.pressed_button == Some(MouseButton::Left) && state.read(cx).drag.is_some() {
+                    state.update(cx, |s, cx| {
+                        if let Some((from, _)) = s.drag {
+                            s.drag = Some((from, event.position.x));
+                            cx.notify();
+                        }
+                    });
+                }
                 let x = (event.position.x - g.plot.origin.x).as_f32();
                 set_index(&state, interact::nearest_index(&times, g.t0, g.t1, g.plot.size.width.as_f32(), x), cx);
             }
         })
+        .on_mouse_up(MouseButton::Left, {
+            let (state, geometry) = (state.clone(), geometry.clone());
+            move |event, _, cx| finish_drag(&state, &geometry, event.position.x, least, cx)
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let (state, geometry) = (state.clone(), geometry.clone());
+            move |event, _, cx| finish_drag(&state, &geometry, event.position.x, least, cx)
+        })
+        .on_scroll({
+            let (state, geometry) = (state.clone(), geometry.clone());
+            move |event, _, cx| {
+                // Only Shift+scroll on a zoomed chart pans; any other wheel scrolls the document.
+                let (Some(view), Some(g)) = (state.read(cx).view, geometry.get()) else { return };
+                if !event.modifiers.shift {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(z(16.0));
+                let moved = if delta.x != px(0.0) { delta.x } else { delta.y };
+                let seconds = -f64::from(moved.as_f32() / g.plot.size.width.as_f32()) * (view.1 - view.0);
+                set_view(&state, Some(interact::pan(view, full, seconds)), cx);
+                cx.stop_propagation();
+            }
+        })
         .on_hover({
-            let state = state.clone();
-            move |hovered, _, cx| {
-                if !hovered {
+            let (state, geometry) = (state.clone(), geometry.clone());
+            move |hovered, window, cx| {
+                // A redraw can report the plot unhovered while the pointer still rests on it (seen after a key moved
+                // the crosshair); only a pointer that really left clears the crosshair.
+                let still_over = geometry.get().is_some_and(|g| g.bounds.contains(&window.mouse_position()));
+                if !hovered && !still_over {
                     set_index(&state, None, cx);
                 }
             }
@@ -181,6 +282,23 @@ fn plot_view(
         .child(canvas(|_, _, _| (), move |bounds, _, window, cx| plot.paint(bounds, window, cx)).size_full())
         .children(tooltip)
         .into_any_element()
+}
+
+/// The narrowest zoom: two steps of the data, so a zoomed plot always has a line to draw.
+fn least_zoom(chart: &Chart) -> f64 {
+    let smallest = chart.times.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min);
+    if smallest.is_finite() { smallest * 2.0 } else { 60.0 }
+}
+
+fn finish_drag(state: &Entity<ChartState>, geometry: &Rc<Cell<Option<Geometry>>>, to: Pixels, least: f64, cx: &mut App) {
+    let Some((from, _)) = state.read(cx).drag else { return };
+    let zoom = geometry.get().filter(|_| (to - from).abs().as_f32() >= interact::MIN_DRAG).and_then(|g| {
+        let width = g.plot.size.width.as_f32();
+        let at = |x: Pixels| interact::time_at(g.t0, g.t1, width, (x - g.plot.left()).as_f32());
+        interact::zoom_to(at(from), at(to), least)
+    });
+    let view = zoom.or(state.read(cx).view);
+    set_view(state, view, cx);
 }
 
 /// The tooltip beside the crosshair, on the side with more room and never wider than that room, so it stays in the card.
@@ -234,7 +352,7 @@ fn crosshair_x(chart: &Chart, index: usize, g: &Geometry) -> f32 {
     (((chart.times[index] - g.t0) / span) as f32) * g.plot.size.width.as_f32()
 }
 
-fn header(chart: &Chart, key: usize, table: bool, state: &Entity<ChartState>) -> Div {
+fn header(chart: &Chart, key: usize, table: bool, zoomed: bool, state: &Entity<ChartState>) -> Div {
     div()
         .flex()
         .items_center()
@@ -242,6 +360,7 @@ fn header(chart: &Chart, key: usize, table: bool, state: &Entity<ChartState>) ->
         .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(chart.title.clone()))
         .when_some(chart.unit.label().map(str::to_owned), |d, unit| d.child(caption(unit)))
         .when_some(chart.as_of.clone(), |d, as_of| d.child(caption(as_of)))
+        .when(zoomed, |d| d.child(caption("Zoomed: double-click or Esc shows all".to_owned()).debug_selector(|| "chart-zoomed".into())))
         .child(div().flex_1())
         .child(table_button(key, table, state))
         .children(chart.links.iter().enumerate().map(|(i, link)| link_button(key, i, &link.label, &link.url)))
@@ -393,6 +512,10 @@ struct Plot {
     hidden: Vec<bool>,
     range: Option<(f64, f64)>,
     index: Option<usize>,
+    /// The time window drawn.
+    view: (f64, f64),
+    /// A drag's selection band, from and to in pixels from the plot's left edge.
+    band: Option<(f32, f32)>,
     geometry: Rc<Cell<Option<Geometry>>>,
 }
 
@@ -423,9 +546,7 @@ impl Plot {
         }
         let plot = Bounds::new(point(bounds.origin.x + px(left), bounds.origin.y + px(top)), size(px(plot_width), px(plot_height)));
 
-        let (first, last) = (self.chart.times[0], self.chart.times[self.chart.times.len() - 1]);
-        // One value has no span: centre it in a minute.
-        let (t0, t1) = if last > first { (first, last) } else { (first - 30.0, first + 30.0) };
+        let (t0, t1) = self.view;
         let x = ScaleLinear::new([t0, t1], [0.0, plot_width]);
         let y = ScaleLinear::new([y_axis.min(), y_axis.max()], [plot_height, 0.0]);
 
@@ -451,26 +572,36 @@ impl Plot {
         PlotLabel::new(labels).paint(&bounds, window, cx);
 
         self.geometry.set(Some(Geometry { bounds, plot, t0, t1 }));
+        let Some(near) = interact::indices_near(&self.chart.times, t0, t1) else { return };
+        // A zoomed line runs on past the plot's edges to the next value; the mask cuts it there.
+        window.with_content_mask(Some(ContentMask { bounds: plot }), |window| self.paint_series(plot, &near, &x, &y, plot_height, window));
+        if let Some((from, to)) = self.band {
+            window.paint_quad(fill(Bounds::new(point(plot.origin.x + px(from), plot.origin.y), size(px(to - from), plot.size.height)), c("chart_selection")));
+        }
+    }
 
+    fn paint_series(&self, plot: Bounds<Pixels>, near: &std::ops::RangeInclusive<usize>, x: &ScaleLinear<f64>, y: &ScaleLinear<f64>, plot_height: f32, window: &mut Window) {
+        let runs_near =
+            |series: &Series| runs(&series.values).into_iter().map(|run| run.into_iter().filter(|i| near.contains(i)).collect::<Vec<_>>()).filter(|run| !run.is_empty()).collect::<Vec<_>>();
         if self.chart.area {
             for (_, series, color) in self.shown() {
-                for run in runs(&series.values) {
+                for run in runs_near(series) {
                     let area =
-                        Area::new().data(self.points(series, &run, &x, &y)).x(|p: &Point2| Some(p.0)).y0(plot_height).y1(|p: &Point2| Some(p.1)).fill(color.opacity(AREA_OPACITY)).curve(Curve::Linear);
+                        Area::new().data(self.points(series, &run, x, y)).x(|p: &Point2| Some(p.0)).y0(plot_height).y1(|p: &Point2| Some(p.1)).fill(color.opacity(AREA_OPACITY)).curve(Curve::Linear);
                     area.paint(&plot, window);
                 }
             }
         }
         for (_, series, color) in self.shown() {
-            for run in runs(&series.values) {
-                let line = Line::new().data(self.points(series, &run, &x, &y)).x(|p: &Point2| Some(p.0)).y(|p: &Point2| Some(p.1)).stroke(color).stroke_width(px(LINE_WIDTH)).curve(Curve::Linear);
+            for run in runs_near(series) {
+                let line = Line::new().data(self.points(series, &run, x, y)).x(|p: &Point2| Some(p.0)).y(|p: &Point2| Some(p.1)).stroke(color).stroke_width(px(LINE_WIDTH)).curve(Curve::Linear);
                 // A lone value between gaps has no segment to draw, so it is a dot.
                 let line = if run.len() == 1 { line.dot().dot_size(px(4.0)).dot_fill(color) } else { line };
                 line.paint(&plot, window);
             }
         }
         if let Some(index) = self.index {
-            let at = plot.origin.x + px(x.tick(&self.chart.times[index]).unwrap_or(0.0));
+            let Some(at) = x.tick(&self.chart.times[index]).map(|at| plot.origin.x + px(at)) else { return };
             window.paint_quad(fill(Bounds::new(point(at, plot.origin.y), size(px(1.0), plot.size.height)), c("chart_crosshair")));
             let radius = z(DOT_RADIUS);
             for (_, series, color) in self.shown() {
@@ -489,7 +620,10 @@ impl Plot {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, Window, div, point, px};
+    use gpui::{
+        AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled as _,
+        TestAppContext, Window, div, point, px,
+    };
     use gpui_base::{TextView, TextViewState};
 
     use super::{SNAPSHOT, Snapshot, table_header, table_row};
@@ -648,6 +782,80 @@ mod tests {
         cx.simulate_click(toggle.center(), Modifiers::none());
         settle(cx);
         assert!(cx.debug_bounds("chart-plot").is_some());
+    }
+
+    const LONG: &str = "title: Long\nstart: 0\nstep: 60\nseries:\n  - name: a\n    values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]\n";
+
+    fn drag(cx: &mut gpui::VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point((from.x + to.x) / 2.0, to.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        settle(cx);
+    }
+
+    fn scroll(cx: &mut gpui::VisualTestContext, at: Point<Pixels>, dx: f32, modifiers: Modifiers) {
+        cx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(dx), px(0.0))), modifiers, ..Default::default() });
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn a_drag_across_the_plot_zooms_to_it_and_double_click_shows_all(cx: &mut TestAppContext) {
+        let cx = open(&format!("```ktrlr-chart\n{LONG}```\n"), Density::Full, cx);
+        let plot = cx.debug_bounds("chart-plot").expect("the plot");
+        assert!(cx.debug_bounds("chart-zoomed").is_none());
+        let (from, to) = (plot.left() + plot.size.width * 0.3, plot.left() + plot.size.width * 0.7);
+        drag(cx, point(from, plot.center().y), point(to, plot.center().y));
+        let (lo, hi) = snapshot().view.expect("the drag zoomed");
+        assert!(lo > 0.0 && hi < 660.0 && hi - lo < 660.0 * 0.6, "zoomed to about the middle: {lo}..{hi}");
+        assert!(cx.debug_bounds("chart-zoomed").is_some(), "the header says the chart is zoomed");
+
+        cx.simulate_event(MouseDownEvent { position: plot.center(), modifiers: Modifiers::none(), button: MouseButton::Left, click_count: 2, first_mouse: false });
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::none());
+        settle(cx);
+        assert_eq!(snapshot().view, None, "a double-click shows every value again");
+    }
+
+    #[gpui::test]
+    fn a_short_drag_is_a_click_and_does_not_zoom(cx: &mut TestAppContext) {
+        let cx = open(&format!("```ktrlr-chart\n{LONG}```\n"), Density::Full, cx);
+        let plot = cx.debug_bounds("chart-plot").expect("the plot");
+        drag(cx, plot.center(), plot.center() + point(px(3.0), px(0.0)));
+        assert_eq!(snapshot().view, None);
+    }
+
+    #[gpui::test]
+    fn esc_clears_the_crosshair_then_the_zoom(cx: &mut TestAppContext) {
+        let cx = open(&format!("```ktrlr-chart\n{LONG}```\n"), Density::Full, cx);
+        let plot = cx.debug_bounds("chart-plot").expect("the plot");
+        drag(cx, point(plot.left() + plot.size.width * 0.2, plot.center().y), point(plot.left() + plot.size.width * 0.8, plot.center().y));
+        assert!(snapshot().view.is_some());
+        cx.simulate_keystrokes("left");
+        settle(cx);
+        let (lo, hi) = snapshot().view.unwrap();
+        let index = snapshot().index.expect("a key puts the crosshair");
+        assert!((lo..=hi).contains(&(index as f64 * 60.0)), "the key's crosshair is inside the zoom");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!((snapshot().index, snapshot().view.is_some()), (None, true), "the first Esc clears the crosshair");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(snapshot().view, None, "the second shows every value");
+    }
+
+    #[gpui::test]
+    fn shift_scroll_pans_a_zoomed_chart_and_a_plain_wheel_leaves_it(cx: &mut TestAppContext) {
+        let cx = open(&format!("```ktrlr-chart\n{LONG}```\n"), Density::Full, cx);
+        let plot = cx.debug_bounds("chart-plot").expect("the plot");
+        scroll(cx, plot.center(), -40.0, Modifiers::shift());
+        assert_eq!(snapshot().view, None, "an unzoomed chart has nothing to pan");
+        drag(cx, point(plot.left() + plot.size.width * 0.3, plot.center().y), point(plot.left() + plot.size.width * 0.6, plot.center().y));
+        let before = snapshot().view.expect("zoomed");
+        scroll(cx, plot.center(), -40.0, Modifiers::none());
+        assert_eq!(snapshot().view, Some(before), "a plain wheel scrolls the document, not the chart");
+        scroll(cx, plot.center(), -40.0, Modifiers::shift());
+        let after = snapshot().view.expect("still zoomed");
+        assert!(after.0 > before.0 && ((after.1 - after.0) - (before.1 - before.0)).abs() < 1e-6, "Shift+scroll moves the window at the same width: {before:?} -> {after:?}");
     }
 
     #[gpui::test]

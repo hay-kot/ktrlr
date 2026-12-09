@@ -1159,6 +1159,8 @@ The main ones:
   tooltip with every series' value; a legend click hides a series and Alt-click
   shows only it; after a click on the chart, Left, Right, Home and End move the
   crosshair and Esc clears it; the Table button swaps the plot for the values.
+  A drag across the plot zooms to that stretch (the y axis fits it), Shift+scroll
+  pans the zoom, and a double-click or a second Esc shows every value again.
   Example:
 
   ````

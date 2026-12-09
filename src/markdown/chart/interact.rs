@@ -47,16 +47,69 @@ pub enum Move {
     Last,
 }
 
-/// Where a key puts the crosshair among `count` values. With no crosshair yet, Left starts at
-/// the newest value and Right at the oldest.
-pub fn step(current: Option<usize>, movement: Move, count: usize) -> Option<usize> {
-    let last = count.checked_sub(1)?;
+/// Where a key puts the crosshair among the values `shown` (the indices inside the zoom, or all of
+/// them). With no crosshair yet, or one outside `shown`, Left starts at the newest shown value and
+/// Right at the oldest.
+pub fn step(current: Option<usize>, movement: Move, shown: std::ops::RangeInclusive<usize>) -> Option<usize> {
+    let (first, last) = (*shown.start(), *shown.end());
+    if shown.is_empty() {
+        return None;
+    }
+    let current = current.filter(|i| shown.contains(i));
     Some(match (movement, current) {
-        (Move::First, _) | (Move::Right, None) => 0,
+        (Move::First, _) | (Move::Right, None) => first,
         (Move::Last, _) | (Move::Left, None) => last,
-        (Move::Left, Some(i)) => i.saturating_sub(1),
+        (Move::Left, Some(i)) => i.saturating_sub(1).max(first),
         (Move::Right, Some(i)) => (i + 1).min(last),
     })
+}
+
+/// The time at `x` pixels in from the left of a plot `width` wide that spans `t0` to `t1`, held
+/// inside the plot so a drag that leaves it still ends on an edge.
+pub fn time_at(t0: f64, t1: f64, width: f32, x: f32) -> f64 {
+    if width <= 0.0 {
+        return t0;
+    }
+    t0 + (t1 - t0) * f64::from((x / width).clamp(0.0, 1.0))
+}
+
+/// The pixels a drag must cross before it zooms; anything shorter is a click.
+pub const MIN_DRAG: f32 = 6.0;
+
+/// The zoom a drag from time `a` to time `b` makes, in order, or `None` when it would show less
+/// than two values' worth of time (`least`): a window that narrow has nothing to draw a line with.
+pub fn zoom_to(a: f64, b: f64, least: f64) -> Option<(f64, f64)> {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    (hi - lo >= least).then_some((lo, hi))
+}
+
+/// The zoom moved by `delta` seconds, kept inside the data's `full` span at the same width.
+pub fn pan(view: (f64, f64), full: (f64, f64), delta: f64) -> (f64, f64) {
+    let width = view.1 - view.0;
+    let lo = (view.0 + delta).clamp(full.0, (full.1 - width).max(full.0));
+    (lo, lo + width)
+}
+
+/// The indices whose times fall inside `t0..=t1`, plus one on each side so a line runs on to the
+/// plot's edge instead of stopping short of it. `None` when no value is near the window.
+pub fn indices_near(times: &[f64], t0: f64, t1: f64) -> Option<std::ops::RangeInclusive<usize>> {
+    let first = times.partition_point(|t| *t < t0);
+    let after = times.partition_point(|t| *t <= t1);
+    if times.is_empty() {
+        return None;
+    }
+    Some(first.saturating_sub(1)..=after.min(times.len() - 1))
+}
+
+/// The indices whose times fall inside `t0..=t1`: the values a key can put the crosshair on.
+pub fn indices_inside(times: &[f64], t0: f64, t1: f64) -> std::ops::RangeInclusive<usize> {
+    let first = times.partition_point(|t| *t < t0);
+    let after = times.partition_point(|t| *t <= t1);
+    if after == 0 {
+        #[allow(clippy::reversed_empty_ranges)]
+        return 1..=0;
+    }
+    first..=after - 1
 }
 
 #[cfg(test)]
@@ -117,14 +170,56 @@ mod tests {
 
     #[test]
     fn keys_step_by_one_and_clamp_at_the_ends() {
-        assert_eq!(step(Some(1), Move::Left, 4), Some(0));
-        assert_eq!(step(Some(0), Move::Left, 4), Some(0));
-        assert_eq!(step(Some(2), Move::Right, 4), Some(3));
-        assert_eq!(step(Some(3), Move::Right, 4), Some(3));
-        assert_eq!(step(Some(2), Move::First, 4), Some(0));
-        assert_eq!(step(Some(0), Move::Last, 4), Some(3));
-        assert_eq!(step(None, Move::Left, 4), Some(3));
-        assert_eq!(step(None, Move::Right, 4), Some(0));
-        assert_eq!(step(None, Move::Right, 0), None);
+        assert_eq!(step(Some(1), Move::Left, 0..=3), Some(0));
+        assert_eq!(step(Some(0), Move::Left, 0..=3), Some(0));
+        assert_eq!(step(Some(2), Move::Right, 0..=3), Some(3));
+        assert_eq!(step(Some(3), Move::Right, 0..=3), Some(3));
+        assert_eq!(step(Some(2), Move::First, 0..=3), Some(0));
+        assert_eq!(step(Some(0), Move::Last, 0..=3), Some(3));
+        assert_eq!(step(None, Move::Left, 0..=3), Some(3));
+        assert_eq!(step(None, Move::Right, 0..=3), Some(0));
+        #[allow(clippy::reversed_empty_ranges)]
+        let nothing = 1..=0;
+        assert_eq!(step(None, Move::Right, nothing), None);
+    }
+
+    #[test]
+    fn keys_stay_inside_the_zoom() {
+        assert_eq!(step(Some(2), Move::Left, 2..=5), Some(2), "Left stops at the first shown value");
+        assert_eq!(step(Some(5), Move::Right, 2..=5), Some(5));
+        assert_eq!(step(Some(0), Move::Right, 2..=5), Some(2), "a crosshair outside the zoom starts over at its edge");
+        assert_eq!(step(None, Move::Left, 2..=5), Some(5));
+        assert_eq!((step(None, Move::First, 2..=5), step(None, Move::Last, 2..=5)), (Some(2), Some(5)));
+    }
+
+    #[test]
+    fn a_drag_turns_into_times_held_inside_the_plot() {
+        assert_eq!(time_at(100.0, 500.0, 400.0, 100.0), 200.0);
+        assert_eq!(time_at(100.0, 500.0, 400.0, -30.0), 100.0, "left of the plot is its first time");
+        assert_eq!(time_at(100.0, 500.0, 400.0, 900.0), 500.0);
+    }
+
+    #[test]
+    fn a_zoom_is_ordered_and_never_narrower_than_two_values() {
+        assert_eq!(zoom_to(300.0, 100.0, 60.0), Some((100.0, 300.0)), "a drag to the left zooms the same way");
+        assert_eq!(zoom_to(100.0, 140.0, 60.0), None);
+        assert_eq!(zoom_to(100.0, 160.0, 60.0), Some((100.0, 160.0)));
+    }
+
+    #[test]
+    fn a_pan_keeps_the_width_and_stays_inside_the_data() {
+        assert_eq!(pan((100.0, 200.0), (0.0, 1000.0), 50.0), (150.0, 250.0));
+        assert_eq!(pan((100.0, 200.0), (0.0, 1000.0), -500.0), (0.0, 100.0));
+        assert_eq!(pan((800.0, 950.0), (0.0, 1000.0), 500.0), (850.0, 1000.0));
+    }
+
+    #[test]
+    fn the_drawn_values_reach_one_past_each_edge_of_the_zoom() {
+        let times = [0.0, 60.0, 120.0, 180.0, 240.0];
+        assert_eq!(indices_near(&times, 70.0, 170.0), Some(1..=3));
+        assert_eq!(indices_near(&times, 0.0, 240.0), Some(0..=4));
+        assert_eq!(indices_inside(&times, 70.0, 170.0), 2..=2);
+        assert_eq!(indices_inside(&times, 0.0, 240.0), 0..=4);
+        assert!(indices_inside(&times, 250.0, 300.0).is_empty());
     }
 }

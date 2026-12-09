@@ -154,11 +154,11 @@ pub fn as_of_label(raw: &str) -> String {
 }
 
 impl Chart {
-    /// The smallest and largest value of the series `hidden` does not mark (a missing entry is shown), or `None` when
-    /// every value of them is a gap.
-    pub fn visible_range(&self, hidden: &[bool]) -> Option<(f64, f64)> {
+    /// The smallest and largest value at `indices` of the series `hidden` does not mark (a missing entry is shown), or
+    /// `None` when every such value is a gap.
+    pub fn visible_range(&self, hidden: &[bool], indices: std::ops::RangeInclusive<usize>) -> Option<(f64, f64)> {
         let shown = self.series.iter().enumerate().filter(|(i, _)| !hidden.get(*i).copied().unwrap_or(false));
-        let mut values = shown.flat_map(|(_, s)| s.values.iter().flatten().copied());
+        let mut values = shown.flat_map(|(_, s)| s.values.get(indices.clone()).unwrap_or_default().iter().flatten().copied());
         let first = values.next()?;
         Some(values.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v))))
     }
@@ -284,8 +284,9 @@ mod tests {
     #[test]
     fn the_value_range_skips_gaps_and_non_numbers() {
         let chart = parse("title: T\nstart: 0\nstep: 1\nseries:\n  - name: a\n    values: [3, null, .nan, -1]\n  - name: b\n    values: [10, 2, 2, 2]\n").unwrap();
-        assert_eq!(chart.visible_range(&[]), Some((-1.0, 10.0)));
-        assert_eq!(chart.visible_range(&[false, true]), Some((-1.0, 3.0)));
-        assert_eq!(chart.visible_range(&[true, true]), None);
+        assert_eq!(chart.visible_range(&[], 0..=3), Some((-1.0, 10.0)));
+        assert_eq!(chart.visible_range(&[false, true], 0..=3), Some((-1.0, 3.0)));
+        assert_eq!(chart.visible_range(&[true, true], 0..=3), None);
+        assert_eq!(chart.visible_range(&[], 1..=3), Some((-1.0, 2.0)), "a zoom ranges over its own values");
     }
 }
