@@ -4,6 +4,7 @@
 pub mod cron;
 pub mod db;
 mod ids;
+pub mod migration_ledger;
 pub mod notifications;
 pub mod pins;
 pub mod tags;

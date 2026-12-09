@@ -146,3 +146,11 @@ mod tests {
         assert!(uploads.list(None).unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+mod migration_ledger_tests {
+    #[test]
+    fn landed_migrations_are_unchanged() {
+        ktrlr_kernel::migration_ledger::check("cloud-uploads", super::MIGRATIONS);
+    }
+}

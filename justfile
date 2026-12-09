@@ -176,6 +176,10 @@ api-update:
 ops-update:
     {{cargo}} test --locked -p ktrlr-ops --test catalog_lock update_catalog_lock -- --ignored
 
+# Write new store migrations to api/migrations/ (kernel migration_ledger). It refuses a changed or removed one.
+migrations-update:
+    KTRLR_MIGRATIONS_UPDATE=1 {{cargo}} test --locked -p ktrlr-tasks -p ktrlr-inbox -p ktrlr-sessions -p ktrlr-runs -p ktrlr-memories -p ktrlr-reviews -p ktrlr-cloud-server -p ktrlr-daemon --lib landed_migrations_are_unchanged
+
 # Accept a change to the plugin file schemas (api/schemas/). They ship in the built-in plugin's schemas/ folder.
 schemas-update:
     {{cargo}} test --locked -p ktrlr-daemon --lib schemas::tests::update_plugin_schemas -- --ignored

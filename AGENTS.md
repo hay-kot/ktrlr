@@ -155,6 +155,7 @@ Statuses and sizes have one owner. `src/status.rs` gives each status (agent, not
 
 - Run `just fmt` before you commit. `rustfmt.toml` sets the style; do not hand-format against it.
 - Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.
+- A landed store migration never changes and never goes: put a schema change in a new migration at the end of the store's `MIGRATIONS`. A database records only how far it migrated, so an edited or reset list makes old databases read as the new schema (e7a0001d, repaired in 49e648b0). `api/migrations/<store>.sql` keeps every landed migration and each store's `landed_migrations_are_unchanged` test compares against it; `just migrations-update` writes new ones and refuses a changed one.
 - Delete obsolete code instead of keeping shims. ktrlr has no installed users to stay compatible with yet.
 - Tests run while other sessions build, so a test waits on a condition it can see, never on a sleep or a short deadline (345fead6, c1d8ad7c: four races failed the gate under load). A fake program reads all its inputs before it logs a call. Unenforced: the races have no shape in common that a lint can match.
 - Tests that change process environment run in a child process (see `setup_can_replace_an_unusable_core_before_reconnecting` in `src/core_bin.rs`).

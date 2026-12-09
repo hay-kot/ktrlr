@@ -179,3 +179,11 @@ mod tests {
         assert_eq!(keys(page), ["lane/a", "lane/b"]);
     }
 }
+
+#[cfg(test)]
+mod migration_ledger_tests {
+    #[test]
+    fn landed_migrations_are_unchanged() {
+        ktrlr_kernel::migration_ledger::check("kv", super::MIGRATIONS);
+    }
+}

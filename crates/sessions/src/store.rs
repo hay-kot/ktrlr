@@ -1462,3 +1462,11 @@ mod tests {
         assert_eq!(value["kind"], "code");
     }
 }
+
+#[cfg(test)]
+mod migration_ledger_tests {
+    #[test]
+    fn landed_migrations_are_unchanged() {
+        ktrlr_kernel::migration_ledger::check("sessions", super::MIGRATIONS);
+    }
+}

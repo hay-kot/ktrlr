@@ -603,3 +603,11 @@ fn collect_changes(conn: &Connection, primary: Option<(Change, &str)>, before: &
     }
     Ok(changes)
 }
+
+#[cfg(test)]
+mod migration_ledger_tests {
+    #[test]
+    fn landed_migrations_are_unchanged() {
+        ktrlr_kernel::migration_ledger::check("tasks", super::MIGRATIONS);
+    }
+}

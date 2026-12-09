@@ -36,4 +36,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 memory-serve = "2.4"
 
 [dev-dependencies]
+# The migration ledger check only: the server links no domain crate.
+ktrlr-kernel = { path = "../kernel" }
 tempfile = "3"

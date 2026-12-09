@@ -1027,3 +1027,11 @@ fn finish(tx: &Transaction, id: &str, by: &str, now: Timestamp, old: Map<String,
 fn fts_query(query: &str) -> String {
     query.split_whitespace().map(|word| format!("\"{}\"", word.replace('"', "\"\""))).collect::<Vec<_>>().join(" ")
 }
+
+#[cfg(test)]
+mod migration_ledger_tests {
+    #[test]
+    fn landed_migrations_are_unchanged() {
+        ktrlr_kernel::migration_ledger::check("memories", super::MIGRATIONS);
+    }
+}

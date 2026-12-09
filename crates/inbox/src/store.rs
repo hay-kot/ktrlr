@@ -1728,3 +1728,11 @@ mod tests {
         assert_eq!(history.seen.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod migration_ledger_tests {
+    #[test]
+    fn landed_migrations_are_unchanged() {
+        ktrlr_kernel::migration_ledger::check("inbox", super::MIGRATIONS);
+    }
+}

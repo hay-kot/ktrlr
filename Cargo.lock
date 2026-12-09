@@ -4768,6 +4768,7 @@ dependencies = [
  "getrandom 0.3.4",
  "jiff",
  "ktrlr-cloud-proto",
+ "ktrlr-kernel",
  "lettre",
  "memory-serve",
  "notify",
