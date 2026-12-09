@@ -5179,6 +5179,43 @@ fn two_machines_conversation_switch() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_session_switch() {
+    let c = Conversations::new();
+    let remote = &c.f.machines.remote;
+    // The remote's claude kept a conversation in its folder; the local session's folder holds none.
+    let project = remote.path("claude/projects").join(c.f.path().replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    let records = [
+        json!({"parentUuid": null, "isSidechain": false, "type": "user", "uuid": "u-1", "sessionId": "c-1", "message": {"role": "user", "content": "remember the codeword PLUM-5"}}),
+        json!({"parentUuid": "u-1", "isSidechain": false, "type": "assistant", "uuid": "u-2", "sessionId": "c-1", "message": {"id": "m-1", "role": "assistant", "content": [{"type": "text", "text": "Remembered."}]}}),
+    ];
+    std::fs::write(project.join("c-1.jsonl"), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    remote.write_executable("agent/pi", "#!/bin/sh\n");
+    let pi = remote.path("agent/pi").to_string_lossy().into_owned();
+
+    let switched = c.f.machines.local.json(&["session", "switch", &Fixture::qualified(), "--to", &pi]);
+    assert_eq!(switched["id"], "box/s-same0001", "{switched}");
+    let new_id = switched["agent_session_id"].as_str().expect("the session holds pi's conversation id").to_owned();
+    let there = c.f.there();
+    assert_eq!((there["agent_session_id"].as_str(), there["launch"]["agent"].as_str()), (Some(new_id.as_str()), Some(pi.as_str())), "{there}");
+
+    let sessions = remote.path("pi/sessions");
+    let written: Vec<_> = std::fs::read_dir(&sessions).unwrap().flatten().flat_map(|dir| std::fs::read_dir(dir.path()).unwrap().flatten()).map(|e| e.path()).collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+    let text = std::fs::read_to_string(&written[0]).unwrap();
+    assert!(written[0].to_string_lossy().ends_with(&format!("_{new_id}.jsonl")) && text.contains("PLUM-5") && text.contains("Remembered."), "{text}");
+    assert!(std::fs::read_to_string(project.join("c-1.jsonl")).unwrap().contains("PLUM-5"), "the old transcript stays");
+
+    let here = c.f.here();
+    assert_eq!(here["launch"]["agent"], c.f.machines.local.path("agent/claude").to_string_lossy().as_ref(), "the local session keeps its agent: {here}");
+    assert!(here["agent_session_id"].is_null(), "{here}");
+    assert!(!c.f.machines.local.path("pi").exists(), "nothing was written on the local machine");
+    let runs = std::fs::read_to_string(remote.path("runs.log")).unwrap_or_default();
+    assert!(runs.contains("agent/pi"), "the remote core started pi's terminal: {runs}");
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_conversation_send() {
     let c = Conversations::new();
     let asking = c.ask();

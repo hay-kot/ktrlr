@@ -22,6 +22,8 @@ pub(crate) mod pi;
 pub(crate) mod read;
 pub(crate) mod skills;
 pub(crate) mod store;
+pub(crate) mod swap;
+pub(crate) mod write;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -2069,6 +2071,7 @@ fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationV
 pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationShow>(|inner, _, input| show(inner, &input.session, input.terminal.as_deref()));
     router.bind_free::<ConversationSwitch>(|inner, _, input| switch(inner, input));
+    router.bind_free::<ktrlr_ops::agent::sessions::SessionSwitch>(|inner, _, input| swap::switch_agent(inner, input));
     router.bind_free::<ConversationSend>(|inner, _, input| send(inner, input));
     router.bind_free::<ConversationAnswer>(|inner, _, input| answer(inner, input));
     router.bind_free::<ConversationInterrupt>(|inner, _, input| interrupt(inner, &input.session, input.terminal.as_deref()));

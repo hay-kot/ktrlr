@@ -9402,6 +9402,163 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     assert!(agent.argv.iter().any(|a| a.contains("pi --session-id conv1")), "{:?}", agent.argv);
 }
 
+/// A short claude conversation, in the records claude writes, with content made up for the test: one question, a Write
+/// call with its result, and the answer.
+fn claude_conversation(session: &str, cwd: &str) -> String {
+    let records = [
+        json!({"parentUuid":null,"isSidechain":false,"type":"user","uuid":"u-1","timestamp":"2026-12-09T10:00:00.000Z","cwd":cwd,"sessionId":session,"message":{"role":"user","content":"write the codeword KIWI-3 to notes.txt"}}),
+        json!({"parentUuid":"u-1","isSidechain":false,"type":"assistant","uuid":"u-2","timestamp":"2026-12-09T10:00:01.000Z","cwd":cwd,"sessionId":session,"message":{"id":"m-1","role":"assistant","content":[{"type":"tool_use","id":"toolu_w1","name":"Write","input":{"file_path":format!("{cwd}/notes.txt"),"content":"KIWI-3"}}]}}),
+        json!({"parentUuid":"u-2","isSidechain":false,"type":"user","uuid":"u-3","timestamp":"2026-12-09T10:00:02.000Z","cwd":cwd,"sessionId":session,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w1","content":"File created"}]}}),
+        json!({"parentUuid":"u-3","isSidechain":false,"type":"assistant","uuid":"u-4","timestamp":"2026-12-09T10:00:03.000Z","cwd":cwd,"sessionId":session,"message":{"id":"m-2","role":"assistant","content":[{"type":"text","text":"Wrote it."}]}}),
+    ];
+    records.iter().map(|r| format!("{r}\n")).collect()
+}
+
+/// Where the harness's claude keeps conversations for `folder`.
+fn claude_project(h: &Harness, folder: &str) -> PathBuf {
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    project
+}
+
+/// The pi session files of the harness whose name ends in `_<id>.jsonl`.
+fn pi_session_file(h: &Harness, id: &str) -> Option<PathBuf> {
+    let root = h.paths.data_home.join("pi/sessions");
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .flat_map(|dir| std::fs::read_dir(dir.path()).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with(&format!("_{id}.jsonl")))
+}
+
+fn stub_agent(bin: &Path, name: &str, stub: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin).unwrap();
+    let path = bin.join(name);
+    std::fs::write(&path, stub).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The text of `file` once a stub agent has written it: the stub records its arguments when it starts.
+fn args_until(file: &Path, mut pick: impl FnMut(&str) -> bool) -> String {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if pick(&text) {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "{} stays {text:?}", file.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn session_switch_moves_a_conversation_view_session_from_claude_to_pi_and_back_and_keeps_the_old_transcripts() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap");
+    let bin = h.dir.path().join("bin");
+    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
+    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let id = create_id(&mut conn, json!({"name": "swap", "path": folder, "agent": claude.to_string_lossy()}));
+    let started = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let claude_id = started["agent_session_id"].as_str().unwrap().to_owned();
+    let claude_file = claude_project(&h, &folder).join(format!("{claude_id}.jsonl"));
+    std::fs::write(&claude_file, claude_conversation(&claude_id, &folder)).unwrap();
+    let before = std::fs::read(&claude_file).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
+    let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
+    assert_ne!(pi_id, claude_id, "the target gets a conversation id of its own");
+    assert_eq!(switched["launch"]["agent"], pi.to_string_lossy().as_ref(), "the session names the new agent: {switched}");
+    assert_eq!(switched["props"]["ktrlr.view"], "conversation", "it stays in the view it was in");
+    let written = pi_session_file(&h, &pi_id).expect("pi's session file exists");
+    let text = std::fs::read_to_string(&written).unwrap();
+    assert!(text.contains("KIWI-3") && text.contains("\"toolName\":\"write\"") && text.contains("Wrote it."), "{text}");
+    assert_eq!(std::fs::read(&claude_file).unwrap(), before, "the old transcript is untouched");
+
+    let args = args_until(&bin.join("pi.args"), |a| a.contains(&format!("--session-id {pi_id} --mode rpc")));
+    assert!(!args.contains(&claude_id), "pi resumes its own conversation, not claude's: {args}");
+    let view = conversation_until(&mut conn, &id, |v| v["agent"] == "pi" && v["items"].as_array().is_some_and(|items| items.len() == 3));
+    let seen: Vec<(&str, &str)> = view["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap(), i["tool"]["name"].as_str().or(i["text"].as_str()).unwrap())).collect();
+    assert_eq!(seen, [("user", "write the codeword KIWI-3 to notes.txt"), ("tool", "write"), ("assistant", "Wrote it.")]);
+
+    let back = conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy()})).unwrap();
+    let again = back["agent_session_id"].as_str().unwrap().to_owned();
+    assert!(again != pi_id && again != claude_id, "{back}");
+    assert_eq!(back["launch"]["agent"], claude.to_string_lossy().as_ref());
+    let args = args_until(&bin.join("claude.args"), |a| a.contains(&format!("--resume {again}")));
+    assert!(args.contains(&format!("--session-id {claude_id}")), "the first start made its own conversation: {args}");
+    let seen = conversation_until(&mut conn, &id, |v| v["agent"] == "claude" && v["items"].as_array().is_some_and(|items| items.len() == 3));
+    assert_eq!(seen["items"][1]["tool"]["name"], "Write", "the call comes back under claude's own name: {seen}");
+    assert_eq!(std::fs::read(&claude_file).unwrap(), before, "the first claude transcript is still untouched");
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), text, "so is pi's");
+}
+
+#[test]
+fn session_switch_moves_a_terminal_view_session_to_pi_and_starts_pi_resumed_on_the_written_session() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap-terminal");
+    let bin = h.dir.path().join("bin");
+    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
+    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let id = create_id(&mut conn, json!({"name": "swap-terminal", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = "11111111-2222-4333-8444-555555555555";
+    let claude_file = claude_project(&h, &folder).join(format!("{claude_id}.jsonl"));
+    std::fs::write(&claude_file, claude_conversation(claude_id, &folder)).unwrap();
+    assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "claude"), "claude runs in a terminal");
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
+    let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
+    assert!(pi_session_file(&h, &pi_id).is_some());
+    let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
+    assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
+    assert_eq!(agents[0].labels["ktrlr.terminal"], "pi");
+    assert!(agents[0].argv.iter().any(|a| a.contains(&format!("pi --session-id {pi_id}"))), "{:?}", agents[0].argv);
+    assert_eq!(switched["props"].get("ktrlr.view"), None, "it stays in its terminal");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["agent_session_id"], pi_id.as_str());
+}
+
+#[test]
+fn session_switch_refuses_what_it_cannot_carry_and_changes_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap-refused");
+    let bin = h.dir.path().join("bin");
+    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
+    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let id = create_id(&mut conn, json!({"name": "swap-refused", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_to = |to: &str, how: Value| conn_call(&mut h.conn(), &id, to, how);
+
+    let handoff = claude_to(&pi.to_string_lossy(), json!("handoff")).unwrap_err();
+    assert_eq!((kind(&handoff), handoff["message"].as_str().is_some_and(|m| m.contains("later version"))), ("invalid", true), "{handoff}");
+    assert_eq!(kind(&claude_to("codex", Value::Null).unwrap_err()), "invalid", "codex has no writer yet");
+    assert_eq!(kind(&claude_to("gemini", Value::Null).unwrap_err()), "invalid", "an ACP agent has no transcript to write");
+    assert_eq!(kind(&claude_to("nothing-like-an-agent", Value::Null).unwrap_err()), "invalid");
+    assert_eq!(kind(&claude_to(&claude.to_string_lossy(), Value::Null).unwrap_err()), "invalid", "it runs claude already");
+    let empty = claude_to(&pi.to_string_lossy(), Value::Null).unwrap_err();
+    assert_eq!(kind(&empty), "conflict", "no conversation yet: {empty}");
+
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["launch"]["agent"], claude.to_string_lossy().as_ref());
+    assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "claude"), "claude still runs");
+    assert!(!h.paths.data_home.join("pi/sessions").exists(), "no pi file was written");
+
+    let unknown = conn.call("session.switch", json!({"session": "no-such-session", "to": "pi"})).unwrap_err();
+    assert_eq!(kind(&unknown), "not_found");
+}
+
+fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Value, Value> {
+    let mut params = json!({"session": session, "to": to});
+    if !how.is_null() {
+        params["how"] = how;
+    }
+    conn.call("session.switch", params)
+}
+
 /// An agent for `stub` that records its pid and starts a long tool command, as a turn's Bash call would, before it
 /// becomes the stub.
 fn agent_with_a_tool(bin: &Path, name: &str, stub: &str) -> PathBuf {

@@ -111,8 +111,18 @@ pub(crate) fn sessions_dir_from_env() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pi/agent")))?;
-    Some(agent_dir.join("sessions"))
+    Some(agent_dir_from_env()?.join("sessions"))
+}
+
+/// pi's own folder: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
+fn agent_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pi/agent")))
+}
+
+/// The model pi starts with on this machine: `defaultProvider` and `defaultModel` in its `settings.json`.
+fn configured_model(agent_dir: &Path) -> Option<(String, String)> {
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(agent_dir.join("settings.json")).ok()?).ok()?;
+    Some((settings["defaultProvider"].as_str()?.to_owned(), settings["defaultModel"].as_str()?.to_owned()))
 }
 
 /// pi's folder name for a working folder's sessions: the path without its leading separator, with `/`, `\` and `:`
@@ -203,7 +213,7 @@ impl TranscriptStore for Store {
 }
 
 #[cfg(test)]
-fn load(text: &str) -> Transcript {
+pub(super) fn load(text: &str) -> Transcript {
     load_entries(super::store::json_lines(text).0)
 }
 
@@ -503,6 +513,162 @@ impl FoldApi for Fold {
     }
 }
 
+/// The pi session format the writer follows is version 3, as pi 1.7.0 writes it.
+const SESSION_VERSION: u64 = 3;
+
+/// What a carried assistant message names as its source: the claude turns it came from. pi reads a message from
+/// another provider as foreign, so it rewrites thinking and tool ids for its own model. pi never sends an earlier
+/// message's model anywhere.
+const CARRIED_API: &str = "anthropic-messages";
+const CARRIED_PROVIDER: &str = "anthropic";
+const CARRIED_MODEL: &str = "claude-haiku-4-5";
+
+/// Writes `items` as a new pi session in `folder` (pi's session folder for the working folder `cwd`) and answers its
+/// id. The messages form one branch: each entry names the one before as its parent.
+///
+/// pi resumes with the model the session last names, so the carried messages' claude label would send it to a
+/// provider it may not be logged in to. A closing `model_change` to `model`, pi's own default, makes it resume there
+/// (pi 1.7.0, tested live); with no default known the labels go, and pi warns once and takes its default.
+pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item], model: Option<(String, String)>) -> Result<String, String> {
+    let steps = super::write::steps(items);
+    let started = super::write::now_ms() - steps.len() as i64 - 2;
+    let id = super::write::uuid_v7(started);
+    let header = json!({ "type": "session", "version": SESSION_VERSION, "id": id, "timestamp": super::write::iso(started), "cwd": cwd });
+    let mut writer = EntryWriter {
+        at_ms: started,
+        parent: None,
+        ids: std::collections::HashSet::new(),
+        pending: Vec::new(),
+        names: std::collections::HashMap::new(),
+        records: vec![header],
+        labelled: model.is_some(),
+    };
+    for step in &steps {
+        writer.step(step);
+    }
+    writer.flush();
+    if let Some((provider, model_id)) = model {
+        writer.entry(|_| json!({ "type": "model_change", "provider": provider, "modelId": model_id }));
+    }
+    let name = format!("{}_{id}.jsonl", super::write::iso(started).replace([':', '.'], "-"));
+    super::write::write_atomically(folder, &name, &writer.records)?;
+    Ok(id)
+}
+
+struct EntryWriter {
+    /// The last message's time. Each message takes the next millisecond: pi names a message's item by its time.
+    at_ms: i64,
+    parent: Option<String>,
+    ids: std::collections::HashSet<String>,
+    /// The content blocks of the assistant message being built, written when a tool result or a user message comes.
+    pending: Vec<Value>,
+    /// Each call's pi tool name, which its result repeats.
+    names: std::collections::HashMap<String, String>,
+    records: Vec<Value>,
+    /// Whether carried assistant messages name their claude source; see `write_transcript`.
+    labelled: bool,
+}
+
+impl EntryWriter {
+    fn step(&mut self, step: &super::write::Step) {
+        use super::write::Step;
+        match step {
+            Step::User(text) => {
+                self.flush();
+                self.message(|at| json!({ "role": "user", "content": super::write::text_blocks(text), "timestamp": at }));
+            }
+            Step::Assistant(text) => self.pending.push(json!({ "type": "text", "text": text })),
+            Step::Call(call) => {
+                let (name, arguments) = pi_call(call);
+                self.names.insert(call.id.clone(), name.clone());
+                self.pending.push(json!({ "type": "toolCall", "id": call.id, "name": name, "arguments": arguments }));
+            }
+            Step::Result(outcome) => {
+                self.flush();
+                let name = self.names.get(&outcome.id).cloned().unwrap_or_default();
+                self.message(
+                    |at| json!({ "role": "toolResult", "toolCallId": outcome.id, "toolName": name, "content": super::write::text_blocks(&outcome.text), "isError": outcome.error, "timestamp": at }),
+                );
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let content = std::mem::take(&mut self.pending);
+        let stop = if content.last().is_some_and(|block| block["type"] == "toolCall") { "toolUse" } else { "stop" };
+        let cost = json!({ "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 });
+        let labelled = self.labelled;
+        self.message(|at| {
+            let mut message = json!({
+                "role": "assistant", "content": content,
+                "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0, "cost": cost },
+                "stopReason": stop, "timestamp": at,
+            });
+            if labelled {
+                message["api"] = json!(CARRIED_API);
+                message["provider"] = json!(CARRIED_PROVIDER);
+                message["model"] = json!(CARRIED_MODEL);
+            }
+            message
+        });
+    }
+
+    /// Appends a message entry under the one before it; `build` gets the message's time in ms.
+    fn message(&mut self, build: impl FnOnce(i64) -> Value) {
+        self.entry(|at| json!({ "type": "message", "message": build(at) }));
+    }
+
+    /// Appends an entry under the one before it: `build` gives its type and fields, and gets its time in ms.
+    fn entry(&mut self, build: impl FnOnce(i64) -> Value) {
+        self.at_ms += 1;
+        let id = loop {
+            let id = super::write::random_hex(4);
+            if self.ids.insert(id.clone()) {
+                break id;
+            }
+        };
+        let mut entry = build(self.at_ms);
+        entry["id"] = json!(id);
+        entry["parentId"] = json!(self.parent);
+        entry["timestamp"] = json!(super::write::iso(self.at_ms));
+        self.records.push(entry);
+        self.parent = Some(id);
+    }
+}
+
+/// The tool a call is in pi: its name and its arguments in pi's shape. A call that lacks the fields its kind needs,
+/// and any kind pi has no tool for, keeps its own name and input.
+fn pi_call(call: &super::write::Call) -> (String, serde_json::Map<String, Value>) {
+    use super::write::{edits, object, pick, text_field};
+    let input = object(&call.input);
+    let path = text_field(&input, &["path", "file_path"]);
+    let mapped = match (call.kind, path) {
+        (Some(ToolKind::Read), Some(path)) => {
+            let mut mapped = serde_json::Map::from_iter([("path".to_owned(), json!(path))]);
+            mapped.extend(pick(&input, &["offset", "limit"]));
+            Some(("read", mapped))
+        }
+        (Some(ToolKind::Write), Some(path)) => {
+            text_field(&input, &["content"]).map(|content| ("write", serde_json::Map::from_iter([("path".to_owned(), json!(path)), ("content".to_owned(), json!(content))])))
+        }
+        (Some(ToolKind::Edit), Some(path)) => {
+            let list: Vec<Value> = edits(&input).iter().map(|(old, new)| json!({ "oldText": old, "newText": new })).collect();
+            (!list.is_empty()).then(|| ("edit", serde_json::Map::from_iter([("path".to_owned(), json!(path)), ("edits".to_owned(), Value::Array(list))])))
+        }
+        (Some(ToolKind::Shell), _) => text_field(&input, &["command"]).map(|command| ("bash", serde_json::Map::from_iter([("command".to_owned(), json!(command))]))),
+        (Some(ToolKind::Grep), _) => Some(("grep", input.clone())),
+        (Some(ToolKind::Glob), _) => Some(("find", input.clone())),
+        _ => None,
+    };
+    match mapped {
+        Some((name, input)) => (name.to_owned(), input),
+        None => (call.name.clone(), input),
+    }
+}
+
 /// pi's side of `AgentAdapter`.
 pub(crate) struct Adapter;
 
@@ -518,6 +684,16 @@ impl AgentAdapter for Adapter {
     /// pi 1.7.0 has no todo tool; its docs show one only as an example extension, with a shape of that extension's own.
     fn publishes_plan(&self) -> bool {
         false
+    }
+
+    fn writes_history(&self) -> bool {
+        true
+    }
+
+    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path) -> Result<String, String> {
+        let folder = self.store(inner).and_then(|store| store.folder(cwd)).ok_or("pi's session folder is not known on this machine")?;
+        let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        write_transcript(&folder, &real.to_string_lossy(), items, agent_dir_from_env().as_deref().and_then(configured_model))
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
@@ -629,6 +805,16 @@ fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
 mod tests {
     use super::*;
     use ktrlr_ops::agent::conversation::EventKind;
+
+    #[test]
+    fn pis_default_model_comes_from_its_settings_and_is_none_without_both_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(configured_model(dir.path()), None, "no settings file");
+        std::fs::write(dir.path().join("settings.json"), r#"{"defaultProvider": "openai-codex"}"#).unwrap();
+        assert_eq!(configured_model(dir.path()), None, "a provider alone names no model");
+        std::fs::write(dir.path().join("settings.json"), r#"{"defaultProvider": "openai-codex", "defaultModel": "gpt-6.1-sol"}"#).unwrap();
+        assert_eq!(configured_model(dir.path()), Some(("openai-codex".into(), "gpt-6.1-sol".into())));
+    }
 
     #[test]
     fn an_image_goes_as_image_data_on_the_prompt_and_another_file_as_a_path_in_the_message() {

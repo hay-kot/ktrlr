@@ -37,6 +37,7 @@ const BY_SESSION: &[&str] = &[
     "session.read",
     "session.send",
     "session.stop",
+    "session.switch",
     "session.start",
     "session.open",
     "session.risk",

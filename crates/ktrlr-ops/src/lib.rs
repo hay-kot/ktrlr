@@ -225,6 +225,7 @@ impl Catalog {
                 info::<agent::sessions::SessionShow>(),
                 info::<agent::sessions::SessionUpdate>(),
                 info::<agent::sessions::SessionStop>(),
+                info::<agent::sessions::SessionSwitch>(),
                 info::<agent::sessions::SessionEnd>(),
                 info::<agent::sessions::SessionStart>(),
                 info::<agent::sessions::SessionOpen>(),

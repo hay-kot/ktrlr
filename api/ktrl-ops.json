@@ -48047,6 +48047,671 @@
     },
     {
       "effect": "write",
+      "guidance": "Read the agent's conversation from its own transcript on the session's machine, write it as the target agent's own transcript under a new conversation id, stop the old agent and start the target in the same place, in the view the session was in (terminal or conversation), resumed on the new id. The session then names the target as its agent and holds the new id. The old transcript file stays where it is, untouched. Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. The target starts on its own default mode, model and effort. how transcript (the default) works between claude and pi. how handoff is not built yet and fails with kind invalid, as does a target without a transcript writer or a source whose history only its own process holds (codex, ACP agents). A chat, a session that is not active, and one with no conversation yet fail. A working agent fails with kind conflict unless force. Answers the session as session.show gives it.",
+      "input_schema": {
+        "$defs": {
+          "SwitchHow": {
+            "description": "How `session.switch` carries the conversation over to the other agent.",
+            "oneOf": [
+              {
+                "const": "transcript",
+                "description": "Rewrite the conversation into the other agent's own transcript and resume it there.",
+                "type": "string"
+              },
+              {
+                "const": "handoff",
+                "description": "Start the other agent on a summary of the conversation. Not built yet.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "description": "Switch although the agent is working: its turn is cut off.",
+            "type": "boolean"
+          },
+          "how": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SwitchHow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the conversation moves: `transcript` (the default) or `handoff`."
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The agent to switch to, as a command line (`pi`, `claude --model opus`). Its program picks the agent: claude or pi.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "to"
+        ],
+        "title": "SessionSwitchIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.switch",
+      "output_schema": {
+        "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ahead_base": {
+                "default": 0,
+                "description": "Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "base": {
+                "default": null,
+                "description": "The default branch whose origin copy the counts below compare with. None without that copy (no origin remote, or\nnever fetched): then both counts are 0.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind_base": {
+                "default": 0,
+                "description": "Commits on origin's `base` that HEAD lacks, as of the last fetch: the poll never fetches.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NextStep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The one git step to offer the person now. None from a daemon that predates it: unknown, not up to date."
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
+          "Kind": {
+            "description": "What a session is for.",
+            "oneOf": [
+              {
+                "const": "code",
+                "description": "A checkout with an agent and shells.",
+                "type": "string"
+              },
+              {
+                "const": "chat",
+                "description": "An agent in an agent workspace folder: no repository, no clone, and no shell behind the agent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "NextStep": {
+            "description": "The git step a session's checkout is ready for, in the order `next_step` weighs them.",
+            "oneOf": [
+              {
+                "enum": [
+                  "up_to_date"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "Uncommitted changes.",
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "The branch is behind its upstream or the default branch.",
+                "type": "string"
+              },
+              {
+                "const": "push",
+                "description": "Commits the remote does not have.",
+                "type": "string"
+              }
+            ]
+          },
+          "PullRequest": {
+            "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
+            ],
+            "type": "object"
+          },
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "conversation": {
+                "default": false,
+                "description": "Whether this agent terminal's pane offers the conversation view: its program has one the daemon can drive.\nFalse on a shell.",
+                "type": "boolean"
+              },
+              "conversation_off": {
+                "description": "Why an agent terminal's pane offers no conversation view, in words for a person; None on a shell and when it\noffers one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
+              },
+              "machine": {
+                "description": "The machine its core runs on (`local` for this one), from the address.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "slot": {
+                "description": "An agent terminal's `ktrlr.agent_slot`: `main` for the session's own agent, `extra` for one opened beside it.\nNone on a shell, and on an agent started before the label.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "machine",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "agent_session_id": {
+            "default": null,
+            "description": "The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/Kind",
+            "default": "code"
+          },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
+          "machine": {
+            "description": "The machine the session runs on: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "refuses": {
+            "default": [],
+            "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active and stopped sessions.",
+            "type": "string"
+          },
+          "source_item": {
+            "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "default": [],
+            "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "workspace": {
+            "default": null,
+            "description": "A chat's workspace on this machine: the folder name under the root, or the absolute path of an external workspace.\nClients see it as `<machine>/workspace/<key>`, which the daemon and the hub write into the view.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "launch",
+          "props",
+          "created_at",
+          "updated_at",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "Move a coding session's main agent to another agent, with its conversation",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. remote changes the git remote of a session whose create failed (state failed, a clone the daemon makes), so a typo needs no delete and create again: the failed attempt's checkout is removed, the session gets a checkout path for the new repository, and run.retry on its run clones the new remote. Any other session answers conflict for remote, and a session on a folder of its own or a chat answers invalid. Answer with the session as session.show shows it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

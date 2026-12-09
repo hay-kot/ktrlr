@@ -124,6 +124,18 @@ pub(crate) trait AgentAdapter: Sync {
     /// session holds no conversation the agent has kept.
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String>;
 
+    /// Whether `write_history` works: the agent keeps its conversation in a file ktrlr can write.
+    fn writes_history(&self) -> bool {
+        false
+    }
+
+    /// Writes `items` as a new conversation of the agent under the working folder `cwd`, in the agent's own
+    /// transcript format, and answers the id it resumes by. The conversation is the items' text and tool calls with
+    /// their results; thinking, notices and harness events are left out. The file lands whole or not at all.
+    fn write_history(&self, _inner: &Arc<Inner>, _items: &[Item], _cwd: &std::path::Path) -> Result<String, String> {
+        Err(format!("{} has no transcript writer", self.name()))
+    }
+
     /// The command line that starts the structured process for `slot`, and the fold for its protocol. Holds on to
     /// the conversation id for the agents that pick it up front.
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn Fold>), RpcError>;

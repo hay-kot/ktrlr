@@ -86,6 +86,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("session.show", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.start", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.stop", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("session.switch", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.update", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("tag.edit", "the item id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("tag.set", "the item id carries the machine (`box/s-1a2b`); the hub routes it"),

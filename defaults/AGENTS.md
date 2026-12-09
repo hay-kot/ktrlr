@@ -2150,6 +2150,24 @@ ktrlr do conversation.switch
 ktrlr do conversation.switch --view terminal
 ```
 
+A coding session can change its main agent and keep its conversation:
+`ktrl session switch <session> --to <agent> [--how transcript] [--force]`
+(`session.switch {session, to, how?, force?}`; the id may carry its machine,
+`box/s-1a2b`, and the daemon on that machine does the work). `to` is the new
+agent's command line (`pi`, `claude --model opus`); its program picks the agent.
+The daemon reads the old agent's own transcript, writes the conversation as the
+new agent's transcript under a new conversation id (`agent_session_id`), ends
+the old agent and starts the new one in the same view (terminal or
+conversation) resumed on that id. The session's `launch.agent` then names the
+new agent. The old agent's transcript file stays where it is. Text, tool calls
+and their results carry over, each tool under the new agent's name and
+arguments. Thinking, notices, harness events, images and a subagent's own steps
+do not, and the new agent starts on its own default mode, model and effort.
+`how` transcript works between claude and pi; `handoff` is not built and is
+refused, as is codex or an ACP agent on either end. A chat, a session with no
+conversation yet and a working agent (without `force`) are refused with the
+reason.
+
 ### Chats
 
 Chats live in Code: the Chats section at the bottom of its sidebar, the Pinned

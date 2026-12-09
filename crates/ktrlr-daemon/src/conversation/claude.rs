@@ -281,6 +281,130 @@ fn any_project_has(config_dir: &Path, id: &str) -> bool {
     false
 }
 
+/// The claude version whose transcript format the writer follows (`.hive/design-docs/2026-12-09-agent-switch.html`).
+const WRITER_VERSION: &str = "2.1.341";
+
+/// The model a carried assistant turn names. The turns came from another agent, and claude never sends an earlier
+/// turn's model to the API; this value is one claude has written itself.
+const CARRIED_MODEL: &str = "claude-haiku-5-5";
+
+/// Writes `items` as a new claude conversation in `folder` (claude's project folder for the working folder `cwd`) and
+/// answers its id. Every record chains to the one before by `parentUuid`: claude cuts the history short at a broken link.
+pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item]) -> Result<String, String> {
+    let steps = super::write::steps(items);
+    let id = sessions::new_uuid();
+    let mut writer = RecordWriter { session: &id, cwd, at_ms: super::write::now_ms() - steps.len() as i64 - 1, parent: None, message: None, records: Vec::new() };
+    for step in &steps {
+        writer.step(step);
+    }
+    super::write::write_atomically(folder, &format!("{id}.jsonl"), &writer.records)?;
+    Ok(id)
+}
+
+struct RecordWriter<'a> {
+    session: &'a str,
+    cwd: &'a str,
+    at_ms: i64,
+    parent: Option<String>,
+    /// The id of the assistant message the next block joins, until a user record or a result closes it.
+    message: Option<String>,
+    records: Vec<Value>,
+}
+
+impl RecordWriter<'_> {
+    fn step(&mut self, step: &super::write::Step) {
+        use super::write::Step;
+        match step {
+            Step::User(text) => {
+                self.message = None;
+                self.record("user", json!({ "role": "user", "content": text }));
+            }
+            Step::Assistant(text) => self.assistant(json!({ "type": "text", "text": text }), "end_turn"),
+            Step::Call(call) => {
+                let (name, input) = claude_call(call, self.cwd);
+                self.assistant(json!({ "type": "tool_use", "id": call.id, "name": name, "input": input }), "tool_use");
+            }
+            Step::Result(outcome) => {
+                self.message = None;
+                let mut block = json!({ "type": "tool_result", "tool_use_id": outcome.id, "content": outcome.text });
+                if outcome.error {
+                    block["is_error"] = json!(true);
+                }
+                self.record("user", json!({ "role": "user", "content": [block] }));
+            }
+        }
+    }
+
+    fn assistant(&mut self, block: Value, stop_reason: &str) {
+        let id = self.message.get_or_insert_with(|| format!("msg_{}", super::write::random_hex(12))).clone();
+        let message = json!({
+            "model": CARRIED_MODEL, "id": id, "type": "message", "role": "assistant", "content": [block],
+            "stop_reason": stop_reason, "stop_sequence": null, "usage": { "input_tokens": 0, "output_tokens": 0 },
+        });
+        self.record("assistant", message);
+    }
+
+    fn record(&mut self, kind: &str, message: Value) {
+        let uuid = sessions::new_uuid();
+        self.at_ms += 1;
+        self.records.push(json!({
+            "parentUuid": self.parent, "isSidechain": false, "type": kind, "message": message, "uuid": uuid,
+            "timestamp": super::write::iso(self.at_ms), "userType": "external", "entrypoint": "cli",
+            "cwd": self.cwd, "sessionId": self.session, "version": WRITER_VERSION,
+        }));
+        self.parent = Some(uuid);
+    }
+}
+
+/// The tool a call is in claude: its name and its input in claude's argument shape. A call that lacks the fields its
+/// kind needs, and any kind claude has no tool for, keeps its own name and input.
+fn claude_call(call: &super::write::Call, cwd: &str) -> (String, serde_json::Map<String, Value>) {
+    use super::write::{absolute, edits, object, pick, text_field};
+    let input = object(&call.input);
+    let file = text_field(&input, &["file_path", "path"]).map(|path| absolute(path, cwd));
+    let mapped = match (call.kind, file) {
+        (Some(ToolKind::Read), Some(file)) => {
+            let mut mapped = serde_json::Map::from_iter([("file_path".to_owned(), json!(file))]);
+            mapped.extend(pick(&input, &["offset", "limit"]));
+            Some(("Read", mapped))
+        }
+        (Some(ToolKind::Write), Some(file)) => {
+            text_field(&input, &["content"]).map(|content| ("Write", serde_json::Map::from_iter([("file_path".to_owned(), json!(file)), ("content".to_owned(), json!(content))])))
+        }
+        (Some(ToolKind::Edit), Some(file)) => match edits(&input).as_slice() {
+            [(old, new)] => {
+                let mut mapped = serde_json::Map::from_iter([("file_path".to_owned(), json!(file)), ("old_string".to_owned(), json!(old)), ("new_string".to_owned(), json!(new))]);
+                mapped.extend(pick(&input, &["replace_all"]));
+                Some(("Edit", mapped))
+            }
+            [] => None,
+            many => {
+                let list: Vec<Value> = many.iter().map(|(old, new)| json!({ "old_string": old, "new_string": new })).collect();
+                Some(("MultiEdit", serde_json::Map::from_iter([("file_path".to_owned(), json!(file)), ("edits".to_owned(), Value::Array(list))])))
+            }
+        },
+        (Some(ToolKind::Shell), _) => text_field(&input, &["command"]).map(|command| ("Bash", serde_json::Map::from_iter([("command".to_owned(), json!(command))]))),
+        (Some(ToolKind::Grep), _) => Some(("Grep", input.clone())),
+        (Some(ToolKind::Glob), _) => Some(("Glob", input.clone())),
+        _ => None,
+    };
+    match mapped {
+        Some((name, input)) => (name.to_owned(), input),
+        None => (call.name.clone(), input),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn load(text: &str) -> Transcript {
+    let mut transcript = Transcript::default();
+    let mut fold = Fold::default();
+    for record in super::store::json_lines(text).0 {
+        fold.apply(&mut transcript, &record);
+    }
+    transcript.items.iter_mut().for_each(adapter::settle);
+    transcript
+}
+
 /// Folds claude's records into items. The same fold reads the live stream and a transcript file: their `user` and
 /// `assistant` records carry the same `message.content`.
 #[derive(Default)]
@@ -803,6 +927,16 @@ impl AgentAdapter for Adapter {
 
     fn name(&self) -> &'static str {
         "claude"
+    }
+
+    fn writes_history(&self) -> bool {
+        true
+    }
+
+    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path) -> Result<String, String> {
+        let folder = self.store(inner).and_then(|store| store.folder(cwd)).ok_or("claude's config folder is not known on this machine")?;
+        let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        write_transcript(&folder, &real.to_string_lossy(), items)
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {

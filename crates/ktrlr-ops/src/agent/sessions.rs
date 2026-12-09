@@ -764,6 +764,65 @@ impl Op for SessionStop {
     type Out = SessionView;
 }
 
+/// How `session.switch` carries the conversation over to the other agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchHow {
+    /// Rewrite the conversation into the other agent's own transcript and resume it there.
+    Transcript,
+    /// Start the other agent on a summary of the conversation. Not built yet.
+    Handoff,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionSwitchIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent to switch to, as a command line (`pi`, `claude --model opus`). Its program picks the agent: claude or pi.
+    #[arg(long)]
+    pub to: String,
+    /// How the conversation moves: `transcript` (the default) or `handoff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub how: Option<SwitchHow>,
+    /// Switch although the agent is working: its turn is cut off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub force: bool,
+}
+
+impl Validate for SessionSwitchIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.to.trim().is_empty() {
+            return Err(invalid("to names the agent to switch to"));
+        }
+        Ok(())
+    }
+}
+
+pub struct SessionSwitch;
+
+impl Op for SessionSwitch {
+    const SPEC: Spec = Spec {
+        name: "session.switch",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Move a coding session's main agent to another agent, with its conversation",
+        guidance: "Read the agent's conversation from its own transcript on the session's machine, write it as the target agent's own transcript under a new conversation id, stop the old agent and start the target in the same place, \
+                   in the view the session was in (terminal or conversation), resumed on the new id. \
+                   The session then names the target as its agent and holds the new id. The old transcript file stays where it is, untouched. \
+                   Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. \
+                   The target starts on its own default mode, model and effort. \
+                   how transcript (the default) works between claude and pi. how handoff is not built yet and fails with kind invalid, as does a target without a transcript writer or a source whose history only its own process holds (codex, ACP agents). \
+                   A chat, a session that is not active, and one with no conversation yet fail. A working agent fails with kind conflict unless force. \
+                   Answers the session as session.show gives it.",
+    };
+    type In = SessionSwitchIn;
+    type Out = SessionView;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionEndIn {
     /// Seconds to wait before the session ends, so the agent can finish its reply first. Defaults to 10.

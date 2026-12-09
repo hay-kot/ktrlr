@@ -690,6 +690,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "session.show",
     "session.start",
     "session.stop",
+    "session.switch",
     "session.update",
     "session.wait",
     "tag.edit",
@@ -1145,7 +1146,7 @@ fn task_reply(machine: &str, method: &str, reply: &mut Value) {
 /// What a session op answered, by op, with ids and addresses qualified.
 pub(crate) fn session_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "session.show" | "session.update" | "session.stop" | "session.start" | "session.recycle" => session_view(machine, reply),
+        "session.show" | "session.update" | "session.stop" | "session.switch" | "session.start" | "session.recycle" => session_view(machine, reply),
         "session.open" => {
             if let Some(session) = reply.get_mut("session") {
                 session_view(machine, session);
