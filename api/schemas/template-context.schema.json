@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "MachineContext": {
+      "properties": {
+        "name": {
+          "description": "The computer's name, for people to read.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "PrContext": {
+      "properties": {
+        "checks": {
+          "description": "`passing`, `failing` or `pending`; null when the pull request has no checks.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`open`, `merged` or `closed`.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "url",
+        "title",
+        "state",
+        "draft"
+      ],
+      "type": "object"
+    },
+    "RepoContext": {
+      "properties": {
+        "full_name": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "remote": {
+          "description": "The git remote, as the checkout has it.",
+          "type": "string"
+        },
+        "web_url": {
+          "description": "The repository's web page, made from the remote. Empty when the remote is not a forge address.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "name",
+        "full_name",
+        "remote",
+        "web_url"
+      ],
+      "type": "object"
+    },
+    "SessionContext": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "id": {
+          "description": "Qualified, `<machine>/s-...`.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "The session's machine, as the machine that runs the action names it.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The checkout's folder on the session's machine.",
+          "type": "string"
+        },
+        "pr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The branch's pull request; null when it has none."
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository the checkout's remote points at; null when it has none."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path",
+        "branch",
+        "machine"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/template-context.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The values an action's templates (launch-session remote, workspace and prompt) render over, such as {{ session.repo.web_url }}.",
+  "properties": {
+    "inputs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The values the person filled in, by input name. An input left empty is an empty string.",
+      "type": "object"
+    },
+    "item": {
+      "description": "The item of an item action, as its source wrote it (`id`, `kind`, `title`, `url`, `repo`, `state` and whatever else the\nsource sends; `{{ item | tojson }}` shows it). Null for a session or statusbar action."
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineContext",
+      "description": "The machine the action runs on."
+    },
+    "session": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionContext"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session of a session or statusbar action; null for an item action."
+    }
+  },
+  "required": [
+    "machine",
+    "inputs"
+  ],
+  "title": "ktrlr action template context",
+  "type": "object"
+}

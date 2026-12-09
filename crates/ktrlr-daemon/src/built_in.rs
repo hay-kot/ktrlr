@@ -24,13 +24,14 @@ pub(crate) const WORKSPACE: &str = "ktrlr";
 pub(crate) const PACKAGES: [&str; 2] = ["ktrlr", "ktrlr-mcp-only"];
 const AGENTS_MD: &str = include_str!("ktrlr_workspace.md");
 /// The JSON Schemas of the files a plugin author writes, copied from `api/schemas` so an editor can find them beside the plugin.
-const SCHEMAS: [(&str, &str); 7] = [
+const SCHEMAS: [(&str, &str); 8] = [
     ("actions.schema.json", include_str!("../../../api/schemas/actions.schema.json")),
     ("agent-workspace.schema.json", include_str!("../../../api/schemas/agent-workspace.schema.json")),
     ("ktrlr-plugins.schema.json", include_str!("../../../api/schemas/ktrlr-plugins.schema.json")),
     ("mod.schema.json", include_str!("../../../api/schemas/mod.schema.json")),
     ("plugin.schema.json", include_str!("../../../api/schemas/plugin.schema.json")),
     ("skills.schema.json", include_str!("../../../api/schemas/skills.schema.json")),
+    ("template-context.schema.json", include_str!("../../../api/schemas/template-context.schema.json")),
     ("workflow.schema.json", include_str!("../../../api/schemas/workflow.schema.json")),
 ];
 const SKILLS_YML: &str = r#"version: 1

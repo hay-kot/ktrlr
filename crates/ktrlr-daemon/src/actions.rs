@@ -7,7 +7,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, SessionFacts, Shell, Target};
+use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Shell, Target};
+use ::inbox::context::{Context, MachineContext, PrContext, RepoContext, SessionContext};
 use ::inbox::template;
 use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn};
 use ktrlr_ops::core::machines::LOCAL;
@@ -220,7 +221,7 @@ fn read_item(inner: &Arc<Inner>, item: &str) -> Result<ItemFacts, RpcError> {
 /// What the action acts on, read from the machine that holds it.
 enum Subject {
     Item(ItemFacts),
-    Session(SessionFacts),
+    Session(SessionContext),
 }
 
 impl Subject {
@@ -241,13 +242,37 @@ impl Subject {
 
 /// The session as a session action sees it. `action.run` with a session runs on the session's machine (`machines::route`), so the session is
 /// one of this daemon's.
-fn read_session(inner: &Arc<Inner>, session: &str) -> Result<SessionFacts, RpcError> {
+fn read_session(inner: &Arc<Inner>, session: &str) -> Result<SessionContext, RpcError> {
     let local = session.strip_prefix(&format!("{LOCAL}/")).unwrap_or(session);
     let shown = crate::call(inner, None, "session.show", json!({ "session": local }))?;
     let text = |key: &str| shown[key].as_str().unwrap_or_default().to_owned();
-    let pr = shown["pr"]["url"].as_str().filter(|url| !url.is_empty()).map(str::to_owned);
-    let web_url = pr.or_else(|| file::remote_web_url(&text("remote"))).unwrap_or_default();
-    Ok(SessionFacts { id: qualified(&text("id")), name: text("name"), path: text("path"), branch: text("branch"), repo: text("repo"), web_url, machine: LOCAL.to_owned() })
+    let pr = &shown["pr"];
+    let pr = pr["url"].as_str().filter(|url| !url.is_empty()).map(|url| PrContext {
+        number: pr["number"].as_u64().unwrap_or_default(),
+        url: url.to_owned(),
+        title: pr["title"].as_str().unwrap_or_default().to_owned(),
+        state: pr["state"].as_str().unwrap_or_default().to_owned(),
+        draft: pr["draft"].as_bool().unwrap_or_default(),
+        checks: pr["checks"].as_str().map(str::to_owned),
+    });
+    Ok(SessionContext {
+        id: qualified(&text("id")),
+        name: text("name"),
+        path: text("path"),
+        branch: text("branch"),
+        machine: LOCAL.to_owned(),
+        repo: RepoContext::new(&text("repo"), &text("remote")),
+        pr,
+    })
+}
+
+/// What the action's templates render over.
+fn template_context(subject: &Subject, inputs: &std::collections::BTreeMap<String, String>) -> Value {
+    let (session, item) = match subject {
+        Subject::Item(facts) => (None, Some(facts.message.clone())),
+        Subject::Session(session) => (Some(session.clone()), None),
+    };
+    Context { machine: MachineContext { name: crate::cloud::host_name() }, session, item, inputs: inputs.clone() }.to_value()
 }
 
 fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<RunOut, RpcError> {
@@ -352,9 +377,10 @@ fn start_launch(
     inputs: &std::collections::BTreeMap<String, String>,
     run_on: Option<String>,
 ) -> Result<runs::Run, RpcError> {
-    let (root, title, source_item) = match subject {
-        Subject::Item(facts) => (json!({ "item": facts.message, "inputs": inputs }), facts.title.as_str(), Some(facts.qualified_id.as_str())),
-        Subject::Session(session) => (json!({ "session": session, "inputs": inputs }), session.name.as_str(), None),
+    let root = template_context(subject, inputs);
+    let (title, source_item) = match subject {
+        Subject::Item(facts) => (facts.title.as_str(), Some(facts.qualified_id.as_str())),
+        Subject::Session(session) => (session.name.as_str(), None),
     };
     let mut params = Map::new();
     params.insert("name".into(), json!(session_name(title, &spec.title)));

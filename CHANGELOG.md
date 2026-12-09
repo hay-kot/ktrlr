@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Inbox
+
+#### Features
+
+- Action templates get typed values: `session.repo.owner`, `.name`, `.full_name`, `.remote` and `.web_url`, `session.pr.number`, `.url`, `.title`, `.state`, `.draft` and `.checks`, and `machine.name`, beside `item` and `inputs`. `{{ session.pr.url or session.repo.web_url }}` opens the pull request or else the repository. `template-context.schema.json` lists them. Breaking: `session.repo` is now an object and `session.web_url` is gone; `KTRLR_SESSION_REPO` and `KTRLR_SESSION_WEB_URL` keep their values.
+
 ### Sessions
 
 #### Fixes

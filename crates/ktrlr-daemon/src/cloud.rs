@@ -494,7 +494,7 @@ pub fn handlers(router: &mut Router) {
 
 /// The name of this computer, for people to read.
 /// `KTRLR_HOST_NAME` replaces it, so screenshots and recordings never show the real computer's name.
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     if let Some(name) = std::env::var("KTRLR_HOST_NAME").ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
         return name;
     }

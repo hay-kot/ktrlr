@@ -8287,6 +8287,20 @@ fn a_session_action_runs_in_the_sessions_folder_with_the_session_as_environment(
     let env = std::fs::read_to_string(out.join("env.txt")).unwrap();
     assert_eq!(env, format!("local/{}|Reviewed|feature|hay-kot/ktrlr|https://github.com/hay-kot/ktrlr|local|check", session.trim_start_matches("local/")));
     assert_eq!(std::fs::read_to_string(out.join("cwd.txt")).unwrap().trim(), std::fs::canonicalize(&folder).unwrap().to_str().unwrap(), "the session's folder");
+
+    write_actions_json(
+        &h,
+        json!([{"id": "follow-up", "label": "Follow up", "type": "launch-session", "targets": ["session"], "remote": "{{ session.path }}",
+                "prompt": "{{ session.repo.owner }}/{{ session.repo.name }} on {{ session.branch }}: {{ session.pr.url or session.repo.web_url }}"}]),
+    );
+    wait_until("the launch action to load", || action_ids(&mut conn, json!({})) == ["follow-up"]);
+    let started = conn.call("action.run", json!({"action": "follow-up", "session": session})).unwrap();
+    let ended = wait_for_run(&mut conn, started["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "succeeded", "{ended}");
+    wait_until("the new session's agent", || h.fake.terminals().iter().any(|t| t.labels["ktrlr.role"] == "agent" && t.argv.last().is_some_and(|arg| arg.starts_with("hay-kot/ktrlr on"))));
+    let terminals = h.fake.terminals();
+    let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.argv.last().is_some_and(|arg| arg.starts_with("hay-kot/ktrlr on"))).unwrap();
+    assert_eq!(agent.argv.last().map(String::as_str), Some("hay-kot/ktrlr on feature: https://github.com/hay-kot/ktrlr"));
 }
 
 #[test]

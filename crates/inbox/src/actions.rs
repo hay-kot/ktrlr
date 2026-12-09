@@ -28,6 +28,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::context::SessionContext;
 use crate::workflow::parse_timeout;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -482,26 +483,12 @@ pub fn input_env(inputs: &BTreeMap<String, String>) -> Vec<(String, String)> {
     inputs.iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{INPUT_ENV_PREFIX}{}", name.to_ascii_uppercase()), value.clone())).collect()
 }
 
-/// What a session action knows of its session. Every field is text; a missing one is empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct SessionFacts {
-    /// Qualified, `<machine>/s-...`.
-    pub id: String,
-    pub name: String,
-    pub path: String,
-    pub branch: String,
-    /// `owner/name`.
-    pub repo: String,
-    /// The branch's pull request, else the repository's web page.
-    pub web_url: String,
-    pub machine: String,
-}
-
 /// `KTRLR_SESSION_<FIELD>` for each field, an empty field as an empty variable, so a script can test for it.
-pub fn session_env(session: &SessionFacts) -> Vec<(String, String)> {
+pub fn session_env(session: &SessionContext) -> Vec<(String, String)> {
+    let repo = session.repo.as_ref().map_or("", |repo| repo.full_name.as_str());
     let fields =
-        [("ID", &session.id), ("NAME", &session.name), ("PATH", &session.path), ("BRANCH", &session.branch), ("REPO", &session.repo), ("WEB_URL", &session.web_url), ("MACHINE", &session.machine)];
-    fields.into_iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{SESSION_ENV_PREFIX}{name}"), value.clone())).collect()
+        [("ID", session.id.as_str()), ("NAME", &session.name), ("PATH", &session.path), ("BRANCH", &session.branch), ("REPO", repo), ("WEB_URL", session.web_url()), ("MACHINE", &session.machine)];
+    fields.into_iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{SESSION_ENV_PREFIX}{name}"), value.to_owned())).collect()
 }
 
 /// The web page of a git remote: `git@host:o/r.git`, `ssh://git@host/o/r.git` and `https://host/o/r.git` give `https://host/o/r`.
@@ -534,10 +521,12 @@ mod tests {
 
     #[test]
     fn a_session_gives_every_variable_and_a_remote_gives_its_web_page() {
-        let session = SessionFacts { id: "box/s-1".into(), name: "api".into(), path: "/code/api".into(), branch: "fix".into(), repo: "acme/api".into(), web_url: String::new(), machine: "box".into() };
+        let repo = crate::context::RepoContext::new("acme/api", "/code/origin");
+        let session = SessionContext { id: "box/s-1".into(), name: "api".into(), path: "/code/api".into(), branch: "fix".into(), machine: "box".into(), repo, pr: None };
         let env = session_env(&session);
         assert_eq!(env.len(), 7, "{env:?}");
         assert!(env.contains(&("KTRLR_SESSION_ID".into(), "box/s-1".into())) && env.contains(&("KTRLR_SESSION_WEB_URL".into(), String::new())));
+        assert!(env.contains(&("KTRLR_SESSION_REPO".into(), "acme/api".into())));
         for remote in ["git@github.com:acme/api.git", "ssh://git@github.com:22/acme/api.git", "https://github.com/acme/api.git", "https://user@github.com/acme/api/"] {
             assert_eq!(remote_web_url(remote).as_deref(), Some("https://github.com/acme/api"), "{remote}");
         }

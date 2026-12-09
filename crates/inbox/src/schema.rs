@@ -1,10 +1,12 @@
-//! JSON Schemas of `workflows/*.yaml` and `actions.yml`, made from the types the loaders decode into so the two cannot drift.
+//! JSON Schemas of `workflows/*.yaml` and `actions.yml`, made from the types the loaders decode into so the two cannot drift, and of
+//! the context action templates render over.
 
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
 use crate::actions::RawFile;
+use crate::context::Context;
 use crate::workflow::{RawChat, RawCron, RawDeliver, RawExec, RawGithub, RawNotify, RawScript, RawSession, RawWorkflow};
 
 const BASE: &str = "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas";
@@ -97,6 +99,18 @@ pub fn workflow_schema() -> Value {
     properties.insert("nodes".into(), nodes);
     properties.insert("description".into(), json!({"type": "string", "description": "Markdown about the workflow, for people."}));
     schema.insert("required".into(), json!(["nodes"]));
+    Value::Object(schema)
+}
+
+/// The schema of what an action's templates render over: `session`, `item`, `inputs` and `machine`.
+pub fn template_context_schema() -> Value {
+    let mut schema = root::<Context>();
+    describe(
+        &mut schema,
+        "template-context.schema.json",
+        "ktrlr action template context",
+        "The values an action's templates (launch-session remote, workspace and prompt) render over, such as {{ session.repo.web_url }}.",
+    );
     Value::Object(schema)
 }
 

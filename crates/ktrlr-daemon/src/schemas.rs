@@ -10,6 +10,7 @@ pub(crate) fn plugin_schemas() -> Vec<(&'static str, Value)> {
         ("skills.schema.json", ::workspaces::schema::skills_schema()),
         ("workflow.schema.json", ::inbox::schema::workflow_schema()),
         ("actions.schema.json", ::inbox::schema::actions_schema()),
+        ("template-context.schema.json", ::inbox::schema::template_context_schema()),
         ("ktrlr-plugins.schema.json", ::plugins::schema::index_schema()),
         ("plugin.schema.json", ::plugins::schema::plugin_schema(::workspaces::schema::mcp_server_schema())),
     ]
@@ -52,6 +53,37 @@ mod tests {
         for (name, document) in plugin_schemas() {
             std::fs::write(lock_dir().join(name), pretty(&document)).unwrap();
         }
+    }
+
+    /// Every dotted path of a schema's object properties, following `$ref`s into `$defs` and through `anyOf` (an Option).
+    fn leaf_paths(schema: &Value, defs: &Value, prefix: &str, out: &mut Vec<String>) {
+        let resolved = |node: &Value| match node["$ref"].as_str() {
+            Some(reference) => defs[reference.trim_start_matches("#/$defs/")].clone(),
+            None => node.clone(),
+        };
+        let node = resolved(schema);
+        let branches = node["anyOf"].as_array().cloned().unwrap_or_default();
+        let node = branches.iter().map(resolved).find(|branch| branch["properties"].is_object()).unwrap_or(node);
+        match node["properties"].as_object() {
+            Some(properties) => {
+                for (name, property) in properties {
+                    let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+                    leaf_paths(property, defs, &path, out);
+                }
+            }
+            None => out.push(prefix.to_owned()),
+        }
+    }
+
+    #[test]
+    fn the_guide_names_every_field_of_the_template_context() {
+        let schema = ::inbox::schema::template_context_schema();
+        let mut paths = Vec::new();
+        leaf_paths(&schema, &schema["$defs"], "", &mut paths);
+        assert!(paths.contains(&"session.repo.web_url".to_owned()) && paths.contains(&"item".to_owned()), "{paths:?}");
+        let guide = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/AGENTS.md")).unwrap();
+        let missing: Vec<&String> = paths.iter().filter(|path| !guide.contains(&format!("`{path}`"))).collect();
+        assert!(missing.is_empty(), "defaults/AGENTS.md does not name these template fields: {missing:?}");
     }
 
     fn fixtures() -> PathBuf {
