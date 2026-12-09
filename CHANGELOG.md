@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.202] - 2026-12-09
+
 ### Sessions
 
 #### Features
@@ -35,7 +37,7 @@
 
 #### Features
 
-- [CLI only] `ktrl debug profile` captures where a machine's daemon, app or herdr-core spends CPU (`--kind cpu`, macOS `sample`) or what memory it holds (`--kind heap`, `vmmap` and `heap`), without root. It answers with a summary (busy threads, the functions that use the most CPU, memory by region and allocation size) and keeps the full capture on that machine. macOS only for now.
+- [CLI only] `ktrl debug profile` captures where a machine's daemon, app or herdr-core spends CPU (`--kind cpu`, macOS `sample`) or what memory it holds (`--kind heap`, `vmmap` and `heap`), without root. It answers with a summary (busy threads, the functions that use the most CPU, memory by region and allocation size) and keeps the full capture on that machine. macOS only for now. Try it: `ktrl debug profile --process daemon --kind cpu`
 
 ## [0.1.201] - 2026-12-09
 
