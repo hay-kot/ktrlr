@@ -180,7 +180,16 @@ describe("axes", () => {
     expect(timeInterval(24 * 3600, 6)).toBe(21600);
     expect(timeInterval(10 * 60, 6)).toBe(300);
     expect(timeInterval(3 * 86400, 6)).toBe(43200);
-    expect(timeInterval(400 * 86400, 6)).toBe(604800);
+    expect(timeInterval(400 * 86400, 6)).toBe(10 * 604800);
+  });
+
+  test("a wide span keeps its ticks near the target", () => {
+    const wide = timeTicks(0, 5.4e9, 5, 0);
+    expect(wide.ticks.length).toBeLessThanOrEqual(6);
+    expect(wide.interval % 604800).toBe(0);
+    const y = yAxis(-1e308, 1e308, false, 5);
+    expect(y.ticks.length).toBeLessThanOrEqual(50);
+    expect([y.ticks[0], y.ticks[y.ticks.length - 1]]).toEqual([-1e308, 1e308]);
   });
 
   test("time ticks sit on multiples of the spacing on the local clock", () => {

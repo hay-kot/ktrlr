@@ -2,13 +2,19 @@
 
 ## [Unreleased]
 
-
 ### Drive
 
 #### Fixes
 
 - `ktrl drive read --offset` with a small `--length` no longer fails with "not UTF-8 text" when the offset falls inside a wide character such as an emoji.
 - `ktrl glossary list` and the errors it shows now give the right line for a term in a glossary file or document that starts with front matter. Before, the line left out the front matter.
+- A chart over a long time span now spaces its ticks by whole weeks instead of drawing one every week, and a chart with extreme values no longer freezes or crashes the reader.
+
+### Cloud
+
+#### Fixes
+
+- A chart in Ktrlr Cloud over a long time span now spaces its ticks by whole weeks, and a chart with extreme values no longer freezes the page.
 
 ### Plugins
 

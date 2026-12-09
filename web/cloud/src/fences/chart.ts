@@ -373,18 +373,21 @@ export function yAxis(lowest: number, highest: number, area: boolean, target: nu
   const step = niceStep((hi - lo) / Math.max(target, 1));
   const first = Math.floor(lo / step);
   const last = Math.ceil(hi / step);
+  // A span too wide for a double makes the step 1, and the ticks between would never end: show the two ends.
+  if (!(last - first <= 10 * Math.max(target, 1))) return { ticks: [lo, hi], step: hi - lo };
   const ticks: number[] = [];
   for (let k = first; k <= last; k++) ticks.push(k * step);
   return { ticks, step };
 }
 
-/** Tick spacings in seconds: 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, 1, 2 and 7 days. */
+/** Tick spacings in seconds: 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, 1, 2 and 7 days. Past those, a nice number of weeks. */
 const INTERVALS = [60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 172800, 604800];
 
 /** The smallest spacing that gives at most target ticks over span seconds. */
 export function timeInterval(span: number, target: number): number {
   const t = Math.max(target, 1);
-  return INTERVALS.find((interval) => span / interval <= t) ?? INTERVALS[INTERVALS.length - 1]!;
+  const week = INTERVALS[INTERVALS.length - 1]!;
+  return INTERVALS.find((interval) => span / interval <= t) ?? week * niceStep(span / t / week);
 }
 
 /** Ticks at multiples of the spacing on the clock offset seconds ahead of UTC. */

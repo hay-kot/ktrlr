@@ -57,16 +57,21 @@ pub fn y_axis(lo: f64, hi: f64, area: bool, target: usize) -> YAxis {
     let step = nice_step((hi - lo) / target.max(1) as f64);
     let first = (lo / step).floor() as i64;
     let last = (hi / step).ceil() as i64;
+    // A span too wide for f64 makes the step 1, and the ticks between would never end: show the two ends.
+    if last.saturating_sub(first) > 10 * target.max(1) as i64 {
+        return YAxis { ticks: vec![lo, hi], step: hi - lo };
+    }
     YAxis { ticks: (first..=last).map(|k| k as f64 * step).collect(), step }
 }
 
-/// Tick spacings in seconds: 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, 1, 2 and 7 days.
+/// Tick spacings in seconds: 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, 1, 2 and 7 days. Past those, a nice number of weeks.
 const INTERVALS: [f64; 11] = [60.0, 300.0, 900.0, 1800.0, 3600.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 604800.0];
 
 /// The smallest spacing that gives at most `target` ticks over `span` seconds.
 pub fn time_interval(span: f64, target: usize) -> f64 {
     let target = target.max(1) as f64;
-    INTERVALS.into_iter().find(|interval| span / interval <= target).unwrap_or(INTERVALS[INTERVALS.len() - 1])
+    let week = INTERVALS[INTERVALS.len() - 1];
+    INTERVALS.into_iter().find(|interval| span / interval <= target).unwrap_or_else(|| week * nice_step(span / target / week))
 }
 
 /// Ticks at multiples of the spacing on the clock `offset` seconds ahead of UTC, from `start` to `end`.
@@ -81,7 +86,7 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 
 /// (year, month 1-12, day 1-31) of a unix time, in UTC.
 pub fn civil_date(seconds: f64) -> (i64, u32, u32) {
-    let days = (seconds / 86400.0).floor() as i64 + 719_468;
+    let days = ((seconds / 86400.0).floor() as i64).saturating_add(719_468);
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
     let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -162,7 +167,7 @@ mod tests {
         assert_eq!(time_interval(24.0 * 3600.0, 6), 21600.0);
         assert_eq!(time_interval(10.0 * 60.0, 6), 300.0);
         assert_eq!(time_interval(3.0 * 86400.0, 6), 43200.0);
-        assert_eq!(time_interval(400.0 * 86400.0, 6), 604800.0, "past the table the spacing stays at a week");
+        assert_eq!(time_interval(400.0 * 86400.0, 6), 10.0 * 604800.0, "past the table the spacing is a nice number of weeks");
     }
 
     #[test]
@@ -192,5 +197,14 @@ mod tests {
         assert_eq!(time_label(1_796_744_400.0 + 40.0 * 60.0, 900.0, 0.0), "16:20");
         assert_eq!(time_label(1_796_774_400.0, 3600.0, 0.0), "Dec 9", "midnight shows the date");
         assert_eq!(time_label(1_796_744_400.0, 86400.0, 0.0), "Dec 8");
+    }
+
+    #[test]
+    fn a_wide_span_keeps_its_ticks_near_the_target() {
+        let (ticks, interval) = time_ticks(0.0, 5.4e9, 5, 0.0);
+        assert!(ticks.len() <= 6 && interval % 604_800.0 == 0.0, "{} ticks every {interval} s", ticks.len());
+        let y = y_axis(-1e308, 1e308, false, 5);
+        assert!(y.ticks.len() <= 50 && y.min() <= -1e308 && y.max() >= 1e308, "{y:?}");
+        assert_eq!(civil_date(1e300).1.clamp(1, 12), civil_date(1e300).1, "a time past any calendar still has a month");
     }
 }
