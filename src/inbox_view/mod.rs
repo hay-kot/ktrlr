@@ -914,7 +914,7 @@ impl InboxView {
     /// The item's events, newest first. The heading stays while they load, so the pane does not jump.
     fn activity(&self, item: &str) -> Div {
         let events = self.shown.as_ref().filter(|s| s.item == item).map(|s| s.events.as_slice()).unwrap_or_default();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let now = crate::ui::time::now();
         let rows = timeline(events, now).into_iter().map(|a| {
             div()
                 .flex()

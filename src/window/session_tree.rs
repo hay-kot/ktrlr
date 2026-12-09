@@ -315,7 +315,7 @@ impl AppWindow {
         let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
         let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let now = crate::ui::time::now();
         let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
         (chats, rows)
     }
@@ -1829,7 +1829,7 @@ impl AppWindow {
 /// A pinned row's machine, when it is not this computer.
 /// `Nd` on a session at least settings.json `session_age_days` old (hc-x77sq70s). Quiet on purpose: a faded row already means offline or stopped.
 fn age_badge(row: &Row) -> Option<Stateful<Div>> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = crate::ui::time::now();
     let days = crate::sessions::tree::age_days(row.created_at, now, settings::get().session_age_days)?;
     let tip = format!("Created {days} {} ago", if days == 1 { "day" } else { "days" });
     Some(
