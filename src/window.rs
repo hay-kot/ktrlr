@@ -969,6 +969,7 @@ fn write_diagram_files(out: &std::path::Path, svgs: &[(usize, Arc<str>)]) -> Res
 
 impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::launch_log::mark("ctor_start", "");
         let file_events = crate::files::watch(
             &mods::app_dir(),
             true,
@@ -1215,9 +1216,8 @@ impl AppWindow {
             tracing::info!("rewrote old names: {changed}");
         }
         let missing = w.load_initial_layout(window, cx);
+        // load_initial_layout built the menus: its read_config installs the keys, and the menus are built with them.
         crate::launch_log::mark("ctor_initial_layout", "");
-        #[cfg(target_os = "macos")]
-        crate::macos::refresh_menus(cx);
         w.publish(cx);
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
@@ -15109,6 +15109,30 @@ mod tests {
         cx.run_until_parked();
         let calls = calls.lock().unwrap();
         assert_eq!(calls.iter().filter(|m| *m == "terminal.attach").count(), 1, "{calls:?}");
+    }
+
+    /// The constructor leaves the menus built with the layout it shows checked, with no menus built before it: the
+    /// launch builds them once, when the window reads its keys.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_window_builds_the_menus_with_its_layout_checked(cx: &mut gpui::TestAppContext) {
+        use gpui::{OwnedMenu, OwnedMenuItem};
+        fn checked(menus: &[OwnedMenu]) -> Vec<String> {
+            menus
+                .iter()
+                .flat_map(|menu| &menu.items)
+                .flat_map(|item| match item {
+                    OwnedMenuItem::Action { name, checked: true, .. } => vec![name.clone()],
+                    OwnedMenuItem::Submenu(menu) => checked(std::slice::from_ref(menu)),
+                    _ => vec![],
+                })
+                .collect()
+        }
+        assert!(cx.update(|cx| cx.get_menus()).is_none_or(|menus| menus.is_empty()));
+        let layout = serde_json::json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let (_view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let menus = cx.update(|_, cx| cx.get_menus()).expect("the constructor built the menus");
+        assert_eq!(checked(&menus), vec!["test".to_owned()]);
     }
 
     /// A window with the filter bar over the sessions tree, one local session in it, and the keyboard on the tree.

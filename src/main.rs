@@ -355,7 +355,12 @@ fn main() {
         }
         match core {
             Ok(core) => open_main(core, requests, cx),
-            Err(need) => setup::open(need, requests, cx),
+            Err(need) => {
+                // The main window builds the menus once its layout and keys are read; this screen has neither.
+                #[cfg(target_os = "macos")]
+                macos::refresh_menus(cx);
+                setup::open(need, requests, cx)
+            }
         }
     });
 }

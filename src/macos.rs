@@ -9,8 +9,6 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Settings, _| crate::mods::request(crate::mods::Request::Run { name: "app.settings".into(), args: serde_json::Value::Null }));
-    refresh_menus(cx);
-    crate::launch_log::mark("menus", "");
     // This module also builds for tests on every OS (main.rs); the icon is AppKit only.
     #[cfg(target_os = "macos")]
     crate::dev_icon::apply(cx);
