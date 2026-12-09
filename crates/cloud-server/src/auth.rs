@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
 
 use crate::config::{Config, Policy, checked_email, normalize_email, policy_for};
+use crate::mailer::percent_encode;
 use crate::store::{Store, new_id};
 use crate::usercontent::constant_time_eq;
 
@@ -215,7 +216,7 @@ impl Auth {
         let code = new_code()?;
         let now = self.now();
         let link = match &self.config.borrow().public_url {
-            Some(url) => format!(" at {}/sign-in/code?email={}", url.trim_end_matches('/'), query_escape(&email)),
+            Some(url) => format!(" at {}/sign-in/code?email={}", url.trim_end_matches('/'), percent_encode(&email)),
             None => String::new(),
         };
         let body = format!("Your ktrlr cloud sign-in code is:\n\n    {code}\n\nIt expires in {} minutes. Enter it{link}.\n\nIf you did not ask for it, ignore this mail.\n", CODE_TTL_MS / 60_000);
@@ -532,8 +533,4 @@ fn random_secret() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
-}
-
-fn query_escape(text: &str) -> String {
-    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }

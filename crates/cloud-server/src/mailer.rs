@@ -84,7 +84,7 @@ fn with_password(url: &str, password: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{user}:{}@{host}{tail}", percent_encode(password)))
 }
 
-fn percent_encode(text: &str) -> String {
+pub(crate) fn percent_encode(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
