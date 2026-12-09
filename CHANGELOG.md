@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Moving to a pane with the keyboard now focuses a pane in the Conversation View too, so typing goes straight to its message box, as in a terminal pane.
+
 ## [0.1.187] - 2026-12-09
 
 ### Sessions

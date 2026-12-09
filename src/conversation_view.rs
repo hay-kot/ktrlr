@@ -967,6 +967,12 @@ impl ConversationView {
         }
     }
 
+    /// The keyboard target when its pane takes focus: the composer, so typing goes to the agent at once, as in a
+    /// terminal pane (t-5n7d6saf).
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
+        self.composer.read(cx).focus_handle(cx)
+    }
+
     /// `conversation.add_files`: the files as a drop adds them. Answers how many became badges and why the rest did not.
     pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> Value {
         let (fit, refused): (Vec<_>, Vec<_>) = paths.into_iter().map(|path| attach::check(&path).map(|()| path)).partition(Result::is_ok);

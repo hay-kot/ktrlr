@@ -4566,7 +4566,7 @@ impl AppWindow {
         pane.and_then(|p| self.pane_focus(p, cx))
     }
 
-    /// The keyboard target of a pane: its terminal, or the view it shows when that view takes keys.
+    /// The keyboard target of a pane: its terminal, or the view it shows when that view takes keys (a conversation's composer).
     /// Without one, a switch to a page that shows an inbox or a workflow left the keyboard on the
     /// window, or on the view of the page it left (t-4j1svdup).
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
@@ -4576,7 +4576,8 @@ impl AppWindow {
         let inbox = || self.inbox_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let flow = || self.flow_views.get(pane).map(|v| v.focus_handle(cx));
         let diff = || self.diff_views.get(pane).map(|(v, _)| v.focus_handle(cx));
-        inbox().or_else(flow).or_else(diff)
+        let conversation = || self.conversation_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
+        inbox().or_else(flow).or_else(diff).or_else(conversation)
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -21561,6 +21562,51 @@ export default class Probe extends View { render() { return div().child("probe")
         let extra = super::place_in_conversation_panes(&mut model, &mut returning, vec![("t9".into(), "s-1".into(), None)], |_| Some(Some("claude-2".into())));
         assert!(extra.is_empty() && returning.is_empty());
         assert_eq!(model.pane_of("t9").as_deref(), Some("pa"));
+    }
+
+    /// t-5n7d6saf: moving to a pane with the keyboard focuses it whatever it shows, so typing goes to a
+    /// conversation's composer at once, and moving away hands the keyboard to the next pane.
+    #[test]
+    fn keyboard_pane_navigation_focuses_a_conversation_pane_and_leaves_it() {
+        in_own_process("conversation_pane_go");
+    }
+
+    #[gpui::test]
+    fn conversation_pane_go(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("conversation_pane_go") { return; }
+        cx.update(gpui_base::init);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        crate::daemon::set_sessions_for_test(vec![json!({ "id": "s-1", "name": "app", "kind": "chat", "state": "active", "path": "/ws", "terminals": [] })]);
+        view.update_in(cx, |this, window, cx| {
+            let mut tab = crate::model::Tab::new("tb", "a", "pa", "t1");
+            tab.root.split("pa", super::Axis::Row, crate::model::pane("pb", "t2"), "row".into());
+            tab.focus("pa");
+            this.model.add_space("s-1", "app", "/ws", tab);
+            this.set_pane_content("pb", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1" }) });
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let composer_focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| {
+            let this = view.read(cx);
+            this.conversation_views["pb"].0.read(cx).focus_target(cx).is_focused(window)
+        });
+        assert!(!composer_focused(cx), "the terminal pane starts with the keyboard");
+
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({ "direction": "right" }), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(view.read_with(cx, |this, _| this.model.focused_pane()).as_deref(), Some("pb"));
+        assert!(composer_focused(cx), "the conversation pane's composer takes the keyboard");
+
+        view.update_in(cx, |this, window, cx| this.run("pane.go", json!({ "direction": "left" }), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!composer_focused(cx), "the composer lets the keyboard go");
+        assert!(cx.update(|window, cx| view.read(cx).pane_term("pa").unwrap().focus.is_focused(window)), "the terminal pane has it again");
     }
 
     #[test]
