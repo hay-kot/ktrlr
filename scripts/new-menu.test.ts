@@ -81,19 +81,21 @@ test("the agent menu lists only installed agents", async () => {
   expect(text).not.toContain("not installed");
 });
 
-async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null) {
+const AGENTS = [{ key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" }];
+
+async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null, more: { space?: Record<string, unknown>, agents?: unknown[] } = {}) {
   const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const runs: unknown[][] = [];
   const closed: unknown[] = [];
   const asked: unknown[] = [];
-  const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }], new: own };
+  const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }], new: own, ...more.space };
   const globals = { formatShortcut: (await loadUi()).formatShortcut,
     View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
     // The app's gate: Tasks opens only in a session.
     viewKinds: (id?: string) => { asked.push(id); return id === "s1" && space.session ? [{ kind: "tasks", title: "Tasks", icon: "tasks", where: ["sessions"] }] : []; },
     commands: () => [{ name: "tab.new", args: [], about: "" }, { name: "launcher.open", args: [{ name: "id", required: true }], about: "" }, { name: "launcher.lazygit", title: "Lazygit", args: [], about: "" }],
-    knownAgents: async () => [{ key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" }],
+    knownAgents: async () => more.agents ?? AGENTS,
     run: (...args: unknown[]) => runs.push(args), closeOverlay: (...args: unknown[]) => closed.push(args),
     theme: () => ({ selected: "selected", hover: "hover" }), props: () => ({ overlay: "o1", ...menuProps }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [{ pane: "p1", tab: "tab1" }],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -203,4 +205,47 @@ test("the + menu takes no fixed height in either tab bar, so the popup fits its 
     newMenu({ id: "s1" });
     expect(opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, props: { space: "s1" } }]);
   }
+});
+
+// The op a menu pick runs, as a session's `refuses` names it: session.open by its terminal.
+function opOf([name, args]: unknown[]): string {
+  return name === "session.open" ? `session.open:${(args as { terminal: string }).terminal}` : String(name);
+}
+
+test("a session row's and a chat row's + offer only what the session runs: Terminal, each installed agent and views", async () => {
+  const agents = [
+    { key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" },
+    { key: "codex", name: "Codex", installed: true, run: ["codex"], icon: "x.svg" },
+  ];
+  for (const [kind, refuses] of [["code", []], ["chat", ["session.open:agent"]]] as const) {
+    const menu = await newMenu({ session: true, space: "s1" }, false, null, { space: { kind, refuses }, agents });
+    const text = textOf(menu.tree);
+    expect(text).not.toContain("Session agent");
+    expect(menu.find("session-agent")).toBeFalsy();
+    expect(text).toContain("Start an agent");
+    for (const id of ["terminal", "claude", "codex", "view-tasks"]) menu.find(id).click();
+    expect(menu.runs).toEqual([
+      ["session.open", { id: "s1", terminal: "shell" }],
+      ["tab.new", { space: "s1", argv: ["claude"] }],
+      ["tab.new", { space: "s1", argv: ["codex"] }],
+      ["session.tasks", { id: "s1" }],
+    ]);
+    expect(menu.runs.map(opOf).filter(op => (refuses as readonly string[]).includes(op)), `${kind}: no row runs an op the session refuses`).toEqual([]);
+  }
+});
+
+test("number keys pick the installed agents in order, with no row before them", async () => {
+  const agents = [
+    { key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" },
+    { key: "cursor", name: "Cursor", installed: false, run: ["agent"], icon: "a.svg" },
+    { key: "codex", name: "Codex", installed: true, run: ["codex"], icon: "x.svg" },
+  ];
+  const menu = await newMenu({ session: true, space: "s1" }, false, null, { space: { kind: "chat", refuses: ["session.open:agent"] }, agents });
+  menu.key("2");
+  menu.key("1");
+  menu.key("3");
+  expect(menu.runs).toEqual([["tab.new", { space: "s1", argv: ["codex"] }], ["tab.new", { space: "s1", argv: ["claude"] }]]);
+  expect(menu.highlighted()).toEqual(["terminal"]);
+  menu.key("enter");
+  expect(menu.runs.at(-1)).toEqual(["session.open", { id: "s1", terminal: "shell" }]);
 });

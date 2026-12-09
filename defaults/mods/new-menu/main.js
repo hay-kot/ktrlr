@@ -19,8 +19,7 @@ function shortcut(name) {
 // What goes in a new pane: the new-tab menu opens it as a tab, a pane header's split
 // icon in a session (props.split = { pane, direction }) puts it beside that
 // pane. One list for both: a new one of the space's own kind (a workflow's
-// space: a workflow; tabs only), Terminal, the session's own agent (a session
-// row's +) and the agents installed, then the
+// space: a workflow; tabs only), Terminal and the agents installed, then the
 // views that open in that space (viewKinds(space): Tasks only in a session).
 // Launchers stay on keys and the palette. The plain terminals space is
 // terminals only. ↑/↓ move the one highlighted row, Enter picks it.
@@ -63,16 +62,13 @@ export default class NewMenu extends View {
     const plain = Boolean(space?.plain);
     // Into a split beside the pane, or a tab of its own.
     const open = what => split ? run("pane.split", { ...split, ...what }) : run("tab.new", { space: space?.id, ...what });
-    // A session row's +: the session's own agent (its rules' profile) first, and its terminals start through the daemon,
-    // which also works while the session has no space yet.
+    // A session row's +: its terminal starts through the daemon, which also works while the session has no space yet.
     const session = !split && props().session ? props().space : null;
     const terminal = session ? () => run("session.open", { id: session, terminal: "shell" }) : () => open({});
-    const starters = [
-      ...(session ? [{ id: "session-agent", icon: svg("icons/ui/play.svg").size(14).text_color(t.foreground), name: "Session agent",
-        pick: () => run("session.open", { id: session, terminal: "agent" }) }] : []),
-      ...(plain ? [] : this.agents.filter(a => a.installed).map(a => ({ id: a.key, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name,
-        pick: () => open({ argv: a.run }) }))),
-    ].map((c, i) => ({ ...c, hint: i < 9 ? String(i + 1) : "" }));
+    const starters = (plain ? [] : this.agents.filter(a => a.installed)).map((a, i) => ({
+      id: a.key, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name,
+      pick: () => open({ argv: a.run }), hint: i < 9 ? String(i + 1) : "",
+    }));
     const views = space ? viewKinds(space.id) : [];
     // A space made for one kind (a workflow's) leads with a new one of it, as its tab bar's + does.
     const own = !split && space?.new ? [{ id: `new-${space.new.kind}`, icon: svg(space.new.svg).size(14).text_color(t.foreground),
