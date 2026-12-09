@@ -8,17 +8,14 @@ use sha2::{Digest, Sha256};
 use crate::auth::{AuthError, rfc3339};
 use crate::config::Quota;
 use crate::store::{PageAt, Paged, Store, new_id};
+use crate::usercontent::encode_hex;
 
 /// A pushed document's largest size. The daemon reads at most 2 MiB of text from Drive.
 pub const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NAME: usize = 1024;
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn hex(text: &str) -> String {
-    text.bytes().map(|b| format!("{b:02x}")).collect()
+    encode_hex(&Sha256::digest(bytes))
 }
 
 fn unhex(text: &str) -> Option<String> {
@@ -317,7 +314,7 @@ impl Store {
                     // the documents pushed before kinds.
                     kind: r.get::<_, Option<String>>(5)?.as_deref().and_then(ProjectKind::parse),
                 };
-                let cursor = format!("{}.{}", hex(&project.machine), hex(&project.project));
+                let cursor = format!("{}.{}", encode_hex(project.machine.as_bytes()), encode_hex(project.project.as_bytes()));
                 Ok((project, cursor))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()

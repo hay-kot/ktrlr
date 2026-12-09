@@ -160,7 +160,7 @@ const ANONYMOUS_AGENT: &str = "agent";
 fn reader_code(document_id: &str, account_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(format!("{document_id}\n{account_id}").as_bytes());
-    hash[..3].iter().map(|b| format!("{b:02x}")).collect()
+    crate::usercontent::encode_hex(&hash[..3])
 }
 
 /// Display names by account id, for every author a list names. An account that is gone reads as "someone".

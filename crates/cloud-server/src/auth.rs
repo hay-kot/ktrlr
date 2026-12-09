@@ -9,13 +9,13 @@ use std::sync::Arc;
 use base64::Engine;
 use ktrlr_cloud_proto::{Account, ApiToken};
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
 
 use crate::config::{Config, Policy, checked_email, normalize_email, policy_for};
+use crate::documents::sha256_hex;
 use crate::mailer::percent_encode;
 use crate::store::{Store, new_id};
-use crate::usercontent::constant_time_eq;
+use crate::usercontent::{constant_time_eq, encode_hex};
 
 pub const CODE_DIGITS: u32 = 8;
 pub const CODE_TTL_MS: i64 = 10 * 60 * 1000;
@@ -314,7 +314,7 @@ impl Auth {
         self.store.with(|c| {
             c.execute(
                 "INSERT INTO web_sessions (id, account_id, value_hash, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, account_id, sha256_hex(&value), now + SESSION_TTL_MS, now],
+                params![id, account_id, sha256_hex(value.as_bytes()), now + SESSION_TTL_MS, now],
             )
         })?;
         Ok(value)
@@ -326,7 +326,8 @@ impl Auth {
         let invalid = || AuthError::Unauthenticated("not signed in".into());
         let now = self.now();
         let row: Option<(String, String, i64, i64)> = self.store.with(|c| {
-            c.query_row("SELECT id, account_id, expires_at, created_at FROM web_sessions WHERE value_hash = ?1", [sha256_hex(value)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()
+            c.query_row("SELECT id, account_id, expires_at, created_at FROM web_sessions WHERE value_hash = ?1", [sha256_hex(value.as_bytes())], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .optional()
         })?;
         let Some((id, account_id, expires_at, created_at)) = row else {
             return Err(invalid());
@@ -351,7 +352,7 @@ impl Auth {
 
     /// Ends a session. An unknown value is not an error.
     pub fn sign_out(&self, value: &str) -> Result<()> {
-        self.store.with(|c| c.execute("DELETE FROM web_sessions WHERE value_hash = ?1", [sha256_hex(value)]))?;
+        self.store.with(|c| c.execute("DELETE FROM web_sessions WHERE value_hash = ?1", [sha256_hex(value.as_bytes())]))?;
         Ok(())
     }
 
@@ -415,7 +416,7 @@ impl Auth {
         self.store.with(|c| {
             c.execute(
                 "INSERT INTO api_tokens (id, account_id, name, secret_hash, scope, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, account_id, name, sha256_hex(&secret), scope.as_str(), expires_at, now],
+                params![id, account_id, name, sha256_hex(secret.as_bytes()), scope.as_str(), expires_at, now],
             )
         })?;
         let token = ApiToken { id, name: name.into(), scope: scope.as_str().into(), expires_at: expires_at.map(rfc3339), last_used_at: None, created_at: rfc3339(now) };
@@ -431,7 +432,7 @@ impl Auth {
         let now = self.now();
         type Row = (String, String, String, String, Option<i64>, Option<i64>);
         let row: Option<Row> = self.store.with(|c| {
-            c.query_row("SELECT id, account_id, name, scope, expires_at, last_used_at FROM api_tokens WHERE secret_hash = ?1", [sha256_hex(secret)], |r| {
+            c.query_row("SELECT id, account_id, name, scope, expires_at, last_used_at FROM api_tokens WHERE secret_hash = ?1", [sha256_hex(secret.as_bytes())], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .optional()
@@ -503,16 +504,12 @@ impl Auth {
     /// Bound to the email, since two people can be sent the same eight digits, and keyed, since eight digits are
     /// a moment's offline search for whoever reads an unkeyed hash out of the database (audit L11).
     fn code_hash(&self, email: &str, code: &str) -> String {
-        crate::usercontent::hmac_sha256(&*self.code_key, format!("{email}\0{code}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+        encode_hex(&crate::usercontent::hmac_sha256(&*self.code_key, format!("{email}\0{code}").as_bytes()))
     }
 }
 
 pub(crate) fn rfc3339(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).unwrap_or_default()
-}
-
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Eight uniform digits: rejection sampling keeps every code equally likely.
