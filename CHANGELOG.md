@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Settings
+
+#### Fixes
+
+- An edit to settings, keys, themes, layouts or a mod in the app's home folder now applies within about a second on a busy Mac, also when the file watch is slow to start or its events come late. Opening a window no longer waits for the file watch to start.
+
 ## [0.1.195] - 2026-12-09
 
 ### Drive

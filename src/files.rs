@@ -1,11 +1,14 @@
 //! Watching the home folder for the files people and agents edit (settings,
-//! keys, programs, themes, layouts, mods), so changes apply live without
-//! looking at the disk on a timer. One OS watcher (FSEvents, inotify) for all.
+//! keys, programs, themes, layouts, mods), so changes apply live. One OS
+//! watcher (FSEvents, inotify) makes a change seen soon; a look at the files'
+//! modified times and sizes every second makes it seen when the OS events
+//! come late, which on a loaded Mac can be minutes.
 
 use notify::{RecursiveMode, Watcher as _};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What changed, relative to the home folder.
 pub type Changed = Vec<PathBuf>;
@@ -15,6 +18,10 @@ pub struct FileEvents {
     pub changes: async_channel::Receiver<Changed>,
     root: PathBuf,
     revisions: Arc<Mutex<Revisions>>,
+    /// The look thread runs while any copy of this lives.
+    _alive: Arc<()>,
+    #[cfg(test)]
+    looking: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -41,7 +48,7 @@ impl FileEvents {
     #[cfg(test)]
     pub fn for_test(root: PathBuf) -> Self {
         let (_, changes) = async_channel::unbounded();
-        Self { changes, root, revisions: Arc::new(Mutex::new(Revisions::default())) }
+        Self { changes, root, revisions: Arc::new(Mutex::new(Revisions::default())), _alive: Arc::new(()), looking: Default::default() }
     }
 
     pub fn revision_provider(&self) -> impl Fn(&Path) -> Option<u64> + 'static {
@@ -70,34 +77,175 @@ fn changes(base: &Path, event: notify::Result<notify::Event>) -> (Changed, bool)
     (changed, rescan)
 }
 
-/// Starts watching `home`; None if the OS watcher can't start (the app then
-/// polls as before).
-pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Option<FileEvents> {
-    static WATCHER: OnceLock<std::sync::Mutex<notify::RecommendedWatcher>> = OnceLock::new();
+/// How often the home files are looked at when no event comes.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+/// A look waits this many times its own length before the next, so a large home costs at most a tenth of a core.
+const CHECK_SPACING: u32 = 10;
+const CHECK_AT_MOST: Duration = Duration::from_secs(5);
+/// Editors write a file in several steps; one look covers them.
+const DEBOUNCE: Duration = Duration::from_millis(200);
+/// A home with more watched entries than this is not looked at; the OS events alone cover it.
+const MAX_LOOKED: usize = 20_000;
+const MAX_LOOK_DEPTH: usize = 16;
+
+/// Starts watching `home`. The OS watch starts on a thread of its own, since FSEvents can take seconds to start on a loaded
+/// Mac, and a change is seen by the look until it is live. None if no thread can start (the app then polls as before).
+/// `file_events: false` leaves the OS watch out, so tests see what the look alone delivers.
+pub fn watch(home: &Path, file_events: bool, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Option<FileEvents> {
     let (tx, rx) = async_channel::unbounded();
     #[cfg(test)]
-    let tx = test_notifications(tx, executor);
+    let send = {
+        let pending = test_notifications(tx, executor);
+        move |changed| pending.send(changed).is_ok()
+    };
+    #[cfg(not(test))]
+    let send = move |changed| tx.send_blocking(changed).is_ok();
     let root = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-    let base = root.clone();
-    let revisions = Arc::new(Mutex::new(Revisions::default()));
-    let event_revisions = revisions.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let mut revisions = event_revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (changed, rescan) = changes(&base, event);
-        revisions.changed(&changed, rescan);
-        drop(revisions);
-        if !changed.is_empty() {
-            #[cfg(not(test))]
-            let _ = tx.send_blocking(changed);
-            #[cfg(test)]
-            let _ = tx.send(changed);
+    let events = FileEvents {
+        changes: rx,
+        root: root.clone(),
+        revisions: Arc::new(Mutex::new(Revisions::default())),
+        _alive: Arc::new(()),
+        #[cfg(test)]
+        looking: Default::default(),
+    };
+    let (signals, received) = mpsc::channel();
+    let look = HomeLook {
+        root: root.clone(),
+        revisions: events.revisions.clone(),
+        alive: Arc::downgrade(&events._alive),
+        #[cfg(test)]
+        looking: events.looking.clone(),
+    };
+    std::thread::Builder::new().name("home-look".into()).spawn(move || look.run(&received, send)).map_err(|e| tracing::warn!("cannot look at the home folder ({e}); polling instead")).ok()?;
+    if file_events {
+        let revisions = events.revisions.clone();
+        let spawned = std::thread::Builder::new().name("home-watch-setup".into()).spawn(move || {
+            if let Some(watcher) = home_watch(&root, revisions, signals.clone()) {
+                let _ = signals.send(HomeSignal::Watching(watcher));
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("cannot start the home file watch ({e}); changes are seen by the once-a-second look only");
         }
-    })
-    .map_err(|e| tracing::warn!("file watching unavailable ({e}); polling instead"))
-    .ok()?;
-    watcher.watch(&root, RecursiveMode::Recursive).map_err(|e| tracing::warn!("cannot watch {} ({e}); polling instead", root.display())).ok()?;
-    WATCHER.set(std::sync::Mutex::new(watcher)).ok()?;
-    Some(FileEvents { changes: rx, root, revisions })
+    }
+    Some(events)
+}
+
+enum HomeSignal {
+    Event,
+    Watching(notify::RecommendedWatcher),
+}
+
+fn home_watch(root: &Path, revisions: Arc<Mutex<Revisions>>, signals: mpsc::Sender<HomeSignal>) -> Option<notify::RecommendedWatcher> {
+    let base = root.to_owned();
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let (changed, rescan) = changes(&base, event);
+        if rescan {
+            revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changed(&Vec::new(), true);
+        }
+        if rescan || !changed.is_empty() {
+            let _ = signals.send(HomeSignal::Event);
+        }
+    });
+    let mut watcher = watcher.map_err(|e| tracing::warn!("file watching unavailable ({e}); changes are seen by the once-a-second look only")).ok()?;
+    watcher.watch(root, RecursiveMode::Recursive).map_err(|e| tracing::warn!("cannot watch {} ({e}); changes are seen by the once-a-second look only", root.display())).ok()?;
+    Some(watcher)
+}
+
+struct HomeLook {
+    root: PathBuf,
+    revisions: Arc<Mutex<Revisions>>,
+    alive: Weak<()>,
+    #[cfg(test)]
+    looking: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HomeLook {
+    /// Sends the watched files whose modified time or size differ from the last look: every `CHECK_EVERY`, after an OS event,
+    /// and once the OS watch is live. Events only wake the look, so an event and a look never send one change twice.
+    fn run(self, signals: &mpsc::Receiver<HomeSignal>, send: impl Fn(Changed) -> bool) {
+        let mut seen = home_stamps(&self.root);
+        #[cfg(test)]
+        self.looking.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut _watcher = None;
+        let mut wait = CHECK_EVERY;
+        loop {
+            match signals.recv_timeout(wait) {
+                Ok(HomeSignal::Event) => {
+                    while let Ok(next) = signals.recv_timeout(DEBOUNCE) {
+                        if let HomeSignal::Watching(live) = next {
+                            _watcher = Some(live);
+                        }
+                    }
+                }
+                // An edit made while the watch started produced no event.
+                Ok(HomeSignal::Watching(live)) => _watcher = Some(live),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // No OS watch: the look alone runs.
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
+            }
+            if self.alive.strong_count() == 0 {
+                return;
+            }
+            let started = Instant::now();
+            let now = home_stamps(&self.root);
+            wait = (started.elapsed() * CHECK_SPACING).clamp(CHECK_EVERY, CHECK_AT_MOST);
+            let (Some(before), Some(after)) = (&seen, &now) else {
+                seen = now;
+                continue;
+            };
+            let changed: Changed = differing(before, after);
+            seen = now;
+            if changed.is_empty() {
+                continue;
+            }
+            self.revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changed(&changed, false);
+            if !send(changed) {
+                return;
+            }
+        }
+    }
+}
+
+/// A file's modified time and size. A folder counts by being there: its own time changes with every entry.
+type Stamp = Option<(Option<SystemTime>, u64)>;
+
+fn differing(before: &BTreeMap<PathBuf, Stamp>, after: &BTreeMap<PathBuf, Stamp>) -> Vec<PathBuf> {
+    before.iter().filter(|(path, stamp)| after.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).chain(after.keys().filter(|path| !before.contains_key(*path)).cloned()).collect()
+}
+
+/// Every watched file and folder under `root`, by stat only, relative to it. None past `MAX_LOOKED` entries.
+fn home_stamps(root: &Path) -> Option<BTreeMap<PathBuf, Stamp>> {
+    let mut found = BTreeMap::new();
+    for name in ["settings.json", "keys.json", "programs.json", "features.json"] {
+        if let Ok(meta) = std::fs::metadata(root.join(name)) {
+            found.insert(PathBuf::from(name), meta.is_file().then(|| (meta.modified().ok(), meta.len())));
+        }
+    }
+    let mut pending: Vec<(PathBuf, usize)> = ["layouts", "themes", "mods"].into_iter().map(|dir| (PathBuf::from(dir), 0)).collect();
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in std::fs::read_dir(root.join(&dir)).into_iter().flatten().flatten() {
+            let relative = dir.join(entry.file_name());
+            if !watched(&relative) {
+                continue;
+            }
+            // Followed like a mod's own scan (`mod_stamp`): a mod folder can be a link to where it is developed.
+            let Ok(meta) = std::fs::metadata(entry.path()) else { continue };
+            if meta.is_dir() {
+                if depth < MAX_LOOK_DEPTH {
+                    pending.push((relative.clone(), depth + 1));
+                }
+                found.insert(relative, None);
+            } else {
+                found.insert(relative, Some((meta.modified().ok(), meta.len())));
+            }
+            if found.len() > MAX_LOOKED {
+                return None;
+            }
+        }
+    }
+    Some(found)
 }
 
 // Native callbacks cannot wake GPUI's deterministic test scheduler directly.
@@ -545,7 +693,7 @@ mod tests {
     #[test]
     fn source_revisions_survive_closed_copies_and_rescan_invalidates_all() {
         let (_, changes) = async_channel::unbounded();
-        let events = FileEvents { changes, root: PathBuf::from("/home/probe"), revisions: Default::default() };
+        let events = FileEvents { changes, ..FileEvents::for_test(PathBuf::from("/home/probe")) };
         let revision = events.revision_provider();
         let first = Path::new("/home/probe/mods/one");
         let other = Path::new("/home/probe/mods/other");
@@ -607,7 +755,7 @@ mod tests {
     #[test]
     fn revision_provider_does_not_keep_receiver_alive_and_recovers_poison() {
         let (tx, changes) = async_channel::unbounded();
-        let events = FileEvents { changes, root: PathBuf::from("/home/probe"), revisions: Default::default() };
+        let events = FileEvents { changes, ..FileEvents::for_test(PathBuf::from("/home/probe")) };
         let revision = events.revision_provider();
         let state = events.revisions.clone();
         drop(events);
@@ -666,6 +814,70 @@ mod tests {
         cx.executor().advance_clock(std::time::Duration::from_millis(10));
         cx.run_until_parked();
         assert_eq!(*result.lock().unwrap(), Some(paths));
+    }
+
+    /// Real edits on disk with the OS events off: only the once-a-second look can deliver them, so this runs on every
+    /// platform, also a loaded Mac whose FSEvents come minutes late.
+    #[gpui::test]
+    fn the_look_alone_delivers_settings_theme_and_mod_edits(cx: &mut gpui::TestAppContext) {
+        let home = std::env::temp_dir().join(format!("ktrlr-home-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("mods/probe")).unwrap();
+        std::fs::create_dir_all(home.join("themes")).unwrap();
+        std::fs::write(home.join("settings.json"), "{}").unwrap();
+        std::fs::write(home.join("themes/dusk.json"), "{}").unwrap();
+        std::fs::write(home.join("mods/probe/main.js"), "").unwrap();
+        let events = watch(&home, false, cx.background_executor.clone()).unwrap();
+        let deadline = std::time::Instant::now() + DELIVERY;
+        while !events.looking.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "the look never took its first stamps");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let revision = events.revision_provider();
+        let probe = events.root.join("mods/probe");
+        let before = revision(&probe).unwrap();
+        // Each write changes the size too, so a coarse modified time cannot hide it.
+        for (relative, content) in [("settings.json", "{\"theme\": \"dusk\"}"), ("themes/dusk.json", "{\"name\": \"dusk\"}"), ("mods/probe/main.js", "export default 1;")] {
+            std::fs::write(home.join(relative), content).unwrap();
+            wait_for_home_change(cx, &events, Path::new(relative));
+        }
+        assert!(revision(&probe).unwrap() > before, "a mod edit seen by the look reloads the mod");
+        drop(events);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    fn wait_for_home_change(cx: &mut gpui::TestAppContext, events: &FileEvents, relative: &Path) {
+        let deadline = std::time::Instant::now() + DELIVERY;
+        loop {
+            cx.executor().advance_clock(std::time::Duration::from_millis(10));
+            cx.run_until_parked();
+            while let Ok(changed) = events.changes.try_recv() {
+                if changed.iter().any(|path| path == relative) {
+                    return;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "{} never arrived", relative.display());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn home_stamps_skip_what_does_not_count() {
+        let home = std::env::temp_dir().join(format!("ktrlr-home-stamps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("mods/probe/node_modules/x")).unwrap();
+        std::fs::create_dir_all(home.join("data")).unwrap();
+        std::fs::write(home.join("mods/probe/main.js"), "").unwrap();
+        std::fs::write(home.join("mods/probe/jsconfig.json"), "").unwrap();
+        std::fs::write(home.join("mods/probe/node_modules/x/index.js"), "").unwrap();
+        std::fs::write(home.join("view.json"), "").unwrap();
+        std::fs::write(home.join("data/x"), "").unwrap();
+        std::fs::write(home.join("keys.json"), "[]").unwrap();
+        let stamps = home_stamps(&home).unwrap();
+        let paths: Vec<_> = stamps.keys().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(paths, ["keys.json", "mods/probe", "mods/probe/main.js"]);
+        assert_eq!(stamps[Path::new("mods/probe")], None, "a folder counts by being there");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

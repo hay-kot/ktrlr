@@ -956,6 +956,7 @@ impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(
             &mods::app_dir(),
+            true,
             #[cfg(test)]
             cx.background_executor().clone(),
         );
