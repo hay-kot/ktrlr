@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::Inner;
-use crate::errors::session_error;
+use crate::errors::store_error;
 use crate::inbox::{DIR, now_ms};
 use crate::plugins::Piece;
 
@@ -255,8 +255,8 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
     {
         let mut state = inner.state();
         state.inbox.store.apply_migration(&migration, now_ms()).map_err(unavailable)?;
-        state.sessions.move_item_tags(LOCAL_MACHINE, ItemKind::Inbox, &inbox_tags).map_err(session_error)?;
-        state.sessions.move_item_tags(LOCAL_MACHINE, ItemKind::Folder, &folder_tags).map_err(session_error)?;
+        state.sessions.move_item_tags(LOCAL_MACHINE, ItemKind::Inbox, &inbox_tags).map_err(store_error)?;
+        state.sessions.move_item_tags(LOCAL_MACHINE, ItemKind::Folder, &folder_tags).map_err(store_error)?;
     }
     put_files_in_place(inner, &plan)?;
     let made: Vec<Piece> = plan.sheets.iter().map(|sheet| Piece::Workflow(&sheet.workflow)).collect();

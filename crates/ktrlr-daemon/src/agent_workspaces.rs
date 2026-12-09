@@ -987,7 +987,7 @@ pub(crate) enum Rekeyed {
 /// merge.
 pub(crate) fn rekey_workspace(inner: &Arc<Inner>, from: (&str, &Path), to: (&str, &Path)) -> Result<Rekeyed, RpcError> {
     let mut state = inner.state();
-    if state.sessions.list().map_err(crate::errors::session_error)?.iter().any(|s| s.workspace.as_deref() == Some(to.0)) {
+    if state.sessions.list().map_err(crate::errors::store_error)?.iter().any(|s| s.workspace.as_deref() == Some(to.0)) {
         return Ok(Rekeyed::Skipped(format!("workspace {:?} already has chats", to.0)));
     }
     let project = drive_project_of(to.0);
@@ -1047,7 +1047,7 @@ fn rekey_rows(inner: &Arc<Inner>, state: &mut State, (from, from_dir): (&str, &P
         undo_project();
         return Err(match e {
             sessions::SessionError::Conflict(why) => RekeyStop::Held(why),
-            e => RekeyStop::Failed(crate::errors::session_error(e)),
+            e => RekeyStop::Failed(crate::errors::store_error(e)),
         });
     }
     let changes = match state.memories.rename_scope(&from_scope, &to_scope, "piece.rename") {
@@ -1071,9 +1071,9 @@ fn rekey_rows(inner: &Arc<Inner>, state: &mut State, (from, from_dir): (&str, &P
 fn forget_tags(inner: &Arc<Inner>, key: &str) -> Result<(), RpcError> {
     let mut state = inner.state();
     let schedules: Vec<String> = tags_of_kind(&state, ItemKind::Schedule).into_keys().filter(|target| target.strip_prefix(key).is_some_and(|rest| rest.starts_with('#'))).collect();
-    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, key), &[]).map_err(crate::errors::session_error)?;
+    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, key), &[]).map_err(crate::errors::store_error)?;
     for target in schedules {
-        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Schedule, &target), &[]).map_err(crate::errors::session_error)?;
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Schedule, &target), &[]).map_err(crate::errors::store_error)?;
     }
     Ok(())
 }

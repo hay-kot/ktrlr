@@ -23,7 +23,7 @@ use sessions::{Kind, Launch, Session, State as SessionState};
 
 use crate::agent_sessions::{self, agent_name, command_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
-use crate::errors::session_error;
+use crate::errors::store_error;
 use crate::{Inner, pins};
 
 /// The session prop that says why a start did not resume the conversation.
@@ -70,7 +70,7 @@ pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcErr
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
     let target = agent_workspaces::chat_workspace(inner, &key, false)?;
     parse_command(&target.command, &key)?;
-    inner.state().sessions.claim_name(&spec.name, None).map_err(session_error)?;
+    inner.state().sessions.claim_name(&spec.name, None).map_err(store_error)?;
     Ok(())
 }
 
@@ -84,15 +84,15 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
 
     let session = {
         let mut state = inner.state();
-        let name = state.sessions.claim_name(&spec.name, None).map_err(session_error)?;
+        let name = state.sessions.claim_name(&spec.name, None).map_err(store_error)?;
         let mut session = sessions::new_session(sessions::new_id(), name, dir.to_string_lossy().into_owned(), String::new(), false, spec.props.clone().unwrap_or_default(), Timestamp::now());
-        session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
+        session.tags = sessions::tags::check(&spec.tags).map_err(store_error)?;
         session.source_item = crate::session_runs::stored_source_item(spec.source_item.as_deref());
         session.kind = Kind::Chat;
         session.workspace = Some(key.clone());
         session.agent_session_id = Some(agent_session_id);
         session.launch = Launch { agent: None, terminals: Vec::new(), commands: Default::default(), branch: None };
-        state.sessions.save(&session).map_err(session_error)?;
+        state.sessions.save(&session).map_err(store_error)?;
         session
     };
 
@@ -185,7 +185,7 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
     agent_sessions::kill_terminals(inner, session)?;
     {
         let mut state = inner.state();
-        state.sessions.delete(&session.id).map_err(session_error)?;
+        state.sessions.delete(&session.id).map_err(store_error)?;
         state.live.terminals.remove(&session.id);
         state.live.published.remove(&session.id);
         pins::forget_session(&mut state, sessions::LOCAL_MACHINE, &session.id);

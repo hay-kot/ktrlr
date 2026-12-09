@@ -13,12 +13,13 @@ use ktrlr_ops::agent::reviews::{
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewError, ReviewState, feedback, outgoing};
+use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewState, feedback, outgoing};
 use serde_json::{Value, json};
 use sessions::{Kind, Session};
 
 use crate::agent_sessions::{agent_name, resolve, target};
 use crate::diff::git_error;
+use crate::errors::store_error;
 use crate::terminals::{send_text, shown};
 use crate::{Caller, Ctx, Inner, Router, State};
 
@@ -38,19 +39,6 @@ pub fn review_handlers(router: &mut Router) {
     router.bind::<ReviewSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
 }
 
-pub(crate) fn review_error(error: ReviewError) -> RpcError {
-    match error {
-        ReviewError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        ReviewError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
-        ReviewError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        ReviewError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
-        ReviewError::Db(cause) => {
-            tracing::error!(error = %cause, "review store failed");
-            RpcError::new(ErrorKind::Internal, "internal error")
-        }
-    }
-}
-
 /// Tells subscribers that a session's reviews changed, with the counts the session tree shows. Published under the state lock, so an
 /// event never reaches a client before the write it reports.
 fn publish(state: &mut State, session: &str, review: Option<&str>) {
@@ -62,7 +50,7 @@ fn publish(state: &mut State, session: &str, review: Option<&str>) {
 
 /// The `reviews` snapshot: the summary of every live session that has something waiting.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
-    let summaries = state.reviews.summaries().map_err(review_error)?;
+    let summaries = state.reviews.summaries().map_err(store_error)?;
     Ok(summaries.into_iter().filter(|s| state.sessions.get(&s.session).is_ok()).filter_map(|s| serde_json::to_value(s).ok()).collect())
 }
 
@@ -79,7 +67,7 @@ fn session_id(state: &State, reference: &str) -> Result<String, RpcError> {
 
 fn state_of(state: &mut State, input: &ReviewStateIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    state.reviews.state(&session).map_err(review_error)
+    state.reviews.state(&session).map_err(store_error)
 }
 
 fn list(state: &mut State, input: &ReviewListIn) -> Result<ReviewListOut, RpcError> {
@@ -92,12 +80,12 @@ fn list(state: &mut State, input: &ReviewListIn) -> Result<ReviewListOut, RpcErr
         author: input.author.clone(),
         limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)),
     };
-    Ok(ReviewListOut { reviews: state.reviews.list(&filter).map_err(review_error)?, machines: Vec::new() })
+    Ok(ReviewListOut { reviews: state.reviews.list(&filter).map_err(store_error)?, machines: Vec::new() })
 }
 
 fn clear(state: &mut State, input: &ReviewClearIn) -> Result<ReviewClearOut, RpcError> {
     let session = session_id(state, &input.session)?;
-    let cleared = state.reviews.clear(&session, input.author.as_deref()).map_err(review_error)?;
+    let cleared = state.reviews.clear(&session, input.author.as_deref()).map_err(store_error)?;
     if cleared > 0 {
         publish(state, &session, None);
     }
@@ -108,25 +96,25 @@ fn dismiss(state: &mut State, input: &ReviewDismissIn) -> Result<ReviewState, Rp
     let session = session_id(state, &input.session)?;
     let review = match (&input.comment, &input.review) {
         (Some(comment), _) => {
-            state.reviews.dismiss_comment(&session, comment).map_err(review_error)?;
+            state.reviews.dismiss_comment(&session, comment).map_err(store_error)?;
             None
         }
         (None, Some(review)) => {
-            state.reviews.dismiss_review(&session, review).map_err(review_error)?;
+            state.reviews.dismiss_review(&session, review).map_err(store_error)?;
             Some(review.as_str())
         }
         (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "give exactly one of comment and review")),
     };
     publish(state, &session, review);
-    state.reviews.state(&session).map_err(review_error)
+    state.reviews.state(&session).map_err(store_error)
 }
 
 fn viewed(state: &mut State, input: &ReviewViewedIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    state.reviews.set_viewed(&session, input.path.trim(), &input.version, input.viewed).map_err(review_error)?;
+    state.reviews.set_viewed(&session, input.path.trim(), &input.version, input.viewed).map_err(store_error)?;
     // Another pane of the same diff (another window, another app on the hub) shows the mark too.
     publish(state, &session, None);
-    state.reviews.state(&session).map_err(review_error)
+    state.reviews.state(&session).map_err(store_error)
 }
 
 /// A person's comment on the diff the pane shows. Its rows are quoted from that diff now, as `put` quotes an agent's, so a
@@ -136,9 +124,9 @@ fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, R
     if let Some(id) = &input.id {
         let mut state = inner.state();
         let session = session_id(&state, &input.session)?;
-        state.reviews.edit_draft_comment(&session, id, &text).map_err(review_error)?;
+        state.reviews.edit_draft_comment(&session, id, &text).map_err(store_error)?;
         publish(&mut state, &session, None);
-        return state.reviews.state(&session).map_err(review_error);
+        return state.reviews.state(&session).map_err(store_error);
     }
     let session = resolve(&inner.state(), &input.session)?;
     let repo = Repo::new(checkout(&session)?);
@@ -186,24 +174,24 @@ fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, R
         (new.path, new.version) = (Some(path), version);
     }
     let mut state = inner.state();
-    state.reviews.add_draft_comment(new).map_err(review_error)?;
+    state.reviews.add_draft_comment(new).map_err(store_error)?;
     publish(&mut state, &session.id, None);
-    state.reviews.state(&session.id).map_err(review_error)
+    state.reviews.state(&session.id).map_err(store_error)
 }
 
 /// An agent's answer in the thread of a comment. The comment comes back to the diff pane, so the event names its review.
 fn reply(state: &mut State, input: &ReviewReplyIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    let answer = state.reviews.add_agent_reply(&session, input.comment.trim(), input.text.trim()).map_err(review_error)?;
+    let answer = state.reviews.add_agent_reply(&session, input.comment.trim(), input.text.trim()).map_err(store_error)?;
     publish(state, &session, Some(&answer.review));
-    state.reviews.state(&session).map_err(review_error)
+    state.reviews.state(&session).map_err(store_error)
 }
 
 fn uncomment(state: &mut State, input: &ReviewUncommentIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    state.reviews.delete_draft_comment(&session, &input.comment).map_err(review_error)?;
+    state.reviews.delete_draft_comment(&session, &input.comment).map_err(store_error)?;
     publish(state, &session, None);
-    state.reviews.state(&session).map_err(review_error)
+    state.reviews.state(&session).map_err(store_error)
 }
 
 /// Types the review into the agent the way `session.send` types text, then marks what it held as sent. A failure before the
@@ -212,7 +200,7 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
     let (session, out) = {
         let state = inner.state();
         let session = session_id(&state, &input.session)?;
-        let review = state.reviews.state(&session).map_err(review_error)?;
+        let review = state.reviews.state(&session).map_err(store_error)?;
         (session, outgoing(&review, input.note.as_deref().unwrap_or("")))
     };
     if out.comments.is_empty() {
@@ -244,13 +232,13 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
 
 fn seen(state: &mut State, input: &ReviewSeenIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    let before = state.reviews.state(&session).map_err(review_error)?;
-    state.reviews.mark_seen(&session).map_err(review_error)?;
+    let before = state.reviews.state(&session).map_err(store_error)?;
+    state.reviews.mark_seen(&session).map_err(store_error)?;
     // Only a change of `unseen` is news: the pane calls this on every open, and an event per open would wake every client.
     if before.unseen {
         publish(state, &session, None);
     }
-    state.reviews.state(&session).map_err(review_error)
+    state.reviews.state(&session).map_err(store_error)
 }
 
 /// The folder of a session's checkout, or why a review of it makes no sense.
@@ -354,7 +342,7 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
         comments: stored,
     };
     let mut state = inner.state();
-    let review = state.reviews.insert_agent_review(new).map_err(review_error)?;
+    let review = state.reviews.insert_agent_review(new).map_err(store_error)?;
     publish(&mut state, &session.id, Some(&review.id));
     Ok(review)
 }

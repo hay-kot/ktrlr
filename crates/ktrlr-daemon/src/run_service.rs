@@ -24,6 +24,7 @@ use runs::{Links, NewLine, Run, RunDetail, RunError, RunFilter, RunStore, Status
 use serde_json::Value;
 use sessions::ItemKind;
 
+use crate::errors::store_error;
 use crate::{Inner, Router, State, lock};
 
 const COMMAND_KIND: &str = "command";
@@ -73,17 +74,6 @@ pub(crate) struct RunSpec {
     pub links: Links,
 }
 
-pub(crate) fn run_error(error: RunError) -> RpcError {
-    match error {
-        RunError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        RunError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
-        RunError::Db(cause) => {
-            tracing::error!(error = %cause, "run store failed");
-            RpcError::new(ErrorKind::Internal, "internal error")
-        }
-    }
-}
-
 fn detail(state: &State, mut run: Run) -> Result<RunDetail, RunError> {
     let steps = state.runs.steps(&run.id)?;
     run.tags = tags_of(state, &run.id);
@@ -122,8 +112,8 @@ pub(crate) fn publish_detail(state: &mut State, kind: &str, run_id: &str) {
 
 /// The runs that have not ended, as the `runs` snapshot has them.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
-    let active = state.runs.active().map_err(run_error)?;
-    active.into_iter().map(|run| detail(state, run).map_err(run_error).and_then(|d| serde_json::to_value(d).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string())))).collect()
+    let active = state.runs.active().map_err(store_error)?;
+    active.into_iter().map(|run| detail(state, run).map_err(store_error).and_then(|d| serde_json::to_value(d).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string())))).collect()
 }
 
 /// How long stop waits for cancelled runs to end: their processes get SIGTERM's grace first.
@@ -202,7 +192,7 @@ pub(crate) fn start(inner: &Arc<Inner>, spec: RunSpec) -> Result<RunHandle, RpcE
     };
     {
         let mut state = inner.state();
-        state.runs.insert_run(&run).map_err(run_error)?;
+        state.runs.insert_run(&run).map_err(store_error)?;
         publish_detail(&mut state, "run.created", &run.id);
     }
     let control = Arc::new(Control { cancelled: AtomicBool::new(false), headline: Mutex::new(None) });
@@ -661,7 +651,7 @@ fn spawn_command(inner: &Arc<Inner>, title: String, argv: Vec<String>, cwd: Opti
 }
 
 fn retry_command(inner: &Arc<Inner>, old: &Run) -> Result<Run, RpcError> {
-    let step = inner.state().runs.steps(&old.id).map_err(run_error)?.into_iter().find(|s| s.command.is_some());
+    let step = inner.state().runs.steps(&old.id).map_err(store_error)?.into_iter().find(|s| s.command.is_some());
     let Some((argv, cwd)) = step.and_then(|s| s.command.map(|argv| (argv, s.cwd))) else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("run {} has no command to repeat", old.id)));
     };
@@ -674,7 +664,7 @@ fn exec(inner: &Arc<Inner>, input: RunExecIn) -> Result<RunOut, RpcError> {
 }
 
 fn cancel(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
-    let run = inner.state().runs.get_run(id).map_err(run_error)?;
+    let run = inner.state().runs.get_run(id).map_err(store_error)?;
     if run.status.is_final() {
         return Err(RpcError::new(ErrorKind::Conflict, format!("run {id} already ended ({})", run.status.as_str())));
     }
@@ -687,7 +677,7 @@ fn cancel(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
 }
 
 fn retry(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
-    let run = inner.state().runs.get_run(id).map_err(run_error)?;
+    let run = inner.state().runs.get_run(id).map_err(store_error)?;
     if !run.status.is_final() {
         return Err(RpcError::new(ErrorKind::Conflict, format!("run {id} has not ended")));
     }
@@ -708,19 +698,19 @@ pub fn run_handlers(router: &mut Router) {
             machine: input.machine,
             limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)),
         };
-        let runs = ctx.state.runs.list(&filter).map_err(run_error)?;
+        let runs = ctx.state.runs.list(&filter).map_err(store_error)?;
         Ok(RunListOut { runs: with_tags(ctx.state, runs), machines: Vec::new() })
     });
 
     router.bind::<RunShow>(|ctx, input| {
-        let run = ctx.state.runs.get_run(&input.run).map_err(run_error)?;
-        detail(ctx.state, run).map_err(run_error)
+        let run = ctx.state.runs.get_run(&input.run).map_err(store_error)?;
+        detail(ctx.state, run).map_err(store_error)
     });
 
     router.bind::<RunLogs>(|ctx, input| {
-        let run = ctx.state.runs.get_run(&input.run).map_err(run_error)?;
+        let run = ctx.state.runs.get_run(&input.run).map_err(store_error)?;
         let after = input.after.unwrap_or(0);
-        let page = ctx.state.runs.lines(&input.run, after, input.limit.unwrap_or(DEFAULT_LOG_LIMIT)).map_err(run_error)?;
+        let page = ctx.state.runs.lines(&input.run, after, input.limit.unwrap_or(DEFAULT_LOG_LIMIT)).map_err(store_error)?;
         let next = page.lines.last().map_or(after, |line| line.id);
         Ok(RunLogsOut { lines: page.lines, next, finished: run.status.is_final() && !page.more })
     });

@@ -7,24 +7,10 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use std::collections::BTreeMap;
 
 use ktrlr_kernel::Timestamp;
-use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter, TaskError};
+use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter};
 
+use crate::errors::store_error;
 use crate::{Ctx, EventHub, Router};
-
-/// Maps a store error to the wire. `From` cannot do it: both types belong to
-/// other crates.
-pub(crate) fn task_error(error: TaskError) -> RpcError {
-    match error {
-        TaskError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        TaskError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        TaskError::Cycle { .. } | TaskError::ParentCycle { .. } => RpcError::new(ErrorKind::Conflict, error.to_string()),
-        TaskError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
-        TaskError::Db(cause) => {
-            tracing::error!(error = %cause, "task store failed");
-            RpcError::new(ErrorKind::Internal, "internal error")
-        }
-    }
-}
 
 /// Publishes in the order the store reports. Callers hold the state lock, so a
 /// snapshot never falls between a write and its events.
@@ -80,7 +66,7 @@ pub fn task_handlers(router: &mut Router) {
             props: input.props.unwrap_or_default(),
         };
         let tree = NewTree { item: root, reference: String::new(), blockers: Vec::new(), children };
-        let (task, refs, changes) = ctx.state.tasks.create_tree(tree).map_err(task_error)?;
+        let (task, refs, changes) = ctx.state.tasks.create_tree(tree).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(TaskCreateOut { task, refs })
     });
@@ -94,12 +80,12 @@ pub fn task_handlers(router: &mut Router) {
             tags: input.tags,
             archived: input.archived,
         };
-        Ok(TaskListOut { tasks: ctx.state.tasks.list(&filter).map_err(task_error)?, machines: Vec::new() })
+        Ok(TaskListOut { tasks: ctx.state.tasks.list(&filter).map_err(store_error)?, machines: Vec::new() })
     });
 
     router.bind::<TaskShow>(|ctx, input| {
-        let task = ctx.state.tasks.get(&input.id).map_err(task_error)?;
-        let comments = ctx.state.tasks.comments(&input.id).map_err(task_error)?;
+        let task = ctx.state.tasks.get(&input.id).map_err(store_error)?;
+        let comments = ctx.state.tasks.comments(&input.id).map_err(store_error)?;
         Ok(TaskShowOut { task, comments })
     });
 
@@ -124,13 +110,13 @@ pub fn task_handlers(router: &mut Router) {
             parent_id: input.parent_id,
             props: input.props,
         };
-        let (item, changes) = ctx.state.tasks.update(&input.id, update).map_err(task_error)?;
+        let (item, changes) = ctx.state.tasks.update(&input.id, update).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(item)
     });
 
     router.bind::<TaskDelete>(|ctx, input| {
-        let changes = ctx.state.tasks.delete(&input.id).map_err(task_error)?;
+        let changes = ctx.state.tasks.delete(&input.id).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(TaskDeleteOut { id: input.id })
     });
@@ -140,11 +126,11 @@ pub fn task_handlers(router: &mut Router) {
         let cutoff = Timestamp::now().0.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX).saturating_mul(1_000_000_000));
         let statuses = if input.status.is_empty() { vec![PruneStatus::Done, PruneStatus::Cancelled] } else { input.status };
         let finished = |item: &Item| statuses.iter().any(|s| matches!((s, item.status), (PruneStatus::Done, Status::Done) | (PruneStatus::Cancelled, Status::Cancelled)));
-        let items = ctx.state.tasks.all().map_err(task_error)?;
+        let items = ctx.state.tasks.all().map_err(store_error)?;
         let deleted = prunable(&items, |item| finished(item) && item.updated_at.0 < cutoff);
         if !input.dry_run {
             for id in &deleted {
-                let changes = ctx.state.tasks.delete(id).map_err(task_error)?;
+                let changes = ctx.state.tasks.delete(id).map_err(store_error)?;
                 publish_changes(&mut ctx.state.hub, changes);
             }
         }
@@ -152,19 +138,19 @@ pub fn task_handlers(router: &mut Router) {
     });
 
     router.bind::<TaskArchive>(|ctx, input| {
-        let (item, changes) = ctx.state.tasks.archive(&input.id).map_err(task_error)?;
+        let (item, changes) = ctx.state.tasks.archive(&input.id).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(item)
     });
 
     router.bind::<TaskRestore>(|ctx, input| {
-        let (item, changes) = ctx.state.tasks.restore(&input.id).map_err(task_error)?;
+        let (item, changes) = ctx.state.tasks.restore(&input.id).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(item)
     });
 
     router.bind::<TaskComment>(|ctx, input| {
-        let (comment, changes) = ctx.state.tasks.comment(&input.id, &input.message, input.props.unwrap_or_default()).map_err(task_error)?;
+        let (comment, changes) = ctx.state.tasks.comment(&input.id, &input.message, input.props.unwrap_or_default()).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(comment)
     });
@@ -172,12 +158,12 @@ pub fn task_handlers(router: &mut Router) {
     router.bind::<TaskNext>(|ctx, input| {
         let caller = if input.assign { Some(need_caller(ctx)?) } else { ctx.caller.map(|caller| caller.id.as_str()) };
         let filter = NextFilter { epic_id: input.epic_id, repo: input.repo, session_id: caller.map(str::to_string) };
-        let item = ctx.state.tasks.next(&filter).map_err(task_error)?;
+        let item = ctx.state.tasks.next(&filter).map_err(store_error)?;
         let Some(caller) = caller.filter(|_| input.assign && item.status == Status::Open) else {
             return Ok(item);
         };
         let claim = ItemUpdate { status: Some(Status::InProgress), session_id: Some(caller.to_string()), ..ItemUpdate::default() };
-        let (claimed, changes): (Item, _) = ctx.state.tasks.update(&item.id, claim).map_err(task_error)?;
+        let (claimed, changes): (Item, _) = ctx.state.tasks.update(&item.id, claim).map_err(store_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(claimed)
     });

@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use crate::contain::contain;
-use crate::errors::session_error;
+use crate::errors::store_error;
 use crate::machines::capture_command_group;
 use crate::plugins::{self, Piece};
 use crate::{Ctx, Inner, Router, State, lock};
@@ -297,18 +297,6 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn store_error(error: InboxError) -> RpcError {
-    match error {
-        InboxError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("inbox.list shows the inboxes and folders"),
-        InboxError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        InboxError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
-        InboxError::Db(cause) => {
-            tracing::error!(error = %cause, "inbox store failed");
-            RpcError::new(ErrorKind::Internal, "internal error")
-        }
-    }
-}
-
 fn no_inbox(inbox: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no inbox {inbox:?}")).hint("inbox.list shows the inboxes")
 }
@@ -344,13 +332,13 @@ pub(crate) fn snapshot(state: &State) -> Vec<Value> {
 fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
     let mut folders = Vec::new();
     for folder in state.inbox.store.folders().map_err(store_error)? {
-        let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder.id)).map_err(session_error)?;
+        let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder.id)).map_err(store_error)?;
         folders.push(FolderRow { id: folder.id, machine: LOCAL.to_owned(), name: folder.name, parent: folder.parent, position: folder.position, collapsed: folder.collapsed, tags });
     }
     let mut inboxes = Vec::new();
     for inbox in state.inbox.store.inboxes().map_err(store_error)? {
         let counts = state.inbox.store.counts(&inbox.id).map_err(store_error)?;
-        let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, &inbox.id)).map_err(session_error)?;
+        let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, &inbox.id)).map_err(store_error)?;
         let folder_tags = enclosing_tags(&folders, inbox.folder.as_deref());
         inboxes.push(InboxRow {
             id: inbox.id,
@@ -437,7 +425,7 @@ fn delete_inbox(inner: &Arc<Inner>, input: &InboxDeleteIn) -> Result<InboxDelete
             return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {id} is delivered to by {}", names.join(", "))).hint("remove the deliver nodes, or pass force to delete the inbox anyway"));
         }
         state.inbox.store.delete_inbox(id).map_err(store_error)?;
-        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Inbox, id), &[]).map_err(session_error)?;
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Inbox, id), &[]).map_err(store_error)?;
         state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "inbox", "id": id, "tags": Vec::<String>::new() }));
         state.hub.publish(Topic::Inbox, "inbox.deleted", json!({ "machine": LOCAL, "inbox": id }));
     }
@@ -507,7 +495,7 @@ fn update_folder(state: &mut State, input: &InboxFolderUpdateIn) -> Result<Inbox
 fn delete_folder(state: &mut State, input: &InboxFolderDeleteIn) -> Result<InboxFolderDeleteOut, RpcError> {
     let id = own_id(&input.folder);
     let moved = state.inbox.store.delete_folder(id).map_err(store_error)?;
-    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Folder, id), &[]).map_err(session_error)?;
+    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Folder, id), &[]).map_err(store_error)?;
     state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "folder", "id": id, "tags": Vec::<String>::new() }));
     state.hub.publish(Topic::Inbox, "inbox.folder.deleted", json!({ "machine": LOCAL, "folder": id, "moved": moved.inboxes, "moved_folders": moved.folders }));
     Ok(InboxFolderDeleteOut { id: id.to_owned(), machine: LOCAL.to_owned(), moved: moved.inboxes, moved_folders: moved.folders })
@@ -561,11 +549,11 @@ struct ItemTagReach {
 
 impl ItemTagReach {
     fn of(state: &State, inbox: &str) -> Result<ItemTagReach, RpcError> {
-        let mut tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, inbox)).map_err(session_error)?;
+        let mut tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, inbox)).map_err(store_error)?;
         if let Some(folder) = state.inbox.store.inbox(inbox).map_err(store_error)?.folder {
-            tags.extend(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder)).map_err(session_error)?);
+            tags.extend(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder)).map_err(store_error)?);
         }
-        let repos = state.sessions.tagged(ItemKind::Repo).map_err(session_error)?.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, repo, tags)| (repo, tags)).collect();
+        let repos = state.sessions.tagged(ItemKind::Repo).map_err(store_error)?.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, repo, tags)| (repo, tags)).collect();
         Ok(ItemTagReach { inbox: tags, repos })
     }
 
@@ -988,7 +976,7 @@ pub(crate) fn plugin_workflow_ids(state: &State, plugin: &str) -> Vec<String> {
 
 fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
     let tags: BTreeMap<String, Vec<String>> =
-        state.sessions.tagged(ItemKind::Workflow).map_err(session_error)?.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, id, tags)| (id, tags)).collect();
+        state.sessions.tagged(ItemKind::Workflow).map_err(store_error)?.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, id, tags)| (id, tags)).collect();
     let tags_of = |id: &str| tags.get(id).cloned().unwrap_or_default();
     let inbox = &state.inbox;
     let mut workflows: Vec<WorkflowRow> = inbox
@@ -1154,7 +1142,7 @@ fn workflow_delete(inner: &Arc<Inner>, input: &WorkflowDeleteIn) -> Result<Workf
     plugins::forget_jobs(inner, |switched| switched == job);
     {
         let mut state = inner.state();
-        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, id), &[]).map_err(session_error)?;
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, id), &[]).map_err(store_error)?;
         state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "workflow", "id": id, "tags": Vec::<String>::new() }));
     }
     Ok(WorkflowDeleteOut { id: id.to_owned(), machine: LOCAL.to_owned() })
@@ -1276,7 +1264,7 @@ fn move_workflow_rows(state: &mut State, from: &str, to: &str) -> Result<usize, 
         Ok(session_moved) => Ok(inbox_moved + session_moved),
         Err(e) => {
             undo_inbox_rename(state, to, from);
-            Err(session_error(e))
+            Err(store_error(e))
         }
     }
 }

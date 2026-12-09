@@ -16,8 +16,8 @@ use sessions::{ItemKind, LOCAL_MACHINE, TagChanges};
 use ktrlr_tasks::ItemUpdate;
 
 use crate::agent_sessions::publish;
-use crate::errors::session_error;
-use crate::tasks::{publish_changes, task_error};
+use crate::errors::store_error;
+use crate::tasks::publish_changes;
 use crate::{Caller, Ctx, Inner, Router, State};
 
 enum Change<'a> {
@@ -30,7 +30,7 @@ fn write(state: &mut State, key: sessions::ItemKey<'_>, change: Change<'_>) -> R
         Change::Edit(changes) => state.sessions.edit_item_tags(key, &changes),
         Change::Set(tags) => state.sessions.set_item_tags(key, tags),
     }
-    .map_err(session_error)
+    .map_err(store_error)
 }
 
 fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, change: Change<'_>) -> Result<TagsOut, RpcError> {
@@ -46,7 +46,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
         }
         TagKind::Memory => {
             let mut state = inner.state();
-            let current = state.memories.get(id).map_err(crate::memories::memory_error)?.tags;
+            let current = state.memories.get(id).map_err(crate::errors::store_error)?.tags;
             let has = |tags: &[String], tag: &str| tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase());
             let update = match change {
                 Change::Edit(changes) => ::memories::MemoryUpdate { add_tags: changes.add, remove_tags: changes.remove, ..Default::default() },
@@ -60,15 +60,15 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
                 return Ok(TagsOut { kind, id: id.to_owned(), tags: current });
             }
             let by = crate::memories::label(&crate::memories::caller_author(&state, caller));
-            let (memory, event) = state.memories.update(id, &by, update).map_err(crate::memories::memory_error)?;
+            let (memory, event) = state.memories.update(id, &by, update).map_err(crate::errors::store_error)?;
             crate::memories::publish(&mut state.hub, event);
             Ok(TagsOut { kind, id: memory.id, tags: memory.tags })
         }
         TagKind::Session => {
             let mut state = inner.state();
-            let session = state.sessions.resolve(id).map_err(session_error)?;
+            let session = state.sessions.resolve(id).map_err(store_error)?;
             let tags = write(&mut state, (session.machine.as_str(), ItemKind::Session, session.id.as_str()), change)?;
-            let session = state.sessions.get(&session.id).map_err(session_error)?;
+            let session = state.sessions.get(&session.id).map_err(store_error)?;
             publish(&mut state, &session, "session.updated");
             Ok(TagsOut { kind, id: session.id, tags })
         }
@@ -78,7 +78,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
                 Change::Edit(changes) => ItemUpdate { add_tags: changes.add, remove_tags: changes.remove, ..ItemUpdate::default() },
                 Change::Set(tags) => ItemUpdate { clear_tags: true, add_tags: tags.to_vec(), ..ItemUpdate::default() },
             };
-            let (item, changes) = state.tasks.update(id, update).map_err(task_error)?;
+            let (item, changes) = state.tasks.update(id, update).map_err(store_error)?;
             publish_changes(&mut state.hub, changes);
             Ok(TagsOut { kind, id: item.id, tags: item.tags })
         }
@@ -134,7 +134,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             match state.runs.get_run(id) {
                 Ok(_) => {}
                 Err(runs::RunError::NotFound(_)) => return Err(RpcError::new(ErrorKind::NotFound, format!("no run {id:?} on this machine")).hint("run.list shows the runs this machine keeps")),
-                Err(e) => return Err(crate::run_service::run_error(e)),
+                Err(e) => return Err(crate::errors::store_error(e)),
             }
             let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Run, id), change)?;
             state.hub.publish(Topic::Tags, "tag.changed", row("run", id, &tags));
@@ -208,16 +208,16 @@ fn publish_terminal(state: &mut State, address: &str, tags: &[String]) {
 /// The tagged terminals, inboxes, folders, workflows, repos and Drive items of this machine, as the `tags` topic's snapshot. A tag on an inbox, folder or workflow that no
 /// inbox or workflow file has now stays in the table but is not shown.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
-    let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(session_error)?;
+    let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(store_error)?;
     let mut rows: Vec<Value> = tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, address, tags)| terminal_row(&address, &tags)).collect();
     for (kind, name) in [(ItemKind::Inbox, "inbox"), (ItemKind::Folder, "folder")] {
-        let tagged = state.sessions.tagged(kind).map_err(session_error)?;
+        let tagged = state.sessions.tagged(kind).map_err(store_error)?;
         let present = |id: &str| if kind == ItemKind::Inbox { state.inbox.has_inbox(id) } else { state.inbox.has_folder(id) };
         rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && present(id)).map(|(_, id, tags)| row(name, &id, &tags)));
     }
-    let tagged = state.sessions.tagged(ItemKind::Workflow).map_err(session_error)?;
+    let tagged = state.sessions.tagged(ItemKind::Workflow).map_err(store_error)?;
     rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && state.inbox.has_workflow(id)).map(|(_, id, tags)| row("workflow", &id, &tags)));
-    let tagged = state.sessions.tagged(ItemKind::Repo).map_err(session_error)?;
+    let tagged = state.sessions.tagged(ItemKind::Repo).map_err(store_error)?;
     rows.extend(tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, repo, tags)| row("repo", &repo, &tags)));
     rows.extend(crate::drive_tags::snapshot(state));
     Ok(rows)
@@ -255,7 +255,7 @@ fn list(state: &State) -> Result<TagListOut, RpcError> {
     let mut tags: Vec<TagRow> = state
         .sessions
         .tag_counts()
-        .map_err(session_error)?
+        .map_err(store_error)?
         .into_iter()
         .map(|c| TagRow {
             machine: LOCAL_MACHINE.to_owned(),
@@ -274,7 +274,7 @@ fn list(state: &State) -> Result<TagListOut, RpcError> {
             drive: c.drive,
         })
         .collect();
-    for item in state.tasks.all().map_err(task_error)? {
+    for item in state.tasks.all().map_err(store_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {
                 Some(row) => row.tasks += 1,
@@ -283,7 +283,7 @@ fn list(state: &State) -> Result<TagListOut, RpcError> {
         }
     }
     let every = ::memories::ListFilter { status: None, limit: 0, ..Default::default() };
-    for memory in state.memories.list(&every).map_err(crate::memories::memory_error)? {
+    for memory in state.memories.list(&every).map_err(crate::errors::store_error)? {
         for tag in memory.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {
                 Some(row) => row.memories += 1,

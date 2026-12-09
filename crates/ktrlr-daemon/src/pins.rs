@@ -14,7 +14,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::{LOCAL_MACHINE, Pin, PinKind};
 
-use crate::errors::session_error;
+use crate::errors::store_error;
 use crate::{Ctx, Inner, Router, State};
 
 /// The core label that kept pins before the daemon did.
@@ -60,7 +60,7 @@ pub(crate) fn set_terminal_pins(state: &mut State, add: &[String], remove: &[Str
 }
 
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
-    let pins = state.sessions.pins().map_err(session_error)?;
+    let pins = state.sessions.pins().map_err(store_error)?;
     pins.iter().map(|p| serde_json::to_value(p).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))).collect()
 }
 
@@ -73,23 +73,23 @@ fn parse_before(before: &Option<String>) -> Result<Option<PinRef>, RpcError> {
 // terminal or session needs no link to its machine.
 fn add_pin(state: &mut State, input: &PinAddIn) -> Result<PinsOut, RpcError> {
     let before = parse_before(&input.before)?;
-    let changed = state.sessions.pin(input.target.key(), before.as_ref().map(PinRef::key), Timestamp::now()).map_err(session_error)?;
+    let changed = state.sessions.pin(input.target.key(), before.as_ref().map(PinRef::key), Timestamp::now()).map_err(store_error)?;
     finish(state, changed)
 }
 
 fn remove_pin(state: &mut State, input: &PinRemoveIn) -> Result<PinsOut, RpcError> {
-    let changed = state.sessions.unpin(input.target.key()).map_err(session_error)?;
+    let changed = state.sessions.unpin(input.target.key()).map_err(store_error)?;
     finish(state, changed)
 }
 
 fn move_pin(state: &mut State, input: &PinMoveIn) -> Result<PinsOut, RpcError> {
     let before = parse_before(&input.before)?;
-    let changed = state.sessions.move_pin(input.target.key(), before.as_ref().map(PinRef::key)).map_err(session_error)?;
+    let changed = state.sessions.move_pin(input.target.key(), before.as_ref().map(PinRef::key)).map_err(store_error)?;
     finish(state, changed)
 }
 
 fn finish(state: &mut State, changed: bool) -> Result<PinsOut, RpcError> {
-    let pins = state.sessions.pins().map_err(session_error)?;
+    let pins = state.sessions.pins().map_err(store_error)?;
     if changed {
         publish(state, &pins);
     }
@@ -97,7 +97,7 @@ fn finish(state: &mut State, changed: bool) -> Result<PinsOut, RpcError> {
 }
 
 fn list_pins(state: &State, input: &PinListIn) -> Result<PinsOut, RpcError> {
-    let mut pins = state.sessions.pins().map_err(session_error)?;
+    let mut pins = state.sessions.pins().map_err(store_error)?;
     if let Some(machine) = &input.machine {
         pins.retain(|p| &p.machine == machine);
     }
@@ -243,20 +243,20 @@ fn migrate_core_labels(inner: &Arc<Inner>) -> Result<(), RpcError> {
         .state()
         .sessions
         .pins()
-        .map_err(session_error)?
+        .map_err(store_error)?
         .into_iter()
         .filter(|p| p.kind == PinKind::Terminal && p.machine == LOCAL_MACHINE && p.pinned_at < listed_at && !terminals.iter().any(|t| t.address == p.target))
         .collect();
     for pin in &stale {
-        changed |= inner.state().sessions.unpin((&pin.machine, pin.kind, &pin.target)).map_err(session_error)?;
+        changed |= inner.state().sessions.unpin((&pin.machine, pin.kind, &pin.target)).map_err(store_error)?;
     }
     let now = Timestamp::now();
     for terminal in &labeled {
-        changed |= inner.state().sessions.pin((LOCAL_MACHINE, PinKind::Terminal, &terminal.address), None, now).map_err(session_error)?;
+        changed |= inner.state().sessions.pin((LOCAL_MACHINE, PinKind::Terminal, &terminal.address), None, now).map_err(store_error)?;
     }
     if changed {
         let mut state = inner.state();
-        let pins = state.sessions.pins().map_err(session_error)?;
+        let pins = state.sessions.pins().map_err(store_error)?;
         publish(&mut state, &pins);
     }
     let cleared = Labels::from([(LEGACY_LABEL.to_owned(), String::new())]);

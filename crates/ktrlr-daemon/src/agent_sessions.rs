@@ -34,7 +34,7 @@ use sessions::{Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagCha
 
 use ::inbox::github_client::BranchRef;
 
-use crate::errors::session_error;
+use crate::errors::store_error;
 use crate::forge::Forge;
 use crate::paths::expand_home;
 use crate::session_runs::{self, SESSION_RUN_KINDS};
@@ -215,7 +215,7 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
 
 /// The active and stopped sessions as the `sessions` snapshot has them.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
-    let all = state.sessions.list().map_err(session_error)?;
+    let all = state.sessions.list().map_err(store_error)?;
     all.iter().filter(|s| s.state.holds_name()).map(|s| serde_json::to_value(view(state, s)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))).collect()
 }
 
@@ -503,7 +503,7 @@ pub(crate) fn refresh_if_cold(inner: &Arc<Inner>) {
 }
 
 pub(crate) fn resolve(state: &State, reference: &str) -> Result<Session, RpcError> {
-    state.sessions.resolve(reference).map_err(session_error)
+    state.sessions.resolve(reference).map_err(store_error)
 }
 
 /// The login shell's argv that runs the agent command in it, then stays as an
@@ -558,9 +558,9 @@ pub(crate) fn agent_name(agent: &str) -> String {
 pub(crate) fn issue_token(inner: &Arc<Inner>, id: &str) -> Result<String, RpcError> {
     let token = session_token::mint();
     let mut state = inner.state();
-    let mut session = state.sessions.get(id).map_err(session_error)?;
+    let mut session = state.sessions.get(id).map_err(store_error)?;
     session.token_hash = Some(session_token::hash(&token));
-    state.sessions.save(&session).map_err(session_error)?;
+    state.sessions.save(&session).map_err(store_error)?;
     Ok(token)
 }
 
@@ -611,10 +611,10 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
 /// Changes the stored session and publishes it. Terminals, when given, replace the live ones of an active session.
 pub(crate) fn update_record(inner: &Arc<Inner>, id: &str, terminals: Option<Vec<Terminal>>, change: impl FnOnce(&mut Session)) -> Result<SessionView, RpcError> {
     let mut state = inner.state();
-    let mut session = state.sessions.get(id).map_err(session_error)?;
+    let mut session = state.sessions.get(id).map_err(store_error)?;
     change(&mut session);
     session.updated_at = Timestamp::now();
-    state.sessions.save(&session).map_err(session_error)?;
+    state.sessions.save(&session).map_err(store_error)?;
     if session.state == SessionState::Active {
         if let Some(terminals) = terminals {
             state.live.terminals.insert(id.to_owned(), terminals);
@@ -769,7 +769,7 @@ pub(crate) fn remove_worktree(runner: &dyn GitRunner, session: &Session, base: &
     let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
     let existed = Path::new(&session.path).exists();
     if base.join("HEAD").is_file() {
-        worktree::remove(runner, base, Path::new(&session.path), Some(branch)).map_err(session_error)?;
+        worktree::remove(runner, base, Path::new(&session.path), Some(branch)).map_err(store_error)?;
     } else if existed {
         std::fs::remove_dir_all(&session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
     }
@@ -1078,7 +1078,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
         None => false,
     };
     let mut state = inner.state();
-    state.sessions.delete(&session.id).map_err(session_error)?;
+    state.sessions.delete(&session.id).map_err(store_error)?;
     state.live.terminals.remove(&session.id);
     state.live.published.remove(&session.id);
     pins::forget_session(&mut state, LOCAL_MACHINE, &session.id);
@@ -1099,7 +1099,7 @@ fn shown_session(state: &State, caller: Option<&Caller>, input: &ktrlr_ops::agen
     let Some(cwd) = &input.cwd else {
         return Err(RpcError::new(ErrorKind::Invalid, "name a session: this caller runs in no session").hint("ktrl session show <session>"));
     };
-    session_at(&state.sessions.list().map_err(session_error)?, Path::new(cwd))
+    session_at(&state.sessions.list().map_err(store_error)?, Path::new(cwd))
         .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("no session's checkout holds {cwd}")).hint("ktrl session show <session>"))
 }
 
@@ -1139,7 +1139,7 @@ fn prune(inner: &Arc<Inner>, input: ktrlr_ops::agent::sessions::SessionPruneIn) 
     let wanted = |state: SessionState| {
         states.iter().any(|s| matches!((s, state), (PruneState::Recycled, SessionState::Recycled) | (PruneState::Failed, SessionState::Failed) | (PruneState::Corrupted, SessionState::Corrupted)))
     };
-    let all = inner.state().sessions.list().map_err(session_error)?;
+    let all = inner.state().sessions.list().map_err(store_error)?;
     let ids: Vec<String> = all.into_iter().filter(|s| wanted(s.state) && s.updated_at.0 < cutoff).map(|s| s.id).collect();
     if input.dry_run {
         return Ok(SessionPruneOut { deleted: ids, skipped: Vec::new(), dry_run: true });
@@ -1169,7 +1169,7 @@ pub(crate) fn wants(filter: StateFilter, state: SessionState) -> bool {
 /// The config and the session list are read under their locks; the folder scan runs after both are released.
 fn list_repos(inner: &Inner, machine: Option<&str>) -> Result<RepoListOut, RpcError> {
     let config = lock(&inner.config).clone();
-    let stored = inner.state().sessions.list().map_err(session_error)?;
+    let stored = inner.state().sessions.list().map_err(store_error)?;
     let roots: Vec<PathBuf> = config.workspaces.iter().map(|r| expand_home(r)).collect();
     let scan = discover::scan_roots(&roots);
     for (root, error) in &scan.unreadable {
@@ -1213,7 +1213,7 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionList>(|inner, _, input| {
         refresh_if_cold(inner);
         let state = inner.state();
-        let all = state.sessions.list().map_err(session_error)?;
+        let all = state.sessions.list().map_err(store_error)?;
         let sessions = all
             .iter()
             .filter(|s| {
@@ -1241,7 +1241,7 @@ pub fn session_handlers(router: &mut Router) {
         let updated = state
             .sessions
             .update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now())
-            .map_err(session_error)?;
+            .map_err(store_error)?;
         Ok(publish(&mut state, &updated, "session.updated"))
     });
 

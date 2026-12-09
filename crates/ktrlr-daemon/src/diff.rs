@@ -127,13 +127,13 @@ fn switch_branch(inner: &Arc<Inner>, reference: &str, branch: &str, create: bool
 /// not the one the checkout is on then.
 fn keep_worktree_branch(inner: &Arc<Inner>, id: &str) -> Result<(), RpcError> {
     let mut state = inner.state();
-    let session = state.sessions.get(id).map_err(crate::errors::session_error)?;
+    let session = state.sessions.get(id).map_err(crate::errors::store_error)?;
     if session.props.contains_key(WORKTREE_BRANCH_PROP) {
         return Ok(());
     }
     let Some((_, branch)) = added_worktree(inner, &session) else { return Ok(()) };
     let props = [(WORKTREE_BRANCH_PROP.to_owned(), serde_json::Value::String(branch))].into_iter().collect();
-    let updated = state.sessions.update(id, None, &props, &sessions::TagChanges::default(), ktrlr_kernel::Timestamp::now()).map_err(crate::errors::session_error)?;
+    let updated = state.sessions.update(id, None, &props, &sessions::TagChanges::default(), ktrlr_kernel::Timestamp::now()).map_err(crate::errors::store_error)?;
     publish(&mut state, &updated, "session.updated");
     Ok(())
 }

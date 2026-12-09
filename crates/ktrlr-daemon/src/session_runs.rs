@@ -28,7 +28,7 @@ use crate::agent_sessions::{
     resolve, spawn_terminals, update_record, worktree_branch, wrong_state,
 };
 use crate::chats;
-use crate::errors::session_error;
+use crate::errors::store_error;
 use crate::rules::{self, BranchParts};
 use crate::rules_copy::copy_matching;
 use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
@@ -236,10 +236,10 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
     let id = sessions::new_id();
     let replaced = {
         let mut state = inner.state();
-        let name = state.sessions.claim_name(&spec.name, None).map_err(session_error)?;
+        let name = state.sessions.claim_name(&spec.name, None).map_err(store_error)?;
         // The replace shares this lock with the name claim, so two creates cannot take the same recycled clone.
         let recyclable = match (&checkout, &remote_wanted) {
-            (Checkout::Clone { .. }, Some(r)) => state.sessions.list().map_err(session_error)?.into_iter().find(|s| {
+            (Checkout::Clone { .. }, Some(r)) => state.sessions.list().map_err(store_error)?.into_iter().find(|s| {
                 let candidate = Path::new(&s.path);
                 s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r) && candidate.is_dir() && !worktree::is_worktree(candidate)
             }),
@@ -250,7 +250,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
             checkout = Checkout::Clone { reuse: Some(old.clone()) };
         }
         let mut session = sessions::new_session(id.clone(), name, path.to_string_lossy().into_owned(), remote, owned, spec.props.clone().unwrap_or_default(), Timestamp::now());
-        session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
+        session.tags = sessions::tags::check(&spec.tags).map_err(store_error)?;
         session.source_item = stored_source_item(spec.source_item.as_deref());
         session.state = SessionState::Creating;
         session.launch = Launch { agent: agent.clone(), terminals: shells, commands, branch: spec.branch.clone() };
@@ -258,11 +258,11 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
             Some(old) => state.sessions.replace(&old.id, &session),
             None => state.sessions.save(&session),
         }
-        .map_err(session_error)?;
+        .map_err(store_error)?;
         recyclable
     };
 
-    let session = inner.state().sessions.get(&id).map_err(session_error)?;
+    let session = inner.state().sessions.get(&id).map_err(store_error)?;
     let links = Links { session_id: Some(id.clone()), batch_id: batch_id.map(str::to_owned), ..Links::default() };
     let handle = match start(inner, RunSpec { kind: CREATE_KIND.to_owned(), title: format!("Create session {}", session.name), links }) {
         Ok(handle) => handle,
@@ -301,7 +301,7 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
     if wait {
         outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
         let state = inner.state();
-        let session = state.sessions.get(&created.session.id).map_err(session_error)?;
+        let session = state.sessions.get(&created.session.id).map_err(store_error)?;
         return Ok(SessionCreateOut::One(Box::new(agent_sessions::view(&state, &session))));
     }
     Ok(SessionCreateOut::One(Box::new(created)))
@@ -345,7 +345,7 @@ fn check_entries(inner: &Arc<Inner>, specs: &[SessionSpec]) -> Result<Vec<Option
             spec.validate()
                 .and_then(|()| plan(inner, spec))
                 .map_err(|e| e.message)
-                .and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| Some(p)).map_err(|e| session_error(e).message))
+                .and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| Some(p)).map_err(|e| store_error(e).message))
         };
         match planned {
             Ok(planned) => plans.push(planned),
@@ -518,7 +518,7 @@ impl Create {
     }
 
     fn load(&self) -> Result<Session, RpcError> {
-        self.inner.state().sessions.get(&self.session_id).map_err(session_error)
+        self.inner.state().sessions.get(&self.session_id).map_err(store_error)
     }
 
     fn execute(&self, run: &RunHandle) -> Result<(), RpcError> {
@@ -578,15 +578,15 @@ impl Create {
                 let git = StepGit(step);
                 let dir = Some(Path::new(&session.path));
                 // A recycled clone was refreshed with a pull, and a fresh one fetched every branch, but a branch made since needs its own fetch.
-                git.run(dir, &["fetch", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]).map_err(session_error)?;
-                git.run(dir, &["checkout", "-B", branch, "--track", &format!("origin/{branch}")]).map(drop).map_err(session_error)
+                git.run(dir, &["fetch", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]).map_err(store_error)?;
+                git.run(dir, &["checkout", "-B", branch, "--track", &format!("origin/{branch}")]).map(drop).map_err(store_error)
             });
         }
         let Some(branch) = &self.rules.branch else { return Ok(()) };
         check_cancel(run)?;
         in_step(run, &format!("Create branch {branch}"), |step| {
             // -B so a retry over a clone that already moved to the branch is not an error.
-            StepGit(step).run(Some(Path::new(&session.path)), &["checkout", "-B", branch]).map(drop).map_err(session_error)
+            StepGit(step).run(Some(Path::new(&session.path)), &["checkout", "-B", branch]).map(drop).map_err(store_error)
         })
     }
 
@@ -659,7 +659,7 @@ impl Create {
             if self.retrying {
                 self.remove_partial_clone(step, &dest)?;
             }
-            git::clone(&StepGit(step), &session.remote, &dest).map_err(session_error)
+            git::clone(&StepGit(step), &session.remote, &dest).map_err(store_error)
         })
     }
 
@@ -700,15 +700,15 @@ impl Create {
         }
         let base_lock = worktree::lock(base);
         let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let default = in_step(run, "Fetch", |step| worktree::ensure_base(&StepGit(step), base, &session.remote).map_err(session_error))?;
+        let default = in_step(run, "Fetch", |step| worktree::ensure_base(&StepGit(step), base, &session.remote).map_err(store_error))?;
         check_cancel(run)?;
         in_step(run, "Add worktree", |step| {
             let git = StepGit(step);
             if self.retrying {
                 // Removes the folder and the branch of the failed attempt, whichever of them exist.
-                worktree::remove(&git, base, dest, Some(branch)).map_err(session_error)?;
+                worktree::remove(&git, base, dest, Some(branch)).map_err(store_error)?;
             }
-            if existing { worktree::add_existing(&git, base, dest, branch) } else { worktree::add(&git, base, dest, branch, &default) }.map_err(session_error)
+            if existing { worktree::add_existing(&git, base, dest, branch) } else { worktree::add(&git, base, dest, branch, &default) }.map_err(store_error)
         })
     }
 
@@ -765,16 +765,16 @@ pub(crate) fn retry_create(inner: &Arc<Inner>, old: &Run) -> Result<Run, RpcErro
     let Some(id) = old.links.session_id.clone() else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("run {} is not linked to a session", old.id)));
     };
-    let rules = rule_work_for(inner, &inner.state().sessions.get(&id).map_err(session_error)?)?;
+    let rules = rule_work_for(inner, &inner.state().sessions.get(&id).map_err(store_error)?)?;
     let session = {
         let mut state = inner.state();
-        let mut session = state.sessions.get(&id).map_err(session_error)?;
+        let mut session = state.sessions.get(&id).map_err(store_error)?;
         if session.state != SessionState::Failed {
             return Err(RpcError::new(ErrorKind::Conflict, format!("session {id} is {}: only a failed session can repeat its create", session.state.as_str())));
         }
         session.state = SessionState::Creating;
         session.updated_at = Timestamp::now();
-        state.sessions.save(&session).map_err(session_error)?;
+        state.sessions.save(&session).map_err(store_error)?;
         session
     };
     let spec = RunSpec { kind: CREATE_KIND.to_owned(), title: old.title.clone(), links: Links { session_id: Some(id.clone()), retry_of: Some(old.id.clone()), ..Links::default() } };
@@ -822,7 +822,7 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
                 agent_sessions::mark(inner, session, SessionState::Corrupted);
                 return Err(RpcError::new(ErrorKind::Conflict, format!("session {} has a broken checkout and is now corrupted: {e}", session.id)));
             }
-            git::recycle(&StepGit(step), path).map_err(session_error)
+            git::recycle(&StepGit(step), path).map_err(store_error)
         })?;
     }
     let view = agent_sessions::mark(inner, session, SessionState::Recycled);
@@ -841,7 +841,7 @@ fn cap_idle_clones(inner: &Arc<Inner>, step: &StepHandle, remote: &str) -> Resul
         .state()
         .sessions
         .list()
-        .map_err(session_error)?
+        .map_err(store_error)?
         .into_iter()
         .filter(|s| {
             let path = Path::new(&s.path);

@@ -3,7 +3,7 @@
 //! Every op is a primitive any caller may use, and a workflow builds review rules on top. An approval records whether a
 //! person or an agent gave it.
 
-use ::memories::{ApproverKind, Author, AuthorKind, Change, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, Timestamp, UseOp};
+use ::memories::{ApproverKind, Author, AuthorKind, Change, LinkKind, ListFilter, Memory, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, Timestamp, UseOp};
 use ktrlr_ops::agent::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::memory::{
@@ -15,6 +15,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 
 use crate::agent_sessions::{agent_name, resolve};
+use crate::errors::store_error;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,31 +28,6 @@ use crate::{Caller, Ctx, EventHub, Inner, Router, State};
 const STATUS_ALL: &str = "all";
 const DEFAULT_STATUS: &str = "active";
 const DEFAULT_KIND: &str = "lesson";
-
-pub(crate) fn memory_error(error: MemoryError) -> RpcError {
-    match error {
-        MemoryError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        MemoryError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        MemoryError::SecretSuspected(..) => RpcError::new(ErrorKind::Invalid, error.to_string()).hint("leave the secret out: describe where it lives, or link a Drive document that names it"),
-        MemoryError::Open(_) => RpcError::new(ErrorKind::Unavailable, error.to_string()),
-        MemoryError::Db(cause) if stale_schema(&cause) => {
-            tracing::error!(error = %cause, "memories.db does not match this build");
-            RpcError::new(ErrorKind::Unavailable, "memories.db is from an older ktrlr build: delete memories.db from ktrlr's data folder and restart")
-                .hint("stop ktrlr, delete memories.db from its data folder, and start it again")
-        }
-        MemoryError::Db(cause) => {
-            tracing::error!(error = %cause, "memory store failed");
-            RpcError::new(ErrorKind::Internal, "internal error")
-        }
-    }
-}
-
-/// A store whose tables lack what this build reads: a memories.db from 0.1.114 to 0.1.118, before the schema settled.
-/// Hayden's rule is no migration for it, so the person deletes the file.
-fn stale_schema(cause: &rusqlite::Error) -> bool {
-    let text = cause.to_string();
-    text.contains("no such column") || text.contains("no such table")
-}
 
 /// Publishes a write on the `memories` topic. Callers hold the state lock, so a snapshot never falls between a write and its event.
 pub(crate) fn publish(hub: &mut EventHub, change: Change) {
@@ -66,7 +42,7 @@ pub(crate) fn publish(hub: &mut EventHub, change: Change) {
 /// Every memory as a list row, whatever its status or owner: a hub keeps them to answer lists while this machine is offline.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let every = ListFilter { status: None, viewer: None, limit: 0, ..ListFilter::default() };
-    let memories = state.memories.list(&every).map_err(memory_error)?;
+    let memories = state.memories.list(&every).map_err(store_error)?;
     Ok(memories.into_iter().map(|memory| json!(MemoryRow::of(memory))).collect())
 }
 
@@ -151,18 +127,18 @@ pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
 }
 
 fn row(store: &MemoryStore, memory: Memory, snippet: String, with_links: bool) -> Result<MemoryRow, RpcError> {
-    let links = if with_links { Some(store.links(&memory.id).map_err(memory_error)?) } else { None };
-    let usage = store.usage(&memory.id).map_err(memory_error)?;
+    let links = if with_links { Some(store.links(&memory.id).map_err(store_error)?) } else { None };
+    let usage = store.usage(&memory.id).map_err(store_error)?;
     Ok(MemoryRow { snippet, links, usage, ..MemoryRow::of(memory) })
 }
 
 fn show(store: &MemoryStore, id: &str) -> Result<MemoryShowOut, RpcError> {
-    let memory = store.get(id).map_err(memory_error)?;
-    let usage = store.usage(id).map_err(memory_error)?;
+    let memory = store.get(id).map_err(store_error)?;
+    let usage = store.usage(id).map_err(store_error)?;
     Ok(MemoryShowOut {
-        links: store.links(id).map_err(memory_error)?,
-        feedback: store.feedback(id).map_err(memory_error)?,
-        revisions: store.revisions(id).map_err(memory_error)?.len(),
+        links: store.links(id).map_err(store_error)?,
+        feedback: store.feedback(id).map_err(store_error)?,
+        revisions: store.revisions(id).map_err(store_error)?.len(),
         memory,
         stale: None,
         usage,
@@ -317,7 +293,7 @@ fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
         visibility: input.visibility.unwrap_or_default(),
         props: input.props.unwrap_or_default(),
     };
-    let (memory, change) = ctx.state.memories.add(new, None).map_err(memory_error)?;
+    let (memory, change) = ctx.state.memories.add(new, None).map_err(store_error)?;
     publish(&mut ctx.state.hub, change);
     Ok(memory)
 }
@@ -346,7 +322,7 @@ fn edit(ctx: &mut Ctx, input: MemoryEditIn) -> Result<Memory, RpcError> {
             ctx.state.memories.update(&input.id, &by, update)
         }
     }
-    .map_err(memory_error)?;
+    .map_err(store_error)?;
     publish(&mut ctx.state.hub, change);
     Ok(memory)
 }
@@ -355,13 +331,13 @@ fn retire(ctx: &mut Ctx, input: MemoryRetireIn) -> Result<Memory, RpcError> {
     let by = label(&author(ctx.state, ctx.caller, input.author));
     if let Some(replacement) = input.replaced_by.as_deref().filter(|r| !r.is_empty()) {
         // Checked first, so a missing replacement leaves the memory as it was.
-        ctx.state.memories.get(replacement).map_err(memory_error)?;
+        ctx.state.memories.get(replacement).map_err(store_error)?;
     }
-    let (memory, change) = ctx.state.memories.retire(&input.id, &by, &input.reason).map_err(memory_error)?;
+    let (memory, change) = ctx.state.memories.retire(&input.id, &by, &input.reason).map_err(store_error)?;
     publish(&mut ctx.state.hub, change);
     if let Some(replacement) = input.replaced_by.filter(|r| !r.is_empty()) {
         let link = NewLink { rel: "replaces".into(), kind: LinkKind::Memory, target: input.id.clone(), path: String::new() };
-        let (_, change) = ctx.state.memories.update(&replacement, &by, MemoryUpdate { add_links: vec![link], ..Default::default() }).map_err(memory_error)?;
+        let (_, change) = ctx.state.memories.update(&replacement, &by, MemoryUpdate { add_links: vec![link], ..Default::default() }).map_err(store_error)?;
         publish(&mut ctx.state.hub, change);
     }
     Ok(memory)
@@ -370,7 +346,7 @@ fn retire(ctx: &mut Ctx, input: MemoryRetireIn) -> Result<Memory, RpcError> {
 fn feedback(ctx: &mut Ctx, input: MemoryFeedbackIn) -> Result<MemoryShowOut, RpcError> {
     let author = author(ctx.state, ctx.caller, input.author);
     let feedback = NewFeedback { verdict: input.verdict, note: input.note.unwrap_or_default(), by_kind: author.kind, by: label(&author), use_id: input.use_id.unwrap_or_default() };
-    let (_, change) = ctx.state.memories.add_feedback(&input.id, feedback).map_err(memory_error)?;
+    let (_, change) = ctx.state.memories.add_feedback(&input.id, feedback).map_err(store_error)?;
     publish(&mut ctx.state.hub, change);
     show(&ctx.state.memories, &input.id)
 }
@@ -384,7 +360,7 @@ fn approve(ctx: &mut Ctx, input: MemoryApproveIn) -> Result<MemoryShowOut, RpcEr
     } else {
         (ApproverKind::Agent, label(&author))
     };
-    let (_, change) = ctx.state.memories.approve(&input.id, &by, kind, !input.remove).map_err(memory_error)?;
+    let (_, change) = ctx.state.memories.approve(&input.id, &by, kind, !input.remove).map_err(store_error)?;
     publish(&mut ctx.state.hub, change);
     show(&ctx.state.memories, &input.id)
 }
@@ -394,7 +370,7 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind_free::<MemoryShow>(|inner, caller, input| {
         let shown = {
             let mut state = inner.state();
-            state.memories.get(&input.id).map_err(memory_error)?;
+            state.memories.get(&input.id).map_err(store_error)?;
             let use_id = if input.quiet {
                 None
             } else {
@@ -409,12 +385,12 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind_free::<MemoryList>(|inner, _, input| {
         listed(inner, |state| {
             let store = &state.memories;
-            store.list(&list_filter(state, &input)).map_err(memory_error)?.into_iter().map(|m| Ok((m.clone(), row(store, m, String::new(), input.links)?))).collect()
+            store.list(&list_filter(state, &input)).map_err(store_error)?.into_iter().map(|m| Ok((m.clone(), row(store, m, String::new(), input.links)?))).collect()
         })
     });
     router.bind_free::<MemorySearch>(|inner, caller, input| {
         listed(inner, |state| {
-            let found = state.memories.search(&input.query, &list_filter(state, &input.filter)).map_err(memory_error)?;
+            let found = state.memories.search(&input.query, &list_filter(state, &input.filter)).map_err(store_error)?;
             let uses = UseCaller::calling(state, caller, input.used_by.as_ref()).uses(UseOp::Search, found.iter().map(|(m, _)| (m.id.clone(), json!({ "query": input.query }))));
             let ids = record(state, &uses);
             let store = &state.memories;
@@ -429,12 +405,12 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryRetire>(retire);
     router.bind::<MemoryRestore>(|ctx, input| {
         let by = label(&author(ctx.state, ctx.caller, input.author));
-        let (memory, change) = ctx.state.memories.restore(&input.id, &by).map_err(memory_error)?;
+        let (memory, change) = ctx.state.memories.restore(&input.id, &by).map_err(store_error)?;
         publish(&mut ctx.state.hub, change);
         Ok(memory)
     });
     router.bind::<MemoryDelete>(|ctx, input| {
-        let change = ctx.state.memories.delete(&input.id).map_err(memory_error)?;
+        let change = ctx.state.memories.delete(&input.id).map_err(store_error)?;
         publish(&mut ctx.state.hub, change);
         Ok(MemoryDeleteOut { id: input.id })
     });
@@ -446,13 +422,13 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryUses>(|ctx, input| {
         let limit = input.limit();
         let after = input.after()?;
-        let mut uses = ctx.state.memories.uses(&input.id, limit + 1, after.as_ref().map(|(at, id)| (*at, id.as_str()))).map_err(memory_error)?;
+        let mut uses = ctx.state.memories.uses(&input.id, limit + 1, after.as_ref().map(|(at, id)| (*at, id.as_str()))).map_err(store_error)?;
         let more = uses.len() > limit;
         uses.truncate(limit);
         let next = more.then(|| uses.last().map(uses_cursor)).flatten();
         Ok(MemoryUsesOut { uses, next })
     });
-    router.bind::<MemoryRevisions>(|ctx, input| Ok(MemoryRevisionsOut { revisions: ctx.state.memories.revisions(&input.id).map_err(memory_error)? }));
+    router.bind::<MemoryRevisions>(|ctx, input| Ok(MemoryRevisionsOut { revisions: ctx.state.memories.revisions(&input.id).map_err(store_error)? }));
 }
 
 const PATH_HIT: i64 = 100;
@@ -588,7 +564,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
             Some(_) => String::new(),
             None => input.repo.clone().or_else(|| session.as_ref().map(|s| s.repo.clone())).unwrap_or_default().trim().to_owned(),
         };
-        let extra = input.scopes.iter().map(|scope| ::memories::parse_scope(scope)).collect::<Result<Vec<_>, _>>().map_err(memory_error)?;
+        let extra = input.scopes.iter().map(|scope| ::memories::parse_scope(scope)).collect::<Result<Vec<_>, _>>().map_err(store_error)?;
         let projects = if repo.is_empty() { Vec::new() } else { crate::item_tags::repo_project_scopes(&state, &repo) };
         let chain = recall_chain(chat_workspace.as_deref(), &repo, &projects, &extra);
         let filter = ListFilter { status: Some(DEFAULT_STATUS.to_owned()), viewer: viewer(&state, input.user.as_ref(), input.include_private), limit: 0, ..ListFilter::default() };
@@ -597,9 +573,9 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
         let mut text_hits = BTreeSet::new();
         for scope in &chain {
             let filter = ListFilter { scope: Some(scope.clone()), ..filter.clone() };
-            candidates.extend(state.memories.list(&filter).map_err(memory_error)?);
+            candidates.extend(state.memories.list(&filter).map_err(store_error)?);
             if let Some(query) = query {
-                text_hits.extend(state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id));
+                text_hits.extend(state.memories.search(query, &filter).map_err(store_error)?.into_iter().map(|(memory, _)| memory.id));
             }
         }
         // The session recalled for, else whoever called: a recall for a repo still records its caller.
@@ -747,7 +723,7 @@ pub(crate) fn walk(seeds: Vec<String>, depth: u32, rels: &[String], mut fetch: i
 fn own_rows(state: &State, filter: &ListFilter) -> Result<Vec<Value>, RpcError> {
     let store = &state.memories;
     let mut rows = Vec::new();
-    for memory in store.list(filter).map_err(memory_error)? {
+    for memory in store.list(filter).map_err(store_error)? {
         let mut value = serde_json::to_value(row(store, memory, String::new(), true)?).expect("a memory row is JSON");
         crate::machines::qualify::memory_row(LOCAL, &mut value);
         rows.push(value);
@@ -788,8 +764,8 @@ pub(crate) fn copy_of(original: &Value, links: &[Value], source: &str) -> Value 
 /// `memory.copy` within this machine's own store. The hub's route makes every copy to or from another machine.
 fn copy_here(ctx: &mut Ctx, input: MemoryCopyIn) -> Result<Memory, RpcError> {
     let id = input.id.strip_prefix("local/").unwrap_or(&input.id).to_owned();
-    let original = serde_json::to_value(ctx.state.memories.get(&id).map_err(memory_error)?).expect("a memory is JSON");
-    let links: Vec<Value> = ctx.state.memories.links(&id).map_err(memory_error)?.into_iter().map(|link| serde_json::to_value(link).expect("a link is JSON")).collect();
+    let original = serde_json::to_value(ctx.state.memories.get(&id).map_err(store_error)?).expect("a memory is JSON");
+    let links: Vec<Value> = ctx.state.memories.links(&id).map_err(store_error)?.into_iter().map(|link| serde_json::to_value(link).expect("a link is JSON")).collect();
     let mut add_in: MemoryAddIn = serde_json::from_value(copy_of(&original, &links, &id)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot copy the memory: {e}")))?;
     add_in.author = input.author;
     add(ctx, add_in)

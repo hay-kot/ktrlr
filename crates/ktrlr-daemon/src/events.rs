@@ -8,7 +8,7 @@ use ktrlr_proto::{ErrorKind, Event, Missed, RpcError, Snapshot, Topic, notificat
 use serde_json::Value;
 
 use crate::State;
-use crate::tasks::task_error;
+use crate::errors::store_error;
 
 #[derive(Default)]
 pub struct EventHub {
@@ -89,7 +89,7 @@ impl EventHub {
 pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     let mut snapshot = Snapshot { machine: sessions::LOCAL_MACHINE.to_owned(), ..Snapshot::default() };
     if topics.is_empty() || topics.contains(&Topic::Tasks) {
-        let items = state.tasks.all().map_err(task_error)?;
+        let items = state.tasks.all().map_err(store_error)?;
         let items = items.into_iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
         snapshot.tasks = Some(items);
     }

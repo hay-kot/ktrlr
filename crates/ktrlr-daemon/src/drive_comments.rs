@@ -21,7 +21,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::drive::{error, local_project, project_id, root};
-use crate::reviews::review_error;
+use crate::errors::store_error;
 use crate::{Ctx, Inner, Router, State};
 
 pub fn drive_comment_handlers(router: &mut Router) {
@@ -39,7 +39,7 @@ pub fn drive_comment_handlers(router: &mut Router) {
     router.bind_free::<DriveUncomment>(|inner, _, input| {
         let doc = doc_ref(&input.project, &input.path)?;
         let mut state = inner.state();
-        state.reviews.delete_doc_comment(&doc, &input.comment).map_err(review_error)?;
+        state.reviews.delete_doc_comment(&doc, &input.comment).map_err(store_error)?;
         let out = changed(&mut state, &input.project, &doc)?;
         drop(state);
         // A reply to it went too, but replies have no region, so no crop.
@@ -48,17 +48,17 @@ pub fn drive_comment_handlers(router: &mut Router) {
     });
     router.bind::<DriveCommentsSent>(|ctx: &mut Ctx, input| {
         let doc = doc_ref(&input.project, &input.path)?;
-        ctx.state.reviews.mark_doc_sent(&doc, &input.review).map_err(review_error)?;
+        ctx.state.reviews.mark_doc_sent(&doc, &input.review).map_err(store_error)?;
         changed(ctx.state, &input.project, &doc)
     });
     router.bind::<DriveDiscardComments>(|ctx: &mut Ctx, input| {
         let doc = doc_ref(&input.project, &input.path)?;
-        ctx.state.reviews.dismiss_doc_draft(&doc).map_err(review_error)?;
+        ctx.state.reviews.dismiss_doc_draft(&doc).map_err(store_error)?;
         changed(ctx.state, &input.project, &doc)
     });
     router.bind::<DriveCloudThreads>(|ctx: &mut Ctx, input| {
         let doc = doc_ref(&input.project, &input.path)?;
-        let news = ctx.state.reviews.sync_cloud_threads(&doc, &input.threads).map_err(review_error)?;
+        let news = ctx.state.reviews.sync_cloud_threads(&doc, &input.threads).map_err(store_error)?;
         publish(ctx.state, &doc);
         Ok(DriveCloudThreadsOut { project: input.project.clone(), path: doc.path, threads: input.threads.threads.len() as u32, news })
     });
@@ -73,7 +73,7 @@ fn doc_ref(project: &str, path: &str) -> Result<DocRef, RpcError> {
 /// and answers the document's state.
 fn changed(state: &mut State, project: &str, doc: &DocRef) -> Result<DocState, RpcError> {
     publish(state, doc);
-    let mut out = state.reviews.doc_state(doc).map_err(review_error)?;
+    let mut out = state.reviews.doc_state(doc).map_err(store_error)?;
     out.project = project.to_owned();
     Ok(out)
 }
@@ -86,10 +86,10 @@ fn comments(state: &mut State, input: &DriveCommentsIn) -> Result<DriveCommentsO
     let project = local_project(&input.project)?;
     let status: Vec<ReviewStatus> = input.status.iter().map(|s| s.status()).collect();
     let Some(path) = input.path.as_deref().map(|p| p.trim_matches('/')) else {
-        let reviews = state.reviews.doc_reviews(project, None, &status).map_err(review_error)?;
+        let reviews = state.reviews.doc_reviews(project, None, &status).map_err(store_error)?;
         return Ok(DriveCommentsOut { project: input.project.clone(), path: None, draft: None, reviews });
     };
-    let mut reviews = state.reviews.doc_reviews(project, Some(path), &status).map_err(review_error)?;
+    let mut reviews = state.reviews.doc_reviews(project, Some(path), &status).map_err(store_error)?;
     let draft = reviews.iter().position(|r| r.status == ReviewStatus::Draft).map(|i| reviews.remove(i));
     Ok(DriveCommentsOut { project: input.project.clone(), path: Some(path.to_owned()), draft, reviews })
 }
@@ -144,7 +144,7 @@ fn comment(inner: &Arc<Inner>, input: &DriveCommentIn) -> Result<DocState, RpcEr
     };
     let region = new.region;
     let mut state = inner.state();
-    let id = state.reviews.upsert_doc_comment(&doc, new).map_err(review_error)?;
+    let id = state.reviews.upsert_doc_comment(&doc, new).map_err(store_error)?;
     let out = changed(&mut state, &input.project, &doc)?;
     drop(state);
     if let Some(region) = region {
