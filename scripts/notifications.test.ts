@@ -24,7 +24,16 @@ const source = (await readFile(new URL("../defaults/mods/notifications/main.js",
   .replace(/^import .*;\n/gm, "").replace("export default class Notifications", "class Notifications");
 const theme = new Proxy({}, { get: (_, key) => `#${String(key)}` });
 const stored: Record<string, unknown> = {};
+let scrollState = { offset: 0, viewport: 300, content: 300 };
+const scrollHandle = {
+  offset: () => ({ x: 0, y: scrollState.offset }), viewport_size: () => ({ width: 360, height: scrollState.viewport }),
+  content_size: () => ({ width: 360, height: scrollState.content }),
+};
+const pathBuilder: any = new Proxy({}, { get: (_, key) => key === "build" ? () => "path" : () => pathBuilder });
 const globals = {
+  window: { paint_path: (_path: unknown, background: unknown) => Object.assign(element(), { background }) },
+  PathBuilder: { fill: () => pathBuilder }, ScrollHandle: { new: () => scrollHandle },
+  Background: { linear_gradient: (angle: number, from: string, to: string) => ({ angle, from, to }) },
   shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
   notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: async () => ({ ok: true, result: { notifications: [] } }),
@@ -55,4 +64,55 @@ test("the bell's filters sit in the segmented box, the chosen one raised, not a 
   expect(all.calls.rounded).toEqual([shellStub().radius.md]);
   expect(finished.calls.bg).toBeUndefined();
   expect(find(tree, "notif-pill-all")).toBeUndefined();
+});
+
+const needsRow = { id: "2", at: "2026-12-08T11:00:00Z", event: "needs_you", level: "needs", title: "b", body: "", source: "x", read_at: null };
+const finishedRow = { id: "1", at: "2026-12-08T10:00:00Z", event: "finished", title: "a", body: "", source: "x", read_at: null };
+
+function draw(rows: any[], hovered: string | null = null) {
+  const view = new Notifications();
+  view.init({}, { spawn() {} });
+  view.rows = rows;
+  view.hovered = hovered;
+  return view.render({ notify() {} });
+}
+
+const inset = shellStub().radius.dialog;
+
+test("every edge of the popup sits on one inset on both sides, and the unread bar stays out of the row's content", () => {
+  scrollState = { offset: 0, viewport: 300, content: 300 };
+  const tree = draw([needsRow, finishedRow]);
+  const list = find(tree, "notif-list");
+  const rows = list.nodes.filter((n: any) => n.calls.id[0].startsWith("notif-") && !n.calls.id[0].startsWith("notif-day"));
+  expect(rows).toHaveLength(2);
+  for (const row of rows) expect(row.calls.px).toEqual([inset]);
+  for (const day of list.nodes.filter((n: any) => n.calls.id[0].startsWith("notif-day"))) expect(day.calls.px).toEqual([inset]);
+  expect(rows[0].calls.border_l).toBeUndefined();
+  expect(find(rows[0], "notif-bar-2").calls.absolute).toBeDefined();
+  expect(find(rows[1], "notif-bar-1")).toBeUndefined();
+  const [header, filters, search] = tree.nodes;
+  for (const part of [header, filters, search]) expect(part.calls.px).toEqual([inset]);
+});
+
+test("the dismiss X replaces the time on hover and both end on the row's right edge", () => {
+  const rest = find(draw([finishedRow]), "notif-when-1");
+  const [time, dismiss] = rest.nodes;
+  expect(time.calls.opacity).toEqual([1]);
+  expect(dismiss.calls.opacity).toEqual([0]);
+  expect(dismiss.calls.absolute).toBeDefined();
+  expect(dismiss.calls.right).toEqual([0]);
+  const hovered = find(draw([finishedRow], "1"), "notif-when-1");
+  expect(hovered.nodes[0].calls.opacity).toEqual([0]);
+  expect(hovered.nodes[1].calls.opacity).toEqual([1]);
+});
+
+test("the list fades into the popup's bottom edge only while more rows wait below", () => {
+  scrollState = { offset: 0, viewport: 300, content: 300 };
+  expect(find(draw([finishedRow]), "notif-fade")).toBeUndefined();
+  scrollState = { offset: 0, viewport: 300, content: 900 };
+  const fade = find(draw([finishedRow]), "notif-fade");
+  expect(fade.calls.bottom).toEqual([0]);
+  expect(fade.nodes[0].background).toEqual({ angle: 180, from: "#popove00", to: "#popover" });
+  scrollState = { offset: 600, viewport: 300, content: 900 };
+  expect(find(draw([finishedRow]), "notif-fade")).toBeUndefined();
 });

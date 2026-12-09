@@ -3,14 +3,19 @@
 // event on one session or terminal fold into a single entry. A click goes to what
 // the entry is about and marks its rows read. The rows load when the popup opens
 // and again whenever notifications().changed moves.
-import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Switch } from "gpui-base";
+import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, Switch, ScrollHandle } from "gpui-base";
 import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 
+// The one inset every edge of the popup shares, on both sides: the dialogs' 12 px (radius.dialog).
+const INSET = RADIUS.dialog;
+const UNREAD_BAR = 2;
+// How far the list fades out over its bottom edge while more rows wait below.
+const FADE_HEIGHT = 32;
 const LIMIT = 200;
 // The tab and the Unread switch outlive the popup: shared() keeps them across opens and restarts.
 const FILTER_KEY = "notifications.filter";
@@ -87,6 +92,7 @@ export default class Notifications extends View {
     this.hovered = null;
     this.requests = 0;
     this.loadedFor = notifications().changed;
+    this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Search" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.load(cx);
@@ -154,6 +160,18 @@ export default class Notifications extends View {
     }
     return svg(`icons/ui/${GLYPH[n.kind] ?? "bell"}.svg`).size(16).flex_none().text_color(t.dim);
   }
+  // Whether rows wait below the visible part (the last layout's numbers; on_size_change and the wheel redraw).
+  moreBelow() {
+    const { y } = this.scroll.offset();
+    return y + this.scroll.viewport_size().height < this.scroll.content_size().height - 1;
+  }
+  // Transparent popover to opaque, so rows dissolve into the bottom edge. The colour is the theme's, with its alpha swapped.
+  bottomFade(t) {
+    const rect = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+    const clear = `${t.popover.slice(0, 7)}00`;
+    const layer = window.paint_path(rect, Background.linear_gradient(180, clear, t.popover)).absolute().top(0).left(0).size_full();
+    return div().id("notif-fade").absolute().left(0).bottom(0).w_full().h(FADE_HEIGHT).child(layer);
+  }
   entry(t, entry, now, programs) {
     const n = entry.latest;
     const unread = entry.rows.some(m => !m.read_at);
@@ -166,16 +184,20 @@ export default class Notifications extends View {
     const titleColor = needs || unread ? t.foreground : n.event === "stopped" ? t.dim : t.muted;
     const count = entry.rows.length;
     const id = entry.rows.map(m => m.id).join("-");
-    // Faded in, not added, so hovering never shifts the row; a keyboard focus shows it too.
-    const dismiss = div().id(`notif-dismiss-${id}`).size(18).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
-      .text_color(t.dim).opacity(this.hovered === id ? 1 : 0)
+    const hovered = this.hovered === id;
+    // Over the time, not beside it: both end on the row's inset. Faded in, so hovering never shifts the row; a keyboard focus shows it too.
+    const dismiss = div().id(`notif-dismiss-${id}`).size(18).absolute().top(0).right(0).flex().items_center().justify_center().rounded(RADIUS.controlSm)
+      .text_color(t.dim).opacity(hovered ? 1 : 0)
       .hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.opacity(1).bg(t.hover))
       .tab_index(0).accessibility_label("Dismiss").tooltip("Dismiss")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.dismiss(entry, cx); })
       .child(svg("icons/ui/close.svg").size(12));
-    return h_flex().id(`notif-${id}`).w_full().px(10).py(6).gap(9).items_start().flex_none()
-      .border_l(2).border_color(needs ? t.blocked : "#00000000")
+    const when = div().id(`notif-when-${id}`).relative().flex_none().h(18).min_w(18).flex().items_center().justify_end()
+      .child(div().text_size(TEXT.caption).text_color(t.dim).opacity(hovered ? 0 : 1).child(relativeTime(parse(n.at), now)))
+      .child(dismiss);
+    return h_flex().id(`notif-${id}`).relative().w_full().px(INSET).py(6).gap(9).items_start().flex_none()
+      .when(needs, el => el.child(div().id(`notif-bar-${id}`).absolute().left(0).top(0).bottom(0).w(UNREAD_BAR).bg(t.blocked)))
       .cursor_pointer().hover(s => s.bg(t.row_step))
       .on_hover(this.hover(id))
       .on_click(() => this.open(entry))
@@ -184,12 +206,11 @@ export default class Notifications extends View {
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(titleColor).when(unread, el => el.font_medium()).child(n.title))
           .when(count > 1, el => el.child(div().flex_none().px(5).rounded(RADIUS.control).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
-          .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(relativeTime(parse(n.at), now)))
-          .child(dismiss))
+          .child(when))
         .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail))));
   }
   dayHeader(t, label) {
-    return div().id(`notif-day-${label}`).h(24).px(12).pt(8).flex_none().text_size(TEXT.caption).text_color(t.dim).child(label);
+    return div().id(`notif-day-${label}`).h(24).px(INSET).pt(8).flex_none().text_size(TEXT.caption).text_color(t.dim).child(label);
   }
   render(cx) {
     const t = theme();
@@ -217,7 +238,7 @@ export default class Notifications extends View {
     }
 
     const canMark = state.unread > 0;
-    const markAll = h_flex().id("notif-mark-all").h(24).px(6).items_center().rounded(RADIUS.md).flex_none().text_size(TEXT.detail)
+    const markAll = h_flex().id("notif-mark-all").h(24).px(6).mr(-6).items_center().rounded(RADIUS.md).flex_none().text_size(TEXT.detail)
       .text_color(t.dim).opacity(canMark ? 1 : 0.4)
       .when(canMark, el => el.cursor_pointer().hover(s => s.text_color(t.foreground)).on_click((_e, cx) => {
         daemonCall("notification.read", { all: true });
@@ -234,17 +255,17 @@ export default class Notifications extends View {
 
     const empty = text => div().id("notif-empty").flex_1().flex().items_center().justify_center().text_size(TEXT.body).text_color(t.dim).child(text);
     return v_flex().id("notifications").size_full().bg(t.popover).text_color(t.foreground)
-      .child(h_flex().h(40).px(12).gap(8).items_center().flex_none()
+      .child(h_flex().h(40).px(INSET).gap(8).items_center().flex_none()
         .child(div().text_size(TEXT.title).font_semibold().child("Notifications"))
         .child(div().flex_1().text_size(TEXT.body).text_color(t.dim).child(state.unread > 0 ? `${state.unread} unread` : ""))
         .child(markAll))
-      .child(h_flex().px(8).pb(6).gap(8).items_center().flex_none()
+      .child(h_flex().px(INSET).pb(6).gap(8).items_center().flex_none()
         // ui::segmented's box: the filters narrow this list, so they are segments, not tabs.
         .child(h_flex().id("notif-filters").gap(2).p(2).items_center().flex_none().rounded(RADIUS.lg).border_1().border_color(t.border)
           .children(FILTERS.map(f => this.segment(t, f, rows.filter(f.test).length))))
         .child(unreadSwitch))
       // ui::search_field's look: a 28 px outlined box on canvas with the magnifier, as in Drive and Tasks.
-      .child(div().px(12).pb(8).flex_none()
+      .child(div().px(INSET).pb(8).flex_none()
         .child(h_flex().h(28).px(9).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.canvas)
           .child(svg("icons/ui/search.svg").size(13).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(TEXT.body).text_color(t.foreground))))
@@ -253,10 +274,15 @@ export default class Notifications extends View {
         ? empty("No notifications yet")
         : shown.length === 0 && this.rows !== null
           ? empty("Nothing matches")
-          : v_flex().id("notif-list").flex_1().min_h(0).overflow_y_scrollbar().pb(6).children(list))
+          : div().relative().flex_1().min_h(0)
+            .child(v_flex().id("notif-list").size_full().overflow_y_scrollbar().track_scroll(this.scroll).pb(6)
+              .on_size_change((_size, cx) => cx.notify())
+              .on_scroll_wheel((_e, cx) => cx.notify())
+              .children(list))
+            .when(this.moreBelow(), el => el.child(this.bottomFade(t))))
       .when(rows.length >= LIMIT, el => el
         .child(div().h(1).bg(t.border).flex_none())
-        .child(h_flex().h(28).px(12).items_center().flex_none().text_size(TEXT.caption).text_color(t.dim)
+        .child(h_flex().h(28).px(INSET).items_center().flex_none().text_size(TEXT.caption).text_color(t.dim)
           .child(`Showing ${shown.length} of the newest ${LIMIT}`)));
   }
 }

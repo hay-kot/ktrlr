@@ -27,6 +27,7 @@
 #### Improvements
 
 - The bell's All, Finished and Other filters are a segmented control, as in Tasks, instead of a filled amber pill.
+- The bell's header, filters, search field and rows share one 12 px inset on both sides, the unread bar no longer pushes a row's content, a row's dismiss X appears over its time, and the list fades out at the bottom edge while more rows are below.
 
 ### Drive
 
