@@ -13,6 +13,7 @@ name = "inbox"
 ktrlr-flows = { path = "../flows" }
 jiff = "1.0"
 ktrlr-kernel = { path = "../kernel" }
+ktrlr-proto = { path = "../ktrlr-proto" }
 schemars = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

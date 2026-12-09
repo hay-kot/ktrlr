@@ -4883,6 +4883,7 @@ dependencies = [
  "jiff",
  "ktrlr-flows",
  "ktrlr-kernel",
+ "ktrlr-proto",
  "rusqlite",
  "schemars",
  "serde",

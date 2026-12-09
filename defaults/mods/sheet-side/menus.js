@@ -117,7 +117,7 @@ export class SidebarMenu {
     const id = this.options.space;
     return (this.actions ?? []).map((action, i) => ({
       label: action.inputs.length > 0 || action.type === "launch-session" ? `${action.label}...` : action.label,
-      icon: action.type === "launch-session" ? "play" : "terminal",
+      icon: action.icon || (action.type === "launch-session" ? "play" : "terminal"),
       separated: i === 0,
       action: () => { closeOverlay(props().overlay); run("session.action", { session: id, action: action.id }); },
     }));

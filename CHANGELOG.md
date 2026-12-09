@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- An action in `actions.yml` can show in the session status bar as its icon alone, with the label as its tooltip: set `statusbar: {label: false}`.
+
+#### Fixes
+
+- The session status bar, a session's menu and an inbox item's ⋮ menu now draw an action's `icon`; they drew the shell icon for every shell action. `actions.yml` refuses an icon name the app does not have and lists the names it has. `globe`, `git-merge`, `eye` and `bug` are new.
+
 ### Drive
 
 #### Improvements

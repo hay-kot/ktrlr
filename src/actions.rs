@@ -69,10 +69,14 @@ impl Action {
         !self.inputs.is_empty() || self.kind == LAUNCH_SESSION
     }
 
-    /// The icon of its menu row, by its type. The file's `icon` is not used: menus draw only the shipped `icons/ui` set, and a name
-    /// outside it would draw nothing.
-    pub fn menu_icon(&self) -> &'static str {
-        if self.kind == LAUNCH_SESSION { "play" } else { "terminal" }
+    /// The icon of its menu row: the file's `icon`, else one by its type. The daemon refuses a name outside the shipped `icons/ui`
+    /// set, but a newer daemon on another machine may know an icon this app does not have, and that one would draw nothing.
+    pub fn menu_icon(&self) -> &str {
+        match self.icon.as_deref() {
+            Some(icon) if ktrlr_proto::icons::is_ui_icon(icon) => icon,
+            _ if self.kind == LAUNCH_SESSION => "play",
+            _ => "terminal",
+        }
     }
 }
 
@@ -177,6 +181,10 @@ mod tests {
         let open = Action::from_row(&json!({"id": "open", "label": "Open", "type": "shell", "applies_to": [], "inputs": []})).unwrap();
         assert!(open.applies("issue") && !open.asks(), "no inputs and no session: it runs at once");
         assert_eq!(open.menu_icon(), "terminal");
+        let globe = Action::from_row(&json!({"id": "web", "label": "Web", "type": "shell", "icon": "globe"})).unwrap();
+        assert_eq!(globe.menu_icon(), "globe", "the file's icon wins");
+        let newer = Action::from_row(&json!({"id": "web", "label": "Web", "type": "launch-session", "icon": "not-in-this-app"})).unwrap();
+        assert_eq!(newer.menu_icon(), "play", "an icon this app lacks falls back to the type's");
         assert!(Action::from_row(&json!({"label": "no id"})).is_none());
     }
 

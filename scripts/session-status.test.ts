@@ -1,0 +1,59 @@
+import { expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { shellStub } from "./shell-stub";
+
+// Builds the session status bar's action buttons without a window, recording each call.
+class Element {
+  nodes: unknown[] = [];
+  calls: Record<string, unknown[]> = {};
+  constructor(path?: string) {
+    if (path) this.calls.path = [path];
+    const proxy: Element = new Proxy(this, {
+      get: (target, key: string) => key in target ? Reflect.get(target, key) : (...args: unknown[]) => {
+        if (key === "child") target.nodes.push(args[0]);
+        else target.calls[key] = args;
+        return proxy;
+      },
+    });
+    return proxy;
+  }
+}
+
+async function statusBar() {
+  const ran: unknown[] = [];
+  const source = await readFile(new URL("../defaults/mods/session-status/main.js", import.meta.url), "utf8");
+  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "return class SessionStatus");
+  const element = (path?: string) => new Element(path);
+  const values: Record<string, unknown> = {
+    View: class {}, div: element, svg: element, h_flex: element,
+    daemonCall: async () => ({ ok: false }), spaces: () => [], machines: () => [], run: (...args: unknown[]) => ran.push(args),
+    theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {},
+  };
+  const SessionStatus = new Function(...Object.keys(values), text)(...Object.values(values));
+  const button = (action: Record<string, unknown>) =>
+    SessionStatus.prototype.actionButton.call({}, {}, { id: "local/s-1" }, { type: "shell", inputs: [], icon: null, statusbar_label: true, ...action }) as Element;
+  return { ran, button };
+}
+
+const glyph = (button: Element) => (button.nodes[0] as Element).calls.path[0];
+
+test("a status bar action draws its own icon, and the type's icon without one", async () => {
+  const { button } = await statusBar();
+  expect(glyph(button({ id: "web", label: "Open on the web", icon: "globe" }))).toBe("icons/ui/globe.svg");
+  expect(glyph(button({ id: "test", label: "Test" }))).toBe("icons/ui/terminal.svg");
+  expect(glyph(button({ id: "work", label: "Work on it", type: "launch-session" }))).toBe("icons/ui/play.svg");
+});
+
+test("an action without its status bar label is its icon alone, with the label as its tooltip", async () => {
+  const { button, ran } = await statusBar();
+  const plain = button({ id: "web", label: "Open on the web", icon: "globe" });
+  expect(plain.nodes).toHaveLength(2);
+  expect((plain.nodes[1] as Element).nodes).toEqual(["Open on the web"]);
+  const bare = button({ id: "web", label: "Open on the web", icon: "globe", statusbar_label: false });
+  expect(bare.nodes).toHaveLength(1);
+  expect(bare.calls.w).toEqual([24]);
+  expect(bare.calls.tooltip).toEqual(["Open on the web"]);
+  expect(button({ id: "ask", label: "Ask", statusbar_label: false, inputs: [{ name: "n" }] }).calls.tooltip).toEqual(["Ask: asks first"]);
+  (bare.calls.on_click[0] as () => void)();
+  expect(ran).toEqual([["session.action", { session: "local/s-1", action: "web" }]]);
+});

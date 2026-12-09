@@ -150,6 +150,7 @@ fn row(action: &Action) -> ActionRow {
         targets: action.targets.iter().map(|target| target.as_str().to_owned()).collect(),
         applies_to: action.applies_to.clone(),
         icon: action.icon.clone(),
+        statusbar_label: action.statusbar_label,
         inputs: action
             .inputs
             .iter()

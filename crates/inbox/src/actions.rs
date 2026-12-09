@@ -126,6 +126,8 @@ pub struct Action {
     /// Item kinds the action applies to, lowercase. Empty: every item.
     pub applies_to: Vec<String>,
     pub icon: Option<String>,
+    /// Whether its status bar button shows the label next to the icon; without it, the label is the tooltip.
+    pub statusbar_label: bool,
     pub inputs: Vec<Input>,
 }
 
@@ -212,8 +214,10 @@ pub(crate) struct RawAction {
     pub(crate) targets: Option<Vec<Target>>,
     /// Item kinds the action applies to, such as `pr`, compared without case. Empty or missing: every item.
     pub(crate) applies_to: Option<Vec<String>>,
-    /// An icon for the action.
+    /// The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `terminal` for a shell one.
     pub(crate) icon: Option<String>,
+    /// How its status bar button looks. Only for an action whose targets include `statusbar`.
+    pub(crate) statusbar: Option<RawStatusbar>,
     /// Values the person fills in before the action runs. A shell action gets them as `KTRLR_INPUT_<NAME>`, and a launch-session action as `{{inputs.<name>}}` in remote and prompt.
     pub(crate) inputs: Option<Vec<RawInput>>,
     /// Shell only, required. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.
@@ -236,6 +240,14 @@ pub(crate) struct RawAction {
     pub(crate) agent: Option<String>,
     /// Launch-session only. Tags for the session.
     pub(crate) tags: Option<Vec<String>>,
+}
+
+/// How a status bar action's button looks.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawStatusbar {
+    /// `false` draws the button as its icon alone, with the label as its tooltip. Default true.
+    pub(crate) label: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
@@ -324,6 +336,16 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
     if applies_to.iter().any(String::is_empty) {
         return Err("applies_to holds an empty kind".into());
     }
+    let icon = raw.icon.map(|i| i.trim().to_owned()).filter(|i| !i.is_empty());
+    if let Some(icon) = &icon
+        && !ktrlr_proto::icons::is_ui_icon(icon)
+    {
+        return Err(format!("icon {icon:?} is not an icon the app has: use one of {}", ktrlr_proto::icons::UI_ICONS.join(", ")));
+    }
+    if raw.statusbar.is_some() && !targets.contains(&Target::Statusbar) {
+        return Err("statusbar is only for an action whose targets include statusbar".into());
+    }
+    let statusbar_label = raw.statusbar.and_then(|s| s.label).unwrap_or(true);
     let inputs = raw.inputs.unwrap_or_default().into_iter().map(check_input).collect::<Result<Vec<_>, _>>()?;
     let mut names = BTreeSet::new();
     if let Some(twice) = inputs.iter().find(|input| !names.insert(input.name.as_str())) {
@@ -351,7 +373,7 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
             Kind::LaunchSession(LaunchSession { remote, workspace, prompt: raw.prompt.filter(|p| !p.trim().is_empty()), agent: text(raw.agent), tags: raw.tags.unwrap_or_default() })
         }
     };
-    Ok(Action { id: raw.id, label: raw.label.trim().to_owned(), kind, targets, applies_to, icon: raw.icon.map(|i| i.trim().to_owned()).filter(|i| !i.is_empty()), inputs })
+    Ok(Action { id: raw.id, label: raw.label.trim().to_owned(), kind, targets, applies_to, icon, statusbar_label, inputs })
 }
 
 fn check_shell(command: Option<String>, cwd: Option<String>, timeout: Option<String>, env: Option<BTreeMap<String, String>>) -> Result<Shell, String> {
@@ -609,6 +631,19 @@ actions:
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, command: x}\n", "command belongs to a different type");
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, timeout: 5s}\n", "timeout");
         refused("actions:\n  - {id: a, label: A, type: launch-session, remote: r, cwd: /x}\n", "cwd");
+    }
+
+    #[test]
+    fn an_icon_is_one_the_app_has_and_a_statusbar_button_can_drop_its_label() {
+        refused(&shell(", icon: world"), "icon \"world\" is not an icon the app has: use one of archive,");
+        let globe = parse(&shell(", icon: ' globe ', targets: [statusbar], statusbar: {label: false}")).unwrap();
+        assert_eq!(globe.actions[0].icon.as_deref(), Some("globe"));
+        assert!(!globe.actions[0].statusbar_label);
+        assert!(parse(&shell(", targets: [statusbar], statusbar: {}")).unwrap().actions[0].statusbar_label, "the label shows by default");
+        assert!(parse(&shell("")).unwrap().actions[0].statusbar_label);
+        refused(&shell(", statusbar: {label: false}"), "statusbar is only for an action whose targets include statusbar");
+        refused(&shell(", targets: [statusbar], statusbar: {label: no-thanks}"), "invalid type");
+        refused(&shell(", targets: [statusbar], statusbar: {icon: x}"), "unknown field");
     }
 
     #[test]

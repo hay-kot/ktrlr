@@ -100,7 +100,7 @@
           ]
         },
         "icon": {
-          "description": "An icon for the action.",
+          "description": "The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `terminal` for a shell one.",
           "type": [
             "string",
             "null"
@@ -138,6 +138,17 @@
             "string",
             "null"
           ]
+        },
+        "statusbar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawStatusbar"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How its status bar button looks. Only for an action whose targets include `statusbar`."
         },
         "tags": {
           "description": "Launch-session only. Tags for the session.",
@@ -258,6 +269,20 @@
         "label",
         "type"
       ],
+      "type": "object"
+    },
+    "RawStatusbar": {
+      "additionalProperties": false,
+      "description": "How a status bar action's button looks.",
+      "properties": {
+        "label": {
+          "description": "`false` draws the button as its icon alone, with the label as its tooltip. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "RawType": {

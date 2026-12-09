@@ -74,7 +74,10 @@ pub struct ActionRow {
     pub targets: Vec<String>,
     /// The item kinds it applies to, lowercase. Empty: every item.
     pub applies_to: Vec<String>,
+    /// A name from the app's `icons/ui` set. Null: the type's icon.
     pub icon: Option<String>,
+    /// Whether its status bar button shows the label; false draws the icon alone with the label as its tooltip.
+    pub statusbar_label: bool,
     pub inputs: Vec<ActionInputRow>,
 }
 

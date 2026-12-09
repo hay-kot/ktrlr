@@ -87,6 +87,8 @@ const markdownLink = (pr, repo) => `[[${repo}] ${pr.title} \`(+${pr.additions}, 
 // Mods get no action.changed event, so the bar reads the list again on this beat; an edit shows within it.
 const ACTIONS_EVERY = 10000;
 const machineOf = (space) => space.machine || "local";
+// The daemon refuses an icon outside the app's icons/ui set; without one, the type picks it.
+const actionIcon = (action) => action.icon || (action.type === "launch-session" ? "play" : "terminal");
 
 export default class SessionStatus extends View {
   init(_props, cx) {
@@ -112,11 +114,19 @@ export default class SessionStatus extends View {
 
   actionButton(t, space, action) {
     const asks = action.inputs.length > 0 || action.type === "launch-session";
-    return h_flex().id(`status-action-${action.id}`).flex_none().h(24).px(6).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
-      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    const glyph = svg(`icons/ui/${actionIcon(action)}.svg`).flex_none();
+    const button = h_flex().id(`status-action-${action.id}`).flex_none().h(24).items_center().cursor_pointer()
       .tooltip(asks ? `${action.label}: asks first` : action.label)
-      .on_click(() => run("session.action", { session: space.id, action: action.id }))
-      .child(svg(`icons/ui/${action.type === "launch-session" ? "play" : "terminal"}.svg`).size(12).flex_none().text_color(t.dim))
+      .on_click(() => run("session.action", { session: space.id, action: action.id }));
+    // Sized and coloured like the copy button beside it, so an icon-only action reads as one of the bar's icon buttons.
+    if (action.statusbar_label === false) {
+      return button.w(24).justify_center().rounded(RADIUS.controlSm)
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .child(glyph.size(14));
+    }
+    return button.px(6).gap(4).rounded(RADIUS.sm)
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .child(glyph.size(12).text_color(t.dim))
       .child(div().child(action.label));
   }
 
