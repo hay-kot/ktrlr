@@ -495,7 +495,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     assert_eq!(agent.labels["ktrlr.tab"], format!("{id}:codex"));
     assert_eq!(agent.labels["ktrlr.seen"], "0");
     assert_eq!(agent.cwd, folder);
-    assert!(agent.argv.iter().any(|a| a.starts_with("codex --yolo ")), "{:?}", agent.argv);
+    assert!(agent.argv.iter().any(|a| a.starts_with("codex --no-daemon --yolo ")), "{:?}", agent.argv);
     assert_eq!(agent.argv.last().map(String::as_str), Some("it's broken"));
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
     assert_eq!(env["KTRLR_SESSION"], h.caller_token(&id));
@@ -1014,7 +1014,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     let terminals = h.fake.terminals();
     let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
     assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.space"].as_str(), agent.labels["ktrlr.tab"].as_str()), (folder.as_str(), id.as_str(), format!("{id}:codex").as_str()));
-    assert!(agent.argv.iter().any(|a| a.starts_with("codex --yolo ")), "{:?}", agent.argv);
+    assert!(agent.argv.iter().any(|a| a.starts_with("codex --no-daemon --yolo ")), "{:?}", agent.argv);
     assert!(!agent.argv.iter().any(|a| a == "first message"), "the prompt is not replayed: {:?}", agent.argv);
     assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
@@ -10108,6 +10108,15 @@ fn a_stopped_session_starts_its_conversation_view_agent_again_resuming_its_conve
     assert!(launches().last().unwrap().contains(&format!("--resume {agent_session_id}")), "{:?}", launches());
     let resumed = conversation_until(&mut conn, &id, |v| v["status"] != "stopped");
     assert!(resumed["items"].as_array().unwrap().iter().any(|i| i["text"] == "make a file"), "{resumed}");
+}
+
+#[test]
+fn a_codex_session_terminal_runs_codex_without_its_shared_daemon() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    create(&mut conn, json!({"name": "cx", "path": h.folder("cx"), "agent": "codex --yolo"})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert!(agent.argv.iter().any(|a| a.contains("codex --no-daemon --yolo")), "a daemon session's codex must not join the user's shared app-server: {:?}", agent.argv);
 }
 
 #[test]

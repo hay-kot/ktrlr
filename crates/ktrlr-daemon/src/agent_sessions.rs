@@ -656,7 +656,7 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     // An agent in the conversation view runs as the daemon's own process (`conversation::resume`), not in a terminal.
     if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
         let wired = wired_agent(inner, agent, log);
-        specs.push(run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &wired, prompt)));
+        specs.push(run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &crate::conversation::with_terminal_flags(&wired), prompt)));
     }
     specs.extend(session.launch.terminals.iter().map(|name| {
         let argv = session.launch.commands.get(name).map(|command| agent_argv(&shell, command, None)).unwrap_or_default();
@@ -966,7 +966,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                     }
                     None => agent.to_owned(),
                 };
-                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &line, None))
+                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line), None))
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),

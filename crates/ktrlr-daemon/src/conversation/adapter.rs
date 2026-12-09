@@ -70,6 +70,11 @@ pub(crate) trait AgentAdapter: Sync {
         None
     }
 
+    /// Flags the agent's terminal launch always carries, whatever the person's command leaves out.
+    fn terminal_flags(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Whether the agent names its own conversation id, so the id a session holds is only the agent's once its
     /// transcript exists.
     fn names_own_thread(&self) -> bool {

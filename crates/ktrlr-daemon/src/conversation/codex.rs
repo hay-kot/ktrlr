@@ -519,6 +519,13 @@ impl AgentAdapter for Adapter {
         "codex"
     }
 
+    /// A plain `codex` joins the user's shared app-server daemon, which keeps the environment of the terminal that
+    /// first started it: its tools see that terminal's `HC_TERMINAL_ID` and no `KTRLR_SESSION`, so they act for another
+    /// session (herdr #657, t-t1cq8vq9; seen on codex-cli 0.174.0).
+    fn terminal_flags(&self) -> &'static [&'static str] {
+        &["--no-daemon"]
+    }
+
     fn history_from_process(&self) -> bool {
         true
     }

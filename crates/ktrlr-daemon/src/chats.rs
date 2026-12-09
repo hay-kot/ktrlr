@@ -102,7 +102,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         }
     };
     trust_folder(inner, &command, &dir);
-    let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
+    let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line)));
     if let Err(e) = inner.terminals.run(&terminal) {
         let _ = inner.state().sessions.delete(&session.id);
         return Err(e);
@@ -162,7 +162,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
     let in_view = AgentView::of(&active.session.props) == AgentView::Conversation;
     if !in_view {
-        let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
+        let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line)));
         if let Err(e) = inner.terminals.run(&terminal) {
             agent_sessions::mark(inner, &active.session, SessionState::Stopped);
             return Err(e);

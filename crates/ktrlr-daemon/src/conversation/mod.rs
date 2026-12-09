@@ -1096,6 +1096,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         },
         _ => agent.adapter().with_settings(&command, &settings, false),
     };
+    let line = with_terminal_flags(&line);
     let argv = match session.kind {
         Kind::Code => agent_sessions::agent_argv(&agent_sessions::login_shell(), &line, None),
         Kind::Chat => agent_sessions::command_argv(&agent_sessions::login_shell(), &line),
@@ -1119,6 +1120,16 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
 /// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
 /// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
 /// any other program: codex picks its own thread id.
+/// `line` with the flags its agent's terminal launch always carries (`AgentAdapter::terminal_flags`) put after the
+/// program word, each one the line leaves out. A line that runs no agent ktrlr knows stays as it is.
+pub(crate) fn with_terminal_flags(line: &str) -> String {
+    let Some(agent) = Agent::of(line) else { return line.to_owned() };
+    let missing: Vec<&str> = agent.adapter().terminal_flags().iter().copied().filter(|flag| !line.split_whitespace().any(|w| w == *flag)).collect();
+    let Some(word) = ::workspaces::command::program_word(line).filter(|_| !missing.is_empty()) else { return line.to_owned() };
+    let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
+    format!("{} {}{}", &line[..end], missing.join(" "), &line[end..])
+}
+
 pub(crate) fn launch_line(command: &str) -> Option<(String, String)> {
     let agent = Agent::named(&program(command))?;
     let id = sessions::new_uuid();
@@ -1858,6 +1869,16 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_terminal_starts_without_the_shared_app_server_daemon() {
+        assert_eq!(with_terminal_flags("codex"), "codex --no-daemon");
+        assert_eq!(with_terminal_flags("FOO='a b' /opt/bin/codex -c k=v resume --last"), "FOO='a b' /opt/bin/codex --no-daemon -c k=v resume --last", "after the program word, before its subcommand");
+        assert_eq!(with_terminal_flags("codex --no-daemon --yolo"), "codex --no-daemon --yolo", "a line that has the flag keeps it once");
+        assert_eq!(with_terminal_flags("claude --dangerously-skip-permissions"), "claude --dangerously-skip-permissions");
+        assert_eq!(with_terminal_flags("pi"), "pi");
+        assert_eq!(with_terminal_flags("vim notes.md"), "vim notes.md", "not an agent ktrlr knows");
+    }
 
     #[test]
     fn a_view_carries_mode_info_for_each_of_its_modes() {
