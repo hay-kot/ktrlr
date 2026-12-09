@@ -155,9 +155,31 @@ pub struct DriveReadIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub terms: bool,
+    /// Read a page of the text from this byte, for a file of any size: the answer's next_offset is the next page's offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub offset: Option<u64>,
+    /// The most bytes a page holds, at most 2 MiB (the default). Giving length alone reads a page from byte 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub length: Option<u64>,
 }
 
-impl Validate for DriveReadIn {}
+impl DriveReadIn {
+    /// Whether the call asks for a page rather than the whole document.
+    pub fn ranged(&self) -> bool {
+        self.offset.is_some() || self.length.is_some()
+    }
+}
+
+impl Validate for DriveReadIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.length == Some(0) {
+            return Err(RpcError::new(ErrorKind::Invalid, "length is 0; give at least 1 byte"));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DriveReadOut {
@@ -182,6 +204,15 @@ pub struct DriveReadOut {
     /// With terms: the glossary terms the document uses, in the order it first uses them, each with its short definition. Absent without terms and for a document that is not Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terms: Option<Vec<crate::core::glossary::GlossaryTerm>>,
+    /// A page: the byte its body starts at. Absent for a whole read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// A page: the offset of the next page. Absent when the page reaches the end of the file, and for a whole read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
+    /// A page: the whole file's size in bytes. Absent for a whole read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 pub struct DriveRead;
@@ -194,8 +225,11 @@ impl Op for DriveRead {
         toolset: TOOLSET,
         summary: "Read one document of a Drive project",
         guidance: "Answer with the document's text. A Markdown file's front matter comes apart from its body; a block that does not parse stays in the body and front_matter is absent. \
-                   A file over 2 MiB is too large, and a file that is not UTF-8 text is invalid. \
-                   An image (png, jpg, jpeg, gif, webp) answers kind image with an empty body and its width and height in pixels; drive.file gives its bytes. \
+                   A file over 2 MiB is too large to read whole: give offset (and length, at most 2 MiB) to read it a page at a time. \
+                   A page is the raw text from that byte, front matter included, with no title or front_matter; it ends after its last whole line, \
+                   and next_offset gives where the next one starts until the page reaches the end (an offset past the end answers an empty body). \
+                   A file that is not UTF-8 text is invalid. \
+                   An image (png, jpg, jpeg, gif, webp) answers kind image with an empty body and its width and height in pixels, and has no pages; drive.file gives its bytes. \
                    The path is relative to the project, and a path that leaves it or goes through a symlink is invalid. \
                    project is the id drive.projects gave, which names the machine; the call runs on that machine.",
     };

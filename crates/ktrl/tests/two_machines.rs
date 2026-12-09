@@ -2128,6 +2128,39 @@ fn two_machines_drive_read() {
 }
 
 #[test]
+fn two_machines_drive_read_pages_through_a_large_file_on_the_remote() {
+    let line = "a line on the box\n";
+    let text = line.repeat(3 * 1024 * 1024 / line.len());
+    let machines = drive_machines_with(|m| drive_doc(&m.remote, "shared/big.md", &text));
+    let local = &machines.local;
+
+    let whole = local.run(&["drive", "read", "box/drive/shared", "big.md"]);
+    assert_eq!(whole.status.code(), Some(2), "over 2 MiB is too large to read whole: {}", stderr(&whole));
+    assert!(stderr(&whole).contains("offset"), "the error points at a ranged read: {}", stderr(&whole));
+
+    let mut read = String::new();
+    let mut offset = 0u64;
+    let mut pages = 0;
+    loop {
+        let page = local.json(&["drive", "read", "box/drive/shared", "big.md", "--offset", &offset.to_string(), "--length", "1048576"]);
+        assert_eq!((page["project"].as_str(), page["offset"].as_u64(), page["size"].as_u64()), (Some("box/drive/shared"), Some(offset), Some(text.len() as u64)), "{}", page["offset"]);
+        read.push_str(page["body"].as_str().unwrap());
+        pages += 1;
+        match page["next_offset"].as_u64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert_eq!(pages, 3);
+    assert!(read == text, "the pages put back together are the remote's file");
+
+    let past = local.json(&["drive", "read", "box/drive/shared", "big.md", "--offset", "99999999"]);
+    assert_eq!((past["body"].as_str(), past.get("next_offset")), (Some(""), None), "past the end: {past}");
+    let here = local.json(&["drive", "read", "local/drive/shared", "notes.md", "--length", "3"]);
+    assert_eq!((here["body"].as_str(), here["next_offset"].as_u64()), (Some("# H"), Some(3)), "a page of this machine's file: {here}");
+}
+
+#[test]
 fn two_machines_drive_file() {
     use base64::Engine as _;
     let machines = drive_machines();

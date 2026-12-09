@@ -151,6 +151,68 @@ fn symlinks_are_refused_and_skipped() {
     assert!(!listed.iter().any(|p| p.contains("escape") || p.contains("link.md")), "{listed:?}");
 }
 
+fn pages(root: &Root, path: &str, length: u64) -> Vec<Page> {
+    let mut pages = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = root.read_range("shared", path, offset, length).unwrap();
+        let next = page.next_offset;
+        pages.push(page);
+        match next {
+            Some(next) => offset = next,
+            None => return pages,
+        }
+    }
+}
+
+#[test]
+fn a_range_reads_the_start_middle_and_end_of_a_file_on_whole_lines() {
+    let (_dir, root) = vault();
+    write(root.path(), "shared/lines.md", "---\ntitle: x\n---\none\ntwo\nthree\n");
+    let start = root.read_range("shared", "lines.md", 0, 20).unwrap();
+    assert_eq!((start.text.as_str(), start.offset, start.next_offset, start.size), ("---\ntitle: x\n---\n", 0, Some(17), 31), "front matter stays in a page");
+    let middle = root.read_range("shared", "lines.md", 17, 8).unwrap();
+    assert_eq!((middle.text.as_str(), middle.next_offset), ("one\ntwo\n", Some(25)));
+    let end = root.read_range("shared", "lines.md", 25, 100).unwrap();
+    assert_eq!((end.text.as_str(), end.next_offset), ("three\n", None));
+    let past = root.read_range("shared", "lines.md", 500, 10).unwrap();
+    assert_eq!((past.text.as_str(), past.offset, past.next_offset), ("", 31, None), "past the end is an empty last page");
+}
+
+#[test]
+fn a_file_over_the_cap_pages_through_to_its_end() {
+    let (_dir, root) = vault();
+    let line = "a line of text that repeats\n";
+    let text = line.repeat((MAX_READ_BYTES as usize) / line.len() * 2 + 7);
+    write(root.path(), "shared/big.md", &text);
+    assert!(matches!(root.read("shared", "big.md"), Err(DriveError::TooLarge { .. })));
+    let pages = pages(&root, "big.md", u64::MAX);
+    assert_eq!(pages.len(), 3, "a length over the cap reads 2 MiB a page");
+    assert!(pages.iter().all(|p| p.text.len() as u64 <= MAX_READ_BYTES && p.text.ends_with('\n')));
+    assert_eq!(pages.iter().map(|p| p.text.as_str()).collect::<String>(), text);
+}
+
+#[test]
+fn a_range_never_splits_a_character() {
+    let (_dir, root) = vault();
+    let text = "aé€😀b".repeat(5);
+    write(root.path(), "shared/wide.md", &text);
+    for length in 1..=6 {
+        assert_eq!(pages(&root, "wide.md", length).iter().map(|p| p.text.as_str()).collect::<String>(), text, "length {length}");
+    }
+    let inside = root.read_range("shared", "wide.md", 2, 4).unwrap();
+    assert_eq!((inside.offset, inside.text.as_str()), (3, "€"), "an offset inside é starts at the next character");
+}
+
+#[test]
+fn a_range_refuses_a_zero_length_an_image_and_a_folder() {
+    let (_dir, root) = vault();
+    assert!(matches!(root.read_range("shared", "notes.md", 0, 0), Err(DriveError::Invalid(_))));
+    assert!(matches!(root.read_range("hay-kot/ktrlr", "image.png", 0, 10), Err(DriveError::Invalid(m)) if m.contains("drive.file")));
+    assert!(matches!(root.read_range("hay-kot/ktrlr", "plans", 0, 10), Err(DriveError::Invalid(_))));
+    assert!(matches!(root.read_range("shared", "../escape.md", 0, 10), Err(DriveError::Invalid(_))));
+}
+
 #[test]
 fn reads_over_the_cap_and_non_text_fail() {
     let (_dir, root) = vault();

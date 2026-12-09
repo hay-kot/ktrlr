@@ -266,6 +266,20 @@ impl Root {
         document(&full, path, &meta)
     }
 
+    /// Up to `length` bytes of the text at `project/path` from byte `offset`, under the same path rules as `read`, for a file of
+    /// any size. The page is raw text: a Markdown file's front matter is not split off.
+    pub fn read_range(&self, project: &str, path: &str, offset: u64, length: u64) -> Result<Page, DriveError> {
+        if path.is_empty() {
+            return Err(DriveError::Invalid("path is empty".into()));
+        }
+        let full = self.resolve(project, path)?;
+        let meta = fs::symlink_metadata(&full).map_err(|e| io_error(&full, e))?;
+        if meta.is_dir() {
+            return Err(DriveError::Invalid(format!("{path} is a folder")));
+        }
+        page(&full, path, &meta, offset, length)
+    }
+
     /// The bytes of the file at `project/path`, under the same path rules as `read`.
     pub fn file(&self, project: &str, path: &str) -> Result<File, DriveError> {
         if path.is_empty() {
@@ -365,6 +379,83 @@ pub fn file_bytes(full: &Path) -> Result<File, DriveError> {
     }
     let bytes = fs::read(full).map_err(|e| io_error(full, e))?;
     Ok(File { bytes, mime: mime_of(full), modified: modified_of(&meta) })
+}
+
+/// One stretch of a text file, from `Root::read_range`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub kind: EntryKind,
+    pub text: String,
+    /// The byte the text starts at: the asked offset, moved forward to the next character when it fell inside one, and no
+    /// further than the end of the file.
+    pub offset: u64,
+    /// Where the next page starts; None when this page reaches the end of the file.
+    pub next_offset: Option<u64>,
+    /// The whole file's size in bytes.
+    pub size: u64,
+    pub modified: String,
+}
+
+/// The longest UTF-8 character, in bytes: a page reads this much past its window so it can finish the last one.
+const MAX_CHAR_BYTES: u64 = 4;
+
+/// A page ends after the last newline in its window, so the next one starts on a line, unless the window holds none. Then it
+/// ends on a character boundary, and always moves forward by at least one character.
+fn page(full: &Path, shown: &str, meta: &fs::Metadata, offset: u64, length: u64) -> Result<Page, DriveError> {
+    use std::io::{Seek, SeekFrom};
+    if length == 0 {
+        return Err(DriveError::Invalid("length is 0; give at least 1 byte".into()));
+    }
+    let length = length.min(MAX_READ_BYTES);
+    let size = meta.len();
+    let kind = kind_of(full);
+    if kind == EntryKind::Image {
+        return Err(DriveError::Invalid(format!("{shown} is an image, which has no text to page through; drive.file gives its bytes")));
+    }
+    let modified = modified_of(meta);
+    let mut file = fs::File::open(full).map_err(|e| io_error(full, e))?;
+    // A start inside a character moves forward to the next one.
+    let lead = offset.min(size);
+    file.seek(SeekFrom::Start(lead)).map_err(|e| io_error(full, e))?;
+    let mut bytes = Vec::new();
+    file.take(length + MAX_CHAR_BYTES).read_to_end(&mut bytes).map_err(|e| io_error(full, e))?;
+    let skip = bytes.iter().take(MAX_CHAR_BYTES as usize).take_while(|b| is_continuation(**b)).count();
+    let start = lead + skip as u64;
+    let window = &bytes[skip..];
+    let at_end = start + window.len() as u64 >= size && window.len() as u64 <= length;
+    let cut = if at_end {
+        window.len()
+    } else {
+        let wanted = (length as usize).min(window.len());
+        match window[..wanted].iter().rposition(|b| *b == b'\n') {
+            Some(newline) => newline + 1,
+            None => char_end(window, wanted),
+        }
+    };
+    let text = String::from_utf8(window[..cut].to_vec()).map_err(|_| DriveError::Invalid(format!("{shown} is not UTF-8 text")))?;
+    let end = start + cut as u64;
+    Ok(Page { kind, text, offset: start, next_offset: (end < size).then_some(end), size, modified })
+}
+
+fn is_continuation(byte: u8) -> bool {
+    byte & 0b1100_0000 == 0b1000_0000
+}
+
+/// The end of the character that the byte at `wanted - 1` belongs to: back to a boundary at or before `wanted`, or forward past
+/// one whole character when that would leave nothing.
+fn char_end(window: &[u8], wanted: usize) -> usize {
+    let mut end = wanted;
+    while end > 0 && end < window.len() && is_continuation(window[end]) {
+        end -= 1;
+    }
+    if end > 0 {
+        return end;
+    }
+    let mut end = 1.min(window.len());
+    while end < window.len() && is_continuation(window[end]) {
+        end += 1;
+    }
+    end
 }
 
 /// `shown` names the file in errors: the path as the caller gave it.

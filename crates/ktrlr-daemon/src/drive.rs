@@ -15,8 +15,8 @@ use ktrlr_drive::{DriveError, Index, Located, Root};
 use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
 use ktrlr_ops::core::drive::{
     DriveDelete, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveHit, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects,
-    DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, DriveUpload, DriveUploadOut, EntryKind, FILE_LIST_LIMIT, FileBytes,
-    FileBytesOut, FileList, FileListEntry, FileListOut, FileRead, FileReadOut, ProjectKind,
+    DriveProjectsOut, DriveRead, DriveReadIn, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, DriveUpload, DriveUploadOut, EntryKind, FILE_LIST_LIMIT,
+    FileBytes, FileBytesOut, FileList, FileListEntry, FileListOut, FileRead, FileReadOut, ProjectKind,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::Topic;
@@ -269,7 +269,7 @@ pub(crate) fn error(error: DriveError) -> RpcError {
         DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("drive.list shows the documents of a project"),
         DriveError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         DriveError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
-        DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, error.to_string()),
+        DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, error.to_string()).hint("drive.read with offset reads a large text a page at a time"),
         DriveError::Io { .. } | DriveError::Index(_) => {
             tracing::error!(%error, "drive read failed");
             RpcError::new(ErrorKind::Internal, error.to_string())
@@ -277,11 +277,35 @@ pub(crate) fn error(error: DriveError) -> RpcError {
     }
 }
 
+/// `drive.read` with offset or length: one page of the raw text, for a file of any size.
+fn read_page(inner: &Arc<Inner>, project: &str, input: DriveReadIn) -> Result<DriveReadOut, RpcError> {
+    let page = root(inner).read_range(project, &input.path, input.offset.unwrap_or(0), input.length.unwrap_or(ktrlr_drive::MAX_READ_BYTES)).map_err(error)?;
+    let terms = match input.terms && page.kind == ktrlr_drive::EntryKind::Markdown {
+        true => Some(crate::drive_glossary::document_terms(inner, project, &input.path, &page.text)?),
+        false => None,
+    };
+    Ok(DriveReadOut {
+        project: input.project,
+        path: input.path,
+        kind: entry_kind(page.kind),
+        title: None,
+        front_matter: None,
+        body: page.text,
+        modified: page.modified,
+        width: None,
+        height: None,
+        terms,
+        offset: Some(page.offset),
+        next_offset: page.next_offset,
+        size: Some(page.size),
+    })
+}
+
 /// The path is the caller's, so a file it cannot read is its error, not the daemon's.
 fn file_error(e: DriveError) -> RpcError {
     match e {
         DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        DriveError::Io { .. } => RpcError::new(ErrorKind::Invalid, e.to_string()),
+        DriveError::Io { .. } | DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, e.to_string()),
         other => error(other),
     }
 }
@@ -573,6 +597,10 @@ pub fn drive_handlers(router: &mut Router) {
 
     router.bind_free::<DriveRead>(|inner, _, input| {
         let project = local_project(&input.project)?;
+        if input.ranged() {
+            let project = project.to_owned();
+            return read_page(inner, &project, input);
+        }
         let doc = root(inner).read(project, &input.path).map_err(error)?;
         let terms = match input.terms && doc.kind == ktrlr_drive::EntryKind::Markdown {
             true => Some(crate::drive_glossary::document_terms(inner, project, &input.path, &doc.body)?),
@@ -590,6 +618,9 @@ pub fn drive_handlers(router: &mut Router) {
             width,
             height,
             terms,
+            offset: None,
+            next_offset: None,
+            size: None,
         })
     });
 

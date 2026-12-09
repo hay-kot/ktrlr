@@ -3572,13 +3572,17 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   open it from another machine). `ktrl drive list <id>` prints every folder and
   file of a project with its `path`, `kind`, `title`, `modified` and `size`.
   `ktrl drive read <id> <path>` prints one document: `title`, `front_matter`
-  (the YAML block at the top, as JSON), `body` and `modified`.
+  (the YAML block at the top, as JSON), `body` and `modified`. A file over
+  2 MiB reads a page at a time: `--offset <byte>` (and `--length <bytes>`, at
+  most 2 MiB) prints that stretch of the raw text as `body`, ending on a whole
+  line, with `offset`, `size` and `next_offset`, the next page's offset (absent
+  at the end): `ktrl drive read <id> big.md --offset 0`, then `--offset <next_offset>`.
   `ktrl drive file <id> <path>` prints a file's bytes as base64 in `data`, with
   its `mime`, `size` and `modified`: for images and other files a document uses,
   up to 8 MiB, under the same path rules as `read`. A bare project
   name without its machine is invalid, a path cannot leave the project or go
   through a symlink, and dot folders and `node_modules` are skipped. A file over
-  2 MiB or one that is not UTF-8 is refused. Projects list every machine; list
+  2 MiB read whole, or one that is not UTF-8, is refused. Projects list every machine; list
   and read go to the machine the id names, and a machine that is not linked is
   `not_found`. The `drive` events topic sends `drive.changed` with `machine`,
   `project` and the changed `paths` when documents change on disk; `project` is
