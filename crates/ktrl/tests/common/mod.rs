@@ -53,14 +53,21 @@ impl Scratch {
     }
 
     /// Puts the fake binary at `relative` under the scratch folder, with the platform's executable suffix, and returns where it is.
-    /// A hard link when the folder allows one: macOS scans each new executable file at its first start, which
-    /// costs 0.2 s to 0.4 s per copy and made the suite three times slower. A copy keeps the exec mode on Unix.
+    /// Never a copy where it can be helped: macOS scans each new executable file at its first start, which costs 0.2 s to
+    /// 0.4 s per copy and made the suite three times slower.
     pub fn install_tool(&self, relative: &str) -> std::path::PathBuf {
         let target = self.path(&format!("{relative}{}", std::env::consts::EXE_SUFFIX));
-        // A second install must not copy over the first: that would copy the hard-linked FAKE onto itself and empty it.
+        // A second install must not copy over the first: that would copy a hard-linked FAKE onto itself and empty it.
         if target.exists() {
             return target;
         }
+        // macOS SIGKILLs a hard-linked fake now and then under load, with no log line or crash report: 7 of 40 loaded
+        // `ktrl --test machines` runs lost one, and 0 of 16 with symlinks (t-lh52ejin). A symlink still names the fake by
+        // its own path there, as `current_exe` reports the path it ran from. Linux resolves `current_exe` through the
+        // link, so it keeps the hard link.
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::symlink(FAKE, &target).unwrap();
+        #[cfg(not(target_os = "macos"))]
         if std::fs::hard_link(FAKE, &target).is_err() {
             std::fs::copy(FAKE, &target).unwrap();
         }
