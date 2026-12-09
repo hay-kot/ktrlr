@@ -4,6 +4,7 @@ use std::net::Shutdown;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
 use serde_json::{Value, json};
@@ -143,6 +144,7 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
     let mut caller: Option<Caller> = None;
     let mut greeted = false;
     let mut from_hub = false;
+    let mut client: Option<String> = None;
     let mut buf = Vec::new();
     loop {
         match read_line(&mut reader, &mut buf) {
@@ -171,6 +173,7 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
             Outcome::Reply(hello(inner, params).map(|(result, hello)| {
                 greeted = true;
                 from_hub = hello.client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::HUB_CLIENT));
+                client = hello.client.clone();
                 caller = hello.caller.map(|raw| {
                     let mut caller = Caller::from_hello(&inner.machines.machine_id, raw);
                     caller.verified = caller.foreign_machine.is_none() && hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &caller.id, token));
@@ -181,7 +184,13 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
         } else if !greeted {
             Outcome::Reply(Err(RpcError::new(ErrorKind::InvalidRequest, "call hello first")))
         } else {
-            dispatch(inner, caller.as_ref(), from_hub, &method, params)
+            let held = ktrlr_proto::held_reply(&method, &params).is_some();
+            let started = Instant::now();
+            let outcome = dispatch(inner, caller.as_ref(), from_hub, &method, params);
+            if let Outcome::Reply(result) = &outcome {
+                log_op(&OpLog { method: &method, request: &id, client: client.as_deref(), caller: caller.as_ref(), took: started.elapsed(), held }, result);
+            }
+            outcome
         };
         match outcome {
             Outcome::Reply(result) => write_line(&mut out, &reply(id, result))?,
@@ -222,6 +231,49 @@ fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<ConnRea
     let mut buf = Vec::new();
     while matches!(read_line(&mut reader, &mut buf), Ok(true)) {}
     Ok(())
+}
+
+/// An op this slow is logged, unless the daemon holds its reply on purpose (`held_reply`).
+const SLOW_OP: Duration = Duration::from_secs(2);
+
+struct OpLog<'a> {
+    method: &'a str,
+    request: &'a Value,
+    client: Option<&'a str>,
+    caller: Option<&'a Caller>,
+    took: Duration,
+    held: bool,
+}
+
+/// What `log_op` writes for one answered op, so a test can check the levels without a subscriber.
+#[derive(Debug, PartialEq)]
+enum OpLevel {
+    Warn,
+    Debug,
+    Trace,
+}
+
+/// A fault (internal) and an op the daemon does not know are its own news; every other error is an answer the client
+/// handles (a refusal), or a machine that is offline, which the link log reports once rather than per call.
+fn op_level(result: &Result<Value, RpcError>, took: Duration, held: bool) -> OpLevel {
+    match result {
+        Err(e) if matches!(e.data.kind, ErrorKind::Internal | ErrorKind::UnknownMethod) => OpLevel::Warn,
+        Err(_) => OpLevel::Debug,
+        Ok(_) if !held && took >= SLOW_OP => OpLevel::Warn,
+        Ok(_) => OpLevel::Trace,
+    }
+}
+
+/// One line per answered op with what ties it to the client's side: the op, the request id on this connection, the
+/// client's name from `hello`, and the session it acts for. Never the params or the reply: they can hold prompts.
+fn log_op(op: &OpLog, result: &Result<Value, RpcError>) {
+    let (method, request, client, caller, took_ms) = (op.method, op.request, op.client.unwrap_or("-"), op.caller.map_or("-", |c| c.id.as_str()), op.took.as_millis() as u64);
+    match (op_level(result, op.took, op.held), result) {
+        (OpLevel::Warn, Err(e)) => tracing::warn!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op failed: {}", e.message),
+        (OpLevel::Warn, Ok(_)) => tracing::warn!(op = method, %request, client, caller, took_ms, "slow op"),
+        (_, Err(e)) => tracing::debug!(op = method, %request, client, caller, took_ms, kind = e.data.kind.as_str(), "op refused: {}", e.message),
+        (_, Ok(_)) => tracing::trace!(op = method, %request, client, caller, took_ms, "op"),
+    }
 }
 
 fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, from_hub: bool, method: &str, params: Value) -> Outcome {
@@ -306,4 +358,23 @@ fn status(inner: &Inner) -> Value {
         "config_home": paths.config_home,
         "started_at": inner.started_at,
     })
+}
+
+#[cfg(test)]
+mod op_log_tests {
+    use super::*;
+
+    #[test]
+    fn faults_and_slow_ops_are_warned_and_refusals_are_not() {
+        let fails = |kind| Err(RpcError::new(kind, "x"));
+        let quick = Duration::from_millis(5);
+        assert_eq!(op_level(&fails(ErrorKind::Internal), quick, false), OpLevel::Warn);
+        assert_eq!(op_level(&fails(ErrorKind::UnknownMethod), quick, false), OpLevel::Warn);
+        for refusal in [ErrorKind::NotFound, ErrorKind::Invalid, ErrorKind::InvalidParams, ErrorKind::Conflict, ErrorKind::Unavailable] {
+            assert_eq!(op_level(&fails(refusal), quick, false), OpLevel::Debug, "{refusal:?}");
+        }
+        assert_eq!(op_level(&Ok(json!({})), SLOW_OP, false), OpLevel::Warn, "slow");
+        assert_eq!(op_level(&Ok(json!({})), SLOW_OP * 10, true), OpLevel::Trace, "a held reply is slow on purpose");
+        assert_eq!(op_level(&Ok(json!({})), quick, false), OpLevel::Trace);
+    }
 }

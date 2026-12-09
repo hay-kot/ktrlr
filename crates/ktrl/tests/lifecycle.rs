@@ -31,6 +31,7 @@ fn a_client_starts_the_daemon_and_a_stop_frees_its_socket_and_lock() {
     let status = client.call("daemon.status", json!({})).unwrap();
     let pid = status["pid"].as_u64().unwrap();
     assert_ne!(pid, u64::from(std::process::id()), "the daemon is a process of its own");
+    assert!(client.call("no.such.op", json!({})).is_err());
     drop(client);
 
     let (_again, connected) = ktrlr_client::connect(&paths, Some(&launcher), "lifecycle test", None, None).unwrap();
@@ -42,4 +43,11 @@ fn a_client_starts_the_daemon_and_a_stop_frees_its_socket_and_lock() {
     let lock = std::fs::OpenOptions::new().write(true).open(paths.run_dir.join("daemon.lock")).unwrap();
     assert!(lock.try_lock().is_ok(), "the stopped daemon let go of daemon.lock");
     assert!(!ktrlr_client::stop(&paths, "lifecycle test").unwrap(), "a second stop finds no daemon");
+
+    // The daemon's stderr is daemon.log: a failed op is there with what ties it to this client.
+    let log = std::fs::read_to_string(paths.log()).unwrap();
+    let line = log.lines().find(|l| l.contains("op failed")).unwrap_or_else(|| panic!("no failed op in daemon.log:\n{log}"));
+    for part in ["\"no.such.op\"", "\"lifecycle test\"", "\"unknown_method\""] {
+        assert!(line.contains(part), "{part} missing from {line}");
+    }
 }
