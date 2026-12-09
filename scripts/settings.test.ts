@@ -50,6 +50,7 @@ const element: any = new Proxy({}, {
 type Rendered = {
   items: (Rendered | string)[];
   id?: string;
+  tip?: string;
   click?: (event: unknown, cx: unknown) => void;
 };
 
@@ -65,6 +66,7 @@ function recordElement() {
       if (method === "content") return (item: Rendered) => { node.items.push(item); return proxy; };
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
+      if (method === "tooltip") return (tip: string) => { node.tip = tip; return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
       // A Switch reports its next value; for the tests a flip is a click.
       if (method === "on_change") return (action: (next: boolean, cx: unknown) => void) => { node.click = (_event, cx) => action(true, cx); return proxy; };
@@ -114,7 +116,7 @@ const values: Record<string, any> = {
   plugins: () => ({ changed: pluginsChanged }),
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
-  updates: () => ({ core: { version: "0.1.22" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } }),
+  updates: () => ({ core: { version: "0.1.22" }, daemon: { state: "connected", version: "0.2.0" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } }),
   releaseNotes: async () => {
     releaseReads++;
     return releaseFeed;
@@ -1948,4 +1950,78 @@ test("What it adds lists each piece of the picked machine with its kind, opens w
     record = false;
     delete daemonAnswers["plugin.pieces"];
   }
+});
+
+const SECTION_IDS = ["setup", "look", "alerts", "machines", "config", "features", "updates", "plugins"];
+
+test("each page opens under a header strip that reads the nav entry's name, with no X", () => {
+  const view = new Settings();
+  record = true;
+  try {
+    for (const section of SECTION_IDS) {
+      view.section = section;
+      const strip = view.headerStrip({});
+      const nav = view.navList({}, false);
+      expect(control(strip, "st-header-title"), `${section} has a title`).toBeTruthy();
+      expect(texts(control(nav, `st-s-${section}`)!), `${section}: the strip says what the nav entry says`).toContain(texts(strip)[0]);
+      expect(control(strip, "st-header-close"), "Esc closes Settings; the strip has no X").toBeUndefined();
+      expect(Array.from(renderedItems(strip)).some((item) => typeof item !== "string" && item.click), "nothing in the strip clicks").toBe(false);
+    }
+  } finally {
+    record = false;
+  }
+});
+
+test("group headings are section labels and every page spaces its groups by one gap", () => {
+  expect(source).toContain("const GROUP_GAP = 24;");
+  expect(source, "no page keeps its own group gap").not.toMatch(/v_flex\(\)\.w_full\(\)\.gap\((26|20)\)/);
+  expect(source).not.toMatch(/\.gap\(26\)/);
+  record = true;
+  try {
+    const view = new Settings();
+    const heading = view.heading({}, "Theme", 3);
+    expect(control(heading, "st-h-theme"), "a group heading is the app's SectionLabel").toBeTruthy();
+    expect(texts(heading)).toEqual(["Theme", "3"]);
+  } finally {
+    record = false;
+  }
+});
+
+test("Updates lists Ktrlr, herdr-core and the daemon in one Versions card, without repeating their names as headings", () => {
+  record = true;
+  try {
+    const view = new Settings();
+    const page = view.updates({});
+    const words = texts(page);
+    expect(words.filter((w) => w === "Versions")).toHaveLength(1);
+    for (const name of ["Ktrlr", "herdr-core", "ktrl daemon"]) expect(words, `${name} is a heading only inside its row`).not.toContain(name);
+    expect(words).toEqual(expect.arrayContaining(["Ktrlr 0.2.0", "herdr-core 0.1.22", "ktrl daemon 0.2.0"]));
+    expect(Array.from(renderedItems(page)).filter((i) => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-h-"))).toHaveLength(1);
+  } finally {
+    record = false;
+  }
+});
+
+test("a setup check's dot sits on its title line and says its state in words on hover", () => {
+  record = true;
+  try {
+    const view = new Settings();
+    const dot = (state: string) => {
+      const row = view.setupRow({ dim: "d" }, "st-x", "Repo folders", "about", { ok: ["g", "Working"], warn: ["a", "Needs a fix"], fail: ["r", "Needs a fix"], skip: ["d", "Not set"] }[state]!, null);
+      return { row, state: control(row, "st-x-state")! };
+    };
+    const states = ["ok", "warn", "fail", "skip"].map((s) => dot(s).state.tip);
+    expect(states).toEqual(["Working", "Needs a fix", "Needs a fix", "Not set"]);
+    const { row, state } = dot("ok");
+    const titleLine = Array.from(renderedItems(row)).find((n) => typeof n !== "string" && n.items.includes(state) && n.items.some((c) => typeof c !== "string" && c.items.includes("Repo folders"))) as any;
+    expect(titleLine, "the dot and the title share one line").toBeTruthy();
+  } finally {
+    record = false;
+  }
+});
+
+test("the setup page maps each check state to the words its tooltip shows", () => {
+  expect(source).toMatch(/ok: \[t\.ansi2, "Working"\]/);
+  expect(source).toMatch(/warn: \[t\.ansi3, "Needs a fix"\]/);
+  expect(source).toMatch(/skip: \[t\.dim, "Not set"\]/);
 });

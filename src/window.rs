@@ -1549,10 +1549,7 @@ impl AppWindow {
         if notes.is_empty() {
             return;
         }
-        let viewport = window.viewport_size();
-        let width = 880.0_f32.min((f32::from(viewport.width) / settings::zoom() - 24.0).max(1.0));
-        let height = 760.0_f32.min((f32::from(viewport.height) / settings::zoom() - 24.0).max(1.0));
-        let spec = json!({ "mod": "frame-whatsnew", "kind": "window", "width": width, "height": height, "props": { "notes": notes } });
+        let spec = whats_new_spec(window.viewport_size(), &notes);
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -11367,6 +11364,7 @@ impl AppWindow {
                 .when(o.kind.modal_keys() && !o.holds_terminal(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
+                .when(o.kind == OverlayKind::Window && o.fit && !sized(o.size.height) && bound(o.max.height).is_some(), |d| d.max_h(bound(o.max.height).unwrap_or_default()))
                 .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("panel_border")).rounded(settings::z(tokens::radius::LG)).shadow_lg())
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
@@ -11811,6 +11809,12 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
 /// A popup at `at`, or hanging from its button.
 /// An overlay's side held between its `max` and `min`. A minimum still gives way to
 /// the window (`room`), so a small window never pushes the overlay off its edges.
+/// What's new has no `height`, so it is as tall as its notes; `maxHeight` stops it at the window and the notes scroll past that.
+fn whats_new_spec(viewport: Size<Pixels>, notes: &[crate::update_notes::Note]) -> Value {
+    let room = |side: Pixels| (f32::from(side) / settings::zoom() - 24.0).max(1.0);
+    json!({ "mod": "frame-whatsnew", "kind": "window", "width": 880.0_f32.min(room(viewport.width)), "maxHeight": room(viewport.height), "props": { "notes": notes } })
+}
+
 fn held(side: Pixels, min: Option<Pixels>, max: Option<Pixels>, room: Pixels) -> Pixels {
     let side = max.map_or(side, |m| side.min(m));
     match min {
@@ -12777,6 +12781,18 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn whats_new_fits_its_notes_and_stops_at_the_window() {
+        let notes = [crate::update_notes::Note::default()];
+        for window_height in [1200.0_f32, 500.0] {
+            let spec = super::whats_new_spec(size(px(1400.0), px(window_height)), &notes);
+            assert!(spec.get("height").is_none(), "no height: the window is as tall as its notes");
+            assert_eq!(spec["maxHeight"].as_f64().unwrap() as f32, window_height / crate::settings::zoom() - 24.0);
+        }
+        let narrow = super::whats_new_spec(size(px(600.0), px(900.0)), &notes);
+        assert!(narrow["width"].as_f64().unwrap() < 880.0, "a narrow window holds it in too");
+    }
     #[test]
     fn an_overlay_share_stays_in_its_bounds_and_the_window() {
         use gpui::px;

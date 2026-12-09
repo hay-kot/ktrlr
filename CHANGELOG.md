@@ -39,6 +39,15 @@
 - The comment box shows its key as key chips followed by "post", as the dialogs do.
 - List rows are 40 px tall, so the bottom lines meet the detail header's.
 
+### Settings
+
+#### Improvements
+
+- Every Settings page now opens under a header strip with the page's name, the same as its entry in the list. Esc still closes Settings.
+- Settings group headings are now small quiet labels, with one gap between groups on every page. Updates lists Ktrlr, herdr-core and the ktrl daemon in one Versions card.
+- A Setup check's dot now sits on its title line, and hovering it says "Working", "Needs a fix" or "Not set".
+- What's new is as tall as its notes, up to the window, instead of a fixed height. The "CLI only" and "Backend only" markers in release notes are plain neutral labels.
+
 ### Notifications
 
 #### Improvements

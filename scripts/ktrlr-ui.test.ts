@@ -126,3 +126,11 @@ test("a side panel's edge sits on its inner side and lights only while hovered o
   expect(lit.calls.filter(([n]: [string]) => n === "child").length).toBe(1);
   expect(lit.calls).toContainEqual(["cursor_col_resize", []]);
 });
+
+test("a release note's CLI only or Backend only marker is a neutral label, not the outline a link takes", () => {
+  const text = readFileSync(join(root, "defaults/ktrlr-ui/ktrlr-ui.js"), "utf8");
+  const marker = text.split("\n").find((line) => line.includes("-marker`"));
+  expect(marker, "the marker chip is drawn").toBeTruthy();
+  expect(marker).toContain('tone: "neutral"');
+  expect(marker).not.toContain("outline");
+});

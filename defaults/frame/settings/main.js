@@ -26,7 +26,10 @@ const BELOW = { below: true };
 // A job table's machine column: wide enough for a machine's name over its switch.
 const JOB_COLUMN = 92;
 // The room between a plugin page's sections, each a child of the scrolling body.
-const PIECE_GAP = 20;
+const GROUP_GAP = 24;
+const SETUP_DOT = 7;
+const SETUP_DOT_GAP = 10;
+const PIECE_GAP = GROUP_GAP;
 // Releases the Updates page draws at first, and how many more each "Show older releases" adds:
 // each is Markdown, and there are ~170.
 const RELEASES_FIRST = 8;
@@ -393,9 +396,9 @@ export default class Settings extends View {
   // Pieces ---------------------------------------------------------------
 
   heading(t, text, count) {
-    return h_flex().items_center().gap(6).px(2).pb(8).text_size(TEXT.field).font_semibold().text_color(t.foreground)
-      .child(text)
-      .when(count !== undefined, (el) => el.child(div().text_color(t.muted).font_medium().child(String(count))));
+    return h_flex().items_center().gap(6).px(2).pb(8)
+      .child(SectionLabel.new(`st-h-${text.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, { text }))
+      .when(count !== undefined, (el) => el.child(div().text_size(TEXT.detail).text_color(t.muted).child(String(count))));
   }
 
   caption(t, text) {
@@ -822,7 +825,7 @@ export default class Settings extends View {
     const markdownRows = this.markdownSizeRows(t);
     return v_flex()
       .w_full()
-      .gap(26)
+      .gap(GROUP_GAP)
       .when(Boolean(this.pageOptions(t)), (el) => el.child(this.pageOptions(t)))
       .child(this.group(t, "Theme", [
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
@@ -889,7 +892,7 @@ export default class Settings extends View {
     const changed = DRIVE_READER.some(({ key }) => reader[key] !== undefined);
     return v_flex()
       .w_full()
-      .gap(26)
+      .gap(GROUP_GAP)
       .child(this.group(t, "Reader", rows, "How Drive shows a document. Changes show at once in open documents."))
       .child(
         h_flex().child(
@@ -978,39 +981,42 @@ export default class Settings extends View {
     });
   }
 
-  setupRow(t, id, title, about, marker, control) {
+  // `marker` is [colour, words]: the dot sits on the title line and its tooltip says the state in words.
+  setupRow(t, id, title, about, [color, words], control) {
     return h_flex().id(id).w_full().min_h(52).px(16).py(12).gap(10).items_center().flex_wrap()
-      .child(div().w(7).h(7).flex_none().rounded(RADIUS.sm).bg(marker))
       .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
-        .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
-        .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about))))
+        .child(h_flex().items_center().gap(SETUP_DOT_GAP)
+          .child(div().id(`${id}-state`).w(SETUP_DOT).h(17).flex_none().flex().items_center().tooltip(words)
+            .child(div().w(SETUP_DOT).h(SETUP_DOT).rounded(RADIUS.sm).bg(color)))
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(title)))
+        .when(Boolean(about), (el) => el.child(div().pl(SETUP_DOT + SETUP_DOT_GAP).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about))))
       .when(Boolean(control), (el) => el.child(div().flex_none().max_w_full().child(control)));
   }
 
   setupGroup(t, machine, cx) {
     const m = daemonMachines().find((x) => x.name === machine);
     const title = machine === "local" ? "This computer" : machine;
-    const heading = h_flex().items_center().gap(8).px(2).pb(8).text_size(TEXT.field).font_semibold().text_color(t.foreground)
-      .child(title);
+    const heading = h_flex().items_center().gap(8).px(2).pb(8)
+      .child(SectionLabel.new(`st-setup-h-${machine}`, { text: title }));
     if (machine !== "local" && m?.link !== "connected") {
       const label = LINK_LABELS[m?.link] ?? m?.link ?? "not linked";
       return v_flex().w_full().child(heading)
-        .child(this.card(t, [this.setupRow(t, `st-setup-${machine}-link`, "Not checked", `${label}. Connect it in Machines to check it.`, t.dim)]));
+        .child(this.card(t, [this.setupRow(t, `st-setup-${machine}-link`, "Not checked", `${label}. Connect it in Machines to check it.`, [t.dim, "Not checked"])]));
     }
     const state = this.setup[machine];
     const loading = !state || state.loading;
     // The spinner's slot is always there, so the heading never moves.
     heading.child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))));
-    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.danger, skip: t.dim };
+    const states = { ok: [t.ansi2, "Working"], warn: [t.ansi3, "Needs a fix"], fail: [t.danger, "Needs a fix"], skip: [t.dim, "Not set"] };
     const rows = state?.checks
       ? state.checks.map((c) => {
           const control = c.fix
             ? this.button(t, `st-setup-fix-${machine}-${c.key}`, c.fix.label, (_e, cx) =>
                 this.runSetupCheck(machine, cx, () => daemonCall(c.fix.op, c.fix.input)), loading)
             : null;
-          return this.setupRow(t, `st-setup-${machine}-${c.key}`, c.title, c.detail, colors[c.state] ?? t.dim, control).opacity(loading ? 0.5 : 1);
+          return this.setupRow(t, `st-setup-${machine}-${c.key}`, c.title, c.detail, states[c.state] ?? states.skip, control).opacity(loading ? 0.5 : 1);
         })
-      : [this.setupRow(t, `st-setup-${machine}-first`, "Checking...", null, t.dim).opacity(0.5)];
+      : [this.setupRow(t, `st-setup-${machine}-first`, "Checking...", null, [t.dim, "Checking"]).opacity(0.5)];
     return v_flex().w_full().child(heading)
       .child(this.card(t, rows))
       .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)));
@@ -2077,7 +2083,7 @@ export default class Settings extends View {
     const data = this.pluginData;
     if (!data) return div().px(2).text_size(TEXT.body).text_color(t.dim).child("Reading...");
     const down = this.downMachines(data);
-    return v_flex().w_full().gap(24)
+    return v_flex().w_full().gap(GROUP_GAP)
       .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted)
         .child("What each machine loads, what needs you, and what runs where. Each plugin has its own page with its switch, inputs, inboxes and jobs."))
       .child(this.needsBlock(t, data, down))
@@ -2563,12 +2569,12 @@ export default class Settings extends View {
       .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))))
       .child(div().flex_1())
       .child(this.button(t, "st-cfg-again", "Read again", (_e, cx) => this.loadConfig(machine, cx), loading));
-    return v_flex().w_full().gap(20)
+    return v_flex().w_full().gap(GROUP_GAP)
       .child(v_flex().w_full().gap(10)
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Every file, folder, binary and database ktrlr uses on a machine, as its daemon reports them. Read only."))
         .child(intro))
       .when(Boolean(state?.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
-      .when(!groups.length && loading, (el) => el.child(this.card(t, [this.setupRow(t, "st-cfg-first", "Reading...", null, t.dim).opacity(0.5)])))
+      .when(!groups.length && loading, (el) => el.child(this.card(t, [this.setupRow(t, "st-cfg-first", "Reading...", null, [t.dim, "Reading"]).opacity(0.5)])))
       .children(groups.map((g) => {
         const rows = (g.id === "binaries" && appRow ? [appRow, ...g.rows] : g.rows).map((row, i) => this.configRow(t, machine, g.id, row, i));
         return v_flex().w_full().id(`st-cfg-g-${g.id}`).opacity(loading ? 0.5 : 1).child(this.heading(t, g.title)).child(this.card(t, rows));
@@ -2580,7 +2586,7 @@ export default class Settings extends View {
     const actions = h_flex().gap(8).items_center().flex_wrap()
       .child(this.button(t, "st-setup-again", "Check again", (_e, cx) => this.runSetupChecks(cx), busy))
       .child(this.button(t, "st-setup-welcome", "Run onboarding again", () => { run("app.welcome"); this.close(); }));
-    return v_flex().w_full().gap(20)
+    return v_flex().w_full().gap(GROUP_GAP)
       .child(v_flex().w_full().gap(10)
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Whether each machine has what ktrlr needs. Pick a fix to apply it, then the checks run again."))
         .child(actions))
@@ -3009,7 +3015,7 @@ export default class Settings extends View {
     const name = file ? file.split(/[\\/]/).pop() : null;
     const detail = value === "none" ? "No sound." : problem ?? (name && value === "custom" ? name : "Ktrlr's own sounds.");
     const toasts = this.group(t, "Toasts", TOASTS.map((spec) => this.stepperRow(t, "st-toasts", ["notifications", "toasts"], spec)), "The pop-ups in the window's corner. Every notification also stays in the list under the bell.");
-    return v_flex().w_full().gap(26).child(this.notifications(t, cx)).child(toasts).child(this.group(t, "Sounds", [
+    return v_flex().w_full().gap(GROUP_GAP).child(this.notifications(t, cx)).child(toasts).child(this.group(t, "Sounds", [
       this.row(
           t,
           "Sound",
@@ -3083,17 +3089,13 @@ export default class Settings extends View {
       : d.state === "starting"
         ? "Starting\u2026"
         : `${d.error ?? "Not running."}${d.hint ? ` ${d.hint}` : ""}`;
-    return v_flex().w_full().gap(26)
-      .child(this.group(t, "Ktrlr", [
+    return v_flex().w_full().gap(GROUP_GAP)
+      .child(this.group(t, "Versions", [
         this.row(t, `Ktrlr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
           .when(Boolean(app[1]), (el) => el.child(app[1]))),
-      ]))
-      .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ], "Ktrlr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."))
-      .child(this.group(t, "ktrl daemon", [
         this.row(t, `ktrl daemon ${d.version ?? ""}`, daemon, div()),
-      ], "It keeps tasks for the app, the ktrl command and agents. Ktrlr starts it and updates it with the app; it keeps running when Ktrlr quits."));
+      ], "Ktrlr looks for updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates. The ktrl daemon keeps tasks for the app, the ktrl command and agents; Ktrlr starts it and updates it with the app, and it keeps running when Ktrlr quits."));
   }
 
 
@@ -3342,6 +3344,18 @@ export default class Settings extends View {
         }))));
   }
 
+  // The nav's own name for the open page, so the strip and the nav entry never differ.
+  sectionTitle() {
+    const page = pluginPageId(this.section);
+    if (page && this.pluginEntries().some((e) => e.id === page)) return this.pluginLabel(page);
+    return SECTIONS.find((s) => s.id === this.section)?.title ?? SECTIONS.find((s) => s.id === "plugins").title;
+  }
+
+  headerStrip(t) {
+    return h_flex().id("st-header").flex_none().w_full().h(BAR).px(28).items_center().border_b(1).border_color(t.border)
+      .child(div().id("st-header-title").min_w(0).truncate().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(this.sectionTitle()));
+  }
+
   typesIntoFilter(e) {
     const m = e.modifiers ?? {};
     return !this.picking && this.handle.is_focused() && typeof e.key_char === "string" && e.key_char.length === 1 && e.key_char.trim() !== ""
@@ -3422,11 +3436,12 @@ export default class Settings extends View {
       .child(
         // A bar that always shows: the pages are taller than the dialog and
         // people should see that they scroll.
-        div()
-          .relative()
+        v_flex()
           .flex_1()
           .min_w(0)
           .h_full()
+          .child(this.headerStrip(t))
+          .child(div().relative().flex_1().min_h(0).w_full()
           .child(
             div()
               .id("st-body")
@@ -3446,7 +3461,7 @@ export default class Settings extends View {
                   .when(i === pieces.length - 1, (el) => el.pb(compact ? 32 : 44))
                   .child(piece))),
           )
-          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
+          .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0())),
       )
       .child(this.nav.edge("st-nav-edge"));
   }

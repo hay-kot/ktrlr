@@ -395,7 +395,7 @@ function releaseItem(t, note, it, index, mediaWidth) {
   const id = `rn-${note.version}-${index}`;
   const line = h_flex().items_start().gap(8)
     .child(div().flex_none().mt(1).text_size(text.field).text_color(t.dim).child("\u2022"));
-  if (it.marker) line.child(div().flex_none().mt(1).child(Chip.new(`${id}-marker`, { label: it.marker, tone: "outline" })));
+  if (it.marker) line.child(div().flex_none().mt(1).child(Chip.new(`${id}-marker`, { label: it.marker, tone: "neutral" })));
   line.child(div().flex_1().min_w(0).text_size(text.field).text_color(t.foreground).child(TextView.markdown(id, it.markdown)));
   const block = v_flex().gap(8).child(line);
   for (const media of it.media) {
