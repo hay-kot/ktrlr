@@ -164,6 +164,12 @@ pub struct ConversationView {
     /// The rail is drawn: the lane centres in the room beside it, not in the pane.
     railed: bool,
     rail: SideWidth,
+    /// The rail's Changes: read while the rail is drawn, on the daemon's `diff.changed` count.
+    changes: ui::Load<rail::ChangeList>,
+    changes_seen: Option<u64>,
+    changes_read: u64,
+    changes_failed: bool,
+    diff_source: std::sync::Arc<dyn crate::diff_view::data::DiffSource>,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
     /// The files of the message being written, and the pictures of the images among them, by path.
@@ -676,6 +682,7 @@ impl ConversationView {
             if this.read_again() {
                 this.load(cx);
             }
+            this.sync_changes(true, cx);
             if this.sync_list() | this.sync_name() {
                 cx.notify();
             }
@@ -775,6 +782,11 @@ impl ConversationView {
             room_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
             railed: false,
             rail: rail::width(),
+            changes: ui::Load::Loading,
+            changes_seen: None,
+            changes_read: 0,
+            changes_failed: false,
+            diff_source: std::sync::Arc::new(crate::diff_view::data::DaemonSource),
             seen_padding: px(0.0),
             files: Chips::default(),
             file_thumbs: std::collections::HashMap::new(),
@@ -2913,6 +2925,7 @@ impl Render for ConversationView {
         self.rail.reload();
         let tier = tier::Tier::of(f32::from(self.pane_width.get()) / crate::settings::zoom(), crate::markdown::reader::conversation_settings().width);
         self.railed = tier == tier::Tier::Wide && !self.rail.hidden();
+        self.sync_changes(false, cx);
         let padding = self.lane_padding();
         if padding != self.seen_padding {
             self.seen_padding = padding;
@@ -2982,7 +2995,7 @@ impl Render for ConversationView {
             .absolute()
             .size_full();
             let column = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(measure_room).child(body).children(error).child(composer_area);
-            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, self.plan_steps(), cx)))
+            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, self.plan_steps(), &self.changes, cx)))
                 .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
         } else {
             root.child(body).children(error).child(composer_area)

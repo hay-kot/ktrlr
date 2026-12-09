@@ -3,11 +3,14 @@
 use gpui::*;
 use serde_json::Value;
 
-use super::{ConversationView, space};
+use super::{ConversationView, ConversationViewEvent, space};
+use crate::conversation_attachments::short_name;
 use crate::daemon;
+use crate::diff_view::data::{Changes, Target};
 use crate::settings::{color as c, z};
+use crate::status::FileChange;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Icon, sidebar_icons};
+use crate::ui::{self, Icon, Load, Place, mono, sidebar_icons, tokens};
 
 /// One step of the agent's latest todo list, with its status word as the daemon wrote it (`pending`, `in_progress`
 /// or `completed`).
@@ -36,15 +39,92 @@ impl ConversationView {
     }
 }
 
+/// One changed file of the session, as the Changes section draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ChangeRow {
+    pub path: String,
+    pub change: FileChange,
+    /// `None` for a binary file, which has no line counts.
+    pub counts: Option<(u32, u32)>,
+}
+
+/// The session's changed files in the daemon's order, or the reason there are none to read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ChangeList {
+    pub unavailable: Option<String>,
+    pub rows: Vec<ChangeRow>,
+}
+
+impl ChangeList {
+    pub(super) fn from_changes(changes: &Changes) -> Self {
+        let rows = changes
+            .files
+            .iter()
+            .map(|file| ChangeRow {
+                path: file.path.clone(),
+                change: FileChange::parse(file.letter()).unwrap_or(FileChange::Modified),
+                counts: (!file.binary).then_some((file.additions, file.deletions)),
+            })
+            .collect();
+        Self { unavailable: changes.unavailable.clone(), rows }
+    }
+}
+
+/// Whether the rail reads the changes again: the first time, when the daemon reported the checkout moved, or after a
+/// failed read on the next news.
+pub(super) fn needs_read(seen: Option<u64>, now: u64, failed: bool, on_news: bool) -> bool {
+    seen != Some(now) || (failed && on_news)
+}
+
+/// The state after a read: a failed read keeps the last good list, so a daemon hiccup does not empty the rail.
+pub(super) fn settle(previous: Load<ChangeList>, result: Result<Changes, String>) -> Load<ChangeList> {
+    match (result, previous) {
+        (Ok(changes), _) => Load::Ready(ChangeList::from_changes(&changes)),
+        (Err(_), ready @ Load::Ready(_)) => ready,
+        (Err(error), _) => Load::Failed(error.into()),
+    }
+}
+
+impl ConversationView {
+    /// Reads the changes while the rail is drawn, never for a pane that does not show it.
+    pub(super) fn sync_changes(&mut self, on_news: bool, cx: &mut Context<Self>) {
+        let now = daemon::diff_changes(&self.session);
+        if !self.railed || self.session.is_empty() || !needs_read(self.changes_seen, now, self.changes_failed, on_news) {
+            return;
+        }
+        self.changes_seen = Some(now);
+        self.changes_read += 1;
+        let read = self.changes_read;
+        let (source, session) = (self.diff_source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.changes(&session, &Target::default()) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if read != this.changes_read {
+                    return;
+                }
+                this.changes_failed = result.is_err();
+                this.changes = settle(std::mem::take(&mut this.changes), result);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// The most characters of a path a row shows; a longer path is cut in the middle so the file name stays.
+const PATH_CHARS: usize = 30;
+
 const SPEC: Spec = Spec { key: "conversation.rail", side: Side::Right, default: Size::Px(super::tier::RAIL_DEFAULT), min: 220.0, max_share: 0.4 };
 
 pub(super) fn width() -> SideWidth {
     SideWidth::load(SPEC)
 }
 
-pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
+pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, files: &Load<ChangeList>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
     side.panel("conversation-rail-edge", |v: &mut ConversationView| &mut v.rail, cx).id("conversation-rail").debug_selector(|| "conversation-rail".into()).overflow_y_scroll().child(
-        div().flex().flex_col().gap(z(space::BLOCK)).px(z(space::BLOCK)).py(z(space::BLOCK)).child(plan(steps.iter().map(plan_row).collect())).child(changes(Vec::new())).child(subagents(Vec::new())),
+        div().flex().flex_col().gap(z(space::BLOCK)).px(z(space::BLOCK)).py(z(space::BLOCK)).child(plan(steps.iter().map(plan_row).collect())).child(changes(files, cx)).child(subagents(Vec::new())),
     )
 }
 
@@ -57,8 +137,46 @@ fn plan(rows: Vec<AnyElement>) -> Div {
     section("Plan", rows, "No plan yet")
 }
 
-fn changes(rows: Vec<AnyElement>) -> Div {
-    section("Changes", rows, "No changes")
+fn changes(files: &Load<ChangeList>, cx: &mut Context<ConversationView>) -> Div {
+    let body = match files {
+        Load::Ready(list) if list.unavailable.is_some() => ui::empty_hint(list.unavailable.clone().filter(|why| !why.is_empty()).unwrap_or_else(|| "No checkout".into())).into_any_element(),
+        _ => match ui::load_note("conversation-changes-note", files, |list| list.rows.is_empty(), "No changes", Place::List) {
+            Some(note) => note,
+            None => match files {
+                Load::Ready(list) => div().flex().flex_col().children(list.rows.iter().enumerate().map(|(ix, row)| change_row(ix, row, cx))).into_any_element(),
+                _ => div().into_any_element(),
+            },
+        },
+    };
+    div().flex().flex_col().child(ui::section_label("Changes")).child(body)
+}
+
+fn change_row(ix: usize, row: &ChangeRow, cx: &mut Context<ConversationView>) -> AnyElement {
+    let tone = c(row.change.token());
+    let full = SharedString::from(row.path.clone());
+    let counts = row.counts.map(|(added, removed)| {
+        div()
+            .flex()
+            .flex_none()
+            .gap(z(space::TIGHT))
+            .font_family(mono())
+            .text_size(z(tokens::text::DETAIL))
+            .child(div().text_color(c(FileChange::Added.count_token(added))).child(format!("+{added}")))
+            .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}")))
+    });
+    div()
+        .id(("conversation-change", ix))
+        .flex()
+        .items_center()
+        .gap(z(space::ROW))
+        .py(z(space::TIGHT))
+        .cursor_pointer()
+        .tooltip(ui::tip(full))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)))
+        .child(div().flex_none().font_family(mono()).text_color(tone).child(row.change.letter()))
+        .child(div().flex_1().min_w_0().whitespace_nowrap().text_color(c("foreground")).child(short_name(&row.path, PATH_CHARS)))
+        .children(counts)
+        .into_any_element()
 }
 
 fn subagents(rows: Vec<AnyElement>) -> Div {
@@ -78,8 +196,51 @@ fn plan_row(step: &PlanStep) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::latest_plan;
+    use super::{ChangeList, latest_plan, needs_read, settle};
+    use crate::diff_view::data::{ChangedFile, Changes};
+    use crate::status::FileChange;
+    use crate::ui::Load;
     use serde_json::json;
+
+    fn file(path: &str, status: &str, additions: u32, deletions: u32, binary: bool) -> ChangedFile {
+        ChangedFile { path: path.into(), old_path: None, status: status.into(), additions, deletions, binary }
+    }
+
+    #[test]
+    fn rows_keep_the_order_and_a_binary_file_has_no_counts() {
+        let changes = Changes { files: vec![file("z.rs", "modified", 3, 1, false), file("a.png", "added", 0, 0, true), file("m.rs", "deleted", 0, 9, false)], ..Changes::default() };
+        let list = ChangeList::from_changes(&changes);
+        assert_eq!(list.unavailable, None);
+        assert_eq!(list.rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["z.rs", "a.png", "m.rs"]);
+        assert_eq!(list.rows.iter().map(|r| r.counts).collect::<Vec<_>>(), [Some((3, 1)), None, Some((0, 9))]);
+        assert_eq!(list.rows.iter().map(|r| r.change).collect::<Vec<_>>(), [FileChange::Modified, FileChange::Added, FileChange::Deleted]);
+    }
+
+    #[test]
+    fn unavailable_carries_its_reason_and_no_files_gives_no_rows() {
+        let changes = Changes { unavailable: Some("This chat has no checkout".into()), ..Changes::default() };
+        let list = ChangeList::from_changes(&changes);
+        assert_eq!(list.unavailable.as_deref(), Some("This chat has no checkout"));
+        assert!(list.rows.is_empty());
+        assert!(ChangeList::from_changes(&Changes::default()).rows.is_empty());
+    }
+
+    #[test]
+    fn it_reads_first_then_when_the_count_moves_and_retries_a_failure_on_news() {
+        assert!(needs_read(None, 0, false, false));
+        assert!(!needs_read(Some(2), 2, false, true));
+        assert!(needs_read(Some(2), 3, false, true));
+        assert!(!needs_read(Some(2), 2, true, false), "a draw alone does not retry a failed read");
+        assert!(needs_read(Some(2), 2, true, true));
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_last_good_list() {
+        let good = Load::Ready(ChangeList::from_changes(&Changes { files: vec![file("a.rs", "modified", 1, 1, false)], ..Changes::default() }));
+        assert!(matches!(settle(good, Err("down".into())), Load::Ready(list) if list.rows.len() == 1));
+        assert!(matches!(settle(Load::Loading, Err("down".into())), Load::Failed(_)));
+        assert!(matches!(settle(Load::Loading, Ok(Changes::default())), Load::Ready(_)));
+    }
 
     fn call(id: &str, todos: serde_json::Value) -> serde_json::Value {
         json!({"id": id, "kind": "tool", "tool": {"name": "TodoWrite", "todos": todos}})
