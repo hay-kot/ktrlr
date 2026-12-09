@@ -92,7 +92,7 @@ test("+ with no space open starts a plain terminal too", async () => {
 test("+ in a session opens the agents and views menu", async () => {
   const click = await clickPlus({ id: "s1", plain: false });
   expect(click.ran).toEqual([]);
-  expect(click.opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, height: 420, props: { space: "s1" } }]);
+  expect(click.opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, props: { space: "s1" } }]);
   expect(click.tooltip).toBe("New tab");
 });
 
@@ -111,7 +111,7 @@ test("a right-click on + opens the new-tab menu for the shown space", async () =
     const plus = render().findById("stab-new")!;
     (plus.calls["on_mouse_down:right"][0] as (e: unknown, cx: unknown) => void)({}, cx);
     expect(ran).toEqual([]);
-    expect(opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, height: 420, props: { space: space.id } }]);
+    expect(opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, props: { space: space.id } }]);
   }
 });
 

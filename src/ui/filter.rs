@@ -24,7 +24,7 @@ use super::{Icon, MenuAt, icon, input_style, popover, warm};
 use crate::settings::{color as c, z};
 
 const WIDTH: f32 = 280.0;
-const ROW_HEIGHT: f32 = 36.0;
+const ROW_HEIGHT: f32 = tokens::size::MENU_ROW;
 const ROWS_MAX: f32 = 300.0;
 const POPOVER_PRIORITY: usize = 40;
 
@@ -332,6 +332,9 @@ fn row_element(menu: &Entity<FilterMenu>, id: &SharedString, index: usize, view:
     let selector = format!("{id}-row-{index}");
     let frame = row((id.clone(), index), at, true)
         .w_full()
+        // `row` is built for rows with a second line (min 36, 7 px above and below); these have one.
+        .min_h(z(ROW_HEIGHT))
+        .py(z(0.0))
         .h(z(ROW_HEIGHT))
         .cursor_pointer()
         .debug_selector(move || selector)
@@ -490,6 +493,11 @@ mod tests {
     }
 
     #[test]
+    fn one_line_rows_are_menu_rows() {
+        assert_eq!(super::ROW_HEIGHT, crate::ui::tokens::size::MENU_ROW, "the Filter popover's rows are as tall as every other menu's");
+    }
+
+    #[test]
     fn values_list_checked_first_then_most_used_then_by_label() {
         let values = vec![value("b", 5, false), value("a", 5, false), value("rare", 1, true), value("busy", 90, false), value("also", 1, true)];
         let checked: Vec<bool> = values.iter().map(|v| v.checked).collect();
@@ -508,6 +516,15 @@ mod tests {
         let found = rows(&fields, None, "o", &pinned);
         assert!(found.iter().any(|r| matches!(r, super::Row::Field(1))) && found.iter().any(|r| matches!(r, super::Row::Value { field: 0, .. })), "{found:?}");
         assert_eq!(rows(&fields, Some("repo"), "other", &pinned), [super::Row::Value { field: 1, value: 1, qualified: false }]);
+    }
+
+    #[gpui::test]
+    fn a_drawn_row_is_one_menu_row_tall(cx: &mut TestAppContext) {
+        let (menu, _events, cx) = host(cx, vec![field("status", vec![value("Open", 3, false)])]);
+        cx.update(|window, app| menu.update(app, |m, cx| m.open(below_button(), None, window, cx)));
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("test-filter-row-0").expect("the first row is drawn");
+        assert_eq!(bounds.size.height, crate::settings::z(crate::ui::tokens::size::MENU_ROW));
     }
 
     #[gpui::test]

@@ -4843,6 +4843,7 @@ impl AppWindow {
                 json["notify"] = json!(self.session_notify_mode(&p.id).name());
                 json["pinned"] = json!(pins.is_pinned(crate::daemon::PinKind::Session, &p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
+                json["kind"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["kind"].clone())).filter(Value::is_string).unwrap_or(Value::Null);
                 json["refuses"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["refuses"].clone())).filter(Value::is_array).unwrap_or_else(|| json!([]));
                 json["git"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["git"].clone())).filter(Value::is_object).unwrap_or(Value::Null);
                 json["pr"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["pr"].clone())).filter(Value::is_object).unwrap_or(Value::Null);
@@ -4855,6 +4856,7 @@ impl AppWindow {
         let focused_pane = if block.is_some() { None } else { m.focused_pane() };
         let mut agents = Vec::new();
         let mut panes = Vec::new();
+        let tree_labels: HashMap<String, String> = self.sessions().into_iter().flat_map(|s| s.terminals).map(|t| (t.pane, t.label)).collect();
         for pr in m.spaces.iter().filter(|p| !self.space_hidden(&p.id)) {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
@@ -4901,7 +4903,7 @@ impl AppWindow {
                     let plain = !pr.is_window_space() && !crate::sessions::is_session(&pr.id, pr.holds_plain_terminals(), daemon_sessions.as_ref());
                     let listed = !plain || filter.matches_terminal(pr.machine.as_deref(), tags, &display);
                     panes.push(json!({
-                        "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title, "display": display,
+                        "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title, "display": display, "label": tree_labels.get(&p.id),
                         "tags": tags, "listed": listed,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": program,

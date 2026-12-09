@@ -869,9 +869,9 @@ fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppCo
     let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Today") < at("Needs a decision") && at("Needs a decision") < at("Yesterday") && at("Yesterday") < at("Old note"), "{tree}");
     // Pills: All 4, Finished 2 (finished and stopped), Other 1. Needs-you rows have no pill; they are in All.
-    assert!(!tree.contains("notif-pill-needs") && !tree.contains("\"Needs you\""), "{tree}");
+    assert!(!tree.contains("notif-segment-needs") && !tree.contains("\"Needs you\""), "{tree}");
     for (pill, count) in [("all", "4"), ("finished", "2"), ("other", "1")] {
-        let block = &tree[tree.find(&format!("notif-pill-{pill}")).unwrap_or_else(|| panic!("{pill} pill missing: {tree}"))..];
+        let block = &tree[tree.find(&format!("notif-segment-{pill}")).unwrap_or_else(|| panic!("{pill} segment missing: {tree}"))..];
         let counts: Vec<&str> = block.lines().skip(1).take(4).filter(|l| l.trim().starts_with("text ")).collect();
         assert!(counts.last().is_some_and(|l| l.trim() == format!("text \"{count}\"")), "{pill} should count {count}: {counts:?}");
     }
@@ -971,7 +971,7 @@ fn the_notifications_popup_fades_an_empty_filter_without_a_zero(cx: &mut TestApp
     let tree = describe_notification_rows(cx, rows, 1, json!([]));
     assert!(!tree.contains("\"0\""), "{tree}");
     let pill = |key: &str| {
-        let at = tree.find(&format!("notif-pill-{key}")).unwrap_or_else(|| panic!("{key} pill missing: {tree}"));
+        let at = tree.find(&format!("notif-segment-{key}")).unwrap_or_else(|| panic!("{key} segment missing: {tree}"));
         tree[at..].lines().take(3).collect::<Vec<_>>().join("\n")
     };
     assert!(pill("other").contains("opacity"), "an empty pill fades: {}", pill("other"));

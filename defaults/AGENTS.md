@@ -911,7 +911,7 @@ The main ones:
   what it does not support, and the app refuses those. A chat has no Recycle
   or `session.open` agent, and closing its space stops it. Stop ends the terminals and keeps the checkout, name and row, dimmed in the
   tree with a Start button; `spaces()[i].sessionState` is "active", "stopped" or null for
-  a plain space. Recycle and delete refuse a checkout with uncommitted or unpushed work:
+  a plain space, and `spaces()[i].kind` is "code", "chat" or null. Recycle and delete refuse a checkout with uncommitted or unpushed work:
   a person gets a dialog that lists it, a script gets the error, and `force: true` goes
   on anyway. A person's recycle or delete checks first and opens that dialog with the
   answer (with a loading line only when the check takes over 300 ms); a recycle with
@@ -2101,6 +2101,8 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   new-session dialog's Chats segment (`session.new {kind: "chat"}`) open the dialog
   below. The palette's Go to scope lists "New chat in <workspace>" for every machine's
   workspace (with "on <machine>" when it is not this computer), and runs `chat.new`.
+  Go to lists chats as a group of their own, one row per chat, under the same quiet heading every group has;
+  tabs that share a name get the pane's dim second label.
   Mods read the same list with `workspaces()`.
 - The new-session dialog's Chats segment (`session.new {kind: "chat"}`) asks for a
   Machine (only with a linked machine), a Workspace (that machine's

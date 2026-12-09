@@ -194,3 +194,13 @@ test("a split never offers the space's own kind: a workflow is a tab, not a pane
   expect(menu.find("new-workflow")).toBeFalsy();
   expect(menu.highlighted()).toEqual(["terminal"]);
 });
+
+test("the + menu takes no fixed height in either tab bar, so the popup fits its rows", async () => {
+  for (const mod of ["session-tabs", "sheet-tabs"]) {
+    const opened: any[] = [];
+    const source = (await readFile(new URL(`../defaults/mods/${mod}/new.js`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "").replace(/export /g, "");
+    const { newMenu } = new Function("run", "openOverlay", `${source}\nreturn { newMenu };`)(() => {}, (spec: unknown) => opened.push(spec));
+    newMenu({ id: "s1" });
+    expect(opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, props: { space: "s1" } }]);
+  }
+});

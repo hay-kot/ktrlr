@@ -12,12 +12,14 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { inkOn, appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win, shell } from "ktrlr";
+import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win, shell } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+// The mode tabs and the search line are bars like the rest of the chrome.
+const BAR = shell().bar;
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -235,16 +237,6 @@ function entries(mods = []) {
 
 // ---- Go to: sessions and their tabs, by the names people know them by.
 
-function spaceColor(t, p) {
-  const c = p.color;
-  if (p.plain || p.name === "~" || !c) return t.dim;
-  return c.startsWith("#") ? c : t[c];
-}
-
-// Keep the whole leading emoji in the avatar (same rule in spaces).
-const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-const avatar = (name) => EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-
 // What the session tab bar calls a tab (session-tabs' label): a name someone
 // gave it, else its view, else its agent's live title or program.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -271,20 +263,39 @@ function places() {
   // One group a session, one for all the terminals, in the order they first come.
   const groups = new Map();
   for (const { w } of list) {
-    const key = isSession(w) ? w.id : "terminals";
+    const key = isChat(w) ? "chats" : isSession(w) ? w.id : "terminals";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(w);
   }
-  return [...groups.entries()].flatMap(([key, ws]) => ws.flatMap((w) => w.tabs.map((tab) => {
+  const found = [...groups.entries()].flatMap(([key, ws]) => ws.flatMap((w) => (isChat(w) ? w.tabs.slice(0, 1) : w.tabs).map((tab) => {
     const lead = shown.find((p) => p.tab === tab.id && p.program?.agent) ?? shown.find((p) => p.tab === tab.id);
     const who = all.filter((a) => a.tab === tab.id).map((a) => a.program?.name ?? "agent");
-    const title = tabLabel(tab, lead);
+    const chat = isChat(w);
+    const title = chat ? w.title : tabLabel(tab, lead);
+    const target = chat ? { name: "space.select", args: { id: w.id } } : { name: "tab.select", args: { id: tab.id } };
     return {
-      name: "tab.select", args: { id: tab.id }, id: `tab.select:${JSON.stringify({ id: tab.id })}`,
-      group: spaceTitle(w), title, place: { w, first: ws[0], key, tab, lead, who: who.filter((n) => n !== title).join(" · ") },
+      ...target, id: `${target.name}:${JSON.stringify(target.args)}`,
+      group: chat ? "Chats" : spaceTitle(w), title, place: { w, first: chat ? null : ws[0], key, tab, lead, who: who.filter((n) => n !== title).join(" · ") },
       words: `${w.repo ?? ""} ${w.branch ?? ""} ${who.join(" ")} ${w.id}`,
     };
   })));
+  return tellApart(found);
+}
+
+// Chats are one group, a row each (the chat's name), not a heading each.
+const isChat = (w) => w.kind === "chat";
+
+// Rows that read the same get a dim second label: the pane's `detail` (its parent folder or
+// machine, src/terminal_name.rs), else the name the sessions tree gives that terminal.
+function tellApart(list) {
+  const seen = new Map();
+  for (const e of list) seen.set(e.title, (seen.get(e.title) ?? 0) + 1);
+  for (const e of list) {
+    if (seen.get(e.title) < 2) continue;
+    const lead = e.place.lead;
+    e.place.detail = lead?.detail ?? (lead?.label && lead.label !== e.title ? lead.label : null);
+  }
+  return list;
 }
 
 // This computer's workspaces first, then each machine's, by name.
@@ -449,7 +460,7 @@ export default class Palette extends View {
       if (this.scope === "goto") return all.map(head);
       const recent = this.scope === "all" ? this.recent.map((id) => all.find((e) => e.id === id)).filter(Boolean).slice(0, 5) : [];
       // All: the shown session's tabs after Recent, then the commands; other sessions are a scope away.
-      const here = this.scope === "all" ? all.filter((e) => e.place?.w.active && !recent.includes(e)) : [];
+      const here = this.scope === "all" ? all.filter((e) => (e.place?.w.active || e.place?.key === "chats") && !recent.includes(e)) : [];
       const rest = GROUPS.slice(1).flatMap((g) => all.filter((e) => !e.place && e.group === g && !recent.includes(e)));
       const others = all.filter((e) => !e.place && !GROUPS.includes(e.group) && !recent.includes(e));
       return [...recent.map((e) => ({ e, head: "Recent" })), ...here.map(head), ...[...rest, ...others].map(head)];
@@ -484,12 +495,13 @@ export default class Palette extends View {
     return h_flex().children(parts.map(([s, h]) => div().text_color(h ? t.accent : on ? t.foreground : t.muted).when(h, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
   }
 
-  // A session's tile and name, with its repo and branch dim, over its tabs.
-  sessionHead(t, w) {
+  // The one heading every group wears: a quiet name, with a session's repo and branch dim after it.
+  heading(t, r) {
+    const w = r.session;
+    const name = w ? spaceTitle(w) : r.head.replace(/^./, (c) => c.toUpperCase());
     return h_flex().gap(8).items_center().text_size(TEXT.detail).font_semibold().text_color(t.muted)
-      .child(h_flex().size(16).flex_none().rounded(RADIUS.sm).bg(spaceColor(t, w)).items_center().justify_center().text_size(TEXT.caption).font_bold().text_color(inkOn(spaceColor(t, w))).child(avatar(spaceTitle(w))))
-      .child(div().flex_none().child(spaceTitle(w)))
-      .when(Boolean(w.repo || w.branch), (el) => el.child(div().min_w(0).truncate().font_normal().text_color(t.dim).child([w.repo, w.branch].filter(Boolean).join(" · "))));
+      .child(div().flex_none().child(name))
+      .when(Boolean(w?.repo || w?.branch), (el) => el.child(div().min_w(0).truncate().font_normal().text_color(t.dim).child([w.repo, w.branch].filter(Boolean).join(" · "))));
   }
 
   tile(t, e, on) {
@@ -547,7 +559,7 @@ export default class Palette extends View {
       const { head, title, row } = tops[i];
       if (head && visible(title, row)) {
         const heading = place(h_flex(), title, row).px(20).pb(7).items_end();
-        list.push(r.session ? heading.child(this.sessionHead(t, r.session)) : heading.text_size(TEXT.detail).text_color(t.label).child(r.head.replace(/^./, (c) => c.toUpperCase())));
+        list.push(heading.child(this.heading(t, r)));
       }
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
@@ -570,6 +582,7 @@ export default class Palette extends View {
             // Under its own group's heading a row needs no category, as in Hive.
             .when(Boolean(this.query) || r.head === "Recent", (el) => el.child(div().flex_none().text_color(t.dim).child(`${r.e.group} ›`)))
             .child(div().min_w(0).truncate().child(this.title(t, r.e.title, r.hits, true)))
+            .when(Boolean(r.e.place?.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(r.e.place.detail)))
             .when(Boolean(r.e.place?.who), (el) => el.child(div().flex_none().text_size(TEXT.detail).text_color(t.dim).child(r.e.place.who))))
           .when(Boolean(r.e.place && this.status(t, r.e.place.tab.status)), (el) => el.child(this.status(t, r.e.place.tab.status)))
           .when(Boolean(k), (el) => el.child(div().flex_none().text_size(TEXT.detail).text_color(t.dim).child(formatShortcut(k, mac))))
@@ -604,7 +617,7 @@ export default class Palette extends View {
         cx.notify();
       })
       .child(
-        h_flex().h(44).flex_none().px(12).gap(2).items_end().border_b_1().border_color(t.border)
+        h_flex().h(BAR).flex_none().px(12).gap(2).items_end().border_b_1().border_color(t.border)
           .children(this.scopes().map((c) => {
             const on = c.id === this.scope;
             return v_flex().id(`scope-${c.id}`).h_full().px(10).justify_end().cursor_pointer()
@@ -619,7 +632,7 @@ export default class Palette extends View {
       )
       .child(
         h_flex()
-          .h(52)
+          .h(BAR)
           .flex_none()
           .px(20)
           .gap(12)

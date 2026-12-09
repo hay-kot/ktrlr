@@ -97,7 +97,7 @@ A menu or popover opened from a button hangs below that button, left edges align
 
 - Placement: one function. `ui::popover::place(MenuAt)` hangs a Rust popover from its button (gap `popover::GAP`, window margin `popover::MARGIN`), and `popover::room` caps a list to the room on the side it opens. `ui::menu`, `FilterMenu`, `QueryField` completion and `ui::Select` go through it, and `position_popup` for mods is `place` too, so a new popover keeps no gap, margin or flip rule of its own. Track the button with `ui::Anchors::track(key)` (the button is `relative()`) and open with `anchors.below(key, pointer)`.
 - Mods: `openOverlay({ kind: "popup" })` without `at` from a click handler hangs from the clicked element (`ktrlr_shell::clicked`). Pass `at` only for a right-click menu or a fixed place. A popup sizes to its content: no caller passes a computed `height`; an explicit one is only a cap.
-- Rows: every menu row is 28 px (`tokens::size::MENU_ROW`, mods `shell().row.menu`; Hayden, D1). `Select` and the Filter menu keep 36 px rows because they carry a detail line. One highlighted row: the keyboard cursor wears `selected`, hover the lighter `hover`.
+- Rows: every menu row is 28 px (`tokens::size::MENU_ROW`, mods `shell().row.menu`; Hayden, D1). A row with a second line keeps its own height (`Select` 36, the palette's rows 40); the Filter menu's rows have one line, so they are 28 too (`one_line_rows_are_menu_rows`, `src/ui/filter.rs`; Hayden, item 35). A popup that lists rows takes no height at all and fits them (the + menu's `newMenu`). One highlighted row: the keyboard cursor wears `selected`, hover the lighter `hover`.
 - Rust menus: `ui::menu` plus a `ui::MenuList` the owner keeps beside its menu state (fresh on every open) and feeds from its key handler while the menu is open, taking the focus when it opens. A pick (click or Enter) runs `on_select` and then closes, so a caller adds no close of its own. ⋮ on a row opens the same menu as its right-click, hung from the button (one definition: `row_menu` in `src/window/session_tree.rs`).
 
 Keys (APG menu; `list_nav::step` with `Edge::Wrap`):
@@ -112,6 +112,19 @@ Keys (APG menu; `list_nav::step` with `Edge::Wrap`):
 | a modified key | left to the owner |
 
 Tests: `the_popover_hangs_below_its_trigger_and_flips_above_near_the_window_bottom` (`src/ui/popover.rs`); `down_and_up_skip_rows_that_are_not_items_and_wrap`, `a_letter_jumps_to_the_next_item_with_that_initial_and_wraps`, `enter_picks_the_item_under_the_cursor_and_nothing_without_one` (`src/ui/menu.rs`); `a_menu_wraps_past_its_ends` (`list_nav`); `the_filter_menu_takes_arrows_enter_and_escape` (Runs), `a_context_menu_takes_arrows_enter_and_escape` (Drive), `the_file_menu_takes_arrows_and_enter` and `the_file_menu_hangs_from_its_button_and_esc_closes_it` (Diff); `keys_move_by_item_and_the_scroll_index_counts_the_headers` (`Select`).
+
+## Pick one of a few options
+
+Two looks, by job (Hayden, UI audit item 19, pick B; Hive does the same):
+
+- Underline: picks a panel's scope, what the whole panel is about. The command palette's All, Go to, Actions and Keys. Text with an amber 2 px underline under the chosen one, which keeps its height on every tab.
+- Segmented: filters what a view shows. `ui::segmented` and `ui::segment` in Rust; a mod draws the same box (the bell's All, Finished and Other in `defaults/mods/notifications/main.js`: `border` outline, `radius.lg`, 2 px inside, 24 px segments in `radius.md`, `raised` when chosen). Tasks' status control and the New Session switch are segmented too.
+
+Never a third look: no filled accent pill. A list that can grow is a `Select`, not either of these.
+
+## Palette
+
+Every group heading in the command palette is one quiet style: sentence case, `muted` semibold at `text::DETAIL`, with a dim second part (a session's repo and branch), and no tile. Chats are a group of their own. Rows that read the same carry a dim second label from the pane's `detail` (`terminal_name::details`). The mode row and the search line are `shell().bar` tall. Test: `scripts/palette.test.ts`.
 
 ## Dialog
 

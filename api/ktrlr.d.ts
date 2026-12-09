@@ -280,6 +280,8 @@ export interface SpaceInfo {
   pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
   sessionState: "active" | "stopped" | null;
+  /** A ktrl daemon session's kind, "code" or "chat"; null for a plain space. */
+  kind: "code" | "chat" | null;
   /** Commands this session's kind does not support, such as "session.recycle" on a chat
    *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
    *  daemon refuse them; menus leave them out. Empty for a plain space. */
@@ -416,6 +418,8 @@ export interface PaneInfo {
   name: string | null;
   /** A terminal's name in the sidebar: a rename, else its program when not the shell, else its folder (`~` for home). */
   display?: string;
+  /** What the sessions tree calls a session's terminal (`shell`, `codex`, `shell-2`); null outside a session. */
+  label?: string | null;
   /** A quiet second label when another terminal's `display` reads the same: its parent folder or machine. */
   detail?: string | null;
   /** A terminal's tags (`tag.edit terminal <address>`), in order. */

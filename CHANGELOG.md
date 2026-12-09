@@ -8,9 +8,20 @@
 
 - An action in `actions.yml` can show in the session status bar as its icon alone, with the label as its tooltip: set `statusbar: {label: false}`.
 
+#### Improvements
+
+- The command palette's group headings now share one quiet style, with no letter tile. Chats are a group of their own, and tabs with the same name get a dim second label that tells them apart. The mode row and the search line are as tall as the bars.
+- The Filter menu's one-line rows are as tall as every other menu's, and the + menu fits its rows instead of a fixed height.
+
 #### Fixes
 
 - The session status bar, a session's menu and an inbox item's ⋮ menu now draw an action's `icon`; they drew the shell icon for every shell action. `actions.yml` refuses an icon name the app does not have and lists the names it has. `globe`, `git-merge`, `eye` and `bug` are new.
+
+### Notifications
+
+#### Improvements
+
+- The bell's All, Finished and Other filters are a segmented control, as in Tasks, instead of a filled amber pill.
 
 ### Drive
 

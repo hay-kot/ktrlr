@@ -364,3 +364,61 @@ test("ctrl+d in go to closes the selected tab", () => {
   view.render().calls.on_key_down[0]({ key: "d", modifiers: { control: true } }, { notify() {}, stop_propagation() {} });
   expect(ran).toEqual([["tab.close", { id: "t1" }]]);
 });
+
+const textIn = (node: any): string[] => typeof node === "string" ? [node] : (node?.nodes ?? []).flatMap(textIn);
+
+test("every group heading is one quiet style: no tile, sentence case, chats in a group of their own", () => {
+  testSpaces = [
+    { id: "s1", name: "web-pricing", title: "web-pricing", repo: "acme/web", branch: "main", active: true, session: true, kind: "code", tabs: [tab("t1", "web")] },
+    { id: "c1", name: "plan", title: "Release planning", session: true, kind: "chat", tabs: [tab("ct1", "chat")] },
+    { id: "terminals", name: "~", title: "~", plain: true, session: false, tabs: [tab("p1", "zsh")] },
+  ];
+  testPanes = [];
+  const view = palette("all");
+  const rows = view.rows();
+  const heads = rows.filter((r: any, i: number) => i === 0 || r.head !== rows[i - 1].head);
+  expect(heads.slice(0, 3).map((r: any) => r.head)).toEqual(["s1", "chats", "Tab"]);
+  const goto = palette("goto").rows().find((r: any) => r.head === "terminals");
+  expect(rows.find((r: any) => r.head === "chats").e).toMatchObject({ title: "Release planning", name: "space.select", args: { id: "c1" } });
+  expect(rows.find((r: any) => r.head === "chats").session).toBeFalsy();
+  icons.length = 0;
+  const words = (r: any) => textIn(view.heading({}, r));
+  expect(words(heads[0])).toEqual(["web-pricing", "acme/web · main"]);
+  expect(words(heads[1])).toEqual(["Chats"]);
+  expect(words(goto)).toEqual(["Terminals"]);
+  expect(words(heads[2])).toEqual(["Tab"]);
+  expect(icons).toEqual([]);
+});
+
+test("rows with the same name get a dim second label from the pane's detail", () => {
+  testSpaces = [{ id: "s1", name: "web", title: "web", active: true, session: true, kind: "code", tabs: [tab("t1", "web"), tab("t2", "web"), tab("t3", "api")] }];
+  testPanes = [
+    { tab: "t1", terminal: "a", title: "zsh", detail: "~/work" },
+    { tab: "t2", terminal: "b", title: "zsh", detail: "box" },
+    { tab: "t3", terminal: "c", title: "zsh", detail: null, label: "api" },
+  ];
+  const view = palette("goto");
+  const rows = view.rows().filter((r: any) => r.e.place);
+  expect(rows.map((r: any) => r.e.place.detail)).toEqual(["~/work", "box", undefined]);
+  expect(textIn(view.render())).toContain("~/work");
+  testPanes = [
+    { tab: "t1", terminal: "a", detail: null, label: "shell" },
+    { tab: "t2", terminal: "b", detail: null, label: "codex" },
+    { tab: "t3", terminal: "c", detail: null, label: "web" },
+  ];
+  expect(view.rows().filter((r: any) => r.e.place).map((r: any) => r.e.place.detail)).toEqual(["shell", "codex", undefined]);
+  testPanes = [
+    { tab: "t1", terminal: "a", detail: null, label: "shell" },
+    { tab: "t2", terminal: "b", detail: null, label: "shell" },
+  ];
+  expect(view.rows().filter((r: any) => r.e.place).map((r: any) => r.e.place.detail).slice(0, 2)).toEqual(["shell", "shell"]);
+  testPanes = [];
+});
+
+test("the mode row and the search line are as tall as a bar", () => {
+  testSpaces = [];
+  const root = palette("all").render();
+  const [modes, search] = root.nodes;
+  expect(modes.calls.h).toEqual([shellStub().bar]);
+  expect(search.calls.h).toEqual([shellStub().bar]);
+});

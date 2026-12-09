@@ -12,13 +12,13 @@ export function newTip(space) {
   return !space || space.plain ? "New terminal" : "New tab";
 }
 
-export function newTab(space, height) {
+export function newTab(space) {
   if (space?.new) return run(space.new.command, {});
   // Plain terminals are terminals only: agents and views belong to sessions.
   if (!space || space.plain) return run("tab.new", { space: space?.id ?? "terminals" });
-  newMenu(space, height);
+  newMenu(space);
 }
 
-export function newMenu(space, height) {
-  openOverlay({ mod: "new-menu", kind: "popup", width: 250, height, props: space ? { space: space.id } : {} });
+export function newMenu(space) {
+  openOverlay({ mod: "new-menu", kind: "popup", width: 250, props: space ? { space: space.id } : {} });
 }

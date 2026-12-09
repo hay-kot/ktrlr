@@ -82,8 +82,8 @@ export default class SessionTabs extends View {
       .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).text_color(t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(newTip(space))
         .on_mouse_down("left", stop)
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space, 420); })
-        .on_click(() => newTab(space, 420))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space); })
+        .on_click(() => newTab(space))
         .child(svg("icons/ui/plus.svg").size(14)));
   }
 }

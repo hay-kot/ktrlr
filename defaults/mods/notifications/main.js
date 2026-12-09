@@ -124,18 +124,20 @@ export default class Notifications extends View {
   matches(n, needle) {
     return [n.title, n.body, n.source].some(text => (text ?? "").toLowerCase().includes(needle));
   }
-  pill(t, f, count) {
+  // One segment of the box the filters sit in, as ui::segment draws it.
+  segment(t, f, count) {
     const on = this.filter === f.key;
     const usable = count > 0 || on;
-    return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded_full().text_size(TEXT.detail)
-      .bg(on ? t.accent : "#00000000").text_color(on ? t.accent_foreground : t.muted)
-      .opacity(usable ? 1 : 0.4)
-      .when(usable, el => el.cursor_pointer().when(!on, el => el.hover(s => s.bg(t.hover))).on_click((_e, cx) => {
+    return h_flex().id(`notif-segment-${f.key}`).h(24).px(9).gap(6).items_center().flex_none().rounded(RADIUS.md).text_size(TEXT.body)
+      .when(on, el => el.bg(t.raised).text_color(t.foreground))
+      .when(!on, el => el.text_color(t.muted))
+      .opacity(usable ? 1 : shell().fade.disabled)
+      .when(usable, el => el.cursor_pointer().when(!on, el => el.hover(s => s.bg(t.hover).text_color(t.foreground))).on_click((_e, cx) => {
         this.filter = f.key;
         setShared(FILTER_KEY, f.key);
         cx.notify();
       }))
-      .child(f.label).when(count > 0, el => el.child(div().text_color(on ? t.accent_foreground : t.dim).opacity(on ? 0.75 : 1).child(String(count))));
+      .child(f.label).when(count > 0, el => el.child(div().text_size(TEXT.detail).text_color(t.dim).child(String(count))));
   }
   // The app's switch (ui::switch), as in Settings.
   toggle(t, id, on, onClick) {
@@ -236,8 +238,10 @@ export default class Notifications extends View {
         .child(div().text_size(TEXT.title).font_semibold().child("Notifications"))
         .child(div().flex_1().text_size(TEXT.body).text_color(t.dim).child(state.unread > 0 ? `${state.unread} unread` : ""))
         .child(markAll))
-      .child(h_flex().px(8).pb(6).gap(1).items_center().flex_none()
-        .children(FILTERS.map(f => this.pill(t, f, rows.filter(f.test).length)))
+      .child(h_flex().px(8).pb(6).gap(8).items_center().flex_none()
+        // ui::segmented's box: the filters narrow this list, so they are segments, not tabs.
+        .child(h_flex().id("notif-filters").gap(2).p(2).items_center().flex_none().rounded(RADIUS.lg).border_1().border_color(t.border)
+          .children(FILTERS.map(f => this.segment(t, f, rows.filter(f.test).length))))
         .child(unreadSwitch))
       // ui::search_field's look: a 28 px outlined box on canvas with the magnifier, as in Drive and Tasks.
       .child(div().px(12).pb(8).flex_none()
