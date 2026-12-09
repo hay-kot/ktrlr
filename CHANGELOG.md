@@ -8,6 +8,12 @@
 
 - A document written to Drive right after `drive.root` moved Drive to another folder now always shows up. Before, a write in the moment before the daemon had looked at the new folder could go unreported until the next change to that file.
 
+### Settings
+
+#### Fixes
+
+- The default dark and light themes no longer show a brown or peach highlight on the keyboard row of menus, the command palette, selects and question cards. The row is now a neutral grey that stays clear of the hover colour. A theme that sets `selected` itself keeps its colour.
+
 ## [0.1.209] - 2026-12-09
 
 ### Sessions

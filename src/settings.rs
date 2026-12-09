@@ -93,8 +93,9 @@ const HIVE: Palette = Palette {
         ("popover", "#1a1d28"),
         ("raised", "#212533"),
         ("hover", "#ffffff0d"),
-        // The accent at about 15% over the background (Hayden: move towards amber).
-        ("selected", "#332b1e"),
+        // A cool grey a step above `raised`, never the accent: amber over the dark background read as brown on menu
+        // and palette rows (Hayden, t-jkvjh7ls). Stronger than `hover`, so the keyboard row stands out from the pointer's.
+        ("selected", "#2b303e"),
         ("border", "#252935"),
         ("input", "#212533"),
         ("foreground", "#e6e7ea"),
@@ -132,7 +133,8 @@ const HIVE_LIGHT: Palette = Palette {
         ("popover", "#eceff4"),
         ("raised", "#e4e8ef"),
         ("hover", "#d6dce6"),
-        ("selected", "#fdecd9"),
+        // A grey a step darker than `hover`, for the same reason as hive's (t-jkvjh7ls): an amber tint read as peach.
+        ("selected", "#cfd6e1"),
         ("border", "#e3e8ef"),
         // On the light scrim, #e3e8ef left the Settings panel with no visible rim.
         ("panel_border", "#c9d1dc"),
@@ -1184,6 +1186,22 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
             let (track, knob) = (&t[track_token(on)], &t[knob_token(on)]);
             assert_ne!(track, knob, "{name}: the knob vanishes into its track (on: {on})");
         }
+    }
+}
+
+/// t-jkvjh7ls: a menu's or the palette's keyboard row (`selected`) is a neutral step in every preset, never the amber
+/// accent mixed over the background, which read as brown on dark and peach on light. It also stays apart from `hover`.
+#[test]
+fn every_preset_draws_its_selected_row_neutral_and_apart_from_hover() {
+    for name in PRESETS {
+        let (p, o) = palette(name).unwrap();
+        let t = resolve(&p, &o);
+        let selected = t["selected"].trim_start_matches('#');
+        let [r, g, b] = [0, 2, 4].map(|i| u8::from_str_radix(&selected[i..i + 2], 16).unwrap() as i32);
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        let warm = r >= g && g >= b;
+        assert!(!(warm && chroma > 6), "{name}: selected {selected} is a warm tint");
+        assert_ne!(t["selected"], t["hover"], "{name}: the keyboard row looks like the hovered one");
     }
 }
 
