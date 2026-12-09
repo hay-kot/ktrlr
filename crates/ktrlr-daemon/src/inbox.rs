@@ -962,6 +962,11 @@ fn no_workflow(inner: &Inner, id: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no workflow {id:?}")).hint(hint)
 }
 
+fn read_workflow_file(inner: &Inner, id: &str, path: &Path) -> Result<String, RpcError> {
+    std::fs::read_to_string(path)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })
+}
+
 fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
     serde_json::from_value(value).map_err(|e| {
         tracing::error!(error = %e, "workflow graph does not fit its op shape");
@@ -1155,8 +1160,7 @@ fn workflow_rename(inner: &Arc<Inner>, input: &WorkflowRenameIn) -> Result<Workf
     }
     let title = input.title.trim();
     let path = writable_file(inner, id)?.path;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
+    let text = read_workflow_file(inner, id, &path)?;
     let renamed = graph::rename_text(&text, title).map_err(invalid_workflow)?;
     write_workflow_file(&path, &renamed)?;
     reload(inner);
@@ -1290,8 +1294,7 @@ fn place_file(from: &Path, to: &Path, text: Option<&str>) -> std::io::Result<()>
 /// A workflow's file as it is on disk, and its plugin: what `plugin.move` and `plugin.copy` start from.
 pub(crate) fn workflow_text(inner: &Inner, id: &str) -> Result<(String, Option<String>), RpcError> {
     let file = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?;
-    let text = std::fs::read_to_string(&file.path)
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
+    let text = read_workflow_file(inner, id, &file.path)?;
     Ok((text, file.plugin))
 }
 
@@ -1370,8 +1373,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
         return Err(no_workflow(inner, id));
     }
     let path = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?.path;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
+    let text = read_workflow_file(inner, id, &path)?;
     let mut error = inner.state().inbox.errors.get(id).cloned();
     let (graph, ports) = match graph::from_text(id, &text) {
         Ok(graph) => {
