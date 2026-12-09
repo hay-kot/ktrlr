@@ -28,7 +28,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
 
 use crate::plugin_db::Binding;
-use crate::plugins::{self, Bindable};
+use crate::plugins::{self, Bindable, check_this_machine};
 use crate::{Inner, Router, lock};
 
 pub(crate) const INBOX: &str = "inbox";
@@ -325,13 +325,6 @@ pub(crate) fn process_env(inner: &Inner, plugin: &str) -> Option<(Vec<(String, S
 
 // ---- Ops ----------------------------------------------------------------------------------------------------------------------
 
-fn this_machine(machine: &str) -> Result<(), RpcError> {
-    if machine != LOCAL {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"));
-    }
-    Ok(())
-}
-
 fn not_found(plugin: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no plugin {plugin:?} that loads on this machine; nothing changed")).hint("ktrl plugin list shows the plugins and their problems")
 }
@@ -399,13 +392,13 @@ fn binding_rows(inner: &Inner, wanted: Option<&str>) -> Vec<BindingRow> {
 
 fn list_bindings(inner: &Arc<Inner>, input: &BindingListIn) -> Result<BindingListOut, RpcError> {
     if let Some(machine) = input.machine.as_deref() {
-        this_machine(machine)?;
+        check_this_machine(machine)?;
     }
     Ok(BindingListOut { bindings: binding_rows(inner, input.plugin.as_deref()), machines: Vec::new() })
 }
 
 fn set_binding(inner: &Arc<Inner>, input: &BindingSetIn) -> Result<BindingRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let name = input.plugin.trim();
     let key = input.binding.trim().trim_start_matches("inbox.");
     let plugin = find_plugin(inner, name)?;
@@ -452,7 +445,7 @@ fn set_binding(inner: &Arc<Inner>, input: &BindingSetIn) -> Result<BindingRow, R
 }
 
 fn unset_binding(inner: &Arc<Inner>, input: &BindingUnsetIn) -> Result<BindingRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let name = input.plugin.trim();
     let Some((kind, key)) = input.binding.trim().split_once('.') else { return Err(RpcError::new(ErrorKind::Invalid, "use inbox.<key> or drive.<key>; nothing changed")) };
     let row = {
@@ -507,7 +500,7 @@ fn input_rows(inner: &Inner, wanted: Option<&str>) -> Vec<InputRow> {
 
 fn list_inputs(inner: &Arc<Inner>, input: &InputListIn) -> Result<InputListOut, RpcError> {
     if let Some(machine) = input.machine.as_deref() {
-        this_machine(machine)?;
+        check_this_machine(machine)?;
     }
     Ok(InputListOut { inputs: input_rows(inner, input.plugin.as_deref()), machines: Vec::new() })
 }
@@ -530,7 +523,7 @@ fn typed(kind: InputType, value: Value) -> Result<Value, String> {
 }
 
 fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let (name, key) = (input.plugin.trim(), input.key.trim());
     let plugin = find_plugin(inner, name)?;
     let declared = plugin.provides.input(key).ok_or_else(|| {

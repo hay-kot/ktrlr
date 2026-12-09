@@ -974,7 +974,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 
 // ---- Ops ----------------------------------------------------------------------------------------------------------------------
 
-fn this_machine(machine: &str) -> Result<(), RpcError> {
+pub(crate) fn check_this_machine(machine: &str) -> Result<(), RpcError> {
     if machine != LOCAL {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"));
     }
@@ -982,7 +982,7 @@ fn this_machine(machine: &str) -> Result<(), RpcError> {
 }
 
 fn only_local(machine: Option<&str>) -> Result<(), RpcError> {
-    machine.map_or(Ok(()), this_machine)
+    machine.map_or(Ok(()), check_this_machine)
 }
 
 fn not_found(name: &str) -> RpcError {
@@ -1014,12 +1014,8 @@ pub(crate) fn piece_source(inner: &Inner, name: &str) -> Result<Option<PieceSour
     Ok(Some(PieceSource { folder: plugin.folder.clone(), enabled: is_enabled(&view, plugin), manifest: plugin.manifest.clone().unwrap_or(Value::Null), removed: BTreeSet::new() }))
 }
 
-pub(crate) fn check_this_machine(machine: &str) -> Result<(), RpcError> {
-    this_machine(machine)
-}
-
 fn show(inner: &Inner, input: &PluginRef) -> Result<PluginDetail, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let (row, index_entry, manifest) = find(&lock(&inner.plugins.view), input.plugin.trim()).ok_or_else(|| not_found(input.plugin.trim()))?;
     Ok(PluginDetail { row, index_entry, manifest })
 }
@@ -1211,7 +1207,7 @@ pub(crate) fn rename_jobs(inner: &Arc<Inner>, rename: impl Fn(&str) -> Option<St
 }
 
 fn switch(inner: &Arc<Inner>, input: &PluginRef, enabled: bool) -> Result<PluginRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let name = input.plugin.trim();
     if name == BUILT_IN {
         return Err(RpcError::new(ErrorKind::Invalid, "ktrlr is the built-in plugin and is always on").hint("only plugins of a collection can be switched"));
@@ -1242,7 +1238,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 }
 
 fn collection_add(inner: &Arc<Inner>, input: &CollectionAddIn) -> Result<CollectionRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let given = input.path.trim();
     let dir = expand_home(given);
     if !dir.is_absolute() {
@@ -1267,7 +1263,7 @@ fn collection_add(inner: &Arc<Inner>, input: &CollectionAddIn) -> Result<Collect
 }
 
 fn collection_remove(inner: &Arc<Inner>, input: &CollectionRemoveIn) -> Result<CollectionRemoveOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let wanted = input.collection.trim();
     let rows = collection_rows(&lock(&inner.plugins.view));
     let by_path: Vec<&CollectionRow> = rows.iter().filter(|row| row.path == wanted || same_folder(&row.path, wanted)).collect();

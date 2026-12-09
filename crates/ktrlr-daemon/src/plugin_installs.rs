@@ -23,7 +23,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
 use crate::plugin_db::{Install, Pending};
-use crate::plugins::{home, installed_dir, reload, row_of, with_db, with_registry};
+use crate::plugins::{check_this_machine, home, installed_dir, reload, row_of, with_db, with_registry};
 use crate::{Inner, Router, lock};
 
 /// Makes installs, updates and removals run one after the other, so two never fetch into or swap the same folder.
@@ -39,13 +39,6 @@ pub fn handlers(router: &mut Router) {
     router.bind_free::<PluginSourceList>(|inner, _, input| source_list(inner, &input));
     router.bind_free::<PluginSourceTrust>(|inner, _, input| trust(inner, &input));
     router.bind_free::<PluginSourceUntrust>(|inner, _, input| untrust(inner, &input));
-}
-
-fn this_machine(machine: &str) -> Result<(), RpcError> {
-    if machine == LOCAL {
-        return Ok(());
-    }
-    Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"))
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> RpcError {
@@ -213,13 +206,13 @@ fn source_row(inner: &Inner, resolved: &Resolved) -> Result<SourceRow, RpcError>
 
 fn source_list(inner: &Arc<Inner>, input: &SourceListIn) -> Result<SourceListOut, RpcError> {
     if let Some(machine) = input.machine.as_deref() {
-        this_machine(machine)?;
+        check_this_machine(machine)?;
     }
     Ok(SourceListOut { sources: source_rows(inner)?, machines: Vec::new() })
 }
 
 fn trust(inner: &Arc<Inner>, input: &SourceRef) -> Result<TrustOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
     let name = source_row(inner, &resolved)?.name.unwrap_or_default();
     with_db(inner, |db| db.trust(&resolved.key, &resolved.source, &name)).map_err(db_error)?;
@@ -245,7 +238,7 @@ fn trust(inner: &Arc<Inner>, input: &SourceRef) -> Result<TrustOut, RpcError> {
 }
 
 fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
     with_db(inner, |db| {
         db.untrust(&resolved.key)?;
@@ -259,7 +252,7 @@ fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError>
 }
 
 fn catalog(inner: &Arc<Inner>, input: &SourceRef) -> Result<CatalogOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
     let read = fetch::read_index(&resolved.location, "", &Want::Default, &scratch(inner)?, &home()).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
     let (installs, trusted) = with_db(inner, |db| Ok::<_, rusqlite::Error>((db.installs()?, db.is_trusted(&resolved.key)?))).map_err(db_error)?;
@@ -291,7 +284,7 @@ fn catalog(inner: &Arc<Inner>, input: &SourceRef) -> Result<CatalogOut, RpcError
 }
 
 fn versions(inner: &Arc<Inner>, input: &VersionsIn) -> Result<VersionsOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let text = input.plugin.trim();
     let (plugin, resolved, installed) = if text.contains('@') {
         let spec = fetch::parse_spec(text).map_err(invalid)?;
@@ -339,7 +332,7 @@ fn usable_id(inner: &Inner, id: &str) -> Result<(), RpcError> {
 }
 
 fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let spec = fetch::parse_spec(input.spec.trim()).map_err(invalid)?;
     let id = input.as_id.as_deref().map(str::trim).filter(|id| !id.is_empty()).unwrap_or(&spec.plugin).to_owned();
     let _one = lock(&INSTALLING);
@@ -570,7 +563,7 @@ fn hand_edits(inner: &Inner, install: &Install, copy: &Path) -> Result<Vec<Strin
 }
 
 fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let _one = lock(&INSTALLING);
     let install = installed(inner, input.plugin.trim())?;
     let id = install.id.clone();
@@ -646,7 +639,7 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
 }
 
 fn pin(inner: &Arc<Inner>, input: &PinIn) -> Result<PluginRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let _one = lock(&INSTALLING);
     let install = installed(inner, input.plugin.trim())?;
     let want = match (input.on, want_of(&install.want)) {
@@ -665,7 +658,7 @@ fn pin(inner: &Arc<Inner>, input: &PinIn) -> Result<PluginRow, RpcError> {
 }
 
 fn remove(inner: &Arc<Inner>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let _one = lock(&INSTALLING);
     let install = installed(inner, input.plugin.trim())?;
     let id = install.id.clone();

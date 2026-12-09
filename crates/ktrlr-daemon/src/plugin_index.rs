@@ -8,12 +8,11 @@ use ::plugins::edit::{self, NewEntry, Place};
 use ::plugins::index::{self, BUILT_IN, valid_name};
 use ::plugins::{INDEX_FILE, Registry};
 use ktrlr_ops::agent::plugins::{PluginAdd, PluginAddIn, PluginNew, PluginNewIn, PluginRow};
-use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::paths::expand_home;
 use crate::plugin_installs::invalid;
-use crate::plugins::{home, reload, row_of, with_registry, write_switch};
+use crate::plugins::{check_this_machine, home, reload, row_of, with_registry, write_switch};
 use crate::{Inner, Router, config, lock};
 
 /// Makes two edits of the index run one after the other, so neither loses the other's entry.
@@ -22,13 +21,6 @@ static EDITING: Mutex<()> = Mutex::new(());
 pub fn plugin_index_handlers(router: &mut Router) {
     router.bind_free::<PluginAdd>(|inner, _, input| add(inner, &input));
     router.bind_free::<PluginNew>(|inner, _, input| new_plugin(inner, &input));
-}
-
-fn this_machine(machine: &str) -> Result<(), RpcError> {
-    if machine == LOCAL {
-        return Ok(());
-    }
-    Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a plugin op to its machine"))
 }
 
 pub(crate) fn canonical(path: &Path) -> PathBuf {
@@ -127,7 +119,7 @@ fn switch_on(inner: &Arc<Inner>, name: &str) -> Result<(), RpcError> {
 }
 
 fn add(inner: &Arc<Inner>, input: &PluginAddIn) -> Result<PluginRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let name = add_outside(inner, &expand_home(input.path.trim()), input.name.as_deref(), input.description.as_deref())?;
     row_of(inner, &name)
 }
@@ -135,7 +127,7 @@ fn add(inner: &Arc<Inner>, input: &PluginAddIn) -> Result<PluginRow, RpcError> {
 /// Open to agents, unlike plugin.add: it only makes an empty folder inside the machine's own collection, which an agent could write
 /// by hand anyway, and lists no folder from elsewhere on the disk.
 pub(crate) fn new_plugin(inner: &Arc<Inner>, input: &PluginNewIn) -> Result<PluginRow, RpcError> {
-    this_machine(&input.machine)?;
+    check_this_machine(&input.machine)?;
     let name = input.name.trim().to_owned();
     let registry = with_registry(inner, Clone::clone);
     let collection = own_collection(&registry)?;
