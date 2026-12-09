@@ -10182,7 +10182,7 @@ fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_termin
         std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cx\ncommand: {}\n", json!(command))).unwrap();
     });
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "Codex chat", "workspace": "local/workspace/cx"})).unwrap();
+    let created = conn.call("session.create", json!({"name": "Codex chat", "workspace": "local/workspace/personal:cx"})).unwrap();
     let id = bare(created["id"].as_str().unwrap()).to_owned();
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
