@@ -4,6 +4,7 @@
 
 pub mod calls;
 pub mod filter;
+pub mod git_mark;
 pub mod notify;
 pub mod pending;
 pub mod tree;
@@ -44,6 +45,8 @@ pub struct Session {
     pub created_at: Option<i64>,
     /// A schedule started this chat (`ktrlr.schedule` prop).
     pub scheduled: bool,
+    /// The git phrase for the row's trailing mark (`git_mark`); None for a chat, a stopped session or nothing due.
+    pub git_mark: Option<String>,
 }
 
 impl Session {
@@ -327,6 +330,7 @@ impl SessionSource for DaemonSessions<'_> {
                     updated_at: text(&item["updated_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
                     created_at: text(&item["created_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
                     scheduled: text(&item["props"][SCHEDULE_PROP]).is_some(),
+                    git_mark: (item["kind"] != "chat" && item["state"] != "stopped").then(|| git_mark::git_mark(&item["git"])).flatten(),
                 }
             })
             .collect()

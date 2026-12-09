@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- A session row in the sidebar shows its git state at the row's end: a branch glyph and `uncommitted`, `3 to push` or `2 behind main`. It hides on hover like the row's other marks, and shows nothing when the session is up to date.
+
 ### Workflows
 
 #### Fixes

@@ -16646,6 +16646,37 @@ mod tests {
     }
 
     #[test]
+    fn a_session_row_shows_its_git_mark_without_changing_height() {
+        in_own_process("session_rows_show_git_marks");
+    }
+
+    #[gpui::test]
+    fn session_rows_show_git_marks(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("session_rows_show_git_marks") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let item = |id: &str, state: &str, git: serde_json::Value| json!({"id": id, "name": id, "state": state, "path": format!("/r/{id}"), "repo": "a/app", "terminals": [], "git": git});
+        crate::daemon::set_sessions_for_test(vec![
+            item("s-1", "active", json!({"next": "push", "ahead": 3})),
+            item("s-2", "active", json!({"next": "up_to_date"})),
+            item("s-3", "active", json!({"dirty": 2})),
+            item("s-4", "stopped", json!({"next": "commit"})),
+        ]);
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sessions-git-s\0s-1").is_some(), "a session with a push due shows its mark");
+        for quiet in ["s-2", "s-3", "s-4"] {
+            assert!(cx.debug_bounds(Box::leak(format!("sessions-git-s\0{quiet}").into_boxed_str())).is_none(), "{quiet}: nothing due, unknown or stopped shows no mark");
+        }
+        let height = |cx: &mut gpui::VisualTestContext, id: &str| cx.debug_bounds(Box::leak(format!("sessions-row-s\0{id}").into_boxed_str())).expect("row").size.height;
+        assert_eq!(height(cx, "s-1"), height(cx, "s-2"), "the mark leaves the row's one height");
+    }
+
+    #[test]
     fn a_stopped_session_row_shows_zzz() {
         in_own_process("stopped_rows_sleep");
     }

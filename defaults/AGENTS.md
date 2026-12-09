@@ -1660,6 +1660,11 @@ What's about the user, never a look:
 - `session_age_days`: `7` (the default). A session in the Code tree shows a
   small `Nd` badge once it is at least this many whole days old, counted from
   when it was created; `0` shows no badges. Changes apply live.
+- A session row in the sidebar shows its checkout's git state at the row's end: a
+  branch glyph and one phrase, `uncommitted`, `3 to push` or `2 behind main` (`2 behind origin`
+  when the branch's own remote moved). It comes from the daemon's `git.next` and hides while the
+  row is hovered. Nothing shows when the session is up to date, stopped, a chat, or the daemon
+  sends no `next`.
 - `core`: the herdr-core binary to use instead of the pinned one Ktrlr
   installs in `~/.local/share/ktrlr`. Ktrlr never takes `hc` from PATH.
   Read at start.

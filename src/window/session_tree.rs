@@ -1633,6 +1633,7 @@ impl AppWindow {
                     });
                 d.child(if closes { ui::hidden_on_hover(el, ROW) } else { el })
             })
+            .when_some(row.git_mark.clone().filter(|_| row.note.is_none()), |d, phrase| d.child(git_mark(row, phrase, closes)))
             .when_some(age_badge(row), |d, badge| d.child(if closes { ui::hidden_on_hover(badge, ROW) } else { badge }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
             .when(row.stopped, |d| d.child(asleep_mark(row)))
@@ -1827,6 +1828,22 @@ impl AppWindow {
 }
 
 /// A pinned row's machine, when it is not this computer.
+/// The session's git phrase with a branch glyph, quiet like the age badge. It fades on hover with the other trailing marks.
+fn git_mark(row: &Row, phrase: String, closes: bool) -> AnyElement {
+    let key = row.id.key();
+    let mark = div()
+        .debug_selector(move || format!("sessions-git-{key}"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(z(4.0))
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("dim"))
+        .child(icon(Icon::GitBranch, sidebar_icons::ROW_ICON, c("dim")))
+        .child(phrase);
+    if closes { ui::hidden_on_hover(mark, ROW).into_any_element() } else { mark.into_any_element() }
+}
+
 /// `Nd` on a session at least settings.json `session_age_days` old (hc-x77sq70s). Quiet on purpose: a faded row already means offline or stopped.
 fn age_badge(row: &Row) -> Option<Stateful<Div>> {
     let now = crate::ui::time::now();
