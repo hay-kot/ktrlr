@@ -162,7 +162,7 @@ mod tests {
     fn tools_list_has_schemas_for_the_negotiated_version() {
         let replies = run(tasks(), &[initialize("2025-06-18"), request(2, "tools/list", json!({}))]);
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 13);
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
             assert!(tool["outputSchema"].is_object(), "{tool}");
@@ -171,7 +171,7 @@ mod tests {
 
         let replies = run(tasks(), &[initialize("2024-11-05"), request(2, "tools/list", json!({}))]);
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 13);
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
             assert!(tool.get("outputSchema").is_none(), "{tool}");
