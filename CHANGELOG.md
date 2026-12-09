@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- A large Mermaid diagram no longer flashes blank when you zoom it or open it full screen. Two big diagrams no longer push each other's pictures out of memory while both are on screen.
+
 ## [0.1.208] - 2026-12-09
 
 ### Sessions

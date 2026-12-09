@@ -11,11 +11,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, EntityId, Global, Hsla, ParsedSvg, RenderImage, Rgba, Size, SvgSize, size};
 use serde_json::{Value, json};
-use smallvec::SmallVec;
 
 use crate::ui::button::hex_of;
 
@@ -24,6 +23,10 @@ const RENDER_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_RUNNING: usize = 2;
 const MAX_ENTRIES: usize = 64;
 const MAX_RASTER_BYTES: usize = 96 * 1024 * 1024;
+/// A raster drawn this recently is on screen and stays past `MAX_RASTER_BYTES`: dropping it
+/// draws its card blank until it is made again, and two big diagrams then evict each other in
+/// turn (t-pag69811). What is on screen is bounded anyway, each raster by `MAX_RASTER_PIXELS`.
+const ON_SCREEN: Duration = Duration::from_secs(2);
 const MAX_RASTER_PIXELS: f32 = 16_700_000.0;
 /// Rasters come in 1/4 steps of scale so a small zoom move reuses one.
 const SCALE_STEPS_PER_UNIT: f32 = 4.0;
@@ -227,8 +230,6 @@ pub enum Entry {
         size: Size<f32>,
         /// The SVG text, kept so `drive.diagrams --out` can write it.
         text: Arc<str>,
-        /// Rasters by scale bucket (quarter steps of scale).
-        rasters: SmallVec<[(u32, Arc<RenderImage>); 2]>,
     },
     Failed(RenderError),
 }
@@ -237,7 +238,15 @@ struct Slot {
     entry: Entry,
     last_used: u64,
     waiting: Vec<EntityId>,
+    /// Rasters of a ready diagram, one per scale bucket (quarter steps of scale).
+    rasters: Vec<Raster>,
     rasters_pending: HashSet<u32>,
+}
+
+struct Raster {
+    bucket: u32,
+    image: Arc<RenderImage>,
+    drawn: Instant,
 }
 
 struct Job {
@@ -304,7 +313,7 @@ impl Diagrams {
             }
             return (key, slot.entry.clone());
         }
-        this.slots.insert(key, Slot { entry: Entry::Pending, last_used: clock, waiting: vec![notify], rasters_pending: HashSet::new() });
+        this.slots.insert(key, Slot { entry: Entry::Pending, last_used: clock, waiting: vec![notify], rasters: Vec::new(), rasters_pending: HashSet::new() });
         this.queue.push_back(Job { key, source: source.to_string(), theme });
         this.trim(key);
         Self::pump(cx);
@@ -320,7 +329,7 @@ impl Diagrams {
             .iter()
             .filter(|(key, _)| key.source == source && **key != current)
             .filter_map(|(_, slot)| match &slot.entry {
-                Entry::Ready { size, rasters, .. } => rasters.last().map(|(_, image)| (slot.last_used, *size, image.clone())),
+                Entry::Ready { size, .. } => slot.rasters.last().map(|raster| (slot.last_used, *size, raster.image.clone())),
                 _ => None,
             })
             .max_by_key(|(last_used, ..)| *last_used)
@@ -336,14 +345,19 @@ impl Diagrams {
         let clock = this.clock;
         let slot = this.slots.get_mut(&key)?;
         slot.last_used = clock;
-        let Entry::Ready { svg, size, rasters, .. } = &slot.entry else {
+        let Entry::Ready { svg, size, .. } = &slot.entry else {
             return None;
         };
         let bucket = scale_bucket(scale, *size);
-        if let Some((_, image)) = rasters.iter().find(|(b, _)| *b == bucket) {
-            return Some(image.clone());
+        let now = Instant::now();
+        if let Some(raster) = slot.rasters.iter_mut().find(|raster| raster.bucket == bucket) {
+            raster.drawn = now;
+            return Some(raster.image.clone());
         }
-        let fallback = rasters.iter().min_by_key(|(b, _)| b.abs_diff(bucket)).map(|(_, image)| image.clone());
+        let fallback = slot.rasters.iter_mut().min_by_key(|raster| raster.bucket.abs_diff(bucket)).map(|raster| {
+            raster.drawn = now;
+            raster.image.clone()
+        });
         if !slot.waiting.contains(&notify) {
             slot.waiting.push(notify);
         }
@@ -363,8 +377,9 @@ impl Diagrams {
         let this = cx.global_mut::<Self>();
         let Some(slot) = this.slots.get_mut(&key) else { return };
         slot.rasters_pending.remove(&bucket);
-        if let (Entry::Ready { rasters, .. }, Some(image)) = (&mut slot.entry, image) {
-            rasters.push((bucket, image));
+        if let (Entry::Ready { .. }, Some(image)) = (&slot.entry, image) {
+            // Asked for by a card that is drawing it now.
+            slot.rasters.push(Raster { bucket, image, drawn: Instant::now() });
         }
         let waiting = std::mem::take(&mut slot.waiting);
         this.trim(key);
@@ -404,7 +419,7 @@ impl Diagrams {
         let mut waiting = Vec::new();
         if let Some(slot) = this.slots.get_mut(&key) {
             slot.entry = match result {
-                Ok((rendered, parsed)) => Entry::Ready { svg: Arc::new(parsed), size: rendered.size, text: rendered.svg.into(), rasters: SmallVec::new() },
+                Ok((rendered, parsed)) => Entry::Ready { svg: Arc::new(parsed), size: rendered.size, text: rendered.svg.into() },
                 Err(error) => Entry::Failed(error),
             };
             waiting = std::mem::take(&mut slot.waiting);
@@ -416,34 +431,38 @@ impl Diagrams {
         }
     }
 
-    /// Drops the least recently used entries past `MAX_ENTRIES`, then the least recently used
-    /// rasters past `MAX_RASTER_BYTES`. `keep` and in-flight renders stay.
+    /// Drops the least recently used entries past `MAX_ENTRIES`, then, one raster at a time, the
+    /// least recently drawn rasters past `MAX_RASTER_BYTES` that are not on screen (`ON_SCREEN`).
+    /// `keep` and in-flight renders stay.
     fn trim(&mut self, keep: Key) {
         while self.slots.len() > MAX_ENTRIES {
             let oldest = self.slots.iter().filter(|(key, slot)| **key != keep && !matches!(slot.entry, Entry::Pending)).min_by_key(|(_, slot)| slot.last_used).map(|(key, _)| *key);
             let Some(oldest) = oldest else { break };
             self.slots.remove(&oldest);
         }
-        let bytes = |slots: &HashMap<Key, Slot>| -> usize {
-            slots
-                .values()
-                .map(|slot| match &slot.entry {
-                    Entry::Ready { rasters, .. } => rasters.iter().map(|(_, image)| raster_bytes(image)).sum(),
-                    _ => 0,
-                })
-                .sum()
-        };
-        while bytes(&self.slots) > MAX_RASTER_BYTES {
+        let mut bytes: usize = self.slots.values().flat_map(|slot| &slot.rasters).map(|raster| raster_bytes(&raster.image)).sum();
+        let now = Instant::now();
+        while bytes > MAX_RASTER_BYTES {
             let oldest = self
                 .slots
                 .iter()
-                .filter(|(key, slot)| **key != keep && matches!(&slot.entry, Entry::Ready { rasters, .. } if !rasters.is_empty()))
-                .min_by_key(|(_, slot)| slot.last_used)
-                .map(|(key, _)| *key);
-            let Some(oldest) = oldest else { break };
-            if let Some(Entry::Ready { rasters, .. }) = self.slots.get_mut(&oldest).map(|slot| &mut slot.entry) {
-                rasters.clear();
+                .flat_map(|(key, slot)| slot.rasters.iter().map(move |raster| (*key, raster)))
+                .filter(|(_, raster)| now.duration_since(raster.drawn) >= ON_SCREEN)
+                .min_by_key(|(_, raster)| raster.drawn)
+                .map(|(key, raster)| (key, raster.bucket));
+            let Some((key, bucket)) = oldest else { break };
+            let Some(slot) = self.slots.get_mut(&key) else { break };
+            if let Some(at) = slot.rasters.iter().position(|raster| raster.bucket == bucket) {
+                bytes -= raster_bytes(&slot.rasters.remove(at).image);
             }
+        }
+    }
+
+    /// Ages every raster as if nothing had drawn it for `by`.
+    #[cfg(test)]
+    fn age_rasters(&mut self, by: Duration) {
+        for raster in self.slots.values_mut().flat_map(|slot| &mut slot.rasters) {
+            raster.drawn -= by;
         }
     }
 }
@@ -695,6 +714,95 @@ mod tests {
         assert!(image.as_bytes(0).unwrap().chunks_exact(4).any(|px| px[3] != 0));
         let same = cx.update(|cx| Diagrams::raster(cx, key, 0.9, EntityId::from(1u64))).expect("raster");
         assert!(Arc::ptr_eq(&image, &same));
+    }
+
+    /// A cache whose diagrams are 1400x900, as big as a complicated flowchart: one raster of one at
+    /// full-screen scale is near `MAX_RASTER_PIXELS`. The counter counts Mermaid renders.
+    fn install_big(cx: &mut TestAppContext) -> Arc<AtomicUsize> {
+        const BIG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1400\" height=\"900\" viewBox=\"0 0 1400 900\"><rect width=\"1400\" height=\"900\" fill=\"red\"/></svg>";
+        let renders = Arc::new(AtomicUsize::new(0));
+        let counted = renders.clone();
+        let render: RenderFn = Arc::new(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(RenderedSvg { svg: BIG.into(), size: size(1400.0, 900.0) })
+        });
+        cx.update(|cx| cx.set_global(Diagrams::new(render, Box::new(|| json!({})))));
+        renders
+    }
+
+    fn raster_total(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| cx.global::<Diagrams>().slots.values().flat_map(|slot| &slot.rasters).map(|raster| raster_bytes(&raster.image)).sum())
+    }
+
+    #[gpui::test]
+    fn a_big_diagram_full_screen_over_the_readers_cards_stays_drawn_on_every_frame(cx: &mut TestAppContext) {
+        let renders = install_big(cx);
+        let (a, _) = lookup(cx, "a");
+        let (b, _) = lookup(cx, "b");
+        cx.run_until_parked();
+        let (full, card_a, card_b) = (EntityId::from(1u64), EntityId::from(2u64), EntityId::from(3u64));
+        let frame = |cx: &mut TestAppContext| {
+            let shown = cx.update(|cx| {
+                Diagrams::raster(cx, a, 1.0, card_a);
+                Diagrams::raster(cx, b, 1.0, card_b);
+                Diagrams::raster(cx, a, 2.0, full)
+            });
+            cx.run_until_parked();
+            shown.is_some()
+        };
+        frame(cx);
+        let frames: Vec<bool> = (0..10).map(|_| frame(cx)).collect();
+        assert!(frames.iter().all(|drawn| *drawn), "the full-screen card went blank: {frames:?}");
+        assert!(raster_total(cx) > MAX_RASTER_BYTES, "the rasters on screen pass the budget, so this checks the on-screen rule");
+        assert_eq!(renders.load(Ordering::SeqCst), 2, "Mermaid renders each diagram once");
+    }
+
+    #[gpui::test]
+    fn zooming_rasters_again_and_never_renders_mermaid_again(cx: &mut TestAppContext) {
+        let renders = install_big(cx);
+        let (a, _) = lookup(cx, "a");
+        let (b, _) = lookup(cx, "b");
+        cx.run_until_parked();
+        let (card_a, card_b) = (EntityId::from(2u64), EntityId::from(3u64));
+        let frame = |cx: &mut TestAppContext, zoom: f32| {
+            let shown = cx.update(|cx| {
+                let shown = Diagrams::raster(cx, a, zoom, card_a);
+                Diagrams::raster(cx, b, 1.0, card_b);
+                shown
+            });
+            cx.run_until_parked();
+            shown.is_some()
+        };
+        frame(cx, 1.0);
+        let frames: Vec<bool> = [1.0, 1.25, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0].into_iter().map(|zoom| frame(cx, zoom)).collect();
+        assert!(frames.iter().all(|drawn| *drawn), "a zoom step showed a blank card: {frames:?}");
+        // Unrelated updates: the same lookups and scales again make nothing new.
+        let before = raster_total(cx);
+        for _ in 0..5 {
+            lookup(cx, "a");
+            frame(cx, 2.0);
+        }
+        assert_eq!(raster_total(cx), before);
+        assert_eq!(renders.load(Ordering::SeqCst), 2, "a scale change rasters the parsed SVG again, never Mermaid");
+    }
+
+    #[gpui::test]
+    fn rasters_nothing_drew_lately_go_one_at_a_time_past_the_budget(cx: &mut TestAppContext) {
+        install_big(cx);
+        let (a, _) = lookup(cx, "a");
+        let (b, _) = lookup(cx, "b");
+        cx.run_until_parked();
+        let card = EntityId::from(1u64);
+        for (key, scale) in [(a, 1.0), (b, 1.0), (a, 2.0)] {
+            cx.update(|cx| Diagrams::raster(cx, key, scale, card));
+            cx.run_until_parked();
+        }
+        cx.update(|cx| cx.global_mut::<Diagrams>().age_rasters(ON_SCREEN));
+        cx.update(|cx| Diagrams::raster(cx, b, 2.0, card));
+        cx.run_until_parked();
+        assert!(raster_total(cx) <= MAX_RASTER_BYTES);
+        let kept = cx.update(|cx| cx.global::<Diagrams>().slots[&b].rasters.iter().map(|raster| raster.bucket).collect::<Vec<_>>());
+        assert!(kept.contains(&scale_bucket(2.0, size(1400.0, 900.0))), "the raster just made stays: {kept:?}");
     }
 
     /// Renders every Mermaid fence under `$KTRLR_MERMAID_VAULT` and prints the counts.
