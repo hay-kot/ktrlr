@@ -289,7 +289,7 @@ fn scan(dir: &Path) -> BTreeMap<PathBuf, Stamp> {
     let mut pending = vec![dir.to_owned()];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if entry.file_name().to_str().is_none_or(ktrlr_drive::is_hidden) {
+            if entry.file_name().to_str().is_none_or(ktrlr_drive::is_skipped) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
