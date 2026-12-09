@@ -2875,6 +2875,8 @@ All of it is in `ktrlr.d.ts`. In short:
   On Linux, Git-ignored directories and Git objects are skipped,
   and trees above 4096 non-ignored directories reject the watch; use a timer fallback.
   macOS and Windows watch recursively, including ignored directories.
+  A look at the non-ignored files' modified times and sizes, about once a second, also reports
+  a change whose OS event comes late (macOS and Windows skip it above 4096 directories).
   A returned root path means refresh everything (the pending paths are bounded).
   At most 64 folders can have pending watches at once; further folders reject.
   Idle watches can be reclaimed to make room, so reload when starting a watch.

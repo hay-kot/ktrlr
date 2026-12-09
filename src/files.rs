@@ -290,13 +290,16 @@ fn mod_file_counts(rest: std::path::Components) -> bool {
     ktrlr_shell::application_file_counts(Path::new(name.as_os_str())) && ktrlr_shell::application_file_counts(rest.as_path())
 }
 
-/// Folders mods watch (`watchFolder`): one OS watcher each, shared by every
-/// mod waiting on it. Bounded invalidations collect even while nobody waits.
+/// Folders mods watch (`watchFolder`): one OS watcher and one look each, shared
+/// by every mod waiting on it. Bounded invalidations collect even while nobody
+/// waits.
 struct Folder {
     _watcher: std::sync::mpsc::Sender<()>,
     generation: Arc<()>,
-    waiters: Vec<async_channel::Sender<Vec<String>>>,
+    waiters: Vec<async_channel::Sender<Result<Vec<String>, String>>>,
     pending: HashSet<String>,
+    /// The worker has taken the look's first stamps: a change on disk from now on is seen.
+    looking: bool,
 }
 
 static FOLDERS: OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Folder>>> = OnceLock::new();
@@ -305,8 +308,9 @@ const BATCH: std::time::Duration = std::time::Duration::from_millis(150);
 /// At most this many folders watched for mods at once.
 const MAX_FOLDERS: usize = 64;
 const MAX_PENDING: usize = 1024;
-#[cfg(target_os = "linux")]
 const MAX_DIRECTORIES: usize = 4096;
+/// A folder with more entries than this is not looked at; the OS events alone cover it.
+const MAX_FOLDER_LOOKED: usize = 50_000;
 
 fn folders() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Folder>> {
     let registry = FOLDERS.get_or_init(Default::default);
@@ -323,9 +327,9 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
     let host = crate::wsl::host_path_if_active(Path::new(&path))?;
     let root = host.canonicalize().map_err(|e| format!("{path}: {e}"))?;
     let guest = crate::wsl::active().is_some() && path.starts_with('/') && !path.starts_with("//");
-    let starting = {
+    let (starting, pending) = {
         let mut all = folders();
-        if all.contains_key(&root) {
+        let starting = if all.contains_key(&root) {
             None
         } else {
             if all.len() >= MAX_FOLDERS {
@@ -336,22 +340,12 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
             }
             let generation = Arc::new(());
             let (stop, stopped) = std::sync::mpsc::channel();
-            all.insert(root.clone(), Folder { _watcher: stop, generation: generation.clone(), waiters: Vec::new(), pending: HashSet::new() });
+            all.insert(root.clone(), Folder { _watcher: stop, generation: generation.clone(), waiters: Vec::new(), pending: HashSet::new(), looking: false });
             Some((generation, stopped))
-        }
-    };
-    // Starting an OS watch can take seconds on a loaded Mac (FSEvents setup), so it runs
-    // without the registry lock: holding it stalled every other folder's deliveries.
-    if let Some((generation, stopped)) = starting {
-        if let Err(e) = start_folder(&root, generation.clone(), stopped) {
-            remove_folder(&root, &generation);
-            return Err(e);
-        }
-    }
-    let pending = {
-        let mut all = folders();
-        let Some(f) = all.get_mut(&root) else { return Err("stopped watching".to_owned()) };
-        if f.pending.is_empty() {
+        };
+        let f = all.get_mut(&root).expect("present or inserted above");
+        // The waiter is in place before the worker starts, so a failure to start reaches it with its reason.
+        let pending = if f.pending.is_empty() {
             f.waiters.retain(|w| !w.is_closed());
             let (tx, rx) = async_channel::bounded(1);
             let sender = tx.downgrade();
@@ -359,13 +353,22 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
             Err((rx, sender))
         } else {
             Ok(f.pending.drain().collect())
-        }
+        };
+        (starting, pending)
     };
+    // The OS watch starts on the worker's thread: FSEvents setup can take seconds on a loaded Mac, and this future runs on
+    // the mods' executor.
+    if let Some((generation, stopped)) = starting
+        && let Err(e) = start_folder(&root, generation.clone(), stopped, true)
+    {
+        remove_folder(&root, &generation);
+        return Err(e);
+    }
     let paths = match pending {
         Ok(paths) => paths,
         Err((rx, sender)) => {
             let _waiting = FolderWait { root: root.clone(), sender };
-            rx.recv().await.map_err(|_| "stopped watching".to_owned())?
+            rx.recv().await.map_err(|_| "stopped watching".to_owned())??
         }
     };
     if !guest {
@@ -389,7 +392,7 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
 /// must end with an error, not hang on a sender it keeps alive itself.
 struct FolderWait {
     root: PathBuf,
-    sender: async_channel::WeakSender<Vec<String>>,
+    sender: async_channel::WeakSender<Result<Vec<String>, String>>,
 }
 
 impl Drop for FolderWait {
@@ -413,77 +416,106 @@ fn reclaim_idle(all: &mut std::collections::HashMap<PathBuf, Folder>) {
     });
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
-    use super::*;
-
-    /// Git supplies its own ignore semantics, including global and nested rules.
-    fn ignored_directories(root: &Path) -> HashSet<PathBuf> {
-        let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).output() else {
-            return HashSet::new();
-        };
-        if !output.status.success() {
-            return HashSet::new();
-        }
-        output.stdout.split(|b| *b == 0).filter(|p| p.ends_with(b"/")).map(|p| root.join(path_from_bytes(p))).collect()
+/// Git supplies its own ignore semantics, including global and nested rules.
+fn ignored_directories(root: &Path) -> HashSet<PathBuf> {
+    let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).output() else {
+        return HashSet::new();
+    };
+    if !output.status.success() {
+        return HashSet::new();
     }
+    output.stdout.split(|b| *b == 0).filter(|p| p.ends_with(b"/")).map(|p| root.join(path_from_bytes(p))).collect()
+}
 
-    fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
         use std::os::unix::ffi::OsStrExt;
         PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
     }
-
-    pub(super) fn watch_directories(root: &Path) -> Result<HashSet<PathBuf>, String> {
-        let ignored = ignored_directories(root);
-        let mut paths = HashSet::from([root.to_path_buf()]);
-        let mut git_roots = HashSet::new();
-        if let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).output()
-            && output.status.success()
-        {
-            for line in output.stdout.split(|b| *b == b'\n').filter(|p| !p.is_empty()) {
-                git_roots.insert(path_from_bytes(line));
-            }
-        }
-        let mut todo = vec![root.to_path_buf()];
-        for dir in &git_roots {
-            if paths.insert(dir.clone()) {
-                todo.push(dir.clone());
-            }
-        }
-        while let Some(dir) = todo.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                if !entry.file_type().is_ok_and(|t| t.is_dir()) || ignored.contains(&entry.path()) {
-                    continue;
-                }
-                // Git's object database can dwarf the working tree. HEAD/index and refs
-                // still invalidate git panels; objects themselves cannot change status.
-                if (git_roots.contains(&dir) || dir.file_name().is_some_and(|n| n == ".git")) && entry.file_name() != "refs" && entry.file_name() != "info" {
-                    continue;
-                }
-                if paths.insert(entry.path()) {
-                    if paths.len() > MAX_DIRECTORIES {
-                        return Err(format!("{} exceeds {MAX_DIRECTORIES} watch directories; live folder updates unavailable, use periodic refresh", root.display()));
-                    }
-                    todo.push(entry.path());
-                }
-            }
-        }
-        Ok(paths)
+    // Git prints UTF-8 paths on Windows.
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).trim_end_matches('/').to_owned())
     }
 }
 
+/// Every directory under `root` that is not git-ignored, with the git metadata folders but not their object store.
+fn tree_directories(root: &Path) -> Result<HashSet<PathBuf>, String> {
+    let ignored = ignored_directories(root);
+    let mut paths = HashSet::from([root.to_path_buf()]);
+    let mut git_roots = HashSet::new();
+    if let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).output()
+        && output.status.success()
+    {
+        for line in output.stdout.split(|b| *b == b'\n').filter(|p| !p.is_empty()) {
+            git_roots.insert(path_from_bytes(line.strip_suffix(b"\r").unwrap_or(line)));
+        }
+    }
+    let mut todo = vec![root.to_path_buf()];
+    for dir in &git_roots {
+        if paths.insert(dir.clone()) {
+            todo.push(dir.clone());
+        }
+    }
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) || ignored.contains(&entry.path()) {
+                continue;
+            }
+            // Git's object database can dwarf the working tree. HEAD/index and refs
+            // still invalidate git panels; objects themselves cannot change status.
+            if (git_roots.contains(&dir) || dir.file_name().is_some_and(|n| n == ".git")) && entry.file_name() != "refs" && entry.file_name() != "info" {
+                continue;
+            }
+            if paths.insert(entry.path()) {
+                if paths.len() > MAX_DIRECTORIES {
+                    return Err(format!("{} exceeds {MAX_DIRECTORIES} watch directories; live folder updates unavailable, use periodic refresh", root.display()));
+                }
+                todo.push(entry.path());
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// The directories the OS watch registers. Over `MAX_DIRECTORIES` on Linux the watch is refused.
 fn watch_directories(root: &Path) -> Result<HashSet<PathBuf>, String> {
-    #[cfg(target_os = "linux")]
-    {
-        linux::watch_directories(root)
+    if cfg!(target_os = "linux") { tree_directories(root) } else { Ok(HashSet::from([root.to_path_buf()])) }
+}
+
+/// The directories the look reads. On Linux they are the watched ones; elsewhere the OS watch recurses by itself, and a tree
+/// too big to look at is left to its events.
+fn look_directories(root: &Path, watched: &HashSet<PathBuf>) -> Option<HashSet<PathBuf>> {
+    if cfg!(target_os = "linux") {
+        return Some(watched.clone());
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(HashSet::from([root.to_path_buf()]))
+    tree_directories(root).inspect_err(|e| tracing::debug!("{e}; changes are seen by the OS events only")).ok()
+}
+
+/// Each entry of `directories`, by stat only: a file's modified time and size, a folder by being there. None past
+/// `MAX_FOLDER_LOOKED` entries.
+fn folder_stamps(directories: &HashSet<PathBuf>) -> Option<BTreeMap<PathBuf, Stamp>> {
+    let mut found = BTreeMap::new();
+    for dir in directories {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Some(stamp) = entry_stamp(entry.metadata().ok()) else { continue };
+            found.insert(entry.path(), stamp);
+            if found.len() > MAX_FOLDER_LOOKED {
+                return None;
+            }
+        }
     }
+    Some(found)
+}
+
+/// None for an entry that is gone; Some(None) for a folder.
+fn entry_stamp(meta: Option<std::fs::Metadata>) -> Option<Stamp> {
+    let meta = meta?;
+    Some(if meta.is_dir() { None } else { Some((meta.modified().ok(), meta.len())) })
 }
 
 fn folder_watch_mode() -> RecursiveMode {
@@ -527,13 +559,36 @@ fn collect_event(event: notify::Event, root: &Path, directories: &HashSet<PathBu
     refresh
 }
 
-/// Watches `root` and delivers its changes to the registry entry of `generation` until `stopped` disconnects.
-fn start_folder(root: &Path, generation: Arc<()>, stopped: std::sync::mpsc::Receiver<()>) -> Result<(), String> {
-    let mut directories = watch_directories(root).inspect_err(|e| tracing::warn!("{e}"))?;
-    let (tx, events) = std::sync::mpsc::sync_channel(1024);
-    let overflow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let lost = overflow.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+/// Watches `root` and delivers its changes to the registry entry of `generation` until `stopped` disconnects. Returns once
+/// the worker thread runs; the OS watch and the look start on it. `file_events: false` leaves the OS watch out, so tests
+/// see what the look alone delivers.
+fn start_folder(root: &Path, generation: Arc<()>, stopped: std::sync::mpsc::Receiver<()>, file_events: bool) -> Result<(), String> {
+    let root = root.to_path_buf();
+    std::thread::Builder::new().name("folder-watch".into()).spawn(move || follow_folder(&root, &generation, &stopped, file_events)).map_err(|e| format!("cannot watch: {e}"))?;
+    Ok(())
+}
+
+fn folder_stopped(stopped: &std::sync::mpsc::Receiver<()>) -> bool {
+    matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected))
+}
+
+/// Ends the folder's watch and gives its waiters the reason.
+fn fail_folder(root: &Path, generation: &Arc<()>, error: String) {
+    tracing::warn!("{error}");
+    let mut all = folders();
+    if all.get(root).is_some_and(|f| Arc::ptr_eq(&f.generation, generation))
+        && let Some(folder) = all.remove(root)
+    {
+        for waiter in folder.waiters {
+            let _ = waiter.try_send(Err(error.clone()));
+        }
+    }
+}
+
+type FolderEvent = notify::Result<notify::Event>;
+
+fn folder_os_watch(directories: &HashSet<PathBuf>, tx: std::sync::mpsc::SyncSender<FolderEvent>, lost: Arc<std::sync::atomic::AtomicBool>) -> Result<notify::RecommendedWatcher, String> {
+    let mut watcher = notify::recommended_watcher(move |event: FolderEvent| {
         if event.as_ref().is_ok_and(|e| !e.need_rescan() && matches!(e.kind, notify::EventKind::Access(_))) {
             return;
         }
@@ -542,78 +597,125 @@ fn start_folder(root: &Path, generation: Arc<()>, stopped: std::sync::mpsc::Rece
         }
     })
     .map_err(|e| format!("cannot watch: {e}"))?;
-    for path in &directories {
+    for path in directories {
         watcher.watch(path, folder_watch_mode()).map_err(|e| format!("cannot watch {}: {e}", path.display()))?;
     }
-    let root = root.to_path_buf();
-    std::thread::spawn(move || {
-        'watching: loop {
-            if matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
-                break;
-            }
-            let deadline = std::time::Instant::now() + BATCH;
-            let mut pending = HashSet::new();
-            let mut refresh = false;
-            let mut removed = HashSet::new();
-            while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-                match events.recv_timeout(left) {
-                    Ok(Ok(event)) => {
-                        refresh |= collect_event(event, &root, &directories, &mut pending, &mut removed);
-                    }
-                    Ok(Err(_)) => {
-                        removed.extend(directories.iter().cloned());
-                        refresh = true;
-                        pending.clear();
-                        pending.insert(root.to_string_lossy().into_owned());
-                    }
-                    Err(_) => break,
+    Ok(watcher)
+}
+
+/// The worker of one watched folder. OS events give changes soon; a look at every entry's modified time and size, every
+/// `CHECK_EVERY` or slower for a big tree, gives the ones whose events come late or never. An event restamps the paths it
+/// names, so the look does not send them again.
+fn follow_folder(root: &Path, generation: &Arc<()>, stopped: &std::sync::mpsc::Receiver<()>, file_events: bool) {
+    let mut directories = match watch_directories(root) {
+        Ok(directories) => directories,
+        Err(e) => return fail_folder(root, generation, e),
+    };
+    let mut looked = look_directories(root, &directories);
+    let mut seen = looked.as_ref().and_then(folder_stamps);
+    {
+        let mut all = folders();
+        match all.get_mut(root) {
+            Some(f) if Arc::ptr_eq(&f.generation, generation) => f.looking = true,
+            _ => return,
+        }
+    }
+    let (tx, events) = std::sync::mpsc::sync_channel(1024);
+    let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Kept so the batch waits its full time when there is no OS watch, instead of returning at once.
+    let _sender = tx.clone();
+    let mut watcher = None;
+    if file_events && !folder_stopped(stopped) {
+        match folder_os_watch(&directories, tx, overflow.clone()) {
+            Ok(live) => watcher = Some(live),
+            Err(e) => tracing::warn!("{e}; changes in {} are seen by the once-a-second look only", root.display()),
+        }
+    }
+    // The first look runs at once: an edit made while the OS watch started produced no event.
+    let mut next_look = Instant::now();
+    loop {
+        if folder_stopped(stopped) {
+            break;
+        }
+        let deadline = Instant::now() + BATCH;
+        let mut pending = HashSet::new();
+        let mut refresh = false;
+        let mut removed = HashSet::new();
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match events.recv_timeout(left) {
+                Ok(Ok(event)) => {
+                    refresh |= collect_event(event, root, &directories, &mut pending, &mut removed);
                 }
-            }
-            if overflow.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                removed.extend(directories.iter().cloned());
-                refresh = true;
-                pending.clear();
-                pending.insert(root.to_string_lossy().into_owned());
-            }
-            if cfg!(target_os = "linux") && refresh {
-                // Rescan off the notify callback thread: adding watches blocks on it.
-                match watch_directories(&root) {
-                    Ok(next) => {
-                        let (stale, fresh) = rewatch(&directories, &next, &removed);
-                        for path in &stale {
-                            let _ = watcher.unwatch(path);
-                        }
-                        for path in &fresh {
-                            if let Err(e) = watcher.watch(path, folder_watch_mode()) {
-                                tracing::warn!("cannot watch {}: {e}; live folder updates unavailable, use periodic refresh", path.display());
-                                remove_folder(&root, &generation);
-                                break 'watching;
-                            }
-                        }
-                        directories = next;
-                    }
-                    Err(e) => {
-                        tracing::warn!("{e}");
-                        // Do not leave a partial recursive watch pretending to be live.
-                        remove_folder(&root, &generation);
-                        break;
-                    }
+                Ok(Err(_)) => {
+                    removed.extend(directories.iter().cloned());
+                    refresh = true;
+                    pending.clear();
+                    pending.insert(root.to_string_lossy().into_owned());
                 }
-            }
-            if pending.is_empty() {
-                continue;
-            }
-            if !deliver_pending(&root, &generation, pending) {
-                break;
+                Err(_) => break,
             }
         }
-    });
-    Ok(())
+        if overflow.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            removed.extend(directories.iter().cloned());
+            refresh = true;
+            pending.clear();
+            pending.insert(root.to_string_lossy().into_owned());
+        }
+        if let (Some(seen), Some(looked)) = (seen.as_mut(), looked.as_ref()) {
+            for path in pending.iter().map(PathBuf::from) {
+                if path.parent().is_some_and(|parent| looked.contains(parent)) {
+                    match entry_stamp(std::fs::symlink_metadata(&path).ok()) {
+                        Some(stamp) => seen.insert(path, stamp),
+                        None => seen.remove(&path),
+                    };
+                }
+            }
+        }
+        if Instant::now() >= next_look {
+            let started = Instant::now();
+            let now = looked.as_ref().and_then(folder_stamps);
+            if let (Some(before), Some(after)) = (&seen, &now) {
+                let changed = differing(before, after);
+                // A folder that came or went changes what is watched and looked at.
+                refresh |= changed.iter().any(|path| before.get(path).is_some_and(Option::is_none) || after.get(path).is_some_and(Option::is_none));
+                add_pending(&mut pending, root, changed);
+            }
+            seen = now;
+            next_look = Instant::now() + (started.elapsed() * CHECK_SPACING).clamp(CHECK_EVERY, CHECK_AT_MOST);
+        }
+        if refresh {
+            // Rescan off the notify callback thread: adding watches blocks on it.
+            match watch_directories(root) {
+                Ok(next) => {
+                    if cfg!(target_os = "linux")
+                        && let Some(live) = watcher.as_mut()
+                    {
+                        let (stale, fresh) = rewatch(&directories, &next, &removed);
+                        for path in &stale {
+                            let _ = live.unwatch(path);
+                        }
+                        if let Some(e) = fresh.iter().find_map(|path| live.watch(path, folder_watch_mode()).err().map(|e| format!("cannot watch {}: {e}", path.display()))) {
+                            tracing::warn!("{e}; changes in {} are seen by the once-a-second look only", root.display());
+                            watcher = None;
+                        }
+                    }
+                    directories = next;
+                    looked = look_directories(root, &directories);
+                }
+                Err(e) => return fail_folder(root, generation, e),
+            }
+        }
+        if pending.is_empty() {
+            continue;
+        }
+        if !deliver_pending(root, generation, pending) {
+            break;
+        }
+    }
 }
 
 /// The watches a rescan drops and the ones it adds, going from `directories` to `next`. A removed inode can return at the same
 /// path before the batch finishes, and its descendants lost their inotify watches with it, so those are watched again.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn rewatch(directories: &HashSet<PathBuf>, next: &HashSet<PathBuf>, removed: &HashSet<PathBuf>) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
     let replaced = |path: &PathBuf| path.ancestors().any(|p| removed.contains(p));
     let stale = directories.iter().filter(|path| !next.contains(*path) || replaced(path)).cloned().collect();
@@ -640,7 +742,7 @@ fn deliver_pending(root: &Path, generation: &Arc<()>, pending: HashSet<String>) 
     if !f.waiters.is_empty() {
         let batch: Vec<_> = f.pending.drain().collect();
         for w in f.waiters.drain(..) {
-            let _ = w.try_send(batch.clone());
+            let _ = w.try_send(Ok(batch.clone()));
         }
     }
     true
@@ -933,12 +1035,22 @@ mod tests {
         changes.iter().any(|changed| path.starts_with(changed))
     }
 
-    fn install_watch(root: &Path) {
+    fn install_watch(root: &Path, file_events: bool) {
         // These event tests need an idle watch that buffers between calls.
         let generation = Arc::new(());
         let (stop, stopped) = std::sync::mpsc::channel();
-        folders().insert(root.to_owned(), Folder { _watcher: stop, generation: generation.clone(), waiters: Vec::new(), pending: HashSet::new() });
-        start_folder(root, generation, stopped).unwrap();
+        folders().insert(root.to_owned(), Folder { _watcher: stop, generation: generation.clone(), waiters: Vec::new(), pending: HashSet::new(), looking: false });
+        start_folder(root, generation, stopped, file_events).unwrap();
+        wait_until_looking(root);
+    }
+
+    /// A change on disk before the look's first stamps is not one the watch can see.
+    fn wait_until_looking(root: &Path) {
+        let deadline = std::time::Instant::now() + DELIVERY;
+        while !folders().get(root).is_some_and(|f| f.looking) {
+            assert!(std::time::Instant::now() < deadline, "the folder watch never started looking");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// Only bounds a hang: a test waits on what it can see. Tests that need real delivery run on Linux; the rest inject their
@@ -985,7 +1097,7 @@ mod tests {
         std::fs::create_dir_all(root.join("target/deep")).unwrap();
         std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
         // Poll once to install the watch, then abandon the waiter like a closed mod.
-        install_watch(&root);
+        install_watch(&root, true);
         std::fs::create_dir_all(root.join("fresh/nested")).unwrap();
         // Delivery follows watch registration, not an assumed backend delay.
         wait_for_change(&root, &root.join("fresh/nested"));
@@ -1061,13 +1173,13 @@ mod tests {
             } else if i % 3 == 1 {
                 live.push(rx);
             } else {
-                tx.try_send(vec!["changed".into()]).unwrap();
+                tx.try_send(Ok(vec!["changed".into()])).unwrap();
                 drop(tx); // The batch was delivered; nothing awaits more changes.
-                all.insert(PathBuf::from(i.to_string()), Folder { _watcher: stop, generation: Arc::new(()), waiters: Vec::new(), pending: HashSet::from(["another change".into()]) });
+                all.insert(PathBuf::from(i.to_string()), Folder { _watcher: stop, generation: Arc::new(()), waiters: Vec::new(), pending: HashSet::from(["another change".into()]), looking: true });
                 workers.push(stopped);
                 continue;
             }
-            all.insert(PathBuf::from(i.to_string()), Folder { _watcher: stop, generation: Arc::new(()), waiters: vec![tx], pending: HashSet::new() });
+            all.insert(PathBuf::from(i.to_string()), Folder { _watcher: stop, generation: Arc::new(()), waiters: vec![tx], pending: HashSet::new(), looking: true });
             workers.push(stopped);
         }
         reclaim_idle(&mut all);
@@ -1090,12 +1202,12 @@ mod tests {
         let generation = Arc::new(());
         let (stop, _stopped) = std::sync::mpsc::channel();
         let (tx, rx) = async_channel::bounded(1);
-        folders().insert(root.clone(), Folder { _watcher: stop, generation: generation.clone(), waiters: vec![tx], pending: HashSet::new() });
+        folders().insert(root.clone(), Folder { _watcher: stop, generation: generation.clone(), waiters: vec![tx], pending: HashSet::new(), looking: true });
         remove_folder(&root, &retired);
         assert!(!deliver_pending(&root, &retired, HashSet::from(["stale".into()])));
         assert!(rx.try_recv().is_err());
         assert!(deliver_pending(&root, &generation, HashSet::from(["fresh".into()])));
-        assert_eq!(rx.try_recv().unwrap(), vec!["fresh".to_owned()]);
+        assert_eq!(rx.try_recv().unwrap(), Ok(vec!["fresh".to_owned()]));
         remove_folder(&root, &generation);
         assert!(!folders().contains_key(&root));
         std::fs::remove_dir_all(root).unwrap();
@@ -1104,7 +1216,7 @@ mod tests {
     #[test]
     fn abandoned_waiters_do_not_leave_an_unbounded_queue() {
         let root = test_repo("overflow");
-        install_watch(&root);
+        install_watch(&root, true);
         // Inject worker batches: native backends may coalesce real writes, so a
         // filesystem flood cannot deterministically exercise queue overflow.
         let generation = folders().get(&root).unwrap().generation.clone();
@@ -1231,7 +1343,7 @@ mod tests {
     fn check_replaced_directory(rename: bool) {
         let root = test_repo(if rename { "renamed" } else { "replaced" });
         std::fs::create_dir_all(root.join("sub/deep")).unwrap();
-        install_watch(&root);
+        install_watch(&root, true);
         // The old paths survive in the selected set, but now name new inodes.
         if rename {
             std::fs::rename(root.join("sub"), root.join("moved")).unwrap();
@@ -1305,6 +1417,7 @@ mod tests {
         let dir = test_repo("between-waits");
         let mut first = Box::pin(next_change(dir.to_string_lossy().into_owned()));
         assert!(first.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        wait_until_looking(&dir);
         std::fs::write(dir.join("a.md"), "one").unwrap();
         let changes = block_on(first).unwrap();
         if !invalidates(&changes, &dir.join("a.md")) {
@@ -1316,5 +1429,43 @@ mod tests {
         wait_for_change(&dir, &dir.join("b.md"));
         folders().remove(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Real edits on disk with the OS events off: only the look can deliver them, so this runs on every platform, also a
+    /// loaded Mac whose FSEvents come minutes late.
+    #[test]
+    fn the_look_alone_reports_folder_changes_also_in_new_folders_and_between_waits() {
+        let root = test_repo("look-only");
+        install_watch(&root, false);
+        std::fs::write(root.join("a.md"), "one").unwrap();
+        wait_for_change(&root, &root.join("a.md"));
+        std::fs::create_dir(root.join("sub")).unwrap();
+        wait_for_change(&root, &root.join("sub"));
+        // Nobody waits during this write; the look keeps it for the next call.
+        std::fs::write(root.join("sub/b.md"), "two").unwrap();
+        let deadline = std::time::Instant::now() + DELIVERY;
+        while !folders().get(&root).unwrap().pending.iter().any(|p| p.ends_with("b.md")) {
+            assert!(std::time::Instant::now() < deadline, "a file in a new folder was not seen");
+            std::thread::sleep(BATCH);
+        }
+        wait_for_change(&root, &root.join("sub/b.md"));
+        std::fs::write(root.join("a.md"), "one, edited").unwrap();
+        wait_for_change(&root, &root.join("a.md"));
+        folders().remove(&root);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_stamps_see_files_by_stat_and_folders_by_being_there() {
+        let root = test_repo("stamps");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/file"), "x").unwrap();
+        let before = folder_stamps(&HashSet::from([root.clone(), root.join("sub")])).unwrap();
+        assert_eq!(before[&root.join("sub")], None);
+        assert!(before[&root.join("sub/file")].is_some_and(|(_, len)| len == 1));
+        std::fs::write(root.join("sub/file"), "xy").unwrap();
+        let after = folder_stamps(&HashSet::from([root.clone(), root.join("sub")])).unwrap();
+        assert_eq!(differing(&before, &after), vec![root.join("sub/file")]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Fixes
+
+- A mod's `watchFolder` now reports a change within about a second on a busy Mac, also when the file watch is slow to start or its events come late, and starting a watch no longer holds up the mod while it sets up. A watch that cannot start now rejects with the reason instead of "stopped watching".
+
 ### Settings
 
 #### Fixes
